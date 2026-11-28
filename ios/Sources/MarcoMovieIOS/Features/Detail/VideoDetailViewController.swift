@@ -1766,8 +1766,12 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
             if let cached = sourceDetailCache[ref.id], !cached.lines.isEmpty {
                 title += " · \(cached.lines.count)线"
             } else if !ref.video.remarks.isEmpty {
-                let shortRemark = String(ref.video.remarks.prefix(8))
-                title += " · \(shortRemark)"
+                let firstPart = ref.video.remarks.components(separatedBy: "·").first ?? ref.video.remarks
+                let shortRemark = String(firstPart.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " ·•/|-"))
+                if !shortRemark.isEmpty {
+                    title += " · \(shortRemark)"
+                }
             }
             chip.setTitle(title, for: .normal)
             chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)

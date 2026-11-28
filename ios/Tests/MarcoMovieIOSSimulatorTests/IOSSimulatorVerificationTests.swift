@@ -461,6 +461,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView)
             {
                 assertBrandHeaderIsStaticNonButton(sidebarBrand, context: "iPad Sidebar")
+                if wantLandscape {
+                    let brandInWindow = sidebarBrand.convert(sidebarBrand.bounds, to: window)
+                    XCTAssertGreaterThanOrEqual(
+                        brandInWindow.minX,
+                        8,
+                        "iPad Sidebar MarcoBrandHeaderView clipped on left edge: \(brandInWindow)"
+                    )
+                }
             }
         } else {
             let dock = try XCTUnwrap(

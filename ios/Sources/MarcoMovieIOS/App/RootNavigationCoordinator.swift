@@ -149,12 +149,12 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
 
         NSLayoutConstraint.activate([
             brandHeaderView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            brandHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            brandHeaderView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -14),
+            brandHeaderView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            brandHeaderView.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
 
             headerDivider.topAnchor.constraint(equalTo: brandHeaderView.bottomAnchor, constant: 8),
-            headerDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            headerDivider.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            headerDivider.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            headerDivider.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             headerDivider.heightAnchor.constraint(equalToConstant: 0.5),
 
             cv.topAnchor.constraint(equalTo: headerDivider.bottomAnchor, constant: 4),
