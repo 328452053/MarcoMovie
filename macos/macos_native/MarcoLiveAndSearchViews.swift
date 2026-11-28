@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import AppKit
+import Combine
 import CoreFoundation
 import Foundation
 import SwiftUI
@@ -7,6 +8,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Live TV View
 
+@MainActor
 struct MarcoLiveView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -100,6 +102,17 @@ struct MarcoLiveView: View {
         }
         .labelsHidden()
         .frame(minWidth: 160, maxWidth: 230)
+
+        if let currentSource = currentLiveSource, currentSource.isStandalone {
+          Button(role: .destructive) {
+            Task { await store.deleteStandaloneLive(id: currentSource.id) }
+          } label: {
+            Image(systemName: "trash")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.regular)
+          .help("删除独立直播源")
+        }
       } else {
         Text("暂无直播源")
           .font(.subheadline)
@@ -329,6 +342,7 @@ struct MarcoLiveView: View {
 
 // MARK: - Live Channel Card
 
+@MainActor
 private struct MarcoLiveChannelCard: View {
   let channel: MarcoLiveChannel
   let onPlayStream: (Int) -> Void
@@ -491,6 +505,7 @@ private struct MarcoLiveChannelCard: View {
 
 // MARK: - Inline Standalone Live Source Import Sheet
 
+@MainActor
 private struct MarcoImportStandaloneLiveSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -634,6 +649,7 @@ private struct MarcoImportStandaloneLiveSheet: View {
 
 // MARK: - Global Search View
 
+@MainActor
 struct MarcoSearchView: View {
   @ObservedObject var store: MarcoAppStore
 

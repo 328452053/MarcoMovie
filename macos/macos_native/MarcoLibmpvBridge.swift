@@ -4,6 +4,7 @@ import CoreFoundation
 import CoreVideo
 import Darwin
 import Foundation
+import OpenGL
 import OpenGL.GL3
 import QuartzCore
 
@@ -117,7 +118,7 @@ final class MarcoLibmpvLibrary {
   typealias MpvObservePropertyFn = @convention(c) (OpaquePointer?, UInt64, UnsafePointer<CChar>?, Int32) -> Int32
   typealias MpvCommandFn = @convention(c) (OpaquePointer?, UnsafeMutablePointer<UnsafePointer<CChar>?>?) -> Int32
   typealias MpvCommandAsyncFn = @convention(c) (OpaquePointer?, UInt64, UnsafeMutablePointer<UnsafePointer<CChar>?>?) -> Int32
-  typealias MpvWaitEventFn = @convention(c) (OpaquePointer?, Double) -> UnsafePointer<MpvEvent>?
+  typealias MpvWaitEventFn = @convention(c) (OpaquePointer?, Double) -> UnsafeRawPointer?
   typealias MpvWakeupFn = @convention(c) (OpaquePointer?) -> Void
   typealias MpvFreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
   typealias MpvErrorStringFn = @convention(c) (Int32) -> UnsafePointer<CChar>?
@@ -126,7 +127,7 @@ final class MarcoLibmpvLibrary {
   typealias MpvRenderContextCreateFn = @convention(c) (
     UnsafeMutablePointer<OpaquePointer?>?,
     OpaquePointer?,
-    UnsafeMutablePointer<MpvRenderParam>?
+    UnsafeMutableRawPointer?
   ) -> Int32
   typealias MpvRenderContextSetUpdateCallbackFn = @convention(c) (
     OpaquePointer?,
@@ -136,7 +137,7 @@ final class MarcoLibmpvLibrary {
   typealias MpvRenderContextUpdateFn = @convention(c) (OpaquePointer?) -> UInt64
   typealias MpvRenderContextRenderFn = @convention(c) (
     OpaquePointer?,
-    UnsafeMutablePointer<MpvRenderParam>?
+    UnsafeMutableRawPointer?
   ) -> Int32
   typealias MpvRenderContextReportSwapFn = @convention(c) (OpaquePointer?) -> Void
   typealias MpvRenderContextFreeFn = @convention(c) (OpaquePointer?) -> Void
@@ -401,6 +402,21 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
   private static let displayChangedNotification = Notification.Name("MarcoMovieDisplayChanged")
   private static let maxIdleTicksBeforeStop = 180
 
+  private static let vsyncStateLock = NSLock()
+  private static var latestVsyncPacedState: Bool?
+
+  private static func setLatestVsyncPacedState(_ value: Bool?) {
+    vsyncStateLock.lock()
+    latestVsyncPacedState = value
+    vsyncStateLock.unlock()
+  }
+
+  static func currentVsyncPacedOverride() -> Bool? {
+    vsyncStateLock.lock()
+    defer { vsyncStateLock.unlock() }
+    return latestVsyncPacedState
+  }
+
   /// Guards `mpvHandle`, `library`, `renderContext`, `activeCGLContext`,
   /// `pendingSwapForRenderedFrame`, and GL/mpv teardown.
   /// Lock ordering: NEVER acquire `vsyncLock` while holding `renderLock`, NEVER acquire
@@ -446,7 +462,8 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     configureDefaults()
   }
 
-  deinit {
+  deinit
+  {
     detach()
   }
 
@@ -477,19 +494,21 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     self.stopDisplayLinkScheduled = false
     vsyncLock.unlock()
 
-    _ = setupDisplayLinkIfNeeded()
-    setenv("MARCO_MPV_VSYNC_PACED", isVsyncPaced ? "1" : "0", 1)
+    let paced = setupDisplayLinkIfNeeded()
+    Self.setLatestVsyncPacedState(paced)
 
     DispatchQueue.main.async { [weak self] in
       self?.setNeedsDisplay()
     }
   }
 
-  /// Thread-safe teardown that stops `CVDisplayLink`, removes notifications,
+  /// Thread-safe teardown that unregisters the mpv update callback BEFORE stopping `CVDisplayLink`
+  /// (eliminating the `scheduleVsyncWake()` preemption race), clears the `CVDisplayLink` output callback,
   /// captures and clears GL/mpv state outside `CGLLockContext` (preventing AB-BA lock inversion),
   /// and frees `mpv_render_context` strictly BEFORE `mpv_terminate_destroy` runs.
   func detach() {
     vsyncLock.lock()
+    let wasAlreadyDetached = isDetached
     isDetached = true
     hasPendingUpdate = false
     frameRequestInFlight = false
@@ -502,13 +521,12 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     displayObserver = nil
     vsyncLock.unlock()
 
+    if !wasAlreadyDetached {
+      Self.setLatestVsyncPacedState(nil)
+    }
+
     if let observer = observer {
       NotificationCenter.default.removeObserver(observer)
-    }
-    if let link = link {
-      if CVDisplayLinkIsRunning(link) {
-        CVDisplayLinkStop(link)
-      }
     }
 
     renderLock.lock()
@@ -527,6 +545,19 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
 
     if let rc = rc, let lib = lib {
       lib.mpv_render_context_set_update_callback(rc, nil, nil)
+    }
+
+    if let link = link {
+      if CVDisplayLinkIsRunning(link) {
+        CVDisplayLinkStop(link)
+      }
+      _ = CVDisplayLinkSetOutputCallback(link, nil, nil)
+      if CVDisplayLinkIsRunning(link) {
+        CVDisplayLinkStop(link)
+      }
+    }
+
+    if let rc = rc, let lib = lib {
       if let ctx = ctx {
         CGLLockContext(ctx)
         CGLSetCurrentContext(ctx)
@@ -721,7 +752,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
                 MpvRenderParam(type: MPV_RENDER_PARAM_INVALID, data: nil),
               ]
               _ = params.withUnsafeMutableBufferPointer { buf in
-                lib.mpv_render_context_render(rc, buf.baseAddress)
+                lib.mpv_render_context_render(rc, UnsafeMutableRawPointer(buf.baseAddress))
               }
             }
           }
@@ -785,7 +816,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
             MpvRenderParam(type: MPV_RENDER_PARAM_INVALID, data: nil),
           ]
           status = params.withUnsafeMutableBufferPointer { buf in
-            library.mpv_render_context_create(&createdRC, handle, buf.baseAddress)
+            library.mpv_render_context_create(&createdRC, handle, UnsafeMutableRawPointer(buf.baseAddress))
           }
         }
       }
@@ -881,6 +912,7 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
     vsyncLock.lock()
     if isDetached {
       vsyncLock.unlock()
+      _ = CVDisplayLinkSetOutputCallback(created, nil, nil)
       NotificationCenter.default.removeObserver(observer)
       return false
     }

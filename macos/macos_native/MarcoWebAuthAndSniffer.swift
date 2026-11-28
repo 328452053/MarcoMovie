@@ -762,7 +762,7 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     self.window = win
     win.center()
     win.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
 
     if let targetUrl = URL(string: initialUrlString) {
       wv.load(URLRequest(url: targetUrl))
@@ -823,8 +823,10 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     inspectCookies()
   }
 
-  func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-    inspectCookies()
+  nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+    Task { @MainActor [weak self] in
+      self?.inspectCookies()
+    }
   }
 
   func userContentController(

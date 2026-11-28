@@ -5,6 +5,7 @@ import SwiftUI
 
 // MARK: - Discover Home View
 
+@MainActor
 struct MarcoDiscoverView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -258,6 +259,7 @@ struct MarcoDiscoverView: View {
 
 // MARK: - First-Run Welcome Empty State
 
+@MainActor
 private struct MarcoFirstRunWelcomeView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -359,6 +361,7 @@ private struct MarcoFirstRunWelcomeView: View {
   }
 }
 
+@MainActor
 private struct MarcoWelcomeActionTile: View {
   let symbol: String
   let tint: Color
@@ -423,6 +426,7 @@ private struct MarcoWelcomeActionTile: View {
 
 // MARK: - Hero Featured Billboard
 
+@MainActor
 private struct MarcoHeroBillboardView: View {
   @ObservedObject var store: MarcoAppStore
   let video: MarcoVideo
@@ -583,6 +587,7 @@ private struct MarcoHeroBillboardView: View {
 
 // MARK: - Continue Watching Landscape Card
 
+@MainActor
 private struct MarcoContinueWatchingCard: View {
   let item: MarcoHistoryItem
   let onTap: () -> Void
@@ -650,6 +655,7 @@ private struct MarcoContinueWatchingCard: View {
 
 // MARK: - Categories View
 
+@MainActor
 struct MarcoCategoriesView: View {
   @ObservedObject var store: MarcoAppStore
 

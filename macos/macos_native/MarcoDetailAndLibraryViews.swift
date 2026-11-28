@@ -5,6 +5,7 @@ import SwiftUI
 
 // MARK: - Video Detail View
 
+@MainActor
 struct MarcoDetailView: View {
   @ObservedObject var store: MarcoAppStore
   let target: MarcoAppStore.DetailNavigationTarget
@@ -637,6 +638,7 @@ struct MarcoDetailView: View {
   }
 }
 
+@MainActor
 private struct MarcoEpisodeButton: View {
   let title: String
   let isResumed: Bool
@@ -686,6 +688,7 @@ private struct MarcoEpisodeButton: View {
 
 // MARK: - Inline Batch Download Sheet
 
+@MainActor
 struct MarcoBatchDownloadSheet: View {
   @ObservedObject var store: MarcoAppStore
   let siteKey: String
@@ -847,6 +850,7 @@ struct MarcoBatchDownloadSheet: View {
 
 // MARK: - Inline Series Scrape & Calibration Sheet
 
+@MainActor
 struct MarcoSeriesScrapeSheet: View {
   @ObservedObject var store: MarcoAppStore
   let siteKey: String
@@ -862,7 +866,7 @@ struct MarcoSeriesScrapeSheet: View {
   @State private var episodeOffset = 0
   @State private var hideSpecials = false
   @State private var danmuAnimeTitle = ""
-  @State private var danmuAnimeIdText = ""
+  @State private var danmuAnimeId = ""
   @State private var isSaving = false
 
   var body: some View {
@@ -1005,7 +1009,7 @@ struct MarcoSeriesScrapeSheet: View {
               GridRow {
                 Text("弹幕番剧 ID")
                   .foregroundStyle(.secondary)
-                TextField("数字 ID（可选）", text: $danmuAnimeIdText)
+                TextField("番剧 ID（可选）", text: $danmuAnimeId)
                   .textFieldStyle(.roundedBorder)
               }
             }
@@ -1018,14 +1022,10 @@ struct MarcoSeriesScrapeSheet: View {
 
       HStack {
         Button("重置为默认") {
-          overrideTitle = ""
-          seasonText = ""
-          episodeOffset = 0
-          hideSpecials = false
-          danmuAnimeTitle = ""
-          danmuAnimeIdText = ""
+          resetToDefault()
         }
         .buttonStyle(.bordered)
+        .disabled(isSaving)
 
         Spacer()
 
@@ -1059,9 +1059,7 @@ struct MarcoSeriesScrapeSheet: View {
       episodeOffset = existingOverride?.episodeOffset ?? 0
       hideSpecials = existingOverride?.hideSpecials ?? false
       danmuAnimeTitle = existingOverride?.danmuAnimeTitle ?? ""
-      if let aid = existingOverride?.danmuAnimeId {
-        danmuAnimeIdText = String(aid)
-      }
+      danmuAnimeId = existingOverride?.danmuAnimeId ?? ""
     }
   }
 
@@ -1075,16 +1073,31 @@ struct MarcoSeriesScrapeSheet: View {
     }
   }
 
+  private func resetToDefault() {
+    overrideTitle = ""
+    seasonText = ""
+    episodeOffset = 0
+    hideSpecials = false
+    danmuAnimeTitle = ""
+    danmuAnimeId = ""
+    isSaving = true
+    Task {
+      await store.clearScrapeOverride(siteKey: siteKey, videoId: video.id)
+      isSaving = false
+      dismiss()
+    }
+  }
+
   private func saveCalibration() {
     isSaving = true
     let parsedSeason = Int(seasonText.trimmingCharacters(in: .whitespacesAndNewlines))
-    let parsedDanmuId = Int(danmuAnimeIdText.trimmingCharacters(in: .whitespacesAndNewlines))
+    let trimmedDanmuId = danmuAnimeId.trimmingCharacters(in: .whitespacesAndNewlines)
     let model = MarcoScrapeOverride(
       title: overrideTitle.trimmingCharacters(in: .whitespacesAndNewlines),
       seasonNumber: parsedSeason,
       episodeOffset: episodeOffset,
       hideSpecials: hideSpecials,
-      danmuAnimeId: parsedDanmuId,
+      danmuAnimeId: trimmedDanmuId,
       danmuAnimeTitle: danmuAnimeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     )
     Task {
@@ -1097,6 +1110,7 @@ struct MarcoSeriesScrapeSheet: View {
 
 // MARK: - Favorites Library View
 
+@MainActor
 struct MarcoFavoritesView: View {
   @ObservedObject var store: MarcoAppStore
   @State private var filterText = ""
@@ -1202,6 +1216,7 @@ struct MarcoFavoritesView: View {
   }
 }
 
+@MainActor
 private struct MarcoFavoriteCardView: View {
   @ObservedObject var store: MarcoAppStore
   let favorite: MarcoFavorite
@@ -1284,6 +1299,7 @@ private struct MarcoFavoriteCardView: View {
 
 // MARK: - Watch History View
 
+@MainActor
 struct MarcoHistoryView: View {
   @ObservedObject var store: MarcoAppStore
   @State private var filterText = ""
@@ -1422,6 +1438,7 @@ struct MarcoHistoryView: View {
   }
 }
 
+@MainActor
 private struct MarcoHistoryRowView: View {
   let item: MarcoHistoryItem
   let onResume: () -> Void
@@ -1519,6 +1536,7 @@ private struct MarcoHistoryRowView: View {
 
 // MARK: - Offline Downloads View
 
+@MainActor
 struct MarcoDownloadsView: View {
   @ObservedObject var store: MarcoAppStore
   @State private var statusFilter: String = "all"
@@ -1609,6 +1627,7 @@ struct MarcoDownloadsView: View {
   }
 }
 
+@MainActor
 private struct MarcoDownloadTaskRow: View {
   @ObservedObject var store: MarcoAppStore
   let task: MarcoDownloadTask
@@ -1753,6 +1772,7 @@ private struct MarcoDownloadTaskRow: View {
 
 // MARK: - Netdisk Library & Quark Owned Drive Browser
 
+@MainActor
 struct MarcoNetdiskLibraryView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -1970,6 +1990,7 @@ struct MarcoNetdiskLibraryView: View {
   }
 }
 
+@MainActor
 private struct MarcoQuarkFileRow: View {
   let item: MarcoQuarkFileItem
   let onActivate: () -> Void

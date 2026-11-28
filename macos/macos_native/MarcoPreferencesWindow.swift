@@ -33,7 +33,7 @@ final class MarcoPreferencesWindowController: NSObject, NSWindowDelegate, NSTool
     if let existingWindow = self.window {
       selectPane(pane, animated: existingWindow.isVisible)
       existingWindow.makeKeyAndOrderFront(nil)
-      NSApp.activate(ignoringOtherApps: true)
+      NSApp.activate()
       return
     }
 
@@ -71,7 +71,7 @@ final class MarcoPreferencesWindowController: NSObject, NSWindowDelegate, NSTool
     self.currentPane = pane
 
     win.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
 
   func selectPane(_ pane: MarcoPreferencesPane, animated: Bool) {
@@ -147,8 +147,56 @@ final class MarcoPreferencesWindowController: NSObject, NSWindowDelegate, NSTool
   }
 }
 
+// MARK: - Standalone Native macOS About Window Controller
+
+@MainActor
+final class MarcoAboutWindowController: NSObject, NSWindowDelegate {
+  static let shared = MarcoAboutWindowController()
+
+  private var window: NSWindow?
+  private var hostingController: NSHostingController<MarcoAboutPreferencesPane>?
+
+  private override init() {
+    super.init()
+  }
+
+  func show(store: MarcoAppStore) {
+    if let existingWindow = self.window {
+      hostingController?.rootView = MarcoAboutPreferencesPane(store: store)
+      existingWindow.makeKeyAndOrderFront(nil)
+      NSApp.activate()
+      return
+    }
+
+    let contentSize = NSSize(width: 480, height: 540)
+    let win = NSWindow(
+      contentRect: NSRect(origin: .zero, size: contentSize),
+      styleMask: [.titled, .closable, .miniaturizable],
+      backing: .buffered,
+      defer: false
+    )
+    win.title = "关于 Marco Movie"
+    win.isReleasedWhenClosed = false
+    win.isRestorable = false
+    win.tabbingMode = .disallowed
+    win.delegate = self
+
+    let host = NSHostingController(rootView: MarcoAboutPreferencesPane(store: store))
+    win.contentViewController = host
+    win.setContentSize(contentSize)
+    win.center()
+
+    self.window = win
+    self.hostingController = host
+
+    win.makeKeyAndOrderFront(nil)
+    NSApp.activate()
+  }
+}
+
 // MARK: - Root Pane Switcher
 
+@MainActor
 struct MarcoPreferencesPaneRootView: View {
   @ObservedObject var store: MarcoAppStore
   let pane: MarcoPreferencesPane
@@ -168,8 +216,6 @@ struct MarcoPreferencesPaneRootView: View {
         MarcoNetdiskPreferencesPane(store: store)
       case .sync:
         MarcoSyncPreferencesPane(store: store)
-      case .about:
-        MarcoAboutPreferencesPane(store: store)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -203,9 +249,11 @@ private func marcoFormatTimestampMs(_ ms: Int) -> String {
 
 // MARK: - 1. 通用 (General)
 
+@MainActor
 struct MarcoGeneralPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
   @State private var isClearingCache = false
+  @State private var showLocalUpdateSheet = false
 
   private var themeModeBinding: Binding<String> {
     Binding(
@@ -339,13 +387,34 @@ struct MarcoGeneralPreferencesPane: View {
           .disabled(isClearingCache)
         }
       }
+
+      Section("版本与关于") {
+        HStack(spacing: 10) {
+          Text("Marco Movie v\(store.appVersion) (\(store.buildNumber))")
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("检查更新…") {
+            showLocalUpdateSheet = true
+            Task { await store.checkForUpdates(presentSheet: false) }
+          }
+          .disabled(store.isCheckingUpdate)
+
+          Button("关于与联系作者…") {
+            MarcoAboutWindowController.shared.show(store: store)
+          }
+        }
+      }
     }
     .formStyle(.grouped)
+    .sheet(isPresented: $showLocalUpdateSheet) {
+      MarcoUpdateSheet(store: store)
+    }
   }
 }
 
 // MARK: - 2. 播放与渲染 (Playback & Rendering)
 
+@MainActor
 struct MarcoPlaybackPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -620,16 +689,6 @@ struct MarcoPlaybackPreferencesPane: View {
           Text("1 GB (1024 MB)").tag(1024)
           Text("2 GB (2048 MB)").tag(2048)
         }
-        LabeledContent("当前媒体缓存") {
-          HStack(spacing: 10) {
-            Text(MarcoFormatters.byteSize(store.cacheStats.diskCacheBytes))
-              .foregroundStyle(.secondary)
-            Button("清理媒体缓存") {
-              Task { await store.clearCache(scope: "disk") }
-            }
-            .controlSize(.small)
-          }
-        }
       }
 
       Section("片头与片尾跳过") {
@@ -681,6 +740,7 @@ struct MarcoPlaybackPreferencesPane: View {
 
 // MARK: - 3. 弹幕 (Danmaku)
 
+@MainActor
 struct MarcoDanmakuPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
   @State private var draft = MarcoDanmuSettings()
@@ -850,6 +910,7 @@ struct MarcoDanmakuPreferencesPane: View {
 
 // MARK: - 4. 订阅与片源 (Subscriptions & Sources)
 
+@MainActor
 struct MarcoSourcesPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
   @State private var gatewayEnabled = false
@@ -858,6 +919,13 @@ struct MarcoSourcesPreferencesPane: View {
   @State private var gatewayDeviceName = ""
   @State private var isRefreshingAll = false
   @State private var refreshingSubId: String?
+  @State private var showLocalImportSheet = false
+  @State private var showLocalEmbySheet = false
+  @State private var spiderPackUrl = ""
+  @State private var isImportingSpiderPack = false
+  @State private var isTestingGateway = false
+  @State private var isDiscoveringGateways = false
+  @State private var discoveredGatewayUrls: [String] = []
 
   var body: some View {
     Form {
@@ -873,13 +941,11 @@ struct MarcoSourcesPreferencesPane: View {
           .disabled(isRefreshingAll || store.subscriptions.isEmpty)
 
           Button("导入配置源…") {
-            store.mainWindow?.makeKeyAndOrderFront(nil)
-            store.showImportConfigSheet = true
+            showLocalImportSheet = true
           }
 
           Button("连接 Emby…") {
-            store.mainWindow?.makeKeyAndOrderFront(nil)
-            store.showEmbyConnectSheet = true
+            showLocalEmbySheet = true
           }
 
           Spacer()
@@ -965,12 +1031,55 @@ struct MarcoSourcesPreferencesPane: View {
           Text("\(store.spiderStatus.packs.count) 个")
             .foregroundStyle(.secondary)
         }
+
+        HStack(spacing: 8) {
+          TextField("适配器包链接", text: $spiderPackUrl, prompt: Text("输入 Spider 适配包 JSON 链接"))
+            .onSubmit { importSpiderPackFromUrl() }
+
+          Button("URL 导入") {
+            importSpiderPackFromUrl()
+          }
+          .disabled(isImportingSpiderPack || spiderPackUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+          Button("选择本地 JSON…") {
+            importSpiderPackFromLocalFile()
+          }
+          .disabled(isImportingSpiderPack)
+        }
+
         if !store.spiderStatus.packs.isEmpty {
           ForEach(store.spiderStatus.packs) { pack in
-            LabeledContent(pack.name) {
-              Text("v\(pack.version) · \(pack.ruleCount) 条规则")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+              Toggle(
+                "",
+                isOn: Binding(
+                  get: { pack.enabled },
+                  set: { newVal in
+                    Task { await store.toggleSpiderPack(packId: pack.id, enabled: newVal) }
+                  }
+                )
+              )
+              .labelsHidden()
+
+              VStack(alignment: .leading, spacing: 2) {
+                Text(pack.name.isEmpty ? pack.id : pack.name)
+                  .font(.body.weight(.medium))
+                  .lineLimit(1)
+                Text("v\(pack.version.isEmpty ? "1.0" : pack.version) · \(pack.ruleCount) 条规则")
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+              }
+
+              Spacer()
+
+              Button(role: .destructive) {
+                Task { await store.removeSpiderPack(packId: pack.id) }
+              } label: {
+                Image(systemName: "trash")
+              }
+              .buttonStyle(.borderless)
+              .help("移除该适配器包")
             }
           }
         }
@@ -984,8 +1093,65 @@ struct MarcoSourcesPreferencesPane: View {
         )
         TextField("设备名称", text: $gatewayDeviceName, prompt: Text("Mac 桌面端"))
 
-        HStack {
+        HStack(spacing: 8) {
+          Button {
+            isTestingGateway = true
+            Task {
+              await store.checkSpiderGatewayHealth()
+              isTestingGateway = false
+            }
+          } label: {
+            if isTestingGateway {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.small)
+                Text("测试中…")
+              }
+            } else {
+              Text("测试连接")
+            }
+          }
+          .disabled(isTestingGateway)
+
+          Button {
+            isDiscoveringGateways = true
+            Task {
+              let urls = await store.discoverLanSpiderGateways()
+              discoveredGatewayUrls = urls
+              if let first = urls.first {
+                gatewayUrl = first
+                gatewayEnabled = true
+                store.showToast("已发现局域网网关：\(first)")
+              } else {
+                store.showToast("未在局域网内发现可用的 Spider 网关")
+              }
+              isDiscoveringGateways = false
+            }
+          } label: {
+            if isDiscoveringGateways {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.small)
+                Text("发现中…")
+              }
+            } else {
+              Text("局域网发现")
+            }
+          }
+          .disabled(isDiscoveringGateways)
+
+          if discoveredGatewayUrls.count > 1 {
+            Menu("选择已发现 (\(discoveredGatewayUrls.count))") {
+              ForEach(discoveredGatewayUrls, id: \.self) { discovered in
+                Button(discovered) {
+                  gatewayUrl = discovered
+                  gatewayEnabled = true
+                }
+              }
+            }
+            .controlSize(.small)
+          }
+
           Spacer()
+
           Button("保存网关配置") {
             let trimmedToken = gatewayToken.trimmingCharacters(in: .whitespacesAndNewlines)
             Task {
@@ -1011,6 +1177,12 @@ struct MarcoSourcesPreferencesPane: View {
     ) { _, _ in
       syncGatewayDraft()
     }
+    .sheet(isPresented: $showLocalImportSheet) {
+      MarcoImportConfigSheet(store: store)
+    }
+    .sheet(isPresented: $showLocalEmbySheet) {
+      MarcoEmbyConnectSheet(store: store)
+    }
   }
 
   private func syncGatewayDraft() {
@@ -1018,12 +1190,51 @@ struct MarcoSourcesPreferencesPane: View {
     gatewayUrl = store.spiderStatus.gatewayUrl
     gatewayDeviceName = store.spiderStatus.gatewayDeviceName
   }
+
+  private func importSpiderPackFromUrl() {
+    let trimmed = spiderPackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    isImportingSpiderPack = true
+    Task {
+      await store.importSpiderPack(url: trimmed)
+      spiderPackUrl = ""
+      isImportingSpiderPack = false
+    }
+  }
+
+  private func importSpiderPackFromLocalFile() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.json, .plainText]
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.title = "选择本地 Spider 适配器包 JSON 文件"
+    guard panel.runModal() == .OK, let fileUrl = panel.url else { return }
+
+    let accessed = fileUrl.startAccessingSecurityScopedResource()
+    defer {
+      if accessed { fileUrl.stopAccessingSecurityScopedResource() }
+    }
+    do {
+      let rawJson = try String(contentsOf: fileUrl, encoding: .utf8)
+      isImportingSpiderPack = true
+      Task { @MainActor in
+        await store.importSpiderPack(rawJson: rawJson)
+        isImportingSpiderPack = false
+      }
+    } catch {
+      store.showToast("读取适配器包文件失败：\(error.localizedDescription)", isError: true)
+    }
+  }
 }
 
 // MARK: - 5. 4K 网盘 (4K Netdisk)
 
+@MainActor
 struct MarcoNetdiskPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
+  @State private var showLocalNetdiskSheet = false
+  @State private var selectedQrDrive = "quark"
 
   private static let defaultDrives = ["quark", "uc", "baidu", "ali"]
 
@@ -1121,8 +1332,8 @@ struct MarcoNetdiskPreferencesPane: View {
             Spacer()
 
             Button("扫码登录") {
-              store.mainWindow?.makeKeyAndOrderFront(nil)
-              store.showNetdiskSheet = true
+              selectedQrDrive = driveKey
+              showLocalNetdiskSheet = true
             }
             .controlSize(.small)
 
@@ -1173,11 +1384,15 @@ struct MarcoNetdiskPreferencesPane: View {
       }
     }
     .formStyle(.grouped)
+    .sheet(isPresented: $showLocalNetdiskSheet) {
+      MarcoNetdiskCenterSheet(store: store, initialDrive: selectedQrDrive)
+    }
   }
 }
 
 // MARK: - 6. 同步与备份 (Sync & Backup)
 
+@MainActor
 struct MarcoSyncPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -1448,10 +1663,13 @@ struct MarcoSyncPreferencesPane: View {
   }
 }
 
-// MARK: - 7. 关于 (About)
+// MARK: - 7. 关于 (Standalone About Window View)
 
+@MainActor
 struct MarcoAboutPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
+  @State private var showLocalUpdateSheet = false
+  @State private var showLocalAuthorContactSheet = false
 
   var body: some View {
     Form {
@@ -1473,17 +1691,17 @@ struct MarcoAboutPreferencesPane: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
       }
 
       Section {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
           Button {
-            store.mainWindow?.makeKeyAndOrderFront(nil)
-            Task { await store.checkForUpdates(presentSheet: true) }
+            showLocalUpdateSheet = true
+            Task { await store.checkForUpdates(presentSheet: false) }
           } label: {
             if store.isCheckingUpdate {
               HStack(spacing: 6) {
@@ -1497,16 +1715,23 @@ struct MarcoAboutPreferencesPane: View {
           .buttonStyle(.borderedProminent)
           .disabled(store.isCheckingUpdate)
 
-          Button("导出诊断日志包") {
+          Button("导出诊断日志") {
             Task { await store.exportDiagnosticsBundle() }
           }
 
           Spacer()
 
-          Button("官方渠道与反馈（PILIPALA来信）") {
-            store.mainWindow?.makeKeyAndOrderFront(nil)
-            store.showAuthorContactSheet = true
+          Button("联系作者…") {
+            showLocalAuthorContactSheet = true
           }
+        }
+
+        HStack {
+          Label("官方账号", systemImage: "checkmark.seal")
+          Spacer()
+          Text("PILIPALA来信")
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
         }
 
         HStack {
@@ -1531,5 +1756,11 @@ struct MarcoAboutPreferencesPane: View {
       }
     }
     .formStyle(.grouped)
+    .sheet(isPresented: $showLocalUpdateSheet) {
+      MarcoUpdateSheet(store: store)
+    }
+    .sheet(isPresented: $showLocalAuthorContactSheet) {
+      MarcoAuthorContactSheet()
+    }
   }
 }

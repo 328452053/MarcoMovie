@@ -1,4 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:marco_movie/core/anime4k_controller.dart';
 import 'package:marco_movie/core/app_update.dart';
+import 'package:marco_movie/core/cloud_media_proxy.dart';
 import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/danmu/dandanplay_provider.dart';
 import 'package:marco_movie/core/danmu/provider.dart';
@@ -26,6 +28,8 @@ import 'test_storage_helper.dart';
 class _FakeDanmuProvider implements DanmuProvider {
   final List<DanmuCandidate> candidates;
   final Map<String, List<DanmuItem>> commentsByBoundId;
+  DanmuMatchQuery? lastMatchQuery;
+  int closeCount = 0;
 
   _FakeDanmuProvider({
     required this.candidates,
@@ -37,6 +41,7 @@ class _FakeDanmuProvider implements DanmuProvider {
     DanmuMatchQuery query, {
     DanmuCancelToken? cancelToken,
   }) async {
+    lastMatchQuery = query;
     return candidates;
   }
 
@@ -69,6 +74,40 @@ class _FakeDanmuProvider implements DanmuProvider {
     DanmuCancelToken? cancelToken,
   }) async {
     return session.preloadComments;
+  }
+
+  @override
+  void close() {
+    closeCount++;
+  }
+}
+
+class _HookedCmsClient extends CmsClient {
+  final Future<CmsEpisode> Function(CmsSite site, CmsEpisode episode)?
+      onResolveEpisode;
+  int resolveEpisodeCallCount = 0;
+
+  _HookedCmsClient({this.onResolveEpisode});
+
+  @override
+  Future<CmsEpisode> resolveEpisodeForPlayback(
+    CmsSite site,
+    CmsEpisode episode, {
+    List<CmsParse> parses = const [],
+    List<CmsSniffRule> rules = const [],
+    List<String> ads = const [],
+  }) async {
+    resolveEpisodeCallCount++;
+    if (onResolveEpisode != null) {
+      return onResolveEpisode!(site, episode);
+    }
+    return super.resolveEpisodeForPlayback(
+      site,
+      episode,
+      parses: parses,
+      rules: rules,
+      ads: ads,
+    );
   }
 }
 
@@ -106,13 +145,15 @@ void main() {
 
   Future<MacosHeadlessCoreBridge> createBridge({
     Map<String, Object> initialPrefs = const <String, Object>{},
+    CmsClient? cmsClient,
     MacosDanmuProviderFactory? danmuProviderFactory,
     LiveStreamProbeFn? liveProbeStreamFn,
     Anime4kController? anime4kController,
     http.Client? updateHttpClient,
+    MacosRevealInFinderFn? revealInFinderFn,
   }) async {
     storage = await initTestStorage(initialPrefs: initialPrefs);
-    client = CmsClient();
+    client = cmsClient ?? CmsClient();
     events = <Map<String, dynamic>>[];
     final prefs = await SharedPreferences.getInstance();
     final bridge = await MacosHeadlessCoreBridge.start(
@@ -130,7 +171,7 @@ void main() {
       liveProbeStreamFn: liveProbeStreamFn,
       anime4kController: anime4kController,
       downloadsDirResolver: () async => tempDir,
-      revealInFinderFn: (_) async => true,
+      revealInFinderFn: revealInFinderFn ?? (_) async => true,
       updateHttpClient: updateHttpClient,
     );
     addTearDown(() async {
@@ -756,7 +797,7 @@ void main() {
       expect(ov['seasonNumber'], 2);
       expect(ov['episodeOffset'], 1);
       expect(ov['hideSpecials'], isTrue);
-      expect(ov['danmuAnimeId'], 12345);
+      expect(ov['danmuAnimeId'], '12345');
       expect(ov['danmuAnimeTitle'], 'Dune Part Two');
       final video = detail['video'] as Map<String, dynamic>;
       final badges = (video['badges'] as List).cast<String>();
@@ -1509,6 +1550,20 @@ http://127.0.0.1:18080/dead.m3u8
 
       // Clearing inside Privacy Space must NOT wipe public skip records.
       await rpcOk(bridge, 'privacySetPin', {'pin': '2580'});
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'priv_site',
+              'name': '私密测试站',
+              'type': 1,
+              'api': 'http://127.0.0.1:9998/priv',
+            },
+          ],
+        }),
+        'isPrivate': true,
+        'name': '私密跳过测试订阅',
+      });
       await rpcOk(bridge, 'setVideoSkip', {
         'siteKey': 'priv_site',
         'videoId': 'pv1',
@@ -1855,6 +1910,562 @@ http://127.0.0.1:18080/dead.m3u8
         'title': '无线路测试片',
       }) as Map<String, dynamic>;
       expect(detailEmpty['recommendedLineIndex'], 0);
+    });
+  });
+
+  group('Worker 1 Audited Regression Fixes', () {
+    test(
+        '[Upgrade Crash] legacy integer macos_official_notice_ack_version = 1 does NOT crash bootstrap and reports officialNoticeAcknowledged == true',
+        () async {
+      final bridge = await createBridge(
+        initialPrefs: const <String, Object>{
+          MacosHeadlessCoreBridge.keyOfficialNoticeAckVersion: 1,
+        },
+      );
+
+      final snap = await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
+      expect(snap['officialNoticeAcknowledged'], isTrue);
+      expect(snap['officialNoticeAckVersion'], '0.6.3');
+
+      // Overwriting via acknowledgeOfficialNotice / ackOfficialNotice succeeds cleanly over prior int.
+      final ackRes = await rpcOk(bridge, 'acknowledgeOfficialNotice', {
+        'version': '0.6.4',
+      }) as Map<String, dynamic>;
+      expect(ackRes['success'], isTrue);
+      expect(ackRes['officialNoticeAcknowledged'], isTrue);
+      expect(ackRes['officialNoticeAckVersion'], '0.6.4');
+
+      final snapAfter =
+          await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
+      expect(snapAfter['officialNoticeAcknowledged'], isTrue);
+      expect(snapAfter['officialNoticeAckVersion'], '0.6.4');
+
+      // Legacy int 0 is treated as unacknowledged without crashing.
+      final unackedBridge = await createBridge(
+        initialPrefs: const <String, Object>{
+          MacosHeadlessCoreBridge.keyOfficialNoticeAckVersion: 0,
+        },
+      );
+      final snapZero =
+          await rpcOk(unackedBridge, 'bootstrap') as Map<String, dynamic>;
+      expect(snapZero['officialNoticeAcknowledged'], isFalse);
+      expect(snapZero['officialNoticeAckVersion'], '');
+    });
+
+    test(
+        '[#2C & #2D] reportPlaybackProgress ignores synthetic siteKeys and records public history & public skip/scrape overrides even when privacy mode is unlocked',
+        () async {
+      final bridge = await createBridge();
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'pub_vod_site',
+              'name': '公开影视站',
+              'type': 1,
+              'api': 'http://127.0.0.1:9989/pub',
+            },
+          ],
+        }),
+        'isPrivate': false,
+        'name': '公开订阅',
+      });
+
+      // Synthetic siteKeys must never pollute watch history.
+      for (final syntheticKey in <String>[
+        '__local_file__',
+        '__offline_download__',
+        '__quark_owned__',
+        '__synthetic_other__',
+      ]) {
+        await rpcOk(bridge, 'reportPlaybackProgress', {
+          'sessionId': 'sess_$syntheticKey',
+          'siteKey': syntheticKey,
+          'videoId': 'vid_syn',
+          'title': '本地或离线文件',
+          'poster': '',
+          'lineName': '本地',
+          'episodeName': '正片',
+          'episodeIndex': 0,
+          'positionMs': 42000,
+          'durationMs': 180000,
+          'paused': true,
+        });
+      }
+      expect(storage.getWatchHistory(forPrivate: false), isEmpty);
+      expect(storage.getWatchHistory(forPrivate: true), isEmpty);
+
+      // Unlock Privacy Space, then play a PUBLIC site video -> public watch history MUST still be recorded!
+      await rpcOk(bridge, 'privacySetPin', {'pin': '2468'});
+      expect(bridge.isPrivateUnlocked, isTrue);
+
+      await rpcOk(bridge, 'reportPlaybackProgress', {
+        'sessionId': 'sess_pub_while_unlocked',
+        'siteKey': 'pub_vod_site',
+        'videoId': 'pub_vid_88',
+        'title': '公开电影',
+        'poster': '',
+        'lineName': '蓝光',
+        'episodeName': '正片',
+        'episodeIndex': 0,
+        'positionMs': 95000,
+        'durationMs': 360000,
+        'paused': true,
+      });
+      final pubHistory = storage.getWatchHistory(forPrivate: false);
+      expect(pubHistory.length, 1);
+      expect(pubHistory.first.site, 'pub_vod_site');
+      expect(pubHistory.first.id, 'pub_vid_88');
+      expect(pubHistory.first.position, 95000);
+
+      // Public site skip & scrape override saved while privacy is unlocked go to persistent public bucket.
+      await rpcOk(bridge, 'setVideoSkip', {
+        'siteKey': 'pub_vod_site',
+        'videoId': 'pub_vid_88',
+        'introSec': 35,
+        'outroSec': 75,
+      });
+      await rpcOk(bridge, 'saveScrapeOverride', {
+        'siteKey': 'pub_vod_site',
+        'videoId': 'pub_vid_88',
+        'override': {
+          'title': '公开电影校准',
+          'seasonNumber': 1,
+        },
+      });
+      await rpcOk(bridge, 'privacyLock');
+      expect(
+        storage.getVideoSkipIntroSec(
+          'pub_vod_site',
+          'pub_vid_88',
+          isPrivate: false,
+        ),
+        35,
+      );
+      expect(
+        storage
+            .getSeriesScrapeOverride(
+              'pub_vod_site',
+              'pub_vid_88',
+              isPrivate: false,
+            )
+            ?.matchedTitle,
+        '公开电影校准',
+      );
+    });
+
+    test(
+        '[#2B & #3A] saveScrapeOverride preserves non-numeric danmuAnimeId String and clears seasonNumber / danmuAnimeId when null or empty/0',
+        () async {
+      final bridge = await createBridge();
+
+      final saved1 = await rpcOk(bridge, 'saveScrapeOverride', {
+        'siteKey': 'scrape_site',
+        'videoId': 'vid_alpha',
+        'override': {
+          'title': '葬送的芙莉莲',
+          'seasonNumber': 2,
+          'episodeOffset': 4,
+          'hideSpecials': true,
+          'danmuAnimeId': 'bgm_subject_400602',
+          'danmuAnimeTitle': 'Frieren S2',
+        },
+      }) as Map<String, dynamic>;
+
+      final ov1 = saved1['override'] as Map<String, dynamic>;
+      expect(ov1['danmuAnimeId'], 'bgm_subject_400602');
+      expect(ov1['seasonNumber'], 2);
+      expect(ov1['danmuAnimeTitle'], 'Frieren S2');
+
+      // Clear via empty string & seasonNumber == 0 while keeping title.
+      final saved2 = await rpcOk(bridge, 'saveScrapeOverride', {
+        'siteKey': 'scrape_site',
+        'videoId': 'vid_alpha',
+        'override': {
+          'title': '葬送的芙莉莲',
+          'seasonNumber': 0,
+          'danmuAnimeId': '',
+        },
+      }) as Map<String, dynamic>;
+      final ov2 = saved2['override'] as Map<String, dynamic>;
+      expect(ov2['seasonNumber'], isNull);
+      expect(ov2['danmuAnimeId'], '');
+
+      // Set again, then clear via explicit nulls.
+      await rpcOk(bridge, 'saveScrapeOverride', {
+        'siteKey': 'scrape_site',
+        'videoId': 'vid_alpha',
+        'override': {
+          'title': '葬送的芙莉莲',
+          'seasonNumber': 3,
+          'danmuAnimeId': 'custom:anime:77',
+        },
+      });
+      final saved3 = await rpcOk(bridge, 'saveScrapeOverride', {
+        'siteKey': 'scrape_site',
+        'videoId': 'vid_alpha',
+        'override': {
+          'title': '葬送的芙莉莲',
+          'seasonNumber': null,
+          'danmuAnimeId': null,
+        },
+      }) as Map<String, dynamic>;
+      final ov3 = saved3['override'] as Map<String, dynamic>;
+      expect(ov3['seasonNumber'], isNull);
+      expect(ov3['danmuAnimeId'], '');
+    });
+
+    test(
+        '[#5D & DownloadService Leak] releasePlaybackLease while resolvePlayback is in flight cancels and closes CloudMediaLease without leaking, and DownloadService closes CloudMediaLease',
+        () async {
+      final resolveStarted = Completer<void>();
+      final allowResolveFinish = Completer<void>();
+      CloudMediaLease? openedInFlightLease;
+
+      final hookedClient = _HookedCmsClient(
+        onResolveEpisode: (site, episode) async {
+          if (!resolveStarted.isCompleted) {
+            resolveStarted.complete();
+          }
+          await allowResolveFinish.future;
+          final lease = await CloudMediaLease.open(
+            target: Uri.parse('https://drive.quark.cn/stream/movie_4k.mp4'),
+            headers: const {'Cookie': '__pus=test'},
+            isCancelled: () => false,
+            isCurrent: () async => true,
+            provider: CloudMediaProvider.quark,
+            client: MockClient((_) async => http.Response('', 200)),
+          );
+          openedInFlightLease = lease;
+          return CmsEpisode(
+            name: episode.name,
+            url: lease.url.toString(),
+            playbackSession: <String, Object?>{'cloudMediaLease': lease},
+          );
+        },
+      );
+
+      final bridge = await createBridge(cmsClient: hookedClient);
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'slow_cloud_site',
+              'name': '慢速云盘站',
+              'type': 1,
+              'api': 'http://127.0.0.1:9987/vod',
+            },
+          ],
+        }),
+      });
+
+      final resolveFuture = rpc(bridge, 'resolvePlayback', {
+        'sessionId': 'inflight_sess_1',
+        'siteKey': 'slow_cloud_site',
+        'videoId': 'v_cloud',
+        'title': '测试4K',
+        'lineName': '夸克原画',
+        'episodeIndex': 0,
+        'isLive': false,
+        'episode': {
+          'name': '正片',
+          'url': 'https://pan.quark.cn/s/abcdef123456',
+        },
+      });
+
+      await resolveStarted.future;
+      expect(bridge.inFlightResolutionCount, 1);
+
+      // Release lease BEFORE resolveEpisodeForPlayback finishes!
+      await rpcOk(bridge, 'releasePlaybackLease', {
+        'sessionId': 'inflight_sess_1',
+      });
+      allowResolveFinish.complete();
+
+      final cancelEnv = await resolveFuture;
+      expect(cancelEnv['ok'], isFalse);
+      expect(bridge.activeLeaseCount, 0);
+      expect(bridge.inFlightResolutionCount, 0);
+
+      // Allow the background late-completion cleanup microtask to settle and verify CloudMediaLease is closed!
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(openedInFlightLease, isNotNull);
+      expect(
+        () => openedInFlightLease!
+            .urlFor(Uri.parse('https://drive.quark.cn/stream/other.mp4')),
+        throwsFormatException,
+      );
+
+      // Also verify DownloadService._run closes CloudMediaLease in finally when task completes/fails!
+      CloudMediaLease? downloadCloudLease;
+      final dlChecked = Completer<void>();
+      final dlClient = _HookedCmsClient(
+        onResolveEpisode: (site, episode) async {
+          final lease = await CloudMediaLease.open(
+            target: Uri.parse('https://drive.quark.cn/stream/dl_ep1.mp4'),
+            headers: const {'Cookie': '__pus=test'},
+            isCancelled: () => false,
+            isCurrent: () async => true,
+            provider: CloudMediaProvider.quark,
+            client: MockClient((_) async => http.Response('', 200)),
+          );
+          downloadCloudLease = lease;
+          return CmsEpisode(
+            name: episode.name,
+            url: 'not-an-http-url://force-fast-fail',
+            playbackSession: <String, Object?>{'cloudMediaLease': lease},
+          );
+        },
+      );
+      final customDlService = DownloadService.forTesting(
+        client: dlClient,
+        rootDirectory: tempDir,
+      );
+      void listener() {
+        final tasks = customDlService.tasks;
+        if (tasks.isNotEmpty &&
+            tasks.first.status == DownloadStatus.failed &&
+            !dlChecked.isCompleted) {
+          dlChecked.complete();
+        }
+      }
+      customDlService.addListener(listener);
+      addTearDown(() => customDlService.removeListener(listener));
+
+      customDlService.enqueue(
+        site: const CmsSite(
+          key: 'cloud_dl_site',
+          name: '云盘下载站',
+          type: 1,
+          api: 'http://127.0.0.1:9986/vod',
+        ),
+        video: const CmsVideo(id: 'dl_v1', title: '下载测试'),
+        line: const CmsLine(
+          name: '夸克线',
+          episodes: [
+            CmsEpisode(name: '第1集', url: 'https://pan.quark.cn/s/dl123'),
+          ],
+        ),
+        episodeIndexes: const [0],
+      );
+
+      await dlChecked.future.timeout(const Duration(seconds: 5));
+      expect(downloadCloudLease, isNotNull);
+      expect(
+        () => downloadCloudLease!
+            .urlFor(Uri.parse('https://drive.quark.cn/stream/another.mp4')),
+        throwsFormatException,
+      );
+    });
+
+    test(
+        '[#2A, #2E, #2F, #5C, #5E, #5F] danmu sourceOrigin & ambiguous candidate guard, provider.close(), downloadEnqueue addedCount, updateDownload no auto-reveal, and prebuffer cache adoption',
+        () async {
+      final lowBound1 = DandanplayProvider.encodeBoundEpisodeId(
+        'https://danmu-b.example.test',
+        '2001',
+      );
+      final lowBound2 = DandanplayProvider.encodeBoundEpisodeId(
+        'https://danmu-b.example.test',
+        '2002',
+      );
+      final fakeDanmu = _FakeDanmuProvider(
+        candidates: [
+          DanmuCandidate(
+            sourceOrigin: 'https://danmu-b.example.test',
+            animeId: '88',
+            animeTitle: '某番剧 第一季',
+            boundEpisodeId: lowBound1,
+            episodeTitle: '第1话',
+            confidence: 0.40, // Below autoBindMinConfidence (0.55)
+          ),
+          DanmuCandidate(
+            sourceOrigin: 'https://danmu-b.example.test',
+            animeId: '89',
+            animeTitle: '某番剧 第二季',
+            boundEpisodeId: lowBound2,
+            episodeTitle: '第1话',
+            confidence: 0.38,
+          ),
+        ],
+        commentsByBoundId: {
+          lowBound1: const [
+            DanmuItem(
+              id: 'wrong1',
+              timeMs: 1000,
+              mode: 1,
+              rgbColor: 0xFFFFFF,
+              text: '不该自动加载的弹幕',
+            ),
+          ],
+        },
+      );
+
+      var revealCount = 0;
+      final interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+      );
+      final nonLoopbackHost = interfaces
+          .expand((iface) => iface.addresses)
+          .where((addr) => !addr.isLoopback)
+          .map((addr) => addr.address)
+          .firstOrNull ??
+          '0.0.0.0';
+      final mediaServer = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      addTearDown(() async => mediaServer.close(force: true));
+      String? seenPrebufferUa;
+      mediaServer.listen((req) async {
+        seenPrebufferUa = req.headers.value(HttpHeaders.userAgentHeader);
+        req.response.statusCode = 200;
+        req.response.add(List<int>.filled(2048, 0x33));
+        await req.response.close();
+      });
+
+      final hookedClient = _HookedCmsClient(
+        onResolveEpisode: (site, episode) async {
+          return CmsEpisode(
+            name: episode.name,
+            url: Uri(
+              scheme: 'http',
+              host: nonLoopbackHost,
+              port: mediaServer.port,
+              path: '/resolved_next.mp4',
+            ).toString(),
+          );
+        },
+      );
+
+      final payloadBytes = utf8.encode('fake-update-zip');
+      final checksum = sha256.convert(payloadBytes).toString();
+      final mockUpdateClient = MockClient((req) async {
+        if (req.url.path.endsWith('/macos.json')) {
+          return http.Response(
+            jsonEncode({
+              'platform': 'macos',
+              'versionName': '0.6.5',
+              'notes': 'notes',
+              'macos': {
+                'url':
+                    'https://github.com/Pilipala9919/MarcoMovie/releases/download/macos-v0.6.5/MarcoMovie-0.6.5-macos-desktop.zip',
+                'size': payloadBytes.length,
+                'sha256': checksum,
+              },
+            }),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response.bytes(payloadBytes, 200);
+      });
+
+      final bridge = await createBridge(
+        cmsClient: hookedClient,
+        danmuProviderFactory: (_) => fakeDanmu,
+        updateHttpClient: mockUpdateClient,
+        revealInFinderFn: (_) async {
+          revealCount++;
+          return true;
+        },
+      );
+
+      await rpcOk(bridge, 'danmuSaveSettings', {
+        'settings': {
+          'enabled': true,
+          'serverUrls':
+              'https://danmu-a.example.test\nhttps://danmu-b.example.test',
+        },
+      });
+
+      // 1. Ambiguous / low-confidence candidates MUST NOT auto-bind to candidates.first!
+      final unmatched = await rpcOk(bridge, 'danmuMatchAndOpen', {
+        'queryTitle': '某番剧',
+        'episodeNumber': 1,
+        'sourceOrigin': 'https://danmu-b.example.test',
+      }) as Map<String, dynamic>;
+      expect(fakeDanmu.lastMatchQuery?.originOverride, 'https://danmu-b.example.test');
+      expect(unmatched['matched'], isFalse);
+      expect(unmatched['sessionId'], '');
+      expect(unmatched['comments'], isEmpty);
+      expect((unmatched['candidates'] as List).length, 2);
+      expect(fakeDanmu.closeCount, greaterThanOrEqualTo(1));
+
+      // 2. downloadEnqueue includes addedCount alongside downloads.
+      final dlRes = await rpcOk(bridge, 'downloadEnqueue', {
+        'siteKey': 'demo_dl',
+        'videoId': 'v100',
+        'title': '测试剧',
+        'poster': '',
+        'lineName': '默认',
+        'episodes': [
+          {
+            'index': 0,
+            'episode': {
+              'name': '第1集',
+              'url': 'http://127.0.0.1:1/test.mp4',
+            },
+          },
+        ],
+      }) as Map<String, dynamic>;
+      expect(dlRes['addedCount'], 1);
+
+      // 3. updateDownload does NOT auto-reveal in Finder (revealCount stays 0).
+      await rpcOk(bridge, 'updateCheck');
+      final upDl = await rpcOk(bridge, 'updateDownload') as Map<String, dynamic>;
+      expect((upDl['filePath'] as String), isNotEmpty);
+      expect(revealCount, 0);
+
+      // 4. prebufferNextEpisode caches resolved episode (~90s TTL) & injects default User-Agent,
+      //    so subsequent resolvePlayback adopts it without calling resolveEpisodeForPlayback twice!
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'prebuf_site',
+              'name': '预缓冲测试站',
+              'type': 1,
+              'api': 'http://127.0.0.1:9985/vod',
+            },
+          ],
+        }),
+      });
+      await rpcOk(bridge, 'settingsUpdate', {
+        'patch': {
+          'nextEpisodePrebufferEnabled': true,
+          'nextEpisodePrebufferMaxMb': 4,
+          'diskCacheMaxMb': 64,
+        },
+      });
+      hookedClient.resolveEpisodeCallCount = 0;
+
+      final prebufRes = await rpcOk(bridge, 'prebufferNextEpisode', {
+        'siteKey': 'prebuf_site',
+        'episode': {
+          'name': '第2集',
+          'url': 'https://cms-parse.example.test/play/ep2.html',
+        },
+      }) as Map<String, dynamic>;
+      expect(prebufRes['started'], isTrue);
+      expect(seenPrebufferUa, isNotNull);
+      expect(seenPrebufferUa, contains('Mozilla/5.0'));
+      expect(hookedClient.resolveEpisodeCallCount, 1);
+
+      // Now resolvePlayback for the exact same next episode -> adopts cached CmsEpisode (callCount stays 1)!
+      final adopted = await rpcOk(bridge, 'resolvePlayback', {
+        'sessionId': 'sess_adopted',
+        'siteKey': 'prebuf_site',
+        'videoId': 'vid_prebuf',
+        'title': '预缓冲剧集',
+        'lineName': '默认',
+        'episodeIndex': 1,
+        'isLive': false,
+        'episode': {
+          'name': '第2集',
+          'url': 'https://cms-parse.example.test/play/ep2.html',
+        },
+      }) as Map<String, dynamic>;
+      expect(hookedClient.resolveEpisodeCallCount, 1);
+      expect((adopted['playUrl'] as String), isNotEmpty);
+      await rpcOk(bridge, 'releasePlaybackLease', {'sessionId': 'sess_adopted'});
     });
   });
 }

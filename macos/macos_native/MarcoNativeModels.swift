@@ -22,7 +22,8 @@ extension KeyedDecodingContainer {
     if let val = try? decodeIfPresent(Int.self, forKey: key) {
       return val
     }
-    if let dbl = try? decodeIfPresent(Double.self, forKey: key) {
+    if let dbl = try? decodeIfPresent(Double.self, forKey: key),
+       dbl.isFinite && dbl >= Double(Int.min) && dbl < Double(Int.max) {
       return Int(dbl)
     }
     if let str = try? decodeIfPresent(String.self, forKey: key), let parsed = Int(str) {
@@ -124,7 +125,6 @@ enum MarcoPreferencesPane: String, CaseIterable, Identifiable {
   case sources
   case netdisk
   case sync
-  case about
 
   var id: String { rawValue }
 
@@ -136,7 +136,6 @@ enum MarcoPreferencesPane: String, CaseIterable, Identifiable {
     case .sources: return "订阅与片源"
     case .netdisk: return "4K 网盘"
     case .sync: return "同步与备份"
-    case .about: return "关于"
     }
   }
 
@@ -148,7 +147,6 @@ enum MarcoPreferencesPane: String, CaseIterable, Identifiable {
     case .sources: return "square.stack.3d.up"
     case .netdisk: return "externaldrive.badge.icloud"
     case .sync: return "arrow.triangle.2.circlepath.icloud"
-    case .about: return "info.circle"
     }
   }
 
@@ -162,7 +160,6 @@ enum MarcoPreferencesPane: String, CaseIterable, Identifiable {
     case .sources: return 560
     case .netdisk: return 540
     case .sync: return 580
-    case .about: return 470
     }
   }
 }
@@ -1275,7 +1272,7 @@ struct MarcoScrapeOverride: Codable, Equatable {
   var seasonNumber: Int?
   var episodeOffset: Int
   var hideSpecials: Bool
-  var danmuAnimeId: Int?
+  var danmuAnimeId: String = ""
   var danmuAnimeTitle: String
 
   init(
@@ -1283,7 +1280,7 @@ struct MarcoScrapeOverride: Codable, Equatable {
     seasonNumber: Int? = nil,
     episodeOffset: Int = 0,
     hideSpecials: Bool = false,
-    danmuAnimeId: Int? = nil,
+    danmuAnimeId: String = "",
     danmuAnimeTitle: String = ""
   ) {
     self.title = title
@@ -1300,20 +1297,19 @@ struct MarcoScrapeOverride: Codable, Equatable {
     self.seasonNumber = try? c.decodeIfPresent(Int.self, forKey: .seasonNumber)
     self.episodeOffset = c.decodeInt(.episodeOffset)
     self.hideSpecials = c.decodeBool(.hideSpecials)
-    self.danmuAnimeId = try? c.decodeIfPresent(Int.self, forKey: .danmuAnimeId)
+    self.danmuAnimeId = c.decodeString(.danmuAnimeId)
     self.danmuAnimeTitle = c.decodeString(.danmuAnimeTitle)
   }
 
   func toDictionary() -> [String: Any] {
-    var dict: [String: Any] = [
+    return [
       "title": title,
+      "seasonNumber": seasonNumber as Any? ?? NSNull(),
       "episodeOffset": episodeOffset,
       "hideSpecials": hideSpecials,
+      "danmuAnimeId": danmuAnimeId,
       "danmuAnimeTitle": danmuAnimeTitle,
     ]
-    if let s = seasonNumber { dict["seasonNumber"] = s }
-    if let d = danmuAnimeId { dict["danmuAnimeId"] = d }
-    return dict
   }
 }
 
@@ -1817,7 +1813,9 @@ struct MarcoDisplayRefreshInfo {
 
 enum MarcoFormatters {
   static func duration(_ seconds: Double) -> String {
-    guard seconds.isFinite && seconds >= 0 else { return "00:00" }
+    guard seconds.isFinite && seconds >= 0 && seconds >= Double(Int.min) && seconds < Double(Int.max) else {
+      return "00:00"
+    }
     let total = Int(seconds)
     let h = total / 3600
     let m = (total % 3600) / 60

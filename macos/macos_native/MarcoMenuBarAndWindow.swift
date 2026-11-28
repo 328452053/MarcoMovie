@@ -32,7 +32,7 @@ final class MarcoMenuActionTarget: NSObject, NSMenuItemValidation {
   private func bringMainWindowToFront() {
     let win = mainWindow ?? resolvedStore()?.mainWindow
     win?.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    NSApp.activate()
   }
 
   // MARK: - NSMenuItemValidation
@@ -64,6 +64,11 @@ final class MarcoMenuActionTarget: NSObject, NSMenuItemValidation {
 
   // MARK: - Application Menu Actions
 
+  @objc func openAboutPanel(_ sender: Any?) {
+    guard let store = resolvedStore() else { return }
+    MarcoAboutWindowController.shared.show(store: store)
+  }
+
   @objc func openPreferences(_ sender: Any?) {
     guard let store = resolvedStore() else { return }
     MarcoPreferencesWindowController.shared.show(store: store, pane: .general)
@@ -94,6 +99,10 @@ final class MarcoMenuActionTarget: NSObject, NSMenuItemValidation {
   @objc func refreshCurrentPage(_ sender: Any?) {
     guard let store = resolvedStore() else { return }
     Task { @MainActor in
+      if let target = store.presentedDetailTarget {
+        await store.loadDetail(for: target)
+        return
+      }
       switch store.selectedSection {
       case .discover:
         await store.loadHome(forceRefresh: true)
@@ -231,8 +240,8 @@ enum MarcoMenuBarInstaller {
     appMenu.addItem(
       makeItem(
         title: "关于 Marco Movie",
-        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-        target: nil
+        action: #selector(MarcoMenuActionTarget.openAboutPanel(_:)),
+        target: target
       )
     )
     appMenu.addItem(
@@ -754,6 +763,8 @@ extension MainFlutterWindow {
       vsyncPaced = true
     } else if envFlag == "0" {
       vsyncPaced = false
+    } else if let layerState = MarcoMpvOpenGLLayer.currentVsyncPacedOverride() {
+      vsyncPaced = layerState
     } else {
       vsyncPaced = canCreateDisplayLink
     }
@@ -1086,7 +1097,7 @@ extension MainFlutterWindow {
       if let title = args?["title"] as? String, !title.isEmpty {
         panel.message = title
       }
-      NSApp.activate(ignoringOtherApps: true)
+      NSApp.activate()
       let handleSelection: (NSApplication.ModalResponse) -> Void = { response in
         guard response == .OK, let url = panel.url else {
           result(nil)

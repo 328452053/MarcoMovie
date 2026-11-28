@@ -30,20 +30,21 @@ MACOS_NATIVE_MAIN_WINDOW_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-Licens
 import Cocoa
 import CoreVideo
 import FlutterMacOS
+import OpenGL
 import SwiftUI
 
 class MainFlutterWindow: NSWindow {
   var headlessEngine: FlutterEngine?
   var coreBridge: MarcoCoreBridge?
   var appStore: MarcoAppStore?
-  var playbackActivity: NSObjectProtocol?
-  var marcoWindowObservers: [NSObjectProtocol] = []
-  var marcoInFullscreenTransition = false
-  var marcoIsMiniaturizing = false
-  var marcoIsClosing = false
-  var marcoRestoredFromSaved = false
-  var marcoLastNormalFrame: NSRect?
-  var marcoWindowChannel: FlutterMethodChannel?
+  private var playbackActivity: NSObjectProtocol?
+  private var marcoWindowObservers: [NSObjectProtocol] = []
+  private var marcoInFullscreenTransition = false
+  private var marcoIsMiniaturizing = false
+  private var marcoIsClosing = false
+  private var marcoRestoredFromSaved = false
+  private var marcoLastNormalFrame: NSRect?
+  private var marcoWindowChannel: FlutterMethodChannel?
 
   deinit {
     let observers = marcoWindowObservers
@@ -76,8 +77,8 @@ class MainFlutterWindow: NSWindow {
     HeadlessMediaWebSniffer.register(binaryMessenger: headlessEngine.binaryMessenger)
     MarcoNetdiskWebAuthWindow.register(binaryMessenger: headlessEngine.binaryMessenger)
 
-    _ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")
     RegisterGeneratedPlugins(registry: headlessEngine)
+    _ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")
 
     let hostingController = NSHostingController(rootView: MarcoNativeRootView(store: store))
     self.contentViewController = hostingController
@@ -96,7 +97,7 @@ class MainFlutterWindow: NSWindow {
     self.marcoEnsureWindowChromeVisible()
     self.marcoInstallWindowObservers()
     MarcoMenuBarInstaller.install(store: store, mainWindow: self)
-    DispatchQueue.main.async { [weak self] in
+    Task { @MainActor [weak self] in
       guard let self = self, let store = self.appStore else { return }
       MarcoMenuBarInstaller.install(store: store, mainWindow: self)
     }
@@ -108,6 +109,7 @@ MACOS_NATIVE_APP_DELEGATE_SWIFT = r'''// Copyright (C) 2026 Pilipala. SPDX-Licen
 import Cocoa
 import FlutterMacOS
 
+@MainActor
 @main
 class AppDelegate: FlutterAppDelegate {
   private var isCompletingGracefulTermination = false
@@ -133,7 +135,7 @@ class AppDelegate: FlutterAppDelegate {
     MarcoAppStore.shared?.closePlayback()
     Task { @MainActor in
       await withTaskGroup(of: Void.self) { group in
-        group.addTask {
+        group.addTask { @MainActor in
           try? await bridge.callVoid("shutdown")
         }
         group.addTask {
@@ -156,54 +158,80 @@ class AppDelegate: FlutterAppDelegate {
 }
 '''
 
+_SWIFT_TOP_IMPORT_RE = re.compile(r"^import\s+([A-Za-z0-9_.]+)\s*$")
+_SPDX_HEADER_LINE = "// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only"
 
-def _pbx_stable_id(seed: str) -> str:
-    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24].upper()
+
+def _split_swift_imports_and_body(swift_text: str) -> tuple[set[str], str]:
+    imports: set[str] = set()
+    body_lines: list[str] = []
+    for line in swift_text.splitlines():
+        if line.strip() == _SPDX_HEADER_LINE:
+            continue
+        m = _SWIFT_TOP_IMPORT_RE.match(line)
+        if m:
+            imports.add(f"import {m.group(1)}")
+            continue
+        body_lines.append(line)
+    return imports, "\n".join(body_lines).strip()
 
 
-def _register_macos_swift_files_in_pbxproj(pbx_text: str, filenames: list[str]) -> str:
-    """Idempotently register macOS native Swift source files into Runner.xcodeproj/project.pbxproj."""
+def build_amalgamated_macos_main_window_swift(native_source_dir: Path) -> str:
+    """Deterministically amalgamate MainFlutterWindow + all macos_native/*.swift into a single file."""
+    effective_dir = (
+        native_source_dir
+        if native_source_dir.is_dir()
+        else MACOS_NATIVE_DIR
+    )
+    all_imports, main_window_body = _split_swift_imports_and_body(
+        MACOS_NATIVE_MAIN_WINDOW_SWIFT
+    )
+    sections: list[str] = [main_window_body]
+    if effective_dir.is_dir():
+        for swift_src in sorted(effective_dir.glob("*.swift")):
+            file_imports, file_body = _split_swift_imports_and_body(
+                swift_src.read_text(encoding="utf-8")
+            )
+            all_imports.update(file_imports)
+            if file_body:
+                sections.append(
+                    f"// MARK: - Amalgamated: {swift_src.name}\n\n{file_body}"
+                )
+    header = (
+        f"{_SPDX_HEADER_LINE}\n"
+        + "\n".join(sorted(all_imports))
+        + "\n\n"
+    )
+    return header + "\n\n".join(sections) + "\n"
+
+
+def _unregister_macos_swift_files_from_pbxproj(pbx_text: str) -> str:
+    """Idempotently remove any stale Marco*.swift entries from Runner.xcodeproj/project.pbxproj."""
     updated = pbx_text
-    for fname in sorted(filenames):
-        file_ref_id = _pbx_stable_id(f"marco-macos-ref:{fname}")
-        build_file_id = _pbx_stable_id(f"marco-macos-build:{fname}")
-
-        build_entry = (
-            f"\t\t{build_file_id} /* {fname} in Sources */ = "
-            f"{{isa = PBXBuildFile; fileRef = {file_ref_id} /* {fname} */; }};\n"
-        )
-        ref_entry = (
-            f"\t\t{file_ref_id} /* {fname} */ = "
-            f"{{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = {fname}; sourceTree = \"<group>\"; }};\n"
-        )
-        group_entry = f"\t\t\t\t{file_ref_id} /* {fname} */,\n"
-        source_entry = f"\t\t\t\t{build_file_id} /* {fname} in Sources */,\n"
-
-        if f"/* {fname} in Sources */ = {{isa = PBXBuildFile;" not in updated:
-            marker = "/* Begin PBXBuildFile section */\n"
-            if marker in updated:
-                updated = updated.replace(marker, marker + build_entry, 1)
-
-        if f"/* {fname} */ = {{isa = PBXFileReference;" not in updated:
-            marker = "/* Begin PBXFileReference section */\n"
-            if marker in updated:
-                updated = updated.replace(marker, marker + ref_entry, 1)
-
-        if f"{file_ref_id} /* {fname} */," not in updated:
-            updated = re.sub(
-                r"([ \t]*[A-F0-9]{24} /\* MainFlutterWindow\.swift \*/,\n)",
-                r"\1" + group_entry,
-                updated,
-                count=1,
-            )
-
-        if f"{build_file_id} /* {fname} in Sources */," not in updated:
-            updated = re.sub(
-                r"([ \t]*[A-F0-9]{24} /\* MainFlutterWindow\.swift in Sources \*/,\n)",
-                r"\1" + source_entry,
-                updated,
-                count=1,
-            )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/ = \{isa = PBXBuildFile;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/ = \{isa = PBXFileReference;[^\n]*\};\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
+    updated = re.sub(
+        r"^[ \t]*[A-F0-9]{24} /\* Marco[A-Za-z0-9_]*\.swift in Sources \*/,\n",
+        "",
+        updated,
+        flags=re.MULTILINE,
+    )
     return updated
 
 IOS_NATIVE_CHANNEL_REGISTRAR_SWIFT = r'''
@@ -2519,24 +2547,23 @@ def main() -> None:
                 text,
             )
             info_plist.write_text(text, encoding="utf-8")
-        copied_native_swift: list[str] = []
         native_source_dir = (
             ROOT / "macos_native"
             if (ROOT / "macos_native").is_dir()
             else MACOS_NATIVE_DIR
         )
-        if native_source_dir.is_dir():
-            for swift_src in sorted(native_source_dir.glob("*.swift")):
-                shutil.copy2(swift_src, macos_runner / swift_src.name)
-                copied_native_swift.append(swift_src.name)
+        for stale_swift in macos_runner.glob("Marco*.swift"):
+            if stale_swift.is_file():
+                stale_swift.unlink()
         window_swift = macos_runner / "MainFlutterWindow.swift"
         if window_swift.exists():
-            window_swift.write_text(MACOS_NATIVE_MAIN_WINDOW_SWIFT, encoding="utf-8")
+            window_swift.write_text(
+                build_amalgamated_macos_main_window_swift(native_source_dir),
+                encoding="utf-8",
+            )
         app_delegate_swift = macos_runner / "AppDelegate.swift"
         if app_delegate_swift.exists():
             app_delegate_swift.write_text(MACOS_NATIVE_APP_DELEGATE_SWIFT, encoding="utf-8")
-    else:
-        copied_native_swift = []
     macos_podfile = ROOT / "macos" / "Podfile"
     if macos_podfile.exists():
         text = macos_podfile.read_text(encoding="utf-8")
@@ -2586,8 +2613,7 @@ def main() -> None:
             "MACOSX_DEPLOYMENT_TARGET = 14.0;",
             text,
         )
-        if copied_native_swift:
-            text = _register_macos_swift_files_in_pbxproj(text, copied_native_swift)
+        text = _unregister_macos_swift_files_from_pbxproj(text)
         macos_pbx.write_text(text, encoding="utf-8")
     _upgrade_macos_media_kit_mpv_v073()
     _upgrade_macos_media_kit_video_vsync()

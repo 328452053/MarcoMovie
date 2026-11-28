@@ -1,5 +1,6 @@
 """Unit tests for prepare_platform.py pure-native macOS 14.0+ Runner generation."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -66,15 +67,18 @@ SAMPLE_PBXPROJ = """// !$*UTF8*$!
 \tobjects = {
 /* Begin PBXBuildFile section */
 \t\t33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33CC11122044BFA00003C045 /* MainFlutterWindow.swift */; };
+\t\tAABBCCDDEEFF001122334455 /* MarcoStaleLegacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 554433221100FFEEDDCCBBAA /* MarcoStaleLegacy.swift */; };
 /* End PBXBuildFile section */
 /* Begin PBXFileReference section */
 \t\t33CC11122044BFA00003C045 /* MainFlutterWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainFlutterWindow.swift; sourceTree = "<group>"; };
+\t\t554433221100FFEEDDCCBBAA /* MarcoStaleLegacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarcoStaleLegacy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 /* Begin PBXGroup section */
 \t\t33FAB671232836740065AC1E /* Runner */ = {
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 \t\t\t\t33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+\t\t\t\t554433221100FFEEDDCCBBAA /* MarcoStaleLegacy.swift */,
 \t\t\t);
 \t\t\tpath = Runner;
 \t\t\tsourceTree = "<group>";
@@ -85,6 +89,7 @@ SAMPLE_PBXPROJ = """// !$*UTF8*$!
 \t\t\tisa = PBXSourcesBuildPhase;
 \t\t\tfiles = (
 \t\t\t\t33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+\t\t\t\tAABBCCDDEEFF001122334455 /* MarcoStaleLegacy.swift in Sources */,
 \t\t\t);
 \t\t};
 /* End PBXSourcesBuildPhase section */
@@ -93,8 +98,166 @@ SAMPLE_PBXPROJ = """// !$*UTF8*$!
 }
 """
 
+VERIFY_MACOS_CANDIDATE_SINGLE_OCCURRENCE_TOKENS = (
+    "private var marcoWindowObservers: [NSObjectProtocol] = []",
+    "private var marcoInFullscreenTransition = false",
+    "private var marcoIsMiniaturizing = false",
+    "private var marcoIsClosing = false",
+    "private var marcoRestoredFromSaved = false",
+    "private var marcoLastNormalFrame: NSRect?",
+    "deinit {",
+)
+
+
+def _swift_brace_balance(source: str) -> tuple[int, int]:
+    """Return (final_depth, min_depth) over Swift code, ignoring comments and string literals."""
+    n = len(source)
+    i = 0
+    depth = 0
+    min_depth = 0
+
+    while i < n:
+        ch = source[i]
+        # Line comment
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            nl = source.find("\n", i + 2)
+            if nl == -1:
+                break
+            i = nl + 1
+            continue
+        # Block comment (Swift supports nested /* ... */)
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            block_depth = 1
+            i += 2
+            while i < n and block_depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
+                    block_depth += 1
+                    i += 2
+                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        # Extended raw string literal: #"..."# or #"""..."""#
+        if ch == "#":
+            j = i
+            while j < n and source[j] == "#":
+                j += 1
+            hashes = j - i
+            if j < n and source[j] == '"':
+                if source.startswith('"""', j):
+                    closing = '"""' + ("#" * hashes)
+                    end = source.find(closing, j + 3)
+                    i = n if end == -1 else end + len(closing)
+                else:
+                    closing = '"' + ("#" * hashes)
+                    k = j + 1
+                    while k < n:
+                        if source[k] == "\\" and source.startswith("\\" + ("#" * hashes), k):
+                            k += hashes + 2
+                            continue
+                        if source.startswith(closing, k):
+                            k += len(closing)
+                            break
+                        k += 1
+                    i = k
+                continue
+        # Multiline string literal: """..."""
+        if source.startswith('"""', i):
+            k = i + 3
+            while k < n:
+                if source[k] == "\\":
+                    k += 2
+                    continue
+                if source.startswith('"""', k):
+                    k += 3
+                    break
+                k += 1
+            i = k
+            continue
+        # Standard single-line string literal: "..."
+        if ch == '"':
+            k = i + 1
+            while k < n:
+                if source[k] == "\\":
+                    k += 2
+                    continue
+                if source[k] == '"':
+                    k += 1
+                    break
+                k += 1
+            i = k
+            continue
+
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < min_depth:
+                min_depth = depth
+        i += 1
+
+    return depth, min_depth
+
 
 class PrepareMacosRunnerTests(unittest.TestCase):
+    def _assert_amalgamated_main_window_invariants(self, swift_text: str) -> None:
+        # 1. Exact verify_macos_candidate.py single-occurrence tokens
+        for required in VERIFY_MACOS_CANDIDATE_SINGLE_OCCURRENCE_TOKENS:
+            self.assertEqual(
+                swift_text.count(required),
+                1,
+                f"Expected {required!r} exactly once in MainFlutterWindow.swift",
+            )
+
+        # 2. Balanced braces across the entire amalgamated Swift source
+        final_depth, min_depth = _swift_brace_balance(swift_text)
+        self.assertEqual(min_depth, 0, "Closing brace appeared before matching opening brace")
+        self.assertEqual(final_depth, 0, "Unbalanced braces in amalgamated MainFlutterWindow.swift")
+        self.assertEqual(
+            swift_text.count("{"),
+            swift_text.count("}"),
+            "Raw '{' and '}' counts should also match across MainFlutterWindow.swift",
+        )
+
+        # 3. Pure native UI invariants: zero FlutterViewController / FlutterView
+        self.assertNotIn("FlutterViewController", swift_text)
+        self.assertNotIn("FlutterView", swift_text)
+
+        # 4. Deduplicated top-level imports (including both OpenGL and OpenGL.GL3) & native features
+        for required in (
+            "import OpenGL\n",
+            "import OpenGL.GL3\n",
+            'FlutterEngine(name: "marco_headless_core", project: nil, allowHeadlessExecution: true)',
+            "RegisterGeneratedPlugins(registry: headlessEngine)",
+            '_ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")',
+            "NSHostingController(rootView: MarcoNativeRootView(store: store))",
+            "self.contentViewController = hostingController",
+            "NSSize(width: 720, height: 520)",
+            "self.isRestorable = false",
+            "self.marcoRestoreInitialFrame()",
+            "MarcoMenuBarInstaller.install(",
+            "CAOpenGLLayer",
+            "CVDisplayLink",
+            "NavigationSplitView",
+            "toolbarStyle = .preference",
+            "MarcoAboutWindowController",
+        ):
+            self.assertIn(required, swift_text)
+
+        # 5. Plugin registration strictly precedes headless Dart entrypoint run
+        self.assertLess(
+            swift_text.index("RegisterGeneratedPlugins(registry: headlessEngine)"),
+            swift_text.index('_ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")'),
+            "RegisterGeneratedPlugins must run before headlessEngine.run(withEntrypoint:)",
+        )
+        self.assertLess(
+            swift_text.index("self.marcoRestoreInitialFrame()"),
+            swift_text.index("super.awakeFromNib()"),
+            "Saved normal bounds must be restored before first display",
+        )
+
     def test_macos_pure_native_runner_generation_and_idempotency(self):
         expected_native_files = sorted(
             p.name for p in prepare_platform.MACOS_NATIVE_DIR.glob("*.swift")
@@ -118,6 +281,8 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             window_swift.write_text(SAMPLE_MAIN_FLUTTER_WINDOW, encoding="utf-8")
             app_delegate = runner / "AppDelegate.swift"
             app_delegate.write_text(SAMPLE_APP_DELEGATE, encoding="utf-8")
+            stale_marco_swift = runner / "MarcoStaleLegacy.swift"
+            stale_marco_swift.write_text("// stale\n", encoding="utf-8")
             (runner / "Release.entitlements").write_text(SAMPLE_ENTITLEMENTS, encoding="utf-8")
             (runner / "DebugProfile.entitlements").write_text(SAMPLE_ENTITLEMENTS, encoding="utf-8")
             (runner / "Info.plist").write_text(SAMPLE_INFO_PLIST, encoding="utf-8")
@@ -127,61 +292,38 @@ class PrepareMacosRunnerTests(unittest.TestCase):
                 prepare_platform.ROOT = fake_root
                 prepare_platform.main()
                 first_window = window_swift.read_text(encoding="utf-8")
+                first_app_delegate = app_delegate.read_text(encoding="utf-8")
                 first_pbx = pbx.read_text(encoding="utf-8")
                 first_podfile = podfile.read_text(encoding="utf-8")
                 prepare_platform.main()
                 second_window = window_swift.read_text(encoding="utf-8")
+                second_app_delegate = app_delegate.read_text(encoding="utf-8")
                 second_pbx = pbx.read_text(encoding="utf-8")
                 second_podfile = podfile.read_text(encoding="utf-8")
             finally:
                 prepare_platform.ROOT = orig_root
 
             self.assertEqual(first_window, second_window, "MainFlutterWindow.swift must be idempotent")
+            self.assertEqual(first_app_delegate, second_app_delegate, "AppDelegate.swift must be idempotent")
             self.assertEqual(first_pbx, second_pbx, "project.pbxproj must be idempotent")
             self.assertEqual(first_podfile, second_podfile, "Podfile must be idempotent")
 
-            # Pure native UI invariants: zero FlutterViewController / FlutterView mounted on window
-            self.assertNotIn("FlutterViewController", first_window)
-            self.assertNotIn("FlutterView", first_window)
-            for required in (
-                'FlutterEngine(name: "marco_headless_core", project: nil, allowHeadlessExecution: true)',
-                '_ = headlessEngine.run(withEntrypoint: "macosHeadlessCoreMain")',
-                "RegisterGeneratedPlugins(registry: headlessEngine)",
-                "NSHostingController(rootView: MarcoNativeRootView(store: store))",
-                "self.contentViewController = hostingController",
-                "NSSize(width: 720, height: 520)",
-                "self.isRestorable = false",
-                "self.marcoRestoreInitialFrame()",
-                "MarcoMenuBarInstaller.install(",
-            ):
-                self.assertIn(required, first_window)
+            self._assert_amalgamated_main_window_invariants(first_window)
 
-            self.assertLess(
-                first_window.index("self.marcoRestoreInitialFrame()"),
-                first_window.index("super.awakeFromNib()"),
-                "Saved normal bounds must be restored before first display",
-            )
-            self.assertIn("showPreferences", app_delegate.read_text(encoding="utf-8"))
-
-            # Verify every native Swift file is copied and registered exactly once in project.pbxproj
+            # Verify every native Swift file is amalgamated into MainFlutterWindow.swift
+            # and NO separate Marco*.swift files or pbxproj references remain in Runner/
+            self.assertFalse(stale_marco_swift.exists(), "Stale Marco*.swift file must be deleted")
+            self.assertEqual(list(runner.glob("Marco*.swift")), [])
+            self.assertNotIn("MarcoStaleLegacy.swift", first_pbx)
             for fname in expected_native_files:
-                copied = runner / fname
-                self.assertTrue(copied.is_file(), f"Missing copied native Swift file: {fname}")
-                self.assertEqual(
-                    first_pbx.count(f"/* {fname} in Sources */ = {{isa = PBXBuildFile;"),
-                    1,
-                    f"Expected exactly one PBXBuildFile entry for {fname}",
-                )
-                self.assertEqual(
-                    first_pbx.count(f"/* {fname} */ = {{isa = PBXFileReference;"),
-                    1,
-                    f"Expected exactly one PBXFileReference entry for {fname}",
-                )
-                self.assertEqual(
-                    first_pbx.count(f"/* {fname} in Sources */,"),
-                    1,
-                    f"Expected exactly one PBXSourcesBuildPhase entry for {fname}",
-                )
+                self.assertIn(f"// MARK: - Amalgamated: {fname}", first_window)
+                self.assertFalse((runner / fname).exists(), f"{fname} must not be copied separately")
+                self.assertNotIn(fname, first_pbx, f"{fname} must not be registered separately in pbxproj")
+
+            # Verify AppDelegate @MainActor concurrency annotations
+            self.assertIn("@MainActor\n@main\nclass AppDelegate: FlutterAppDelegate", first_app_delegate)
+            self.assertIn("group.addTask { @MainActor in", first_app_delegate)
+            self.assertIn("showPreferences", first_app_delegate)
 
             # Verify macOS 14.0 Sonoma minimum deployment target everywhere
             self.assertIn("platform :osx, '14.0'", first_podfile)
@@ -211,18 +353,52 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             for p in sorted(native_dir.glob("*.swift"))
         }
 
-        # Zero FlutterViewController / FlutterView in native UI layer
+        view_struct_re = re.compile(r"\bstruct\s+([A-Za-z0-9_]+)[^{]*:\s*View\b")
+        total_view_structs = 0
+
         for name, content in all_swift.items():
+            # Zero FlutterViewController / FlutterView in native UI layer
             self.assertNotIn("FlutterViewController", content, f"{name} must not reference FlutterViewController")
             self.assertNotIn("FlutterView", content, f"{name} must not reference FlutterView")
+            # Zero `deinit {` in macos_native/*.swift (MainFlutterWindow owns the single `deinit {`)
+            self.assertNotIn("deinit {", content, f"{name} must not contain 'deinit {{'")
+            # Zero deprecated NSApp.activate(ignoringOtherApps:)
+            self.assertNotIn(
+                "NSApp.activate(ignoringOtherApps:",
+                content,
+                f"{name} must use NSApp.activate() instead of deprecated ignoringOtherApps",
+            )
+            # Every SwiftUI View struct must be @MainActor isolated
+            lines = content.splitlines()
+            for idx, line in enumerate(lines):
+                m = view_struct_re.search(line)
+                if m:
+                    total_view_structs += 1
+                    prev_line = lines[idx - 1].strip() if idx > 0 else ""
+                    self.assertTrue(
+                        "@MainActor" in line or prev_line == "@MainActor",
+                        f"{name}:{idx + 1} View struct {m.group(1)} must be annotated with @MainActor",
+                    )
 
-        # Pure native shell + standalone Preferences window + native Menu bar
+        self.assertGreaterEqual(total_view_structs, 39)
+
+        # Pure native shell + standalone Preferences & About windows + native Menu bar
         self.assertIn("NavigationSplitView", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn(".interactiveDismissDisabled(true)", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn(".interactiveDismissDisabled(true)", all_swift["MarcoAuxiliarySheets.swift"])
+        self.assertIn("复制官方账号名", all_swift["MarcoAuxiliarySheets.swift"])
+        self.assertIn("revealDownloadedUpdateInFinder", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("toolbarStyle = .preference", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("MarcoAboutWindowController", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("NSApp.mainMenu", all_swift["MarcoMenuBarAndWindow.swift"])
+        self.assertIn("openAboutPanel", all_swift["MarcoMenuBarAndWindow.swift"])
+        self.assertIn("import Combine", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("deleteStandaloneLive", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("clearScrapeOverride", all_swift["MarcoDetailAndLibraryViews.swift"])
+        self.assertIn("nonisolated func cookiesDidChange", all_swift["MarcoWebAuthAndSniffer.swift"])
 
         # Bidirectional core JSON bridge
-        self.assertIn('marco_movie/native_core', all_swift["MarcoCoreBridge.swift"])
+        self.assertIn("marco_movie/native_core", all_swift["MarcoCoreBridge.swift"])
         self.assertIn('"onCoreEvent"', all_swift["MarcoCoreBridge.swift"])
 
         # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + AVPlayerView fallback
@@ -245,6 +421,7 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "getDisplayRefreshInfo",
             "onDisplayRefreshRateChanged",
             "MarcoMovieDisplayChanged",
+            "currentVsyncPacedOverride",
             "pickLocalFile",
             "NSOpenPanel",
             "startAccessingSecurityScopedResource",
@@ -294,7 +471,6 @@ class MainFlutterWindow: NSWindow {
             runner.mkdir(parents=True)
             window_swift = runner / "MainFlutterWindow.swift"
             window_swift.write_text(legacy_swift, encoding="utf-8")
-            (runner / "AppDelegate.swift").write_text(SAMPLE_APP_DELEGATE, encoding="utf-8")
             (runner / "Release.entitlements").write_text(release_with_debug, encoding="utf-8")
             (runner / "DebugProfile.entitlements").write_text(release_with_debug, encoding="utf-8")
             (runner / "Info.plist").write_text(SAMPLE_INFO_PLIST, encoding="utf-8")
@@ -310,14 +486,10 @@ class MainFlutterWindow: NSWindow {
                 prepare_platform.ROOT = orig_root
 
             self.assertEqual(first_pass, second_pass, "Double upgrade of legacy Runner must be idempotent")
-            self.assertNotIn("FlutterViewController", second_pass)
             self.assertNotIn("NSSize(width: 900, height: 600)", second_pass)
-            self.assertNotIn("NSAppearance(named: .darkAqua)", second_pass)
-            self.assertIn("NSSize(width: 720, height: 520)", second_pass)
-            self.assertIn("allowHeadlessExecution: true", second_pass)
-            self.assertIn("macosHeadlessCoreMain", second_pass)
-            self.assertIn("NSHostingController", second_pass)
-            self.assertEqual(second_pass.count("deinit {"), 1)
+            main_window_head = second_pass.split("// MARK: - Amalgamated:", 1)[0]
+            self.assertNotIn("NSAppearance(named: .darkAqua)", main_window_head)
+            self._assert_amalgamated_main_window_invariants(second_pass)
 
             rel_ent = (runner / "Release.entitlements").read_text(encoding="utf-8")
             dbg_ent = (runner / "DebugProfile.entitlements").read_text(encoding="utf-8")

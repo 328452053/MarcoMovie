@@ -275,13 +275,15 @@ private final class MarcoKeyMonitorHolder: ObservableObject {
     }
   }
 
-  deinit {
+  deinit
+  {
     uninstall()
   }
 }
 
 // MARK: - Top-Right Always-On Clock
 
+@MainActor
 private struct MarcoPlayerAlwaysOnClockView: View {
   private static let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()
@@ -434,7 +436,7 @@ private struct MarcoPlayerScrubBar: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
-      .onContinuousHover(coordinateSpace: .local) { phase in
+      .onContinuousHover { phase in
         switch phase {
         case .active(let location):
           isHoveringTrack = true
@@ -501,14 +503,22 @@ private struct MarcoPlayerScrubBar: View {
 
 // MARK: - Quick Danmu Settings Popover
 
+private struct MarcoPlayerDanmuSearchRes: Decodable {
+  let candidates: [MarcoDanmuCandidate]
+}
+
 @MainActor
 private struct MarcoQuickDanmuPopoverView: View {
   @ObservedObject var store: MarcoAppStore
   @ObservedObject var engine: MarcoDanmakuEngine
+  let defaultSearchKeyword: String
   let selectedCandidateId: String
   let onApplySettings: @MainActor (MarcoDanmuSettings, Bool) -> Void
   let onSelectCandidate: @MainActor (MarcoDanmuCandidate) -> Void
   let onReloadDanmu: @MainActor () -> Void
+
+  @State private var manualSearchKeyword: String = ""
+  @State private var isSearchingCandidates: Bool = false
 
   private let areaOptions: [(label: String, value: Double)] = [
     ("1/4", 0.25),
@@ -532,6 +542,27 @@ private struct MarcoQuickDanmuPopoverView: View {
     var copy = engine.settings
     transform(&copy)
     onApplySettings(copy, immediateSave)
+  }
+
+  private func performManualSearch() {
+    let query = manualSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty, !isSearchingCandidates else { return }
+    isSearchingCandidates = true
+    Task { @MainActor in
+      defer { isSearchingCandidates = false }
+      do {
+        let res: MarcoPlayerDanmuSearchRes = try await store.bridge.call(
+          "danmuSearchCandidates",
+          params: ["keyword": query]
+        )
+        let msg = res.candidates.isEmpty
+          ? "未搜索到「\(query)」相关弹幕"
+          : "搜索到 \(res.candidates.count) 个候选弹幕源，请点击绑定"
+        engine.updateCandidates(res.candidates, statusMessage: msg)
+      } catch {
+        engine.statusText = "搜索弹幕失败：\(error.localizedDescription)"
+      }
+    }
   }
 
   var body: some View {
@@ -756,9 +787,41 @@ private struct MarcoQuickDanmuPopoverView: View {
       .toggleStyle(.checkbox)
       .controlSize(.small)
 
-      // Candidate Switcher
+      Divider()
+
+      // Manual Keyword Search & Candidate Switcher
+      VStack(alignment: .leading, spacing: 6) {
+        Text("手动搜索匹配弹幕")
+          .font(.system(size: 11.5, weight: .medium))
+        HStack(spacing: 6) {
+          TextField("输入片名搜索弹幕…", text: $manualSearchKeyword)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            .font(.system(size: 11.5))
+            .onSubmit {
+              performManualSearch()
+            }
+          Button {
+            performManualSearch()
+          } label: {
+            if isSearchingCandidates {
+              ProgressView()
+                .controlSize(.mini)
+                .frame(width: 28)
+            } else {
+              Text("搜索")
+                .font(.system(size: 11.5, weight: .medium))
+            }
+          }
+          .controlSize(.small)
+          .disabled(
+            isSearchingCandidates
+              || manualSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          )
+        }
+      }
+
       if !engine.candidates.isEmpty {
-        Divider()
         VStack(alignment: .leading, spacing: 5) {
           Text("切换匹配番剧 / 影视源（\(engine.candidates.count)）")
             .font(.system(size: 11.5, weight: .medium))
@@ -821,6 +884,12 @@ private struct MarcoQuickDanmuPopoverView: View {
     }
     .padding(14)
     .frame(width: 318)
+    .onAppear {
+      if manualSearchKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let initial = engine.matchedTitle.isEmpty ? defaultSearchKeyword : engine.matchedTitle
+        manualSearchKeyword = initial.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
+    }
   }
 }
 
@@ -1005,7 +1074,7 @@ private struct MarcoPlayerDrawerView: View {
         }
         .onAppear {
           let targetId = isLive ? activeLiveChannelIndex : activeEpisodeIndex
-          DispatchQueue.main.async {
+          Task { @MainActor in
             scrollProxy.scrollTo(targetId, anchor: .center)
           }
         }
@@ -1163,6 +1232,7 @@ private struct MarcoDanmuSessionPayloadBuilder: Encodable {
 
 // MARK: - Main Native Cinema Player View
 
+@MainActor
 struct MarcoNativePlayerView: View {
   @ObservedObject var store: MarcoAppStore
   let request: MarcoPlaybackRequest
@@ -1205,9 +1275,29 @@ struct MarcoNativePlayerView: View {
     self.request = request
     let clampedEp = max(0, min(request.initialEpisodeIndex, max(0, request.episodes.count - 1)))
     let clampedCh = max(0, min(request.initialLiveChannelIndex, max(0, request.liveChannels.count - 1)))
+    let initialStreamCount: Int
+    if request.isLive {
+      if !request.liveChannels.isEmpty {
+        let ch = request.liveChannels[clampedCh]
+        if !ch.streams.isEmpty {
+          initialStreamCount = ch.streams.count
+        } else if !ch.urls.isEmpty {
+          initialStreamCount = ch.urls.count
+        } else {
+          initialStreamCount = request.episodes.count
+        }
+      } else {
+        initialStreamCount = request.episodes.count
+      }
+    } else {
+      initialStreamCount = 0
+    }
+    let clampedStream = request.isLive
+      ? max(0, min(request.initialEpisodeIndex, max(0, initialStreamCount - 1)))
+      : 0
     _episodeIndex = State(initialValue: clampedEp)
     _liveChannelIndex = State(initialValue: clampedCh)
-    _liveStreamIndex = State(initialValue: clampedEp)
+    _liveStreamIndex = State(initialValue: clampedStream)
   }
 
   // MARK: - Derived Active Playback Metadata
@@ -1333,6 +1423,14 @@ struct MarcoNativePlayerView: View {
   // MARK: - Body
 
   var body: some View {
+    withStoreAndWindowModifiers(
+      withPlaybackClockModifiers(
+        withLifecycleAndHudModifiers(playerViewportContent)
+      )
+    )
+  }
+
+  private var playerViewportContent: some View {
     GeometryReader { proxy in
       ZStack {
         Color.black
@@ -1360,87 +1458,18 @@ struct MarcoNativePlayerView: View {
 
         // 4. Top-Right Always-On Clock (visible even when HUD hides!)
         if store.settings.playerAlwaysShowClock {
-          VStack {
-            HStack {
-              Spacer()
-              MarcoPlayerAlwaysOnClockView()
-                .padding(.top, controller.hudVisible ? 74 : (isFullScreen ? 18 : 26))
-                .padding(.trailing, controller.isEpisodesDrawerOpen ? 316 : 20)
-            }
-            Spacer()
-          }
-          .allowsHitTesting(false)
+          alwaysOnClockOverlay
         }
 
         // 5. Center Loading / Buffering / Error & Transient Action Feedback Pill
         centerStatusAndFeedbackOverlay
 
         // 6. Top Floating Bar & Bottom Floating HUD Capsule + Skip Intro/Outro Pill
-        VStack(spacing: 0) {
-          if controller.hudVisible {
-            topFloatingHudBar
-              .padding(.horizontal, 18)
-              .padding(.top, isFullScreen ? 16 : 12)
-              .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
-              .transition(.move(edge: .top).combined(with: .opacity))
-          }
-
-          Spacer(minLength: 0)
-
-          if let skipLabel = controller.skipCountdownLabel {
-            skipCountdownPill(label: skipLabel, remaining: controller.skipCountdownRemaining)
-              .padding(.bottom, controller.hudVisible ? 12 : 28)
-              .transition(.move(edge: .bottom).combined(with: .opacity))
-          }
-
-          if controller.hudVisible {
-            bottomFloatingHudCapsule
-              .padding(.horizontal, 20)
-              .padding(.bottom, 18)
-              .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
-              .transition(.move(edge: .bottom).combined(with: .opacity))
-          }
-        }
+        floatingHudBarsOverlay
 
         // 7. Right Slide-Over Episodes / Live Channels Drawer
         if controller.isEpisodesDrawerOpen {
-          HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            MarcoPlayerDrawerView(
-              isLive: isCurrentLive,
-              episodes: request.episodes,
-              activeEpisodeIndex: episodeIndex,
-              liveChannels: request.liveChannels,
-              activeLiveChannelIndex: liveChannelIndex,
-              currentLiveStreams: currentLiveStreams,
-              activeLiveStreamIndex: liveStreamIndex,
-              descending: $episodesDescending,
-              searchText: $drawerSearchText,
-              onSelectEpisode: { idx in
-                switchToVodEpisode(idx)
-              },
-              onSelectLiveChannel: { idx in
-                switchToLiveChannel(idx)
-              },
-              onSelectLiveStream: { idx in
-                switchToLiveStream(idx)
-              },
-              onClose: {
-                controller.isEpisodesDrawerOpen = false
-                revealHudAndScheduleAutoHide()
-              }
-            )
-            .onHover { hovering in
-              isHoveringDrawer = hovering
-              if hovering {
-                hudAutoHideTask?.cancel()
-              } else {
-                scheduleHudAutoHide()
-              }
-            }
-          }
-          .transition(.move(edge: .trailing).combined(with: .opacity))
-          .zIndex(30)
+          episodesDrawerOverlay
         }
       }
       .frame(width: proxy.size.width, height: proxy.size.height)
@@ -1462,109 +1491,205 @@ struct MarcoNativePlayerView: View {
         )
       }
     }
-    .animation(.easeInOut(duration: 0.2), value: controller.hudVisible)
-    .animation(.easeInOut(duration: 0.22), value: controller.isEpisodesDrawerOpen)
-    .animation(.easeInOut(duration: 0.18), value: controller.skipCountdownLabel != nil)
-    .animation(.easeInOut(duration: 0.16), value: controller.statusHint)
-    .onAppear {
-      setupControllerAndMonitors()
+  }
+
+  private var alwaysOnClockOverlay: some View {
+    VStack {
+      HStack {
+        Spacer()
+        MarcoPlayerAlwaysOnClockView()
+          .padding(.top, controller.hudVisible ? 74 : (isFullScreen ? 18 : 26))
+          .padding(.trailing, controller.isEpisodesDrawerOpen ? 316 : 20)
+      }
+      Spacer()
     }
-    .onDisappear {
-      performFinalTeardown()
-    }
-    .task(id: playbackTaskKey) {
-      await resolveAndOpenCurrentSelection()
-    }
-    .onChange(of: controller.hudVisible) { _, visible in
-      controller.updateSubtitleLift(
-        viewportSize: viewportSize,
-        hudVisible: visible,
-        bottomBarHeight: Self.bottomBarSubtitleLiftHeight
-      )
-    }
-    .onChange(of: controller.position) { _, newPos in
-      danmakuEngine.syncPlaybackClock(
-        position: newPos,
-        isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
-        playbackSpeed: controller.speed
-      )
-    }
-    .onChange(of: controller.isPlaying) { _, playing in
-      danmakuEngine.syncPlaybackClock(
-        position: controller.position,
-        isPlaying: playing && !controller.isBuffering && !isScrubbing,
-        playbackSpeed: controller.speed
-      )
-      if playing {
-        scheduleHudAutoHide()
-      } else {
-        hudAutoHideTask?.cancel()
-        controller.hudVisible = true
-        NSCursor.setHiddenUntilMouseMoves(false)
+    .allowsHitTesting(false)
+  }
+
+  private var floatingHudBarsOverlay: some View {
+    VStack(spacing: 0) {
+      if controller.hudVisible {
+        topFloatingHudBar
+          .padding(.horizontal, 18)
+          .padding(.top, isFullScreen ? 16 : 12)
+          .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
+      Spacer(minLength: 0)
+
+      if let skipLabel = controller.skipCountdownLabel {
+        skipCountdownPill(label: skipLabel, remaining: controller.skipCountdownRemaining)
+          .padding(.bottom, controller.hudVisible ? 12 : 28)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+
+      if controller.hudVisible {
+        bottomFloatingHudCapsule
+          .padding(.horizontal, 20)
+          .padding(.bottom, 18)
+          .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
       }
     }
-    .onChange(of: controller.isBuffering) { _, buffering in
-      danmakuEngine.syncPlaybackClock(
-        position: controller.position,
-        isPlaying: controller.isPlaying && !buffering && !isScrubbing,
-        playbackSpeed: controller.speed
+  }
+
+  private var episodesDrawerOverlay: some View {
+    HStack(spacing: 0) {
+      Spacer(minLength: 0)
+      MarcoPlayerDrawerView(
+        isLive: isCurrentLive,
+        episodes: request.episodes,
+        activeEpisodeIndex: episodeIndex,
+        liveChannels: request.liveChannels,
+        activeLiveChannelIndex: liveChannelIndex,
+        currentLiveStreams: currentLiveStreams,
+        activeLiveStreamIndex: liveStreamIndex,
+        descending: $episodesDescending,
+        searchText: $drawerSearchText,
+        onSelectEpisode: { idx in
+          switchToVodEpisode(idx)
+        },
+        onSelectLiveChannel: { idx in
+          switchToLiveChannel(idx)
+        },
+        onSelectLiveStream: { idx in
+          switchToLiveStream(idx)
+        },
+        onClose: {
+          controller.isEpisodesDrawerOpen = false
+          revealHudAndScheduleAutoHide()
+        }
       )
-    }
-    .onChange(of: controller.speed) { _, newSpeed in
-      danmakuEngine.syncPlaybackClock(
-        position: controller.position,
-        isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
-        playbackSpeed: newSpeed
-      )
-    }
-    .onChange(of: isScrubbing) { _, scrubbing in
-      danmakuEngine.syncPlaybackClock(
-        position: scrubbing ? scrubTime : controller.position,
-        isPlaying: controller.isPlaying && !controller.isBuffering && !scrubbing,
-        playbackSpeed: controller.speed
-      )
-      if scrubbing {
-        hudAutoHideTask?.cancel()
-      } else {
-        scheduleHudAutoHide()
-      }
-    }
-    .onChange(of: store.danmuSettings) { _, updated in
-      danmakuEngine.updateSettings(updated)
-    }
-    .onChange(of: store.displayRefreshInfo.refreshRateHz) { _, _ in
-      controller.applyVideoSync(
-        mode: activeVideoSyncMode,
-        tscale: activeVideoSyncTscale,
-        displayInfo: store.displayRefreshInfo
-      )
-    }
-    .onChange(of: episodesDescending) { _, desc in
-      if store.settings.episodesDescending != desc {
-        Task {
-          await store.updateSettings(["episodesDescending": desc])
+      .onHover { hovering in
+        isHoveringDrawer = hovering
+        if hovering {
+          hudAutoHideTask?.cancel()
+        } else {
+          scheduleHudAutoHide()
         }
       }
     }
-    .onChange(of: controller.isDanmuPopoverOpen) { _, open in
-      if open {
-        hudAutoHideTask?.cancel()
-      } else {
-        scheduleHudAutoHide()
+    .transition(.move(edge: .trailing).combined(with: .opacity))
+    .zIndex(30)
+  }
+
+  private func withLifecycleAndHudModifiers<Content: View>(_ content: Content) -> some View {
+    content
+      .animation(.easeInOut(duration: 0.2), value: controller.hudVisible)
+      .animation(.easeInOut(duration: 0.22), value: controller.isEpisodesDrawerOpen)
+      .animation(.easeInOut(duration: 0.18), value: controller.skipCountdownLabel != nil)
+      .animation(.easeInOut(duration: 0.16), value: controller.statusHint)
+      .onAppear {
+        setupControllerAndMonitors()
       }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarcoPlayerCommand"))) { note in
-      guard let cmd = note.userInfo?["command"] as? String else { return }
-      handlePlayerMenuCommand(cmd)
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
-      syncFullScreenFlag()
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
-      syncFullScreenFlag()
-      NSCursor.setHiddenUntilMouseMoves(false)
-    }
-    .environment(\.colorScheme, .dark)
+      .onDisappear {
+        performFinalTeardown()
+      }
+      .task(id: playbackTaskKey) {
+        await resolveAndOpenCurrentSelection()
+      }
+      .onChange(of: controller.hudVisible) { _, visible in
+        controller.updateSubtitleLift(
+          viewportSize: viewportSize,
+          hudVisible: visible,
+          bottomBarHeight: Self.bottomBarSubtitleLiftHeight
+        )
+      }
+  }
+
+  private func withPlaybackClockModifiers<Content: View>(_ content: Content) -> some View {
+    content
+      .onChange(of: controller.position) { _, newPos in
+        danmakuEngine.syncPlaybackClock(
+          position: newPos,
+          isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
+          playbackSpeed: controller.speed
+        )
+      }
+      .onChange(of: controller.isPlaying) { _, playing in
+        danmakuEngine.syncPlaybackClock(
+          position: controller.position,
+          isPlaying: playing && !controller.isBuffering && !isScrubbing,
+          playbackSpeed: controller.speed
+        )
+        if playing {
+          scheduleHudAutoHide()
+        } else {
+          hudAutoHideTask?.cancel()
+          controller.hudVisible = true
+          NSCursor.setHiddenUntilMouseMoves(false)
+        }
+      }
+      .onChange(of: controller.isBuffering) { _, buffering in
+        danmakuEngine.syncPlaybackClock(
+          position: controller.position,
+          isPlaying: controller.isPlaying && !buffering && !isScrubbing,
+          playbackSpeed: controller.speed
+        )
+      }
+      .onChange(of: controller.speed) { _, newSpeed in
+        danmakuEngine.syncPlaybackClock(
+          position: controller.position,
+          isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
+          playbackSpeed: newSpeed
+        )
+      }
+      .onChange(of: isScrubbing) { _, scrubbing in
+        danmakuEngine.syncPlaybackClock(
+          position: scrubbing ? scrubTime : controller.position,
+          isPlaying: controller.isPlaying && !controller.isBuffering && !scrubbing,
+          playbackSpeed: controller.speed
+        )
+        if scrubbing {
+          hudAutoHideTask?.cancel()
+        } else {
+          scheduleHudAutoHide()
+        }
+      }
+  }
+
+  private func withStoreAndWindowModifiers<Content: View>(_ content: Content) -> some View {
+    content
+      .onChange(of: store.danmuSettings) { _, updated in
+        danmakuEngine.updateSettings(updated)
+      }
+      .onChange(of: store.displayRefreshInfo.refreshRateHz) { _, _ in
+        controller.applyVideoSync(
+          mode: activeVideoSyncMode,
+          tscale: activeVideoSyncTscale,
+          displayInfo: store.displayRefreshInfo
+        )
+      }
+      .onChange(of: episodesDescending) { _, desc in
+        if store.settings.episodesDescending != desc {
+          Task {
+            await store.updateSettings(["episodesDescending": desc])
+          }
+        }
+      }
+      .onChange(of: controller.isDanmuPopoverOpen) { _, open in
+        if open {
+          hudAutoHideTask?.cancel()
+        } else {
+          scheduleHudAutoHide()
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarcoPlayerCommand"))) { note in
+        guard let cmd = note.userInfo?["command"] as? String else { return }
+        handlePlayerMenuCommand(cmd)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarcoVideoSkipUpdated"))) { note in
+        handleVideoSkipUpdatedNotification(note)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+        syncFullScreenFlag()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
+        syncFullScreenFlag()
+        NSCursor.setHiddenUntilMouseMoves(false)
+      }
+      .environment(\.colorScheme, .dark)
   }
 
   // MARK: - Video Surface Layer
@@ -1877,6 +2002,7 @@ struct MarcoNativePlayerView: View {
             MarcoQuickDanmuPopoverView(
               store: store,
               engine: danmakuEngine,
+              defaultSearchKeyword: currentDisplayTitle,
               selectedCandidateId: selectedDanmuCandidateId,
               onApplySettings: { updated, immediate in
                 applyDanmuSettings(updated, immediateSave: immediate)
@@ -2730,7 +2856,7 @@ struct MarcoNativePlayerView: View {
     episodeNumber: Int,
     seasonNumber: Int?,
     fileName: String,
-    overrideAnimeId: Int?
+    overrideAnimeId: String?
   ) {
     let override = request.scrapeOverride
     let overrideDanmuTitle = override?.danmuAnimeTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -2750,7 +2876,13 @@ struct MarcoNativePlayerView: View {
     let epNumber = max(1, rawEpNumber + (override?.episodeOffset ?? 0))
     let seasonNumber = override?.seasonNumber ?? ep.sourceSeasonNumber
     let fileName = ep.originalFileName.isEmpty ? ep.name : ep.originalFileName
-    let overrideAnimeId = override?.danmuAnimeId.flatMap { $0 > 0 ? $0 : nil }
+    let overrideAnimeId: String?
+    if let ov = override {
+      let trimmedId = ov.danmuAnimeId.trimmingCharacters(in: .whitespacesAndNewlines)
+      overrideAnimeId = !trimmedId.isEmpty ? trimmedId : nil
+    } else {
+      overrideAnimeId = nil
+    }
     return (queryTitle, epNumber, seasonNumber, fileName, overrideAnimeId)
   }
 
@@ -2783,7 +2915,7 @@ struct MarcoNativePlayerView: View {
     return payload.candidates.first?.id ?? ""
   }
 
-  private func reloadDanmu(animeIdOverride: Int?) {
+  private func reloadDanmu(animeIdOverride: String?) {
     guard !request.isLive, let ep = currentEpisode else { return }
     danmuLoadTask?.cancel()
     danmakuEngine.isLoading = true
@@ -2804,7 +2936,8 @@ struct MarcoNativePlayerView: View {
       )
       guard !Task.isCancelled else { return }
       danmakuEngine.isLoading = false
-      danmakuEngine.load(payload: payload, selectedAnimeId: effectiveAnimeId)
+      let parsedNumericAnimeId = effectiveAnimeId.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+      danmakuEngine.load(payload: payload, selectedAnimeId: parsedNumericAnimeId)
       if let p = payload {
         selectedDanmuCandidateId = resolveSelectedCandidateId(for: p)
         if !p.comments.isEmpty, animeIdOverride != nil {
@@ -2873,7 +3006,7 @@ struct MarcoNativePlayerView: View {
           seasonNumber: query.seasonNumber,
           fileName: query.fileName,
           durationSec: currentDuration,
-          animeIdOverride: candidate.animeId > 0 ? candidate.animeId : nil,
+          animeIdOverride: candidate.animeId > 0 ? String(candidate.animeId) : nil,
           episodeIdOverride: nil,
           sourceOrigin: candidate.sourceOrigin.isEmpty ? nil : candidate.sourceOrigin
         )
@@ -2935,6 +3068,8 @@ struct MarcoNativePlayerView: View {
 
   private func maybeTriggerNextEpisodePrebuffer(positionSec: Double, durationSec: Double) {
     guard store.settings.nextEpisodePrebufferEnabled,
+          store.settings.repeatMode.lowercased() != "one",
+          !controller.isBuffering && !controller.isLoading,
           !didTeardown,
           !isCurrentLive,
           hasNextItem,
@@ -3308,8 +3443,8 @@ struct MarcoNativePlayerView: View {
         return false
       }
 
-      // Never intercept typing inside text fields / search bars
-      if let responder = NSApp.keyWindow?.firstResponder,
+      // Never intercept typing inside text fields / search bars (including popovers)
+      if let responder = (event.window ?? NSApp.keyWindow)?.firstResponder,
          (responder is NSTextView || responder is NSTextField || responder is NSText) {
         return false
       }
@@ -3400,6 +3535,30 @@ struct MarcoNativePlayerView: View {
         return false
       }
     }
+  }
+
+  private func handleVideoSkipUpdatedNotification(_ note: Notification) {
+    guard !isCurrentLive else { return }
+    let info = note.userInfo ?? [:]
+    if (info["clearAll"] as? Bool) == true {
+      controller.updateSkipConfiguration(
+        introSec: store.settings.skipIntroSec,
+        outroSec: store.settings.skipOutroSec
+      )
+      return
+    }
+    let updatedVideoId = (info["videoId"] as? String) ?? ""
+    guard updatedVideoId == request.videoId else { return }
+    let updatedSiteKey = (info["siteKey"] as? String) ?? ""
+    let resolvedKey = controller.currentResolution?.resolvedSiteKey ?? ""
+    guard updatedSiteKey.isEmpty || updatedSiteKey == request.siteKey || updatedSiteKey == resolvedKey else {
+      return
+    }
+    let perVideoIntro = (info["skipIntroSec"] as? NSNumber)?.intValue ?? 0
+    let perVideoOutro = (info["skipOutroSec"] as? NSNumber)?.intValue ?? 0
+    let effectiveIntro = perVideoIntro > 0 ? perVideoIntro : store.settings.skipIntroSec
+    let effectiveOutro = perVideoOutro > 0 ? perVideoOutro : store.settings.skipOutroSec
+    controller.updateSkipConfiguration(introSec: effectiveIntro, outroSec: effectiveOutro)
   }
 
   private func handlePlayerMenuCommand(_ command: String) {

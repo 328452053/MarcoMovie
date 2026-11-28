@@ -5,6 +5,7 @@ import SwiftUI
 
 // MARK: - Main Native macOS 14+ Application Shell
 
+@MainActor
 struct MarcoNativeRootView: View {
   @ObservedObject var store: MarcoAppStore
   @State private var columnVisibility: NavigationSplitViewVisibility = .all
@@ -109,6 +110,7 @@ struct MarcoNativeRootView: View {
     }
     .sheet(isPresented: $store.showOfficialNoticeSheet) {
       MarcoOfficialNoticeSheet(store: store)
+        .interactiveDismissDisabled(true)
     }
     .sheet(isPresented: $store.showUpdateSheet) {
       MarcoUpdateSheet(store: store)
@@ -210,7 +212,6 @@ struct MarcoNativeRootView: View {
             Label("刷新", systemImage: "arrow.clockwise")
           }
           .help("刷新当前页面 (⌘R)")
-          .keyboardShortcut("r", modifiers: .command)
 
           Button {
             store.showImportConfigSheet = true
@@ -218,7 +219,6 @@ struct MarcoNativeRootView: View {
             Label("导入配置源", systemImage: "plus.circle")
           }
           .help("导入配置源 (⌘I)")
-          .keyboardShortcut("i", modifiers: .command)
 
           Button {
             store.showNetdiskSheet = true
@@ -246,7 +246,6 @@ struct MarcoNativeRootView: View {
             Label("偏好设置", systemImage: "gearshape")
           }
           .help("打开偏好设置 (⌘,)")
-          .keyboardShortcut(",", modifiers: .command)
         }
       }
     }
@@ -448,6 +447,7 @@ struct MarcoNativeRootView: View {
 
 // MARK: - Sidebar Brand Header & Footer
 
+@MainActor
 struct MarcoBrandHeaderView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -532,6 +532,7 @@ struct MarcoBrandHeaderView: View {
   }
 }
 
+@MainActor
 private struct MarcoSidebarFooterView: View {
   @ObservedObject var store: MarcoAppStore
 
@@ -597,6 +598,7 @@ private struct MarcoSidebarFooterView: View {
 
 // MARK: - Floating Capsule Toast
 
+@MainActor
 private struct MarcoToastCapsuleView: View {
   let message: String
   let isError: Bool
@@ -692,6 +694,7 @@ struct MarcoPosterImageView: View {
   }
 }
 
+@MainActor
 struct MarcoVideoCardView: View {
   @ObservedObject var store: MarcoAppStore
   let video: MarcoVideo
@@ -862,6 +865,7 @@ struct MarcoVideoCardView: View {
   }
 }
 
+@MainActor
 struct MarcoEmptyStateCard: View {
   let symbol: String
   let title: String

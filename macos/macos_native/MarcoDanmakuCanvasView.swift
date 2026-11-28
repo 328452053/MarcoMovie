@@ -179,6 +179,14 @@ final class MarcoDanmakuEngine: ObservableObject {
     bumpRevision()
   }
 
+  func updateCandidates(_ newCandidates: [MarcoDanmuCandidate], statusMessage: String? = nil) {
+    self.candidates = newCandidates
+    if let msg = statusMessage {
+      self.statusText = msg
+    }
+    bumpRevision()
+  }
+
   func clear() {
     sessionId = ""
     matchedTitle = ""
@@ -625,6 +633,7 @@ final class MarcoDanmakuEngine: ObservableObject {
 
 // MARK: - High-Framerate ProMotion SwiftUI Canvas Layer
 
+@MainActor
 struct MarcoDanmakuCanvasView: View {
   @ObservedObject var engine: MarcoDanmakuEngine
   let isPlaying: Bool

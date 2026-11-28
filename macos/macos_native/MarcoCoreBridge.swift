@@ -223,8 +223,14 @@ final class MarcoPosterImageCache {
     let result = await task.value
     inflight[trimmed] = nil
     if let img = result {
-      let cost = Int(img.size.width * img.size.height * 4)
-      cache.setObject(img, forKey: trimmed as NSString, cost: max(1, cost))
+      let rawBytes = Double(img.size.width) * Double(img.size.height) * 4.0
+      let clampedBytes: Int
+      if rawBytes.isFinite && rawBytes >= 1.0 && rawBytes < Double(Int.max) {
+        clampedBytes = Int(min(rawBytes, Double(128 * 1024 * 1024)))
+      } else {
+        clampedBytes = 1
+      }
+      cache.setObject(img, forKey: trimmed as NSString, cost: max(1, clampedBytes))
     }
     return result
   }
@@ -250,6 +256,95 @@ enum MarcoQRCodeGenerator {
     }
     return NSImage(cgImage: cgImage, size: NSSize(width: dimension, height: dimension))
   }
+}
+
+// MARK: - Non-Isolated Core RPC Response Decodables
+
+private struct MarcoBridgeCuratedModulesRes: Decodable {
+  let modules: [MarcoCuratedModule]
+}
+
+private struct MarcoBridgeCastRes: Decodable {
+  let cast: [MarcoCastMember]
+}
+
+private struct MarcoBridgeFavoriteToggleRes: Decodable {
+  let isFavorite: Bool
+  let favorites: [MarcoFavorite]
+}
+
+private struct MarcoBridgeHistoryListRes: Decodable {
+  let history: [MarcoHistoryItem]
+}
+
+private struct MarcoBridgeLiveGroupsRes: Decodable {
+  let groups: [MarcoLiveGroup]
+  let sourceId: String
+}
+
+private struct MarcoBridgeAnime4kShadersRes: Decodable {
+  let shaderPaths: [String]
+}
+
+private struct MarcoBridgeVideoSkipRes: Decodable {
+  let skipIntroSec: Int?
+  let skipOutroSec: Int?
+  let videoSkipRecordCount: Int?
+}
+
+private struct MarcoBridgeVideoSkipClearRes: Decodable {
+  let videoSkipRecordCount: Int?
+}
+
+private struct MarcoBridgeDanmuCommentsRes: Decodable {
+  let comments: [MarcoDanmuComment]
+}
+
+private struct MarcoBridgeDanmuCandidatesRes: Decodable {
+  let candidates: [MarcoDanmuCandidate]
+}
+
+private struct MarcoBridgeSubscriptionRefreshRes: Decodable {
+  let refreshedCount: Int
+  let failedCount: Int
+  let message: String
+  let snapshot: MarcoAppSnapshot?
+}
+
+private struct MarcoBridgeDownloadEnqueueRes: Decodable {
+  let addedCount: Int?
+  let downloads: [MarcoDownloadTask]
+}
+
+private struct MarcoBridgeDownloadsRes: Decodable {
+  let downloads: [MarcoDownloadTask]
+}
+
+private struct MarcoBridgeNetdiskStatusRes: Decodable {
+  let netdiskStatus: [MarcoNetdiskDriveStatus]
+  let driveOrder: [String]
+}
+
+private struct MarcoBridgeQuarkListRes: Decodable {
+  let items: [MarcoQuarkFileItem]
+}
+
+private struct MarcoBridgeSettingsUpdateRes: Decodable {
+  let settings: MarcoSettings
+  let cacheStats: MarcoCacheStats
+}
+
+private struct MarcoBridgeCacheClearRes: Decodable {
+  let cacheStats: MarcoCacheStats
+}
+
+private struct MarcoBridgeSyncRunRes: Decodable {
+  let message: String
+  let snapshot: MarcoAppSnapshot?
+}
+
+private struct MarcoBridgeScrapeCandidatesRes: Decodable {
+  let candidates: [MarcoScrapeCandidate]
 }
 
 // MARK: - Unified App Store
@@ -362,8 +457,10 @@ final class MarcoAppStore: ObservableObject {
   @Published var lanServerInfo = MarcoLanServerInfo()
   @Published var updateInfo: MarcoUpdateInfo?
   @Published var isCheckingUpdate = false
+  @Published var updateCheckError: String? = nil
   @Published var updateDownloadProgress: Double?
   @Published var updateDownloadStatus: String = ""
+  @Published var updateDownloadedFilePath: String? = nil
 
   // Privacy 5-tap trigger
   private var logoTapTimestamps: [Date] = []
@@ -443,6 +540,7 @@ final class MarcoAppStore: ObservableObject {
       let siteKey = (payload["siteKey"] as? String) ?? ""
       let siteName = (payload["siteName"] as? String) ?? siteKey
       if let rawVideos = payload["videos"],
+         JSONSerialization.isValidJSONObject(rawVideos),
          let data = try? JSONSerialization.data(withJSONObject: rawVideos),
          let videos = try? JSONDecoder().decode([MarcoVideo].self, from: data),
          !videos.isEmpty {
@@ -464,20 +562,22 @@ final class MarcoAppStore: ObservableObject {
       }
     case "downloadsUpdated":
       if let raw = payload["downloads"],
+         JSONSerialization.isValidJSONObject(raw),
          let data = try? JSONSerialization.data(withJSONObject: raw),
          let decoded = try? JSONDecoder().decode([MarcoDownloadTask].self, from: data) {
         downloads = decoded
       }
     case "historyUpdated":
       if let raw = payload["history"],
+         JSONSerialization.isValidJSONObject(raw),
          let data = try? JSONSerialization.data(withJSONObject: raw),
          let decoded = try? JSONDecoder().decode([MarcoHistoryItem].self, from: data) {
         history = decoded
       }
     case "liveProbeProgress":
       if let pid = payload["probeId"] as? String, pid == activeLiveProbeId {
-        let done = (payload["completed"] as? Int) ?? 0
-        let total = (payload["total"] as? Int) ?? 0
+        let done = (payload["completed"] as? NSNumber)?.intValue ?? 0
+        let total = (payload["total"] as? NSNumber)?.intValue ?? 0
         liveProbeProgressText = "测速中 \(done)/\(total)"
       }
     case "liveProbeDone":
@@ -485,21 +585,27 @@ final class MarcoAppStore: ObservableObject {
         isProbingLive = false
         liveProbeProgressText = ""
         if let raw = payload["groups"],
+           JSONSerialization.isValidJSONObject(raw),
            let data = try? JSONSerialization.data(withJSONObject: raw),
            let decoded = try? JSONDecoder().decode([MarcoLiveGroup].self, from: data) {
           liveGroups = decoded
         }
-        showToast("直播源测速完成")
+        if let err = payload["error"] as? String, !err.isEmpty {
+          showToast("直播源测速失败：\(err)", isError: true)
+        } else {
+          showToast("直播源测速完成")
+        }
       }
     case "refreshProgress":
       if let msg = payload["message"] as? String, !msg.isEmpty {
         showToast(msg)
       }
     case "updateDownloadProgress":
-      let progress = (payload["progress"] as? Double) ?? 0
+      let rawProgress = (payload["progress"] as? NSNumber)?.doubleValue ?? 0
+      let progress = rawProgress.isFinite ? min(1.0, max(0.0, rawProgress)) : 0
       updateDownloadProgress = progress
-      let received = (payload["receivedBytes"] as? Int) ?? 0
-      let total = (payload["totalBytes"] as? Int) ?? 0
+      let received = max(0, (payload["receivedBytes"] as? NSNumber)?.intValue ?? 0)
+      let total = max(0, (payload["totalBytes"] as? NSNumber)?.intValue ?? 0)
       updateDownloadStatus = total > 0
         ? "正在下载 \(MarcoFormatters.byteSize(received)) / \(MarcoFormatters.byteSize(total))"
         : "正在下载 \(MarcoFormatters.byteSize(received))"
@@ -528,7 +634,7 @@ final class MarcoAppStore: ObservableObject {
     guard let win = mainWindow else { return }
     let info = win.marcoBuildDisplayRefreshInfo()
     displayRefreshInfo = MarcoDisplayRefreshInfo(
-      refreshRateHz: (info["refreshRateHz"] as? Double) ?? 60.0,
+      refreshRateHz: (info["refreshRateHz"] as? NSNumber)?.doubleValue ?? 60.0,
       vsyncPaced: (info["vsyncPaced"] as? Bool) ?? true,
       isVariableRefresh: (info["isVariableRefresh"] as? Bool) ?? false,
       source: (info["source"] as? String) ?? "unknown",
@@ -539,9 +645,9 @@ final class MarcoAppStore: ObservableObject {
   func applyThemeModeToApp(_ mode: String) {
     switch mode.lowercased() {
     case "light":
-      NSApp.appearance = NSAppearance(named: .aqua)
+      NSApp.appearance = NSAppearance(named: NSAppearance.Name.aqua)
     case "dark":
-      NSApp.appearance = NSAppearance(named: .darkAqua)
+      NSApp.appearance = NSAppearance(named: NSAppearance.Name.darkAqua)
     default:
       NSApp.appearance = nil
     }
@@ -696,10 +802,7 @@ final class MarcoAppStore: ObservableObject {
     guard settings.showCuratedDiscovery else { return }
     if !forceRefresh && !curatedModules.isEmpty { return }
     isLoadingCurated = true
-    struct CuratedWrapper: Decodable {
-      let modules: [MarcoCuratedModule]
-    }
-    if let res: CuratedWrapper = try? await bridge.call(
+    if let res: MarcoBridgeCuratedModulesRes = try? await bridge.call(
       "fetchCuratedModules",
       params: ["forceRefresh": forceRefresh]
     ) {
@@ -848,8 +951,7 @@ final class MarcoAppStore: ObservableObject {
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
       detailPayload = payload
       if !payload.video.actor.isEmpty {
-        struct CastWrapper: Decodable { let cast: [MarcoCastMember] }
-        if let castRes: CastWrapper = try? await bridge.call(
+        if let castRes: MarcoBridgeCastRes = try? await bridge.call(
           "fetchCastAvatars",
           params: [
             "title": payload.video.title,
@@ -871,12 +973,8 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func toggleFavorite(siteKey: String, video: MarcoVideo) async {
-    struct FavResult: Decodable {
-      let isFavorite: Bool
-      let favorites: [MarcoFavorite]
-    }
     do {
-      let res: FavResult = try await bridge.call(
+      let res: MarcoBridgeFavoriteToggleRes = try await bridge.call(
         "toggleFavorite",
         params: [
           "siteKey": siteKey,
@@ -907,8 +1005,7 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func removeHistoryItem(_ item: MarcoHistoryItem) async {
-    struct HistRes: Decodable { let history: [MarcoHistoryItem] }
-    if let res: HistRes = try? await bridge.call(
+    if let res: MarcoBridgeHistoryListRes = try? await bridge.call(
       "removeHistoryItem",
       params: ["siteKey": item.site, "videoId": item.videoId]
     ) {
@@ -933,12 +1030,8 @@ final class MarcoAppStore: ObservableObject {
     selectedLiveSourceId = targetId
     isLoadingLive = true
     liveError = nil
-    struct LiveRes: Decodable {
-      let groups: [MarcoLiveGroup]
-      let sourceId: String
-    }
     do {
-      let res: LiveRes = try await bridge.call(
+      let res: MarcoBridgeLiveGroupsRes = try await bridge.call(
         "fetchLiveGroups",
         params: ["sourceId": targetId, "forceRefresh": forceRefresh]
       )
@@ -994,6 +1087,27 @@ final class MarcoAppStore: ObservableObject {
     } catch {
       showToast("导入直播源失败：\(error.localizedDescription)", isError: true)
       return false
+    }
+  }
+
+  func deleteStandaloneLive(id: String) async {
+    do {
+      let snapshot: MarcoAppSnapshot = try await bridge.call(
+        "deleteStandaloneLive",
+        params: ["id": id]
+      )
+      if selectedLiveSourceId == id || !snapshot.lives.contains(where: { $0.id == selectedLiveSourceId }) {
+        selectedLiveSourceId = snapshot.lives.first?.id ?? ""
+      }
+      applySnapshot(snapshot)
+      if selectedLiveSourceId.isEmpty {
+        liveGroups = []
+      } else {
+        await loadLiveGroups(sourceId: selectedLiveSourceId, forceRefresh: true)
+      }
+      showToast("已删除自建直播源")
+    } catch {
+      showToast("删除直播源失败：\(error.localizedDescription)", isError: true)
     }
   }
 
@@ -1103,8 +1217,7 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func fetchAnime4kShaderPaths(preset: MarcoAnime4kPreset) async -> [String] {
-    struct ShaderRes: Decodable { let shaderPaths: [String] }
-    let res: ShaderRes? = try? await bridge.call(
+    let res: MarcoBridgeAnime4kShadersRes? = try? await bridge.call(
       "getAnime4kShaders",
       params: ["preset": preset.rawValue]
     )
@@ -1116,15 +1229,65 @@ final class MarcoAppStore: ObservableObject {
     var params: [String: Any] = ["siteKey": siteKey, "videoId": videoId]
     if let intro = introSec { params["introSec"] = intro }
     if let outro = outroSec { params["outroSec"] = outro }
-    try? await bridge.callVoid("setVideoSkip", params: params)
-    showToast("已保存本片片头/片尾跳过设置")
+    do {
+      let res: MarcoBridgeVideoSkipRes = try await bridge.call("setVideoSkip", params: params)
+      let resolvedIntro = max(0, res.skipIntroSec ?? introSec ?? 0)
+      let resolvedOutro = max(0, res.skipOutroSec ?? outroSec ?? 0)
+      if let count = res.videoSkipRecordCount {
+        settings.videoSkipRecordCount = count
+      }
+      if let cur = detailPayload,
+         cur.video.id == videoId && (cur.siteKey == siteKey || siteKey.isEmpty) {
+        detailPayload = MarcoDetailPayload(
+          siteKey: cur.siteKey,
+          siteName: cur.siteName,
+          video: cur.video,
+          isFavorite: cur.isFavorite,
+          history: cur.history,
+          skipIntroSec: resolvedIntro,
+          skipOutroSec: resolvedOutro,
+          scrapeOverride: cur.scrapeOverride,
+          recommendedLineIndex: cur.recommendedLineIndex
+        )
+      }
+      NotificationCenter.default.post(
+        name: Notification.Name("MarcoVideoSkipUpdated"),
+        object: nil,
+        userInfo: [
+          "siteKey": siteKey,
+          "videoId": videoId,
+          "skipIntroSec": resolvedIntro,
+          "skipOutroSec": resolvedOutro,
+        ]
+      )
+      showToast("已保存本片片头/片尾跳过设置")
+    } catch {
+      showToast("保存跳过设置失败：\(error.localizedDescription)", isError: true)
+    }
   }
 
   func clearAllVideoSkips() async {
-    struct SkipClearRes: Decodable { let videoSkipRecordCount: Int? }
     do {
-      let res: SkipClearRes = try await bridge.call("clearAllVideoSkips")
+      let res: MarcoBridgeVideoSkipClearRes = try await bridge.call("clearAllVideoSkips")
       settings.videoSkipRecordCount = res.videoSkipRecordCount ?? 0
+      if let cur = detailPayload {
+        detailPayload = MarcoDetailPayload(
+          siteKey: cur.siteKey,
+          siteName: cur.siteName,
+          video: cur.video,
+          isFavorite: cur.isFavorite,
+          history: cur.history,
+          skipIntroSec: 0,
+          skipOutroSec: 0,
+          scrapeOverride: cur.scrapeOverride,
+          recommendedLineIndex: cur.recommendedLineIndex
+        )
+      }
+      NotificationCenter.default.post(
+        name: Notification.Name("MarcoVideoSkipUpdated"),
+        object: nil,
+        userInfo: ["clearAll": true]
+      )
       showToast("已清空全部单片跳过记录")
     } catch {
       showToast("清空跳过记录失败：\(error.localizedDescription)", isError: true)
@@ -1139,7 +1302,7 @@ final class MarcoAppStore: ObservableObject {
     seasonNumber: Int? = nil,
     fileName: String = "",
     durationSec: Double = 0,
-    animeIdOverride: Int? = nil,
+    animeIdOverride: String? = nil,
     episodeIdOverride: Int? = nil,
     sourceOrigin: String? = nil
   ) async -> MarcoDanmuSessionPayload? {
@@ -1150,24 +1313,39 @@ final class MarcoAppStore: ObservableObject {
       "durationSec": durationSec,
     ]
     if let s = seasonNumber { params["seasonNumber"] = s }
-    if let aid = animeIdOverride, aid > 0 { params["animeIdOverride"] = aid }
+    if let aid = animeIdOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
+      params["animeIdOverride"] = aid
+    }
     if let eid = episodeIdOverride, eid > 0 { params["episodeIdOverride"] = eid }
     if let origin = sourceOrigin, !origin.isEmpty { params["sourceOrigin"] = origin }
     return try? await bridge.call("danmuMatchAndOpen", params: params)
   }
 
+  func searchDanmuCandidates(keyword: String) async -> [MarcoDanmuCandidate] {
+    let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return [] }
+    let res: MarcoBridgeDanmuCandidatesRes? = try? await bridge.call(
+      "danmuSearchCandidates",
+      params: ["keyword": trimmed]
+    )
+    return res?.candidates ?? []
+  }
+
   func fetchDanmuByEpisodeId(episodeId: Int, sourceOrigin: String = "") async -> [MarcoDanmuComment] {
-    struct CommentsRes: Decodable { let comments: [MarcoDanmuComment] }
     var params: [String: Any] = ["episodeId": episodeId]
     if !sourceOrigin.isEmpty { params["sourceOrigin"] = sourceOrigin }
-    let res: CommentsRes? = try? await bridge.call("danmuFetchByEpisodeId", params: params)
+    let res: MarcoBridgeDanmuCommentsRes? = try? await bridge.call("danmuFetchByEpisodeId", params: params)
     return res?.comments ?? []
   }
 
   func saveDanmuSettings(_ updated: MarcoDanmuSettings) async {
     danmuSettings = updated
     do {
-      try await bridge.callVoid("danmuSaveSettings", params: ["settings": updated.toDictionary()])
+      let saved: MarcoDanmuSettings = try await bridge.call(
+        "danmuSaveSettings",
+        params: ["settings": updated.toDictionary()]
+      )
+      self.danmuSettings = saved
     } catch {
       showToast("保存弹幕设置失败：\(error.localizedDescription)", isError: true)
     }
@@ -1242,16 +1420,10 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func refreshSubscriptions(subscriptionId: String? = nil) async {
-    struct RefreshRes: Decodable {
-      let refreshedCount: Int
-      let failedCount: Int
-      let message: String
-      let snapshot: MarcoAppSnapshot?
-    }
     do {
       var params: [String: Any] = [:]
       if let sid = subscriptionId { params["subscriptionId"] = sid }
-      let res: RefreshRes = try await bridge.call("refreshSubscriptions", params: params)
+      let res: MarcoBridgeSubscriptionRefreshRes = try await bridge.call("refreshSubscriptions", params: params)
       if let snap = res.snapshot {
         applySnapshot(snap)
       }
@@ -1314,22 +1486,31 @@ final class MarcoAppStore: ObservableObject {
   // MARK: - Downloads
 
   func enqueueDownloads(siteKey: String, video: MarcoVideo, lineName: String, episodes: [(index: Int, episode: MarcoEpisode)]) async {
-    struct DlRes: Decodable { let downloads: [MarcoDownloadTask] }
-    let items: [[String: Any]] = episodes.map { pair in
-      [
-        "index": pair.index,
-        "episode": [
-          "name": pair.episode.name,
-          "url": pair.episode.url,
-          "headers": pair.episode.headers,
-          "externalAudioUrl": pair.episode.externalAudioUrl,
-          "sourceItemId": pair.episode.sourceItemId,
-          "originalFileName": pair.episode.originalFileName,
-        ],
+    let items: [[String: Any]] = episodes.map { pair -> [String: Any] in
+      var epDict: [String: Any] = [
+        "name": pair.episode.name,
+        "url": pair.episode.url,
+        "headers": pair.episode.headers,
+        "externalAudioUrl": pair.episode.externalAudioUrl,
+        "sourceItemId": pair.episode.sourceItemId,
+        "originalFileName": pair.episode.originalFileName,
+        "directoryPath": pair.episode.directoryPath,
+        "cloudProvider": pair.episode.cloudProvider,
       ]
+      if let s = pair.episode.sourceSeasonNumber {
+        epDict["sourceSeasonNumber"] = s
+      }
+      if let e = pair.episode.sourceEpisodeNumber {
+        epDict["sourceEpisodeNumber"] = e
+      }
+      let itemDict: [String: Any] = [
+        "index": pair.index,
+        "episode": epDict,
+      ]
+      return itemDict
     }
     do {
-      let res: DlRes = try await bridge.call(
+      let res: MarcoBridgeDownloadEnqueueRes = try await bridge.call(
         "downloadEnqueue",
         params: [
           "siteKey": siteKey,
@@ -1341,29 +1522,30 @@ final class MarcoAppStore: ObservableObject {
         ]
       )
       downloads = res.downloads
-      showToast("已添加 \(episodes.count) 集至离线下载")
+      if (res.addedCount ?? res.downloads.count) == 0 {
+        showToast("所选剧集已在下载列表中")
+      } else {
+        showToast("已添加 \(res.addedCount ?? episodes.count) 集至离线下载")
+      }
     } catch {
       showToast("添加下载失败：\(error.localizedDescription)", isError: true)
     }
   }
 
   func pauseDownload(id: String) async {
-    struct DlRes: Decodable { let downloads: [MarcoDownloadTask] }
-    if let res: DlRes = try? await bridge.call("downloadPause", params: ["id": id]) {
+    if let res: MarcoBridgeDownloadsRes = try? await bridge.call("downloadPause", params: ["id": id]) {
       downloads = res.downloads
     }
   }
 
   func resumeDownload(id: String) async {
-    struct DlRes: Decodable { let downloads: [MarcoDownloadTask] }
-    if let res: DlRes = try? await bridge.call("downloadResume", params: ["id": id]) {
+    if let res: MarcoBridgeDownloadsRes = try? await bridge.call("downloadResume", params: ["id": id]) {
       downloads = res.downloads
     }
   }
 
   func removeDownload(id: String) async {
-    struct DlRes: Decodable { let downloads: [MarcoDownloadTask] }
-    if let res: DlRes = try? await bridge.call("downloadRemove", params: ["id": id]) {
+    if let res: MarcoBridgeDownloadsRes = try? await bridge.call("downloadRemove", params: ["id": id]) {
       downloads = res.downloads
     }
   }
@@ -1387,12 +1569,8 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func saveNetdiskCredential(drive: String, credential: String) async -> Bool {
-    struct NetdiskRes: Decodable {
-      let netdiskStatus: [MarcoNetdiskDriveStatus]
-      let driveOrder: [String]
-    }
     do {
-      let res: NetdiskRes = try await bridge.call(
+      let res: MarcoBridgeNetdiskStatusRes = try await bridge.call(
         "netdiskSaveCredential",
         params: ["drive": drive, "credential": credential]
       )
@@ -1407,11 +1585,7 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func clearNetdiskCredential(drive: String) async {
-    struct NetdiskRes: Decodable {
-      let netdiskStatus: [MarcoNetdiskDriveStatus]
-      let driveOrder: [String]
-    }
-    if let res: NetdiskRes = try? await bridge.call("netdiskClearCredential", params: ["drive": drive]) {
+    if let res: MarcoBridgeNetdiskStatusRes = try? await bridge.call("netdiskClearCredential", params: ["drive": drive]) {
       netdiskStatus = res.netdiskStatus
       driveOrder = res.driveOrder
       showToast("已退出网盘账号")
@@ -1420,7 +1594,16 @@ final class MarcoAppStore: ObservableObject {
 
   func setDriveOrder(_ order: [String]) async {
     driveOrder = order
-    try? await bridge.callVoid("netdiskSetOrder", params: ["order": order])
+    do {
+      let res: MarcoBridgeNetdiskStatusRes = try await bridge.call(
+        "netdiskSetOrder",
+        params: ["order": order]
+      )
+      netdiskStatus = res.netdiskStatus
+      driveOrder = res.driveOrder
+    } catch {
+      showToast("更新网盘优先级失败：\(error.localizedDescription)", isError: true)
+    }
   }
 
   func loadQuarkOwnedFolder(folderId: String = "0", folderName: String? = nil) async {
@@ -1431,9 +1614,8 @@ final class MarcoAppStore: ObservableObject {
     } else if let name = folderName, !quarkFolderStack.contains(where: { $0.id == folderId }) {
       quarkFolderStack.append((folderId, name))
     }
-    struct QuarkRes: Decodable { let items: [MarcoQuarkFileItem] }
     do {
-      let res: QuarkRes = try await bridge.call(
+      let res: MarcoBridgeQuarkListRes = try await bridge.call(
         "quarkListOwned",
         params: ["folderId": folderId, "page": 1]
       )
@@ -1467,12 +1649,8 @@ final class MarcoAppStore: ObservableObject {
   // MARK: - Settings, Sync, Backup, Spider, Update & Diagnostics
 
   func updateSettings(_ patch: [String: Any]) async {
-    struct SettingsRes: Decodable {
-      let settings: MarcoSettings
-      let cacheStats: MarcoCacheStats
-    }
     do {
-      let res: SettingsRes = try await bridge.call("settingsUpdate", params: ["patch": patch])
+      let res: MarcoBridgeSettingsUpdateRes = try await bridge.call("settingsUpdate", params: ["patch": patch])
       settings = res.settings
       cacheStats = res.cacheStats
       if let mode = patch["appThemeMode"] as? String {
@@ -1488,8 +1666,7 @@ final class MarcoAppStore: ObservableObject {
       MarcoPosterImageCache.shared.clear()
       URLCache.shared.removeAllCachedResponses()
     }
-    struct CacheRes: Decodable { let cacheStats: MarcoCacheStats }
-    if let res: CacheRes = try? await bridge.call("cacheClear", params: ["scope": scope]) {
+    if let res: MarcoBridgeCacheClearRes = try? await bridge.call("cacheClear", params: ["scope": scope]) {
       cacheStats = res.cacheStats
     }
     if scope == "all" || scope == "search" {
@@ -1528,12 +1705,8 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func runWebdavSync() async {
-    struct SyncRes: Decodable {
-      let message: String
-      let snapshot: MarcoAppSnapshot?
-    }
     do {
-      let res: SyncRes = try await bridge.call("syncRunWebdav")
+      let res: MarcoBridgeSyncRunRes = try await bridge.call("syncRunWebdav")
       if let snap = res.snapshot {
         applySnapshot(snap)
       }
@@ -1570,12 +1743,8 @@ final class MarcoAppStore: ObservableObject {
   }
 
   func syncWithLanPeer(_ urlOrQr: String) async {
-    struct SyncRes: Decodable {
-      let message: String
-      let snapshot: MarcoAppSnapshot?
-    }
     do {
-      let res: SyncRes = try await bridge.call("lanSyncWithPeer", params: ["urlOrQr": urlOrQr])
+      let res: MarcoBridgeSyncRunRes = try await bridge.call("lanSyncWithPeer", params: ["urlOrQr": urlOrQr])
       if let snap = res.snapshot {
         applySnapshot(snap)
       }
@@ -1608,6 +1777,52 @@ final class MarcoAppStore: ObservableObject {
     }
   }
 
+  func importSpiderPack(url: String = "", rawJson: String = "") async {
+    do {
+      spiderStatus = try await bridge.call(
+        "spiderImportPack",
+        params: [
+          "url": url,
+          "rawJson": rawJson,
+          "json": rawJson,
+        ]
+      )
+      showToast("已导入蜘蛛扩展适配包")
+    } catch {
+      showToast("导入蜘蛛扩展适配包失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func toggleSpiderPack(packId: String, enabled: Bool) async {
+    do {
+      spiderStatus = try await bridge.call(
+        "spiderTogglePack",
+        params: [
+          "packId": packId,
+          "id": packId,
+          "enabled": enabled,
+        ]
+      )
+    } catch {
+      showToast("切换蜘蛛扩展适配包失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func removeSpiderPack(packId: String) async {
+    do {
+      spiderStatus = try await bridge.call(
+        "spiderRemovePack",
+        params: [
+          "packId": packId,
+          "id": packId,
+        ]
+      )
+      showToast("已移除蜘蛛扩展适配包")
+    } catch {
+      showToast("移除蜘蛛扩展适配包失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
   func saveSpiderGateway(enabled: Bool, url: String, token: String?, deviceName: String) async {
     var params: [String: Any] = [
       "enabled": enabled,
@@ -1623,12 +1838,67 @@ final class MarcoAppStore: ObservableObject {
     }
   }
 
+  func checkSpiderGatewayHealth() async {
+    do {
+      let dict = try await bridge.callDictionary("spiderCheckGatewayHealth")
+      let isHealthy = (dict["ok"] as? Bool) ?? true
+      let msg = (dict["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if !msg.isEmpty {
+        showToast(msg, isError: !isHealthy)
+      } else if isHealthy {
+        let latency = (dict["latencyMs"] as? NSNumber)?.intValue ?? 0
+        showToast(latency > 0 ? "Spider 网关连接正常（\(latency) ms）" : "Spider 网关连接正常")
+      } else {
+        showToast("Spider 网关连接异常", isError: true)
+      }
+    } catch {
+      showToast("检测 Spider 网关失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func discoverLanSpiderGateways() async -> [String] {
+    do {
+      let dict = try await bridge.callDictionary("spiderDiscoverLanGateways")
+      var discovered: [String] = []
+      if let items = dict["gateways"] as? [[String: Any]] {
+        for item in items {
+          let rawUrl = ((item["baseUrl"] as? String) ?? (item["url"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          if !rawUrl.isEmpty && !discovered.contains(rawUrl) {
+            discovered.append(rawUrl)
+          }
+        }
+      } else if let urls = dict["gateways"] as? [String] {
+        for rawUrl in urls {
+          let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty && !discovered.contains(trimmed) {
+            discovered.append(trimmed)
+          }
+        }
+      }
+      if let extraUrls = dict["urls"] as? [String] {
+        for rawUrl in extraUrls {
+          let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty && !discovered.contains(trimmed) {
+            discovered.append(trimmed)
+          }
+        }
+      }
+      return discovered
+    } catch {
+      showToast("扫描局域网 Spider 网关失败：\(error.localizedDescription)", isError: true)
+      return []
+    }
+  }
+
   func checkForUpdates(presentSheet: Bool = true) async {
     isCheckingUpdate = true
+    updateCheckError = nil
     if presentSheet { showUpdateSheet = true }
     do {
       updateInfo = try await bridge.call("updateCheck")
     } catch {
+      updateCheckError = error.localizedDescription
       showToast("检查更新失败：\(error.localizedDescription)", isError: true)
     }
     isCheckingUpdate = false
@@ -1636,18 +1906,26 @@ final class MarcoAppStore: ObservableObject {
 
   func downloadUpdatePackage() async {
     updateDownloadProgress = 0
+    updateDownloadedFilePath = nil
     updateDownloadStatus = "正在准备下载…"
     do {
       let dict = try await bridge.callDictionary("updateDownload")
       let path = (dict["filePath"] as? String) ?? ""
       updateDownloadProgress = 1.0
+      updateDownloadedFilePath = path.isEmpty ? nil : path
       updateDownloadStatus = path.isEmpty ? "下载并校验完成" : "已保存到：\(path)"
-      showToast("更新包下载并 SHA-256 校验通过，已在访达中显示")
+      showToast("更新包下载并 SHA-256 校验通过")
     } catch {
       updateDownloadProgress = nil
       updateDownloadStatus = ""
       showToast("下载更新失败：\(error.localizedDescription)", isError: true)
     }
+  }
+
+  func revealDownloadedUpdateInFinder() {
+    guard let path = updateDownloadedFilePath, !path.isEmpty else { return }
+    let fileURL = URL(fileURLWithPath: path)
+    NSWorkspace.shared.activateFileViewerSelecting([fileURL])
   }
 
   func exportDiagnosticsBundle() async {
@@ -1663,8 +1941,10 @@ final class MarcoAppStore: ObservableObject {
   // MARK: - Series Scrape Helpers
 
   func searchScrapeCandidates(keyword: String) async -> [MarcoScrapeCandidate] {
-    struct Res: Decodable { let candidates: [MarcoScrapeCandidate] }
-    let res: Res? = try? await bridge.call("searchScrapeCandidates", params: ["keyword": keyword])
+    let res: MarcoBridgeScrapeCandidatesRes? = try? await bridge.call(
+      "searchScrapeCandidates",
+      params: ["keyword": keyword]
+    )
     return res?.candidates ?? []
   }
 
@@ -1684,6 +1964,22 @@ final class MarcoAppStore: ObservableObject {
       }
     } catch {
       showToast("保存校准失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func clearScrapeOverride(siteKey: String, videoId: String) async {
+    do {
+      try await bridge.callVoid(
+        "clearScrapeOverride",
+        params: ["siteKey": siteKey, "videoId": videoId]
+      )
+      showToast("已恢复默认刮削配置")
+      if let target = presentedDetailTarget,
+         target.videoId == videoId && (target.siteKey == siteKey || siteKey.isEmpty) {
+        await loadDetail(for: target)
+      }
+    } catch {
+      showToast("清除刮削配置失败：\(error.localizedDescription)", isError: true)
     }
   }
 }

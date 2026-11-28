@@ -259,7 +259,8 @@ final class MarcoLibmpvEngine {
     startEventLoop()
   }
 
-  deinit {
+  deinit
+  {
     shutdown()
   }
 
@@ -423,13 +424,17 @@ final class MarcoLibmpvEngine {
       }
     }
 
+    let formattedHeaderFields = extraHeaderLines.isEmpty
+      ? ""
+      : extraHeaderLines.map { "%\($0.utf8.count)%\($0)" }.joined(separator: ":")
+
     _ = withActiveHandle { mpv in
       library.setPropertyString(mpv, name: "user-agent", value: userAgent)
       library.setPropertyString(mpv, name: "referrer", value: referrer)
       library.setPropertyString(
         mpv,
         name: "http-header-fields",
-        value: extraHeaderLines.joined(separator: ",")
+        value: formattedHeaderFields
       )
     }
   }
@@ -652,7 +657,7 @@ final class MarcoLibmpvEngine {
               let eventPtr = self.library.mpv_wait_event(activeMpv, 0.25) else {
           continue
         }
-        let event = eventPtr.pointee
+        let event = eventPtr.assumingMemoryBound(to: MpvEvent.self).pointee
         if event.event_id == MPV_EVENT_NONE {
           continue
         }
@@ -1066,7 +1071,8 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
     installPlayerObservers()
   }
 
-  deinit {
+  deinit
+  {
     shutdown()
   }
 
@@ -1459,7 +1465,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
 
 // MARK: - Thread-Safe Display Sleep Wakelock Helper
 
-private final class MarcoWakeLockManager {
+private final class MarcoWakeLockManager: @unchecked Sendable {
   private let lock = NSLock()
   private var activity: NSObjectProtocol?
 
@@ -1483,7 +1489,8 @@ private final class MarcoWakeLockManager {
     setActive(false)
   }
 
-  deinit {
+  deinit
+  {
     release()
   }
 }
@@ -1611,10 +1618,6 @@ final class MarcoPlayerController: ObservableObject {
       self.backendKind = .avPlayer
       wireEngineCallbacks()
     }
-  }
-
-  deinit {
-    wakeLock.release()
   }
 
   private func ensureEngineReady() {
@@ -2057,6 +2060,32 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   // MARK: - Intro / Outro Skip Countdown
+
+  func updateSkipConfiguration(introSec: Int, outroSec: Int) {
+    guard !isLive else {
+      effectiveSkipIntroSec = 0
+      effectiveSkipOutroSec = 0
+      cancelSkipCountdownInternal(markHandled: false)
+      return
+    }
+    let nextIntro = max(0, introSec)
+    let nextOutro = max(0, outroSec)
+    let introChanged = (nextIntro != effectiveSkipIntroSec)
+    let outroChanged = (nextOutro != effectiveSkipOutroSec)
+
+    if introChanged || outroChanged {
+      cancelSkipCountdownInternal(markHandled: false)
+    }
+    effectiveSkipIntroSec = nextIntro
+    effectiveSkipOutroSec = nextOutro
+    if introChanged {
+      introSkipHandledForEpisode = nextIntro <= 0 || position >= Double(nextIntro)
+    }
+    if outroChanged {
+      outroSkipHandledForEpisode = false
+    }
+    evaluateSkipWindows()
+  }
 
   func cancelSkipCountdown() {
     cancelSkipCountdownInternal(markHandled: true)

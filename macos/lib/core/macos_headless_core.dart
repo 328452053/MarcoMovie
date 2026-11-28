@@ -98,6 +98,19 @@ class _PlaybackLeaseBundle {
   }
 }
 
+class _CachedPrebufferedEpisode {
+  final CmsEpisode episode;
+  final DateTime cachedAt;
+
+  const _CachedPrebufferedEpisode({
+    required this.episode,
+    required this.cachedAt,
+  });
+
+  bool isExpired(DateTime now, {Duration ttl = const Duration(seconds: 90)}) =>
+      now.difference(cachedAt) > ttl;
+}
+
 /// Headless background Dart core engine bridge for the native SwiftUI macOS app.
 ///
 /// Communicates exclusively over `marco_movie/native_core` using UTF-8 JSON
@@ -114,6 +127,7 @@ class MacosHeadlessCoreBridge {
   static const String _defaultVodUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 '
       '(KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+  static const Duration _prebufferedEpisodeTtl = Duration(seconds: 90);
 
   static MacosHeadlessCoreBridge? _active;
   static MacosHeadlessCoreBridge? get active => _active;
@@ -148,12 +162,14 @@ class MacosHeadlessCoreBridge {
   String _appVersion = fallbackAppVersion;
   String _buildNumber = fallbackBuildNumber;
   AppUpdate? _lastCheckedUpdate;
+  UpdateCancellation? _activeUpdateCancel;
   LanSyncServer? _lanSyncServer;
 
   Timer? _downloadThrottleTimer;
   bool _downloadEmitPending = false;
 
   final Map<String, _PlaybackLeaseBundle> _activeLeases = {};
+  final Map<String, Completer<void>> _inFlightResolutions = {};
   final Map<String, EmbyPlaybackSession> _activeEmbySessions = {};
   final Map<String, StreamSubscription<(CmsSite, List<CmsVideo>)>>
       _activeSearches = {};
@@ -161,6 +177,7 @@ class MacosHeadlessCoreBridge {
   final Map<String, NetdiskQrSession> _activeQrSessions = {};
   final Map<String, String> _danmuEpisodeIdToBound = {};
   final Map<String, Map<String, String>> _embyHeaderCache = {};
+  final Map<String, _CachedPrebufferedEpisode> _prebufferedEpisodeCache = {};
   Completer<void>? _activePrebufferCancel;
 
   MacosHeadlessCoreBridge({
@@ -205,6 +222,12 @@ class MacosHeadlessCoreBridge {
 
   bool get isPrivateUnlocked => _privateUnlocked;
   bool get isStarted => _started;
+
+  @visibleForTesting
+  int get activeLeaseCount => _activeLeases.length;
+
+  @visibleForTesting
+  int get inFlightResolutionCount => _inFlightResolutions.length;
 
   /// Creates, binds, and starts the active headless core bridge.
   static Future<MacosHeadlessCoreBridge> start({
@@ -536,6 +559,7 @@ class MacosHeadlessCoreBridge {
       case 'bootstrap':
         return _rpcBootstrap();
       case 'ackOfficialNotice':
+      case 'acknowledgeOfficialNotice':
         return _rpcAckOfficialNotice(args);
       case 'shutdown':
         return _rpcShutdown();
@@ -753,10 +777,14 @@ class MacosHeadlessCoreBridge {
     final prefs = await _ensurePrefs();
     final version = _str(args, 'version').trim();
     final target = version.isNotEmpty ? version : _appVersion;
+    if (prefs.get(keyOfficialNoticeAckVersion) is! String?) {
+      await prefs.remove(keyOfficialNoticeAckVersion);
+    }
     await prefs.setString(keyOfficialNoticeAckVersion, target);
     return <String, dynamic>{
       'success': true,
       'officialNoticeAckVersion': target,
+      'officialNoticeAcknowledged': true,
     };
   }
 
@@ -770,10 +798,19 @@ class MacosHeadlessCoreBridge {
     _downloadThrottleTimer = null;
     _downloadEmitPending = false;
 
+    _activeUpdateCancel?.cancel();
+    _activeUpdateCancel = null;
+
     if (_activePrebufferCancel != null && !_activePrebufferCancel!.isCompleted) {
       _activePrebufferCancel!.complete();
     }
     _activePrebufferCancel = null;
+    _prebufferedEpisodeCache.clear();
+
+    for (final inFlight in _inFlightResolutions.values) {
+      if (!inFlight.isCompleted) inFlight.complete();
+    }
+    _inFlightResolutions.clear();
 
     final searches = _activeSearches.values.toList();
     _activeSearches.clear();
@@ -1472,23 +1509,30 @@ class MacosHeadlessCoreBridge {
         : visible.where((s) => requestedSiteKeys.contains(s.key)).toList();
 
     final stream = client.searchAcrossSites(targets, keyword);
+    final pendingBatches = <Future<void>>[];
     late final StreamSubscription<(CmsSite, List<CmsVideo>)> sub;
     sub = stream.listen(
       (event) {
-        if (_disposed) return;
+        if (_disposed || !identical(_activeSearches[searchId], sub)) return;
         final (site, videos) = event;
         if (videos.isEmpty) return;
-        unawaited(_emitSearchBatch(searchId, site, videos));
+        pendingBatches.add(
+          _emitSearchBatch(searchId, sub, site, videos)
+              .catchError((Object _) {}),
+        );
       },
       onError: (_) {},
-      onDone: () {
-        if (identical(_activeSearches[searchId], sub)) {
-          _activeSearches.remove(searchId);
+      onDone: () async {
+        if (pendingBatches.isNotEmpty) {
+          await Future.wait(List<Future<void>>.of(pendingBatches));
         }
-        emitEvent('searchDone', <String, dynamic>{
-          'searchId': searchId,
-          'totalSites': targets.length,
-        });
+        if (!_disposed && identical(_activeSearches[searchId], sub)) {
+          _activeSearches.remove(searchId);
+          emitEvent('searchDone', <String, dynamic>{
+            'searchId': searchId,
+            'totalSites': targets.length,
+          });
+        }
       },
       cancelOnError: false,
     );
@@ -1502,13 +1546,16 @@ class MacosHeadlessCoreBridge {
 
   Future<void> _emitSearchBatch(
     String searchId,
+    StreamSubscription<(CmsSite, List<CmsVideo>)> sub,
     CmsSite site,
     List<CmsVideo> videos,
   ) async {
     final encodedVideos = <Map<String, dynamic>>[];
     for (final v in videos) {
+      if (_disposed || !identical(_activeSearches[searchId], sub)) return;
       encodedVideos.add(await _serializeVideo(v, site: site));
     }
+    if (_disposed || !identical(_activeSearches[searchId], sub)) return;
     emitEvent('searchBatch', <String, dynamic>{
       'searchId': searchId,
       'siteKey': site.key,
@@ -1602,43 +1649,54 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('invalid_args', '缺少刮削校准参数');
     }
     final ovMap = _normalizeMap(raw);
-    final isPrivate = _privateUnlocked || _isSitePrivate(siteKey);
+    final isPrivate = _isSitePrivate(siteKey);
     final existing = storage.getSeriesScrapeOverride(
       siteKey,
       videoId,
       isPrivate: isPrivate,
     );
 
-    final title = _str(
-      ovMap,
-      'title',
-      _str(ovMap, 'matchedTitle', existing?.matchedTitle ?? ''),
-    ).trim();
+    final String title;
+    if (ovMap.containsKey('title')) {
+      title = ovMap['title']?.toString().trim() ?? '';
+    } else if (ovMap.containsKey('matchedTitle')) {
+      title = ovMap['matchedTitle']?.toString().trim() ?? '';
+    } else {
+      title = existing?.matchedTitle ?? '';
+    }
+    final rawSeason = ovMap['seasonNumber'];
     final seasonNumber = _optInt(ovMap, 'seasonNumber');
     final episodeOffset =
         _int(ovMap, 'episodeOffset', existing?.episodeOffset ?? 0);
     final hideSpecials =
         _bool(ovMap, 'hideSpecials', existing?.hideSpecials ?? false);
-    final danmuAnimeIdRaw = ovMap['danmuAnimeId'];
-    final danmuAnimeId = danmuAnimeIdRaw == null
-        ? (existing?.danmuAnimeId ?? '')
-        : danmuAnimeIdRaw.toString().trim();
-    final danmuAnimeTitle = _str(
-      ovMap,
-      'danmuAnimeTitle',
-      _str(ovMap, 'danmuTitleOverride', existing?.danmuTitleOverride ?? ''),
-    ).trim();
+    final danmuAnimeId = ovMap.containsKey('danmuAnimeId')
+        ? (ovMap['danmuAnimeId']?.toString().trim() ?? '')
+        : (existing?.danmuAnimeId ?? '');
+    final String danmuAnimeTitle;
+    if (ovMap.containsKey('danmuAnimeTitle')) {
+      danmuAnimeTitle = ovMap['danmuAnimeTitle']?.toString().trim() ?? '';
+    } else if (ovMap.containsKey('danmuTitleOverride')) {
+      danmuAnimeTitle = ovMap['danmuTitleOverride']?.toString().trim() ?? '';
+    } else {
+      danmuAnimeTitle = existing?.danmuTitleOverride ?? '';
+    }
 
     final calibrations = Map<String, EpisodeManualCalibration>.from(
       existing?.episodeCalibrations ?? const {},
     );
-    if (seasonNumber != null && seasonNumber > 0) {
-      calibrations[_seriesSeasonCalibrationKey] = EpisodeManualCalibration(
-        seasonNumber: seasonNumber,
-        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-      );
-    } else if (ovMap.containsKey('seasonNumber')) {
-      calibrations.remove(_seriesSeasonCalibrationKey);
+    if (ovMap.containsKey('seasonNumber')) {
+      if (rawSeason == null ||
+          rawSeason == 0 ||
+          seasonNumber == null ||
+          seasonNumber <= 0) {
+        calibrations.remove(_seriesSeasonCalibrationKey);
+      } else {
+        calibrations[_seriesSeasonCalibrationKey] = EpisodeManualCalibration(
+          seasonNumber: seasonNumber,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
     }
 
     final next = (existing ?? const SeriesScrapeOverride()).copyWith(
@@ -1673,7 +1731,7 @@ class MacosHeadlessCoreBridge {
     await storage.clearSeriesScrapeOverride(
       siteKey,
       videoId,
-      isPrivate: _privateUnlocked || _isSitePrivate(siteKey),
+      isPrivate: _isSitePrivate(siteKey),
     );
     return const <String, dynamic>{'success': true};
   }
@@ -1933,6 +1991,45 @@ class MacosHeadlessCoreBridge {
   // 6. Playback Resolution, Leases, Progress, Skip & Anime4K
   // ---------------------------------------------------------------------------
 
+  String _prebufferCacheKey(String siteKey, String rawEpisodeUrl) =>
+      '${siteKey.trim()}|${rawEpisodeUrl.trim()}';
+
+  void _storePrebufferedEpisode(
+    String siteKey,
+    String rawEpisodeUrl,
+    CmsEpisode resolved,
+  ) {
+    final url = rawEpisodeUrl.trim();
+    if (url.isEmpty) return;
+    if (resolved.playbackSession['cloudMediaLease'] is CloudMediaLease) {
+      return;
+    }
+    final now = DateTime.now();
+    _prebufferedEpisodeCache.removeWhere(
+      (_, v) => v.isExpired(now, ttl: _prebufferedEpisodeTtl),
+    );
+    while (_prebufferedEpisodeCache.length >= 16) {
+      _prebufferedEpisodeCache.remove(_prebufferedEpisodeCache.keys.first);
+    }
+    _prebufferedEpisodeCache[_prebufferCacheKey(siteKey, url)] =
+        _CachedPrebufferedEpisode(episode: resolved, cachedAt: now);
+  }
+
+  CmsEpisode? _takePrebufferedEpisode(String siteKey, String rawEpisodeUrl) {
+    final url = rawEpisodeUrl.trim();
+    if (url.isEmpty) return null;
+    final now = DateTime.now();
+    _prebufferedEpisodeCache.removeWhere(
+      (_, v) => v.isExpired(now, ttl: _prebufferedEpisodeTtl),
+    );
+    final entry =
+        _prebufferedEpisodeCache.remove(_prebufferCacheKey(siteKey, url));
+    if (entry == null || entry.isExpired(now, ttl: _prebufferedEpisodeTtl)) {
+      return null;
+    }
+    return entry.episode;
+  }
+
   Future<Map<String, dynamic>> _rpcResolvePlayback(
     Map<String, dynamic> args,
   ) async {
@@ -1955,6 +2052,13 @@ class MacosHeadlessCoreBridge {
     // Release any previous lease/Emby session owned by this sessionId first.
     await _releaseSession(sessionId);
 
+    final resolutionCancel = Completer<void>();
+    _inFlightResolutions[sessionId] = resolutionCancel;
+    bool isCancelled() =>
+        _disposed ||
+        resolutionCancel.isCompleted ||
+        !identical(_inFlightResolutions[sessionId], resolutionCancel);
+
     final bundle = _PlaybackLeaseBundle();
     EmbyPlaybackSession? embySession;
     try {
@@ -1973,7 +2077,20 @@ class MacosHeadlessCoreBridge {
           episode.url.startsWith('mmquark://owned/') ||
           episode.url.startsWith('mmquark://owned?')) {
         isNetdisk = true;
-        resolved = await _resolveQuarkOwnedEpisode(episode, fallbackFid: videoId);
+        resolved = await client.runSourceOperation(
+          () async {
+            final ep =
+                await _resolveQuarkOwnedEpisode(episode, fallbackFid: videoId);
+            if (isCancelled()) {
+              final lateLease = ep.playbackSession['cloudMediaLease'];
+              if (lateLease is CloudMediaLease) {
+                await lateLease.close().catchError((_) {});
+              }
+            }
+            return ep;
+          },
+          cancellation: resolutionCancel,
+        );
       } else if (isOffline) {
         resolved = episode;
       } else if (isLive) {
@@ -1995,13 +2112,34 @@ class MacosHeadlessCoreBridge {
               api: episode.url,
               headers: episode.headers,
             );
-        resolved = await client.resolveEpisodeForPlayback(
-          effectiveSite,
-          episode,
-          parses: parses,
-          rules: rules,
-          ads: ads,
-        );
+        final cachedPrebuffer =
+            _takePrebufferedEpisode(effectiveSite.key, episode.url) ??
+                (siteKey != effectiveSite.key
+                    ? _takePrebufferedEpisode(siteKey, episode.url)
+                    : null);
+        if (cachedPrebuffer != null) {
+          resolved = cachedPrebuffer;
+        } else {
+          resolved = await client.runSourceOperation(
+            () async {
+              final ep = await client.resolveEpisodeForPlayback(
+                effectiveSite,
+                episode,
+                parses: parses,
+                rules: rules,
+                ads: ads,
+              );
+              if (isCancelled()) {
+                final lateLease = ep.playbackSession['cloudMediaLease'];
+                if (lateLease is CloudMediaLease) {
+                  await lateLease.close().catchError((_) {});
+                }
+              }
+              return ep;
+            },
+            cancellation: resolutionCancel,
+          );
+        }
       }
 
       if (resolved.variants.length > 1 &&
@@ -2015,10 +2153,18 @@ class MacosHeadlessCoreBridge {
         isNetdisk = true;
       }
 
+      if (isCancelled()) {
+        throw const _RpcException('cancelled', '播放会话已取消');
+      }
+
       if (site != null && site.isEmby && resolved.playbackSession.isNotEmpty) {
         try {
           embySession = (await EmbyLibrary.open(site)).track(resolved);
         } catch (_) {}
+      }
+
+      if (isCancelled()) {
+        throw const _RpcException('cancelled', '播放会话已取消');
       }
 
       final rawPlayUrl = resolved.url.trim();
@@ -2039,7 +2185,7 @@ class MacosHeadlessCoreBridge {
         bundle.blurayLease = await BlurayIsoProxy.open(
           target: rawPlayUrl,
           headers: headers,
-          isCancelled: () => bundle.cancelled,
+          isCancelled: () => bundle.cancelled || isCancelled(),
         );
         chapters = bundle.blurayLease!.chapters;
       } else if (bundle.cloudLease == null &&
@@ -2067,9 +2213,13 @@ class MacosHeadlessCoreBridge {
             enableDiskCache: !isLive &&
                 cacheLimitMb > 0 &&
                 !parsedUri.path.toLowerCase().endsWith('.m3u8'),
-            isCancelled: () => bundle.cancelled,
+            isCancelled: () => bundle.cancelled || isCancelled(),
           );
         }
+      }
+
+      if (isCancelled()) {
+        throw const _RpcException('cancelled', '播放会话已取消');
       }
 
       var audioFileUrl = resolved.externalAudioUrl.trim();
@@ -2097,7 +2247,7 @@ class MacosHeadlessCoreBridge {
       }
 
       final isSitePrivate =
-          _privateUnlocked || (site?.isEffectivelyPrivate ?? false);
+          site?.isEffectivelyPrivate ?? _isSitePrivate(resolvedSiteKey);
       final videoSkipIntro = storage.getVideoSkipIntroSec(
         resolvedSiteKey,
         videoId,
@@ -2168,6 +2318,10 @@ class MacosHeadlessCoreBridge {
       await bundle.close();
       await embySession?.stop().catchError((_) {});
       rethrow;
+    } finally {
+      if (identical(_inFlightResolutions[sessionId], resolutionCancel)) {
+        _inFlightResolutions.remove(sessionId);
+      }
     }
   }
 
@@ -2236,6 +2390,14 @@ class MacosHeadlessCoreBridge {
   }
 
   Future<void> _releaseSession(String sessionId) async {
+    final inFlight = _inFlightResolutions.remove(sessionId);
+    if (inFlight != null && !inFlight.isCompleted) {
+      inFlight.complete();
+    }
+    if (_activePrebufferCancel != null && !_activePrebufferCancel!.isCompleted) {
+      _activePrebufferCancel!.complete();
+    }
+    _activePrebufferCancel = null;
     final lease = _activeLeases.remove(sessionId);
     if (lease != null) {
       await lease.close().catchError((_) {});
@@ -2276,11 +2438,15 @@ class MacosHeadlessCoreBridge {
       unawaited(emby.update(positionMs, paused).catchError((_) {}));
     }
 
+    final isSyntheticSite = siteKey == '__quark_owned__' ||
+        siteKey == '__local_file__' ||
+        siteKey == '__offline_download__' ||
+        siteKey.startsWith('__');
     final isPrivateSite = _isSitePrivate(siteKey);
     if (siteKey.isNotEmpty &&
         videoId.isNotEmpty &&
-        siteKey != '__quark_owned__' &&
-        isPrivateSite == _privateUnlocked) {
+        !isSyntheticSite &&
+        (!isPrivateSite || _privateUnlocked)) {
       await storage.upsertWatchHistory(
         WatchHistoryEntry(
           site: siteKey,
@@ -2314,7 +2480,10 @@ class MacosHeadlessCoreBridge {
       return const <String, dynamic>{'started': false, 'bytesFetched': 0};
     }
     final episode = _parseEpisode(_normalizeMap(rawEpisode));
-    if (episode.isLocalFile) {
+    final rawEpisodeUrl = episode.url.trim();
+    if (episode.isLocalFile ||
+        rawEpisodeUrl.isEmpty ||
+        BlurayIsoProxy.isIsoTarget(rawEpisodeUrl)) {
       return const <String, dynamic>{'started': false, 'bytesFetched': 0};
     }
 
@@ -2324,52 +2493,95 @@ class MacosHeadlessCoreBridge {
     final cancel = Completer<void>();
     _activePrebufferCancel = cancel;
 
-    CmsEpisode targetEpisode = episode;
-    if (!episode.isDirectPlayable || episode.needsSourceResolution) {
-      final site = _findSiteByKey(siteKey);
-      if (site == null) {
-        return const <String, dynamic>{'started': false, 'bytesFetched': 0};
-      }
-      final config = storage.loadSavedConfig();
-      targetEpisode = await client.resolveEpisodeForPlayback(
-        site,
-        episode,
-        parses: config?.parses ?? const [],
-        rules: storage.getSavedSniffRules(),
-        ads: storage.getSavedAdRules(),
-      );
-      final cloudLease = targetEpisode.playbackSession['cloudMediaLease'];
-      if (cloudLease is CloudMediaLease) {
-        await cloudLease.close().catchError((_) {});
-        return const <String, dynamic>{'started': false, 'bytesFetched': 0};
-      }
-    }
-
-    final uri = Uri.tryParse(targetEpisode.url.trim());
-    if (uri == null ||
-        !LocalMediaLease.shouldProxy(uri) ||
-        uri.path.toLowerCase().endsWith('.m3u8')) {
-      return const <String, dynamic>{'started': false, 'bytesFetched': 0};
-    }
-
-    final maxBytes = storage.nextEpisodePrebufferMaxMb * 1024 * 1024;
-    final httpClient = ResilientHttpClient(autoUncompress: false);
     try {
-      final res = await DiskBlockCache.instance.prefetchHead(
-        uri: uri,
-        headers: targetEpisode.headers,
-        maxBytes: maxBytes,
-        client: httpClient,
-        isCancelled: () => _disposed || cancel.isCompleted,
-        cancelFuture: cancel.future,
-      );
-      return <String, dynamic>{
-        'started': true,
-        'bytesFetched': res.bytesFetched,
-        'blocksCached': res.blocksCached,
-      };
+      CmsEpisode targetEpisode = episode;
+      if (!episode.isDirectPlayable || episode.needsSourceResolution) {
+        final site = _findSiteByKey(siteKey);
+        if (site == null || site.isEmby) {
+          return const <String, dynamic>{'started': false, 'bytesFetched': 0};
+        }
+        final config = storage.loadSavedConfig();
+        targetEpisode = await client.runSourceOperation(
+          () async {
+            final ep = await client.resolveEpisodeForPlayback(
+              site,
+              episode,
+              parses: config?.parses ?? const [],
+              rules: storage.getSavedSniffRules(),
+              ads: storage.getSavedAdRules(),
+            );
+            if (_disposed || cancel.isCompleted) {
+              final lateLease = ep.playbackSession['cloudMediaLease'];
+              if (lateLease is CloudMediaLease) {
+                await lateLease.close().catchError((_) {});
+              }
+            }
+            return ep;
+          },
+          cancellation: cancel,
+        );
+        final cloudLease = targetEpisode.playbackSession['cloudMediaLease'];
+        if (cloudLease is CloudMediaLease) {
+          await cloudLease.close().catchError((_) {});
+          return const <String, dynamic>{'started': false, 'bytesFetched': 0};
+        }
+        if (_disposed || cancel.isCompleted) {
+          return const <String, dynamic>{'started': false, 'bytesFetched': 0};
+        }
+        if (targetEpisode.variants.length > 1 &&
+            storage.preferredQuality == '4k_netdisk') {
+          targetEpisode = _pickPreferredVariant(targetEpisode);
+        }
+        _storePrebufferedEpisode(site.key, rawEpisodeUrl, targetEpisode);
+        if (siteKey.isNotEmpty && siteKey != site.key) {
+          _storePrebufferedEpisode(siteKey, rawEpisodeUrl, targetEpisode);
+        }
+      }
+
+      final targetUrl = targetEpisode.url.trim();
+      final uri = Uri.tryParse(targetUrl);
+      if (uri == null ||
+          !LocalMediaLease.shouldProxy(uri) ||
+          BlurayIsoProxy.isIsoTarget(targetUrl) ||
+          BlurayIsoProxy.isIsoTarget(uri.toString()) ||
+          uri.path.toLowerCase().endsWith('.m3u8')) {
+        return const <String, dynamic>{'started': false, 'bytesFetched': 0};
+      }
+
+      final headers = Map<String, String>.from(targetEpisode.headers);
+      if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+        headers['User-Agent'] = _defaultVodUserAgent;
+      }
+
+      final cacheLimitMb = storage.diskCacheMaxMb;
+      if (DiskBlockCache.instance.maxBytes !=
+          (cacheLimitMb <= 0 ? 0 : cacheLimitMb * 1024 * 1024)) {
+        await DiskBlockCache.instance.setCapacityMb(cacheLimitMb);
+      }
+
+      final maxBytes = storage.nextEpisodePrebufferMaxMb * 1024 * 1024;
+      final httpClient = ResilientHttpClient(autoUncompress: false);
+      try {
+        final res = await DiskBlockCache.instance.prefetchHead(
+          uri: uri,
+          headers: headers,
+          maxBytes: maxBytes,
+          client: httpClient,
+          isCancelled: () => _disposed || cancel.isCompleted,
+          cancelFuture: cancel.future,
+        );
+        return <String, dynamic>{
+          'started': true,
+          'bytesFetched': res.bytesFetched,
+          'blocksCached': res.blocksCached,
+        };
+      } finally {
+        httpClient.close();
+      }
     } finally {
-      httpClient.close();
+      if (identical(_activePrebufferCancel, cancel)) {
+        _activePrebufferCancel = null;
+      }
     }
   }
 
@@ -2381,7 +2593,7 @@ class MacosHeadlessCoreBridge {
     if (siteKey.isEmpty || videoId.isEmpty) {
       throw const _RpcException('invalid_args', '缺少片源或影片标识');
     }
-    final isPrivate = _privateUnlocked || _isSitePrivate(siteKey);
+    final isPrivate = _isSitePrivate(siteKey);
     final introSec = _optInt(args, 'introSec');
     final outroSec = _optInt(args, 'outroSec');
     if (introSec != null) {
@@ -2482,10 +2694,16 @@ class MacosHeadlessCoreBridge {
     final durationSec = _double(args, 'durationSec', 0).round();
     final animeIdOverride = _optStr(args, 'animeIdOverride')?.trim() ?? '';
     final episodeIdOverride = _optStr(args, 'episodeIdOverride')?.trim() ?? '';
+    final sourceOrigin = _str(args, 'sourceOrigin').trim();
 
     final provider = _danmuProviderFactory(settings);
     final blockFilter = settings.buildBlockFilter();
     try {
+      final effectiveOriginOverride = sourceOrigin.isNotEmpty
+          ? sourceOrigin
+          : (animeIdOverride.isNotEmpty && settings.normalizedOrigins.isNotEmpty
+              ? settings.normalizedOrigins.first
+              : '');
       final query = DanmuMatchQuery(
         title: queryTitle.isNotEmpty ? queryTitle : fileName,
         episodeTitle: fileName,
@@ -2493,6 +2711,7 @@ class MacosHeadlessCoreBridge {
         durationSec: durationSec,
         seasonNumber: seasonNumber,
         animeIdOverride: animeIdOverride,
+        originOverride: effectiveOriginOverride,
       );
 
       var candidates = const <DanmuCandidate>[];
@@ -2503,7 +2722,7 @@ class MacosHeadlessCoreBridge {
       if (episodeIdOverride.isNotEmpty) {
         targetBoundId = _resolveBoundEpisodeId(
           episodeIdOverride,
-          sourceOrigin: '',
+          sourceOrigin: sourceOrigin,
           settings: settings,
         );
       } else {
@@ -2516,8 +2735,25 @@ class MacosHeadlessCoreBridge {
           query: query,
           preferredOrigins: settings.normalizedOrigins,
         );
-        final picked =
-            auto ?? (candidates.isNotEmpty ? candidates.first : null);
+        DanmuCandidate? explicitMatch;
+        if (auto == null && animeIdOverride.isNotEmpty) {
+          for (final c in candidates) {
+            if (c.animeId.trim() == animeIdOverride &&
+                c.boundEpisodeId.trim().isNotEmpty &&
+                c.confidence >= DandanplayProvider.autoBindMinConfidence) {
+              explicitMatch = c;
+              break;
+            }
+          }
+          explicitMatch ??= candidates.cast<DanmuCandidate?>().firstWhere(
+                (c) =>
+                    c != null &&
+                    c.animeId.trim() == animeIdOverride &&
+                    c.boundEpisodeId.trim().isNotEmpty,
+                orElse: () => null,
+              );
+        }
+        final picked = auto ?? explicitMatch;
         if (picked != null) {
           targetBoundId = picked.boundEpisodeId;
           matchedTitle = picked.animeTitle;
@@ -2527,6 +2763,7 @@ class MacosHeadlessCoreBridge {
 
       if (targetBoundId == null || targetBoundId.isEmpty) {
         return <String, dynamic>{
+          'matched': false,
           'sessionId': '',
           'matchedTitle': matchedTitle,
           'episodeTitle': episodeTitle,
@@ -2543,6 +2780,7 @@ class MacosHeadlessCoreBridge {
           .toList(growable: false);
 
       return <String, dynamic>{
+        'matched': true,
         'sessionId': session.boundEpisodeId,
         'matchedTitle': matchedTitle,
         'episodeTitle': episodeTitle,
@@ -2551,9 +2789,7 @@ class MacosHeadlessCoreBridge {
         'candidates': candidates.map(_serializeDanmuCandidate).toList(),
       };
     } finally {
-      if (provider is DandanplayProvider) {
-        provider.close();
-      }
+      provider.close();
     }
   }
 
@@ -2577,9 +2813,7 @@ class MacosHeadlessCoreBridge {
         'candidates': candidates.map(_serializeDanmuCandidate).toList(),
       };
     } finally {
-      if (provider is DandanplayProvider) {
-        provider.close();
-      }
+      provider.close();
     }
   }
 
@@ -2613,9 +2847,7 @@ class MacosHeadlessCoreBridge {
         'comments': filtered.map(_serializeDanmuComment).toList(),
       };
     } finally {
-      if (provider is DandanplayProvider) {
-        provider.close();
-      }
+      provider.close();
     }
   }
 
@@ -2867,7 +3099,7 @@ class MacosHeadlessCoreBridge {
         );
     final parses = storage.loadSavedConfig()?.parses ?? const <CmsParse>[];
 
-    downloadService.enqueue(
+    final added = downloadService.enqueue(
       site: site,
       video: CmsVideo(
         id: videoId,
@@ -2882,7 +3114,10 @@ class MacosHeadlessCoreBridge {
       parses: parses,
     );
 
-    return <String, dynamic>{'downloads': _serializeDownloads()};
+    return <String, dynamic>{
+      'addedCount': added,
+      'downloads': _serializeDownloads(),
+    };
   }
 
   Future<Map<String, dynamic>> _rpcDownloadPause(
@@ -3002,6 +3237,10 @@ class MacosHeadlessCoreBridge {
       'status': mappedStatus,
       'message': result.message,
       'credential': result.credential,
+      if (result.state == NetdiskPollState.confirmed) ...<String, dynamic>{
+        'netdiskStatus': _serializeNetdiskStatus(),
+        'driveOrder': storage.driveOrder,
+      },
     };
   }
 
@@ -3205,35 +3444,69 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('invalid_args', '缺少夸克文件 ID');
     }
 
-    final resolved = await _resolveQuarkOwnedEpisode(
-      CmsEpisode(
-        name: fileName.isEmpty ? fileId : fileName,
-        url: fileId.startsWith('mmquark://')
-            ? fileId
-            : 'mmquark://owned/$fileId',
-        sourceItemId: fileId,
-        originalFileName: fileName,
-      ),
-      fallbackFid: fileId,
-    );
-
     final leaseKey =
         sessionId.isNotEmpty ? sessionId : 'quark_owned:$fileId';
     await _releaseSession(leaseKey);
-    final cloudLease = resolved.playbackSession['cloudMediaLease'];
-    if (cloudLease is CloudMediaLease) {
-      final bundle = _PlaybackLeaseBundle()..cloudLease = cloudLease;
-      _activeLeases[leaseKey] = bundle;
-    }
+    final resolutionCancel = Completer<void>();
+    _inFlightResolutions[leaseKey] = resolutionCancel;
+    bool isCancelled() =>
+        _disposed ||
+        resolutionCancel.isCompleted ||
+        !identical(_inFlightResolutions[leaseKey], resolutionCancel);
 
-    return <String, dynamic>{
-      'sessionId': leaseKey,
-      'url': resolved.url,
-      'headers': resolved.headers,
-      'variants': [
-        for (final v in resolved.variants) _serializeEpisode(v),
-      ],
-    };
+    final bundle = _PlaybackLeaseBundle();
+    try {
+      final resolved = await client.runSourceOperation(
+        () async {
+          final ep = await _resolveQuarkOwnedEpisode(
+            CmsEpisode(
+              name: fileName.isEmpty ? fileId : fileName,
+              url: fileId.startsWith('mmquark://')
+                  ? fileId
+                  : 'mmquark://owned/$fileId',
+              sourceItemId: fileId,
+              originalFileName: fileName,
+            ),
+            fallbackFid: fileId,
+          );
+          if (isCancelled()) {
+            final lateLease = ep.playbackSession['cloudMediaLease'];
+            if (lateLease is CloudMediaLease) {
+              await lateLease.close().catchError((_) {});
+            }
+          }
+          return ep;
+        },
+        cancellation: resolutionCancel,
+      );
+
+      final cloudLease = resolved.playbackSession['cloudMediaLease'];
+      if (cloudLease is CloudMediaLease) {
+        bundle.cloudLease = cloudLease;
+      }
+      if (isCancelled()) {
+        throw const _RpcException('cancelled', '播放会话已取消');
+      }
+      if (bundle.cloudLease != null) {
+        _activeLeases[leaseKey] = bundle;
+      }
+
+      return <String, dynamic>{
+        'sessionId': leaseKey,
+        'url': resolved.url,
+        'headers': resolved.headers,
+        'variants': [
+          for (final v in resolved.variants) _serializeEpisode(v),
+        ],
+      };
+    } catch (_) {
+      await bundle.close();
+      rethrow;
+    } finally {
+      if (identical(_inFlightResolutions[leaseKey], resolutionCancel)) {
+        _inFlightResolutions.remove(leaseKey);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3594,11 +3867,13 @@ class MacosHeadlessCoreBridge {
   Future<Map<String, dynamic>> _rpcCacheClear(Map<String, dynamic> args) async {
     final scope = _str(args, 'scope', 'all').trim().toLowerCase();
     if (scope == 'disk' || scope == 'media' || scope == 'all') {
+      _prebufferedEpisodeCache.clear();
       try {
         await DiskBlockCache.instance.clear();
       } catch (_) {}
     }
     if (scope == 'detail' || scope == 'all') {
+      _prebufferedEpisodeCache.clear();
       client.clearDetailCache();
       await storage.clearCachedSiteHomes();
       _embyHeaderCache.clear();
@@ -3637,41 +3912,42 @@ class MacosHeadlessCoreBridge {
         await AppUpdate.check(platform: 'macos', client: _updateHttpClient);
     _lastCheckedUpdate = update;
     final dir = await _resolveDownloadsDirectory();
+    _activeUpdateCancel?.cancel();
     final cancellation = UpdateCancellation();
+    _activeUpdateCancel = cancellation;
     var lastEmitMs = 0;
 
-    final file = await update.downloadMacos(
-      directory: dir,
-      cancellation: cancellation,
-      client: _updateHttpClient,
-      onProgress: (received, total) {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        if (now - lastEmitMs < 150 && received < total) return;
-        lastEmitMs = now;
-        final progress = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
-        emitEvent('updateDownloadProgress', <String, dynamic>{
-          'progress': progress,
-          'receivedBytes': received,
-          'totalBytes': total,
-        });
-      },
-    );
-
-    emitEvent('updateDownloadProgress', <String, dynamic>{
-      'progress': 1.0,
-      'receivedBytes': update.size ?? await file.length(),
-      'totalBytes': update.size ?? await file.length(),
-    });
-
     try {
-      if (_revealInFinderFn != null) {
-        await _revealInFinderFn(file);
-      } else if (Platform.isMacOS) {
-        await AppUpdate.revealMacosPackageInFinder(file);
-      }
-    } catch (_) {}
+      final file = await update.downloadMacos(
+        directory: dir,
+        cancellation: cancellation,
+        client: _updateHttpClient,
+        onProgress: (received, total) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastEmitMs < 150 && received < total) return;
+          lastEmitMs = now;
+          final progress = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
+          emitEvent('updateDownloadProgress', <String, dynamic>{
+            'progress': progress,
+            'receivedBytes': received,
+            'totalBytes': total,
+          });
+        },
+      );
 
-    return <String, dynamic>{'filePath': file.path};
+      final finalBytes = update.size ?? await file.length();
+      emitEvent('updateDownloadProgress', <String, dynamic>{
+        'progress': 1.0,
+        'receivedBytes': finalBytes,
+        'totalBytes': finalBytes,
+      });
+
+      return <String, dynamic>{'filePath': file.path};
+    } finally {
+      if (identical(_activeUpdateCancel, cancellation)) {
+        _activeUpdateCancel = null;
+      }
+    }
   }
 
   Future<Map<String, dynamic>> _rpcDiagnosticsExport() async {
@@ -3945,18 +4221,38 @@ class MacosHeadlessCoreBridge {
   // DTO Serializers (100% Verbatim Match with MarcoNativeModels.swift)
   // ---------------------------------------------------------------------------
 
+  ({String ackVersion, bool acknowledged}) _readOfficialNoticeState(
+    SharedPreferences prefs,
+  ) {
+    final rawAck = prefs.get(keyOfficialNoticeAckVersion);
+    if (rawAck is String) {
+      final trimmed = rawAck.trim();
+      final acknowledged =
+          trimmed == _appVersion || (trimmed.isNotEmpty && trimmed != '0');
+      return (ackVersion: trimmed, acknowledged: acknowledged);
+    }
+    if (rawAck is int && rawAck >= 1) {
+      return (ackVersion: _appVersion, acknowledged: true);
+    }
+    if (rawAck is bool && rawAck) {
+      return (ackVersion: _appVersion, acknowledged: true);
+    }
+    return (ackVersion: '', acknowledged: false);
+  }
+
   Future<Map<String, dynamic>> _buildAppSnapshot() async {
     final prefs = await _ensurePrefs();
     final danmuSettings = await DanmuPrefs.load(prefs: prefs);
     final cacheStats = await _serializeCacheStats();
     final removedEntries =
         storage.getRemovedSiteEntries(privateMode: _privateUnlocked);
+    final noticeState = _readOfficialNoticeState(prefs);
 
     return <String, dynamic>{
       'appVersion': _appVersion,
       'buildNumber': _buildNumber,
-      'officialNoticeAckVersion':
-          prefs.getString(keyOfficialNoticeAckVersion) ?? '',
+      'officialNoticeAckVersion': noticeState.ackVersion,
+      'officialNoticeAcknowledged': noticeState.acknowledged,
       'selectedSiteKey': _effectiveSelectedSiteKey(),
       'activeDepotName': storage.activeDepotName,
       'settings': _serializeSettings(prefs),
@@ -4223,7 +4519,7 @@ class MacosHeadlessCoreBridge {
             ov.episodeCalibrations[_seriesSeasonCalibrationKey]?.seasonNumber,
         'episodeOffset': ov.episodeOffset,
         'hideSpecials': ov.hideSpecials,
-        'danmuAnimeId': int.tryParse(ov.danmuAnimeId),
+        'danmuAnimeId': ov.danmuAnimeId,
         'danmuAnimeTitle': ov.danmuTitleOverride,
       };
 

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 // MARK: - 1. Import Config Sheet
 
+@MainActor
 struct MarcoImportConfigSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -294,6 +295,7 @@ struct MarcoImportConfigSheet: View {
 
 // MARK: - 2. Emby Connect Sheet
 
+@MainActor
 struct MarcoEmbyConnectSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -417,6 +419,7 @@ struct MarcoEmbyConnectSheet: View {
 
 // MARK: - 3. Subscription Manager Sheet
 
+@MainActor
 struct MarcoSubscriptionManagerSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -677,8 +680,10 @@ struct MarcoSubscriptionManagerSheet: View {
 
 // MARK: - 4. Netdisk Account & QR Center Sheet
 
+@MainActor
 struct MarcoNetdiskCenterSheet: View {
   @ObservedObject var store: MarcoAppStore
+  var initialDrive: String = "quark"
   @Environment(\.dismiss) private var dismiss
 
   private struct DriveDescriptor: Identifiable {
@@ -788,6 +793,11 @@ struct MarcoNetdiskCenterSheet: View {
       .padding(16)
     }
     .frame(width: 720, height: 600)
+    .onAppear {
+      if drives.contains(where: { $0.id == initialDrive }) {
+        selectedDrive = initialDrive
+      }
+    }
     .onChange(of: selectedDrive) { _, _ in
       stopQrPolling()
       qrSession = nil
@@ -1218,6 +1228,7 @@ struct MarcoNetdiskCenterSheet: View {
 
 // MARK: - 5. Privacy Space PIN Sheet
 
+@MainActor
 struct MarcoPrivacyPinSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -1333,10 +1344,13 @@ struct MarcoPrivacyPinSheet: View {
 
 // MARK: - 6. Official Author Notice Sheet
 
+@MainActor
 struct MarcoOfficialNoticeSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
+  @State private var copiedOfficialHandle = false
 
+  private let officialHandle = "PILIPALA来信"
   private let officialWebsite = "https://marcotv.wlj9919.top"
 
   var body: some View {
@@ -1378,7 +1392,7 @@ struct MarcoOfficialNoticeSheet: View {
             symbol: "checkmark.seal.fill",
             tint: Color.accentColor,
             title: "官方唯一作者渠道",
-            bodyText: "Marco Movie 作者在小红书、B站、抖音、微信公众号、视频号的官方统一账号均为「PILIPALA来信」，官方网站为 \(officialWebsite)。"
+            bodyText: "Marco Movie 作者在小红书、B站、抖音、微信公众号、视频号的官方统一账号均为「\(officialHandle)」，官方网站为 \(officialWebsite)。"
           )
 
           noticeBox(
@@ -1400,13 +1414,30 @@ struct MarcoOfficialNoticeSheet: View {
 
       Divider()
 
-      HStack {
+      HStack(spacing: 10) {
         Button {
           if let url = URL(string: officialWebsite) {
             NSWorkspace.shared.open(url)
           }
         } label: {
           Label("访问官方网站", systemImage: "safari")
+        }
+        .buttonStyle(.bordered)
+
+        Button {
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(officialHandle, forType: .string)
+          copiedOfficialHandle = true
+          store.showToast("已复制官方账号名：\(officialHandle)")
+          Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            copiedOfficialHandle = false
+          }
+        } label: {
+          Label(
+            copiedOfficialHandle ? "已复制官方账号名" : "复制官方账号名",
+            systemImage: copiedOfficialHandle ? "checkmark" : "doc.on.doc"
+          )
         }
         .buttonStyle(.bordered)
 
@@ -1424,6 +1455,7 @@ struct MarcoOfficialNoticeSheet: View {
       .padding(16)
     }
     .frame(width: 540, height: 470)
+    .interactiveDismissDisabled(true)
   }
 
   private func noticeBox(symbol: String, tint: Color, title: String, bodyText: String) -> some View {
@@ -1458,6 +1490,7 @@ struct MarcoOfficialNoticeSheet: View {
 
 // MARK: - 7. Software Update Sheet
 
+@MainActor
 struct MarcoUpdateSheet: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.dismiss) private var dismiss
@@ -1494,11 +1527,23 @@ struct MarcoUpdateSheet: View {
         } else {
           VStack(spacing: 12) {
             Spacer()
-            Text("点击下方按钮检查是否有可用的 macOS 更新版本。")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
+            if let err = store.updateCheckError, !err.isEmpty {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                  .foregroundStyle(Color.orange)
+                Text(err)
+                  .font(.callout)
+                  .foregroundStyle(Color.orange)
+                  .multilineTextAlignment(.center)
+              }
+              .padding(.horizontal, 24)
+            } else {
+              Text("点击下方按钮检查是否有可用的 macOS 更新版本。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
             Button("立即检查更新") {
-              Task { await store.checkForUpdates(presentSheet: true) }
+              Task { await store.checkForUpdates(presentSheet: false) }
             }
             .buttonStyle(.borderedProminent)
             Spacer()
@@ -1523,12 +1568,21 @@ struct MarcoUpdateSheet: View {
         .buttonStyle(.bordered)
 
         Button("重新检查") {
-          Task { await store.checkForUpdates(presentSheet: true) }
+          Task { await store.checkForUpdates(presentSheet: false) }
         }
         .buttonStyle(.bordered)
         .disabled(store.isCheckingUpdate)
 
         Spacer()
+
+        if store.updateDownloadedFilePath != nil {
+          Button {
+            store.revealDownloadedUpdateInFinder()
+          } label: {
+            Label("在访达中显示安装包", systemImage: "folder")
+          }
+          .buttonStyle(.bordered)
+        }
 
         if let info = store.updateInfo, info.hasUpdate, !info.downloadUrl.isEmpty {
           Button {
@@ -1547,12 +1601,29 @@ struct MarcoUpdateSheet: View {
       }
       .padding(16)
     }
-    .frame(width: 540, height: 460)
+    .frame(width: 560, height: 470)
   }
 
   private func updateInfoBody(_ info: MarcoUpdateInfo) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
+        if let err = store.updateCheckError, !err.isEmpty {
+          HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(Color.orange)
+            Text(err)
+              .font(.caption)
+              .foregroundStyle(Color.orange)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+          }
+          .padding(10)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color.orange.opacity(0.12))
+          )
+        }
+
         HStack(spacing: 12) {
           Image(systemName: info.hasUpdate ? "sparkles" : "checkmark.circle.fill")
             .font(.system(size: 28))
@@ -1614,13 +1685,24 @@ struct MarcoUpdateSheet: View {
         }
 
         if let progress = store.updateDownloadProgress {
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 8) {
             ProgressView(value: min(1.0, max(0.0, progress)))
               .progressViewStyle(.linear)
-            if !store.updateDownloadStatus.isEmpty {
-              Text(store.updateDownloadStatus)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack {
+              if !store.updateDownloadStatus.isEmpty {
+                Text(store.updateDownloadStatus)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(2)
+              }
+              Spacer()
+              if store.updateDownloadedFilePath != nil {
+                Button("在访达中显示安装包") {
+                  store.revealDownloadedUpdateInFinder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+              }
             }
           }
           .padding(12)
@@ -1637,6 +1719,7 @@ struct MarcoUpdateSheet: View {
 
 // MARK: - 8. Author Contact Sheet
 
+@MainActor
 struct MarcoAuthorContactSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var copied = false
