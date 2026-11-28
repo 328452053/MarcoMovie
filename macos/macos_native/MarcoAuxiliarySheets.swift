@@ -1,0 +1,1726 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import AppKit
+import CoreFoundation
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - 1. Import Config Sheet
+
+struct MarcoImportConfigSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  private enum ImportMode: String, CaseIterable, Identifiable {
+    case url
+    case text
+    case file
+
+    var id: String { rawValue }
+
+    var title: String {
+      switch self {
+      case .url: return "订阅链接"
+      case .text: return "粘贴内容"
+      case .file: return "本地文件"
+      }
+    }
+  }
+
+  @State private var mode: ImportMode = .url
+  @State private var urlText = ""
+  @State private var rawText = ""
+  @State private var selectedFilePath = ""
+  @State private var selectedFileText = ""
+  @State private var stagedTempFilePath = ""
+  @State private var nameText = ""
+  @State private var groupText = "默认分组"
+  @State private var isPrivate = false
+  @State private var isSubmitting = false
+
+  private var canSubmit: Bool {
+    guard !isSubmitting else { return false }
+    switch mode {
+    case .url:
+      return !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .text:
+      return !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    case .file:
+      return !selectedFileText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || !stagedTempFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Label("导入配置源", systemImage: "plus.circle.fill")
+          .font(.headline)
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(18)
+
+      Divider()
+
+      VStack(alignment: .leading, spacing: 16) {
+        Picker("导入方式", selection: $mode) {
+          ForEach(ImportMode.allCases) { item in
+            Text(item.title).tag(item)
+          }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+
+        switch mode {
+        case .url:
+          VStack(alignment: .leading, spacing: 6) {
+            Text("配置源订阅地址")
+              .font(.subheadline.weight(.medium))
+            TextField("输入 HTTP / HTTPS 订阅链接（支持单仓与多仓）", text: $urlText)
+              .textFieldStyle(.roundedBorder)
+            Text("支持标准 JSON、TVBox 接口与多仓配置源。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        case .text:
+          VStack(alignment: .leading, spacing: 6) {
+            Text("粘贴 JSON / 配置文本")
+              .font(.subheadline.weight(.medium))
+            TextEditor(text: $rawText)
+              .font(.system(size: 12, design: .monospaced))
+              .frame(height: 150)
+              .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .stroke(Color.primary.opacity(0.14), lineWidth: 0.8)
+              )
+          }
+        case .file:
+          VStack(alignment: .leading, spacing: 10) {
+            Text("选择本地配置文件")
+              .font(.subheadline.weight(.medium))
+            HStack(spacing: 10) {
+              TextField("尚未选择文件", text: $selectedFilePath)
+                .textFieldStyle(.roundedBorder)
+                .disabled(true)
+              Button("浏览文件…") {
+                openLocalConfigPanel()
+              }
+              .buttonStyle(.bordered)
+            }
+            Text("支持本地 JSON、纯文本、M3U 或 ZIP 配置文件，直接读取解析而不上传。")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+
+        Divider()
+
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+          GridRow {
+            Text("备注名称")
+              .foregroundStyle(.secondary)
+            TextField("可选，留空自动识别", text: $nameText)
+              .textFieldStyle(.roundedBorder)
+          }
+          GridRow {
+            Text("所属分组")
+              .foregroundStyle(.secondary)
+            TextField("默认分组", text: $groupText)
+              .textFieldStyle(.roundedBorder)
+          }
+          GridRow {
+            Text("空间归属")
+              .foregroundStyle(.secondary)
+            Toggle("导入至隐私空间（仅解锁隐私空间后可见）", isOn: $isPrivate)
+              .toggleStyle(.checkbox)
+          }
+        }
+      }
+      .padding(20)
+
+      Spacer(minLength: 0)
+
+      Divider()
+
+      HStack {
+        Button {
+          dismiss()
+          store.showEmbyConnectSheet = true
+        } label: {
+          Label("连接 Emby 媒体库…", systemImage: "server.rack")
+        }
+        .buttonStyle(.borderless)
+
+        Spacer()
+
+        Button("取消") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+
+        Button {
+          submitImport()
+        } label: {
+          if isSubmitting {
+            ProgressView().controlSize(.small)
+          } else {
+            Text("导入配置源")
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!canSubmit)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 540, height: 470)
+    .onAppear {
+      if store.privacyStatus.unlocked {
+        isPrivate = true
+      }
+    }
+    .onDisappear {
+      if !isSubmitting {
+        cleanupStagedTempFile()
+      }
+    }
+  }
+
+  private func cleanupStagedTempFile() {
+    let path = stagedTempFilePath
+    stagedTempFilePath = ""
+    guard !path.isEmpty else { return }
+    try? FileManager.default.removeItem(atPath: path)
+  }
+
+  private func openLocalConfigPanel() {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.json, .plainText, .zip, .data]
+    panel.message = "选择本地 JSON / 文本 / ZIP 配置源文件"
+    if panel.runModal() == .OK, let url = panel.url {
+      cleanupStagedTempFile()
+      selectedFileText = ""
+      let accessed = url.startAccessingSecurityScopedResource()
+      defer {
+        if accessed {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+      let ext = url.pathExtension.lowercased()
+      let textExtensions: Set<String> = ["json", "txt", "m3u", "m3u8"]
+      do {
+        let data = try Data(contentsOf: url)
+        if textExtensions.contains(ext) {
+          let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+              CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+          )
+          guard let decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: gb18030) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+          }
+          selectedFileText = decoded
+          rawText = decoded
+          selectedFilePath = url.path
+        } else {
+          let safeName = "\(UUID().uuidString)-\(url.lastPathComponent)"
+          let tempUrl = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+          try data.write(to: tempUrl, options: .atomic)
+          stagedTempFilePath = tempUrl.path
+          selectedFilePath = url.path
+        }
+        if nameText.isEmpty {
+          nameText = url.deletingPathExtension().lastPathComponent
+        }
+      } catch {
+        selectedFilePath = ""
+        selectedFileText = ""
+        cleanupStagedTempFile()
+        store.showToast("读取本地配置文件失败：\(error.localizedDescription)", isError: true)
+      }
+    }
+  }
+
+  private func submitImport() {
+    isSubmitting = true
+    let group = groupText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let finalGroup = group.isEmpty ? "默认分组" : group
+    let finalName = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveUrl = mode == .url ? urlText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    let effectiveRawText: String
+    let effectiveFilePath: String
+    switch mode {
+    case .url:
+      effectiveRawText = ""
+      effectiveFilePath = ""
+    case .text:
+      effectiveRawText = rawText
+      effectiveFilePath = ""
+    case .file:
+      if !selectedFileText.isEmpty {
+        effectiveRawText = selectedFileText
+        effectiveFilePath = ""
+      } else {
+        effectiveRawText = ""
+        effectiveFilePath = stagedTempFilePath
+      }
+    }
+    Task {
+      let ok = await store.importConfig(
+        url: effectiveUrl,
+        rawText: effectiveRawText,
+        filePath: effectiveFilePath,
+        group: finalGroup,
+        isPrivate: isPrivate,
+        name: finalName
+      )
+      isSubmitting = false
+      if ok {
+        cleanupStagedTempFile()
+        dismiss()
+      }
+    }
+  }
+}
+
+// MARK: - 2. Emby Connect Sheet
+
+struct MarcoEmbyConnectSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var useHttps = true
+  @State private var host = ""
+  @State private var port = "8096"
+  @State private var subPath = ""
+  @State private var username = ""
+  @State private var password = ""
+  @State private var label = ""
+  @State private var group = "媒体库"
+  @State private var isPrivate = false
+  @State private var isConnecting = false
+
+  private var canConnect: Bool {
+    !isConnecting
+      && !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Label("连接 Emby 媒体库", systemImage: "server.rack")
+          .font(.headline)
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(18)
+
+      Divider()
+
+      Form {
+        Section("服务器地址") {
+          Picker("传输协议", selection: $useHttps) {
+            Text("HTTPS").tag(true)
+            Text("HTTP").tag(false)
+          }
+          .pickerStyle(.segmented)
+
+          TextField("主机地址", text: $host, prompt: Text("例如：media.local 或服务器域名"))
+          TextField("端口", text: $port, prompt: Text("8096"))
+          TextField("子路径（可选）", text: $subPath, prompt: Text("例如：/emby，无则留空"))
+        }
+
+        Section("账号凭据") {
+          TextField("用户名", text: $username)
+          SecureField("密码", text: $password)
+        }
+
+        Section("显示与分组") {
+          TextField("自定义名称（可选）", text: $label, prompt: Text("例如：客厅 Emby"))
+          TextField("分组", text: $group)
+          Toggle("保存至隐私空间", isOn: $isPrivate)
+        }
+      }
+      .formStyle(.grouped)
+
+      Divider()
+
+      HStack {
+        Spacer()
+        Button("取消") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+
+        Button {
+          submitConnect()
+        } label: {
+          if isConnecting {
+            ProgressView().controlSize(.small)
+          } else {
+            Text("连接媒体库")
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!canConnect)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 500, height: 520)
+    .onAppear {
+      if store.privacyStatus.unlocked {
+        isPrivate = true
+      }
+    }
+  }
+
+  private func submitConnect() {
+    isConnecting = true
+    let trimmedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedGroup = group.trimmingCharacters(in: .whitespacesAndNewlines)
+    Task {
+      let ok = await store.connectEmby(
+        useHttps: useHttps,
+        host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+        port: trimmedPort.isEmpty ? (useHttps ? "443" : "8096") : trimmedPort,
+        path: subPath.trimmingCharacters(in: .whitespacesAndNewlines),
+        username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+        password: password,
+        group: trimmedGroup.isEmpty ? "媒体库" : trimmedGroup,
+        isPrivate: isPrivate,
+        label: label.trimmingCharacters(in: .whitespacesAndNewlines)
+      )
+      isConnecting = false
+      if ok {
+        dismiss()
+      }
+    }
+  }
+}
+
+// MARK: - 3. Subscription Manager Sheet
+
+struct MarcoSubscriptionManagerSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var isRefreshingAll = false
+  @State private var refreshingId: String?
+
+  private var groupedSubscriptions: [(group: String, items: [MarcoSubscription])] {
+    var order: [String] = []
+    var map: [String: [MarcoSubscription]] = [:]
+    for sub in store.subscriptions {
+      let key = sub.group.isEmpty ? "默认分组" : sub.group
+      if map[key] == nil {
+        order.append(key)
+        map[key] = []
+      }
+      map[key]?.append(sub)
+    }
+    return order.compactMap { g in
+      guard let list = map[g], !list.isEmpty else { return nil }
+      return (group: g, items: list)
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Label("订阅与配置源管理", systemImage: "square.stack.3d.up")
+          .font(.headline)
+
+        Text("\(store.subscriptions.count) 个订阅 · \(store.sites.count) 个片源")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
+        Spacer()
+
+        Button {
+          Task {
+            isRefreshingAll = true
+            await store.refreshSubscriptions(subscriptionId: nil)
+            isRefreshingAll = false
+          }
+        } label: {
+          if isRefreshingAll {
+            ProgressView().controlSize(.small)
+          } else {
+            Label("全部安全刷新", systemImage: "arrow.triangle.2.circlepath")
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(isRefreshingAll || store.subscriptions.isEmpty)
+
+        Button {
+          dismiss()
+          store.showImportConfigSheet = true
+        } label: {
+          Label("导入配置源", systemImage: "plus")
+        }
+        .buttonStyle(.borderedProminent)
+      }
+      .padding(18)
+
+      Divider()
+
+      if store.subscriptions.isEmpty {
+        VStack {
+          Spacer()
+          MarcoEmptyStateCard(
+            symbol: "square.stack.3d.up",
+            title: "暂无配置源订阅",
+            message: "点击右上角「导入配置源」添加订阅链接、多仓或本地配置文件。",
+            actionTitle: "导入配置源"
+          ) {
+            dismiss()
+            store.showImportConfigSheet = true
+          }
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(groupedSubscriptions, id: \.group) { bucket in
+              VStack(alignment: .leading, spacing: 8) {
+                Text(bucket.group)
+                  .font(.subheadline.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                  .padding(.horizontal, 4)
+
+                ForEach(bucket.items) { sub in
+                  subscriptionRow(sub)
+                }
+              }
+            }
+          }
+          .padding(18)
+        }
+      }
+
+      Divider()
+
+      HStack {
+        if !store.removedSiteKeys.isEmpty {
+          Button("恢复已隐藏片源 (\(store.removedSiteKeys.count))") {
+            Task { await store.restoreAllRemovedSites() }
+          }
+          .buttonStyle(.bordered)
+        }
+        Spacer()
+        Button("完成") {
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 680, height: 540)
+  }
+
+  private func subscriptionRow(_ sub: MarcoSubscription) -> some View {
+    let enabledBinding = Binding<Bool>(
+      get: { sub.enabled },
+      set: { val in
+        Task { await store.updateSubscription(id: sub.id, enabled: val) }
+      }
+    )
+    let privateBinding = Binding<Bool>(
+      get: { sub.isPrivate },
+      set: { val in
+        Task { await store.updateSubscription(id: sub.id, isPrivate: val) }
+      }
+    )
+
+    return VStack(alignment: .leading, spacing: 10) {
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 7) {
+            Text(sub.name.isEmpty ? "未命名订阅" : sub.name)
+              .font(.system(size: 14, weight: .semibold))
+              .lineLimit(1)
+
+            if !sub.format.isEmpty {
+              Text(sub.format)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+            }
+
+            if sub.isPrivate {
+              Text("隐私")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color.purple)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.purple.opacity(0.14), in: Capsule())
+            }
+
+            Text("\(sub.siteCount) 片源 · \(sub.liveCount) 直播")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+
+          if !sub.url.isEmpty {
+            Text(sub.url)
+              .font(.system(size: 11, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+
+          let updatedText = MarcoDateFormatterHelper.formatTimestamp(sub.updatedAt)
+          if !updatedText.isEmpty {
+            Text("更新于 \(updatedText)")
+              .font(.caption2)
+              .foregroundStyle(.tertiary)
+          }
+        }
+
+        Spacer(minLength: 8)
+
+        Toggle("启用", isOn: enabledBinding)
+          .toggleStyle(.switch)
+          .controlSize(.small)
+      }
+
+      HStack(spacing: 10) {
+        Toggle("隐私空间", isOn: privateBinding)
+          .toggleStyle(.checkbox)
+          .font(.caption)
+
+        if !sub.depots.isEmpty {
+          Menu {
+            ForEach(sub.depots) { depot in
+              Button {
+                Task { await store.switchDepot(depot) }
+              } label: {
+                HStack {
+                  Text(depot.name)
+                  if depot.name == sub.activeDepotName {
+                    Image(systemName: "checkmark")
+                  }
+                }
+              }
+            }
+          } label: {
+            Label(
+              sub.activeDepotName.isEmpty ? "切换多仓 (\(sub.depots.count))" : "当前仓：\(sub.activeDepotName)",
+              systemImage: "shippingbox"
+            )
+            .font(.caption)
+          }
+          .menuStyle(.button)
+          .controlSize(.small)
+        }
+
+        Spacer()
+
+        Button {
+          Task {
+            refreshingId = sub.id
+            await store.refreshSubscriptions(subscriptionId: sub.id)
+            refreshingId = nil
+          }
+        } label: {
+          if refreshingId == sub.id {
+            ProgressView().controlSize(.small)
+          } else {
+            Label("刷新", systemImage: "arrow.clockwise")
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(refreshingId != nil || isRefreshingAll)
+
+        Button(role: .destructive) {
+          Task { await store.deleteSubscription(id: sub.id) }
+        } label: {
+          Image(systemName: "trash")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("删除此订阅")
+      }
+    }
+    .padding(12)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+}
+
+// MARK: - 4. Netdisk Account & QR Center Sheet
+
+struct MarcoNetdiskCenterSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  private struct DriveDescriptor: Identifiable {
+    let id: String
+    let name: String
+    let credentialPlaceholder: String
+  }
+
+  private let drives: [DriveDescriptor] = [
+    DriveDescriptor(
+      id: "quark",
+      name: "夸克网盘",
+      credentialPlaceholder: "粘贴夸克网盘 Cookie（如 __pus=...; __puus=...）"
+    ),
+    DriveDescriptor(
+      id: "uc",
+      name: "UC 网盘",
+      credentialPlaceholder: "粘贴 UC 网盘 Cookie"
+    ),
+    DriveDescriptor(
+      id: "baidu",
+      name: "百度网盘",
+      credentialPlaceholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）"
+    ),
+    DriveDescriptor(
+      id: "ali",
+      name: "阿里云盘",
+      credentialPlaceholder: "粘贴阿里云盘 Refresh Token 或 Token JSON"
+    ),
+  ]
+
+  @State private var selectedDrive = "quark"
+  @State private var qrSession: MarcoNetdiskQrSession?
+  @State private var qrImage: NSImage?
+  @State private var qrStatusText = ""
+  @State private var isLoadingQr = false
+  @State private var qrPollTask: Task<Void, Never>?
+  @State private var pollingDrive: String?
+  @State private var manualCredential = ""
+  @State private var isSavingCredential = false
+
+  private var currentDescriptor: DriveDescriptor {
+    drives.first(where: { $0.id == selectedDrive }) ?? drives[0]
+  }
+
+  private var currentStatus: MarcoNetdiskDriveStatus {
+    store.netdiskStatus.first(where: { $0.drive == selectedDrive })
+      ?? MarcoNetdiskDriveStatus(drive: selectedDrive, name: currentDescriptor.name, loggedIn: false, hint: "")
+  }
+
+  private var effectiveDriveOrder: [String] {
+    var result = store.driveOrder.filter { id in drives.contains(where: { $0.id == id }) }
+    for item in drives where !result.contains(item.id) {
+      result.append(item.id)
+    }
+    return result
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Label("4K 网盘账号与扫码登录", systemImage: "externaldrive.badge.icloud")
+          .font(.headline)
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(18)
+
+      Divider()
+
+      HStack(spacing: 0) {
+        driveSidebar
+          .frame(width: 170)
+
+        Divider()
+
+        ScrollView {
+          VStack(alignment: .leading, spacing: 18) {
+            selectedDriveStatusCard
+            qrLoginSection
+            webAuthSection
+            manualCredentialSection
+            drivePrioritySection
+          }
+          .padding(20)
+        }
+      }
+
+      Divider()
+
+      HStack {
+        Text("网盘凭据仅保存在本机，不会上传至第三方服务器。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Spacer()
+        Button("完成") {
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 720, height: 600)
+    .onChange(of: selectedDrive) { _, _ in
+      stopQrPolling()
+      qrSession = nil
+      qrImage = nil
+      qrStatusText = ""
+      manualCredential = ""
+    }
+    .onDisappear {
+      stopQrPolling()
+    }
+  }
+
+  private var driveSidebar: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      ForEach(drives) { drive in
+        let isSelected = selectedDrive == drive.id
+        let loggedIn = store.netdiskStatus.first(where: { $0.drive == drive.id })?.loggedIn == true
+        Button {
+          selectedDrive = drive.id
+        } label: {
+          HStack(spacing: 8) {
+            Circle()
+              .fill(loggedIn ? Color.green : Color.secondary.opacity(0.35))
+              .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(drive.name)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+              Text(loggedIn ? "已登录" : "未登录")
+                .font(.system(size: 10.5))
+                .foregroundStyle(isSelected ? Color.white.opacity(0.82) : Color.secondary)
+            }
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(isSelected ? Color.accentColor : Color.clear)
+          )
+        }
+        .buttonStyle(.plain)
+      }
+      Spacer()
+    }
+    .padding(12)
+    .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+  }
+
+  private var selectedDriveStatusCard: some View {
+    HStack(spacing: 12) {
+      Circle()
+        .fill(currentStatus.loggedIn ? Color.green : Color.secondary.opacity(0.4))
+        .frame(width: 10, height: 10)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(currentDescriptor.name)
+          .font(.headline)
+        Text(
+          currentStatus.loggedIn
+            ? (currentStatus.hint.isEmpty ? "当前账号已登录，可直接解析 4K 分享资源" : "已登录：\(currentStatus.hint)")
+            : "尚未登录，请使用下方扫码、内置浏览器或手动 Cookie 登录"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+
+      Spacer()
+
+      if currentStatus.loggedIn {
+        Button(role: .destructive) {
+          Task { await store.clearNetdiskCredential(drive: selectedDrive) }
+        } label: {
+          Text("退出登录")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    }
+    .padding(14)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+
+  private var qrLoginSection: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Label("手机扫码登录", systemImage: "qrcode")
+          .font(.subheadline.weight(.semibold))
+        Spacer()
+        Button {
+          requestQrCode()
+        } label: {
+          if isLoadingQr {
+            ProgressView().controlSize(.small)
+          } else {
+            Text(qrSession == nil ? "获取登录二维码" : "刷新二维码")
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isLoadingQr)
+      }
+
+      if let img = qrImage {
+        HStack(spacing: 18) {
+          Image(nsImage: img)
+            .interpolation(.none)
+            .resizable()
+            .frame(width: 164, height: 164)
+            .padding(8)
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.primary.opacity(0.1), lineWidth: 0.8)
+            )
+
+          VStack(alignment: .leading, spacing: 8) {
+            Text("请使用手机端 \(currentDescriptor.name) App 扫描左侧二维码")
+              .font(.callout.weight(.medium))
+            if !qrStatusText.isEmpty {
+              HStack(spacing: 6) {
+                ProgressView()
+                  .controlSize(.small)
+                Text(qrStatusText)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+            }
+            Button("取消扫码轮询") {
+              stopQrPolling()
+              qrSession = nil
+              qrImage = nil
+              qrStatusText = ""
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+          Spacer()
+        }
+      } else if !qrStatusText.isEmpty {
+        Text(qrStatusText)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(14)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+
+  private var webAuthSection: some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        Label("内置 macOS 浏览器授权", systemImage: "safari")
+          .font(.subheadline.weight(.semibold))
+        Text("在独立安全窗口中登录网页版 \(currentDescriptor.name)，登录完成后自动捕获凭据。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      Spacer()
+      Button("使用内置浏览器登录") {
+        let drive = selectedDrive
+        let urlString = MarcoNetdiskWebAuthWindow.defaultAuthUrl(for: drive)
+        MarcoNetdiskWebAuthWindow.present(drive: drive, urlString: urlString) { cred in
+          guard let rawCred = cred else { return }
+          let trimmed = rawCred.trimmingCharacters(in: .whitespacesAndNewlines)
+          guard !trimmed.isEmpty else { return }
+          Task { @MainActor in
+            _ = await store.saveNetdiskCredential(drive: drive, credential: trimmed)
+          }
+        }
+      }
+      .buttonStyle(.borderedProminent)
+      .controlSize(.regular)
+    }
+    .padding(14)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+
+  private var manualCredentialSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("手动导入 Cookie / Token", systemImage: "key.horizontal")
+        .font(.subheadline.weight(.semibold))
+
+      TextEditor(text: $manualCredential)
+        .font(.system(size: 12, design: .monospaced))
+        .frame(height: 76)
+        .overlay(
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+        )
+
+      HStack {
+        Text(currentDescriptor.credentialPlaceholder)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer()
+        Button {
+          saveManualCredential()
+        } label: {
+          if isSavingCredential {
+            ProgressView().controlSize(.small)
+          } else {
+            Text("保存凭据")
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isSavingCredential || manualCredential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+    }
+    .padding(14)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+
+  private var drivePrioritySection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("网盘解析优先级", systemImage: "arrow.up.arrow.down")
+        .font(.subheadline.weight(.semibold))
+      Text("当同一部影片存在多个网盘线路时，按以下顺序优先解析播放。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      let order = effectiveDriveOrder
+      VStack(spacing: 6) {
+        ForEach(Array(order.enumerated()), id: \.element) { idx, driveId in
+          let title = drives.first(where: { $0.id == driveId })?.name ?? driveId
+          HStack {
+            Text("\(idx + 1).")
+              .font(.caption.monospacedDigit().weight(.semibold))
+              .foregroundStyle(.secondary)
+              .frame(width: 20, alignment: .leading)
+            Text(title)
+              .font(.system(size: 13, weight: .medium))
+            Spacer()
+            Button {
+              moveDrive(at: idx, delta: -1)
+            } label: {
+              Image(systemName: "chevron.up")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(idx == 0)
+
+            Button {
+              moveDrive(at: idx, delta: 1)
+            } label: {
+              Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(idx >= order.count - 1)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color.primary.opacity(0.04))
+          )
+        }
+      }
+    }
+    .padding(14)
+    .background(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+
+  private func moveDrive(at index: Int, delta: Int) {
+    var list = effectiveDriveOrder
+    let target = index + delta
+    guard index >= 0 && index < list.count && target >= 0 && target < list.count else { return }
+    list.swapAt(index, target)
+    Task { await store.setDriveOrder(list) }
+  }
+
+  private func saveManualCredential() {
+    let trimmed = manualCredential.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    isSavingCredential = true
+    let drive = selectedDrive
+    Task {
+      let ok = await store.saveNetdiskCredential(drive: drive, credential: trimmed)
+      isSavingCredential = false
+      if ok {
+        manualCredential = ""
+      }
+    }
+  }
+
+  private func requestQrCode() {
+    stopQrPolling()
+    isLoadingQr = true
+    qrStatusText = "正在生成二维码…"
+    let drive = selectedDrive
+    Task {
+      do {
+        let session = try await store.startNetdiskQr(drive: drive)
+        guard drive == selectedDrive else {
+          isLoadingQr = false
+          return
+        }
+        qrSession = session
+        qrImage = decodeQrImage(session: session)
+        qrStatusText = session.statusText.isEmpty ? "等待手机扫码…" : session.statusText
+        isLoadingQr = false
+        startPolling(drive: drive, sessionJson: session.sessionJson)
+      } catch {
+        isLoadingQr = false
+        qrStatusText = "获取二维码失败：\(error.localizedDescription)"
+      }
+    }
+  }
+
+  private func decodeQrImage(session: MarcoNetdiskQrSession) -> NSImage? {
+    let b64 = session.qrImageBase64.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !b64.isEmpty {
+      let cleaned: String
+      if let commaIdx = b64.firstIndex(of: ","), b64.hasPrefix("data:") {
+        cleaned = String(b64[b64.index(after: commaIdx)...])
+      } else {
+        cleaned = b64
+      }
+      if let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters),
+         let img = NSImage(data: data), img.isValid {
+        return img
+      }
+    }
+    if !session.qrUrl.isEmpty {
+      return MarcoQRCodeGenerator.image(from: session.qrUrl, dimension: 200)
+    }
+    return nil
+  }
+
+  private func startPolling(drive: String, sessionJson: String) {
+    qrPollTask?.cancel()
+    pollingDrive = drive
+    qrPollTask = Task { @MainActor in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        if Task.isCancelled { break }
+        do {
+          let result = try await store.pollNetdiskQr(drive: drive, sessionJson: sessionJson)
+          if Task.isCancelled { break }
+          let status = result.status.lowercased()
+          if !result.message.isEmpty {
+            qrStatusText = result.message
+          }
+          if status == "confirmed" {
+            if !result.credential.isEmpty {
+              _ = await store.saveNetdiskCredential(drive: drive, credential: result.credential)
+            }
+            pollingDrive = nil
+            qrSession = nil
+            qrImage = nil
+            qrStatusText = "扫码登录成功"
+            break
+          } else if status == "expired" {
+            pollingDrive = nil
+            if result.message.isEmpty {
+              qrStatusText = "二维码已过期，请点击刷新"
+            }
+            break
+          } else if status == "error" {
+            pollingDrive = nil
+            if result.message.isEmpty {
+              qrStatusText = "扫码登录出现错误，请刷新重试"
+            }
+            break
+          } else if status == "scanned" && result.message.isEmpty {
+            qrStatusText = "已扫描二维码，请在手机上点击确认登录…"
+          }
+        } catch {
+          pollingDrive = nil
+          if !Task.isCancelled {
+            qrStatusText = "状态查询失败：\(error.localizedDescription)"
+          }
+          break
+        }
+      }
+    }
+  }
+
+  private func stopQrPolling() {
+    let driveToAbort = pollingDrive ?? qrSession?.drive ?? selectedDrive
+    let shouldAbort = pollingDrive != nil || qrPollTask != nil || qrSession != nil
+    pollingDrive = nil
+    qrPollTask?.cancel()
+    qrPollTask = nil
+    if shouldAbort && !driveToAbort.isEmpty {
+      Task { await store.abortNetdiskPoll(drive: driveToAbort) }
+    }
+  }
+}
+
+// MARK: - 5. Privacy Space PIN Sheet
+
+struct MarcoPrivacyPinSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var pin = ""
+  @State private var confirmPin = ""
+  @State private var localError: String?
+  @State private var isSubmitting = false
+
+  private var isSettingNewPin: Bool {
+    !store.privacyStatus.hasPin
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 10) {
+        ZStack {
+          Circle()
+            .fill(Color.purple.opacity(0.16))
+            .frame(width: 52, height: 52)
+          Image(systemName: isSettingNewPin ? "lock.badge.plus" : "lock.shield.fill")
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(Color.purple)
+        }
+
+        Text(isSettingNewPin ? "设置隐私空间 PIN 码" : "解锁隐私空间")
+          .font(.title3.weight(.bold))
+
+        Text(
+          isSettingNewPin
+            ? "请输入 4–6 位数字密码，用于隔离管理隐私订阅源与独立观看历史。"
+            : "请输入 4–6 位隐私空间密码以显示隐私片源与历史记录。"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+      }
+      .padding(.top, 22)
+      .padding(.horizontal, 24)
+
+      VStack(alignment: .leading, spacing: 12) {
+        SecureField("输入 4–6 位数字 PIN 码", text: $pin)
+          .textFieldStyle(.roundedBorder)
+          .onSubmit {
+            if !isSettingNewPin { submitPin() }
+          }
+
+        if isSettingNewPin {
+          SecureField("再次输入以确认 PIN 码", text: $confirmPin)
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+              submitPin()
+            }
+        }
+
+        if let err = localError, !err.isEmpty {
+          Text(err)
+            .font(.caption)
+            .foregroundStyle(Color.red)
+        }
+      }
+      .padding(22)
+
+      Divider()
+
+      HStack {
+        Spacer()
+        Button("取消") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+
+        Button {
+          submitPin()
+        } label: {
+          if isSubmitting {
+            ProgressView().controlSize(.small)
+          } else {
+            Text(isSettingNewPin ? "设置并进入" : "解锁")
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Color.purple)
+        .disabled(isSubmitting || pin.isEmpty)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 390)
+  }
+
+  private func submitPin() {
+    let trimmed = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count >= 4 && trimmed.count <= 6 && trimmed.allSatisfy({ $0.isNumber }) else {
+      localError = "请输入 4 至 6 位纯数字 PIN 码"
+      return
+    }
+    if isSettingNewPin && trimmed != confirmPin.trimmingCharacters(in: .whitespacesAndNewlines) {
+      localError = "两次输入的 PIN 码不一致"
+      return
+    }
+    localError = nil
+    isSubmitting = true
+    Task {
+      let ok = await store.unlockPrivacySpace(pin: trimmed)
+      isSubmitting = false
+      if ok {
+        dismiss()
+      }
+    }
+  }
+}
+
+// MARK: - 6. Official Author Notice Sheet
+
+struct MarcoOfficialNoticeSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  private let officialWebsite = "https://marcotv.wlj9919.top"
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 12) {
+        ZStack {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .fill(
+              LinearGradient(
+                colors: [
+                  Color(red: 0.17, green: 0.44, blue: 0.96),
+                  Color(red: 0.36, green: 0.25, blue: 0.92),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+              )
+            )
+            .frame(width: 54, height: 54)
+          Text("M")
+            .font(.system(size: 28, weight: .heavy, design: .rounded))
+            .foregroundStyle(Color.white)
+        }
+
+        Text("Marco Movie 官方声明与安全提示")
+          .font(.title3.weight(.bold))
+
+        Text("当前版本 v\(store.appVersion) (\(store.buildNumber))")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      .padding(.top, 22)
+      .padding(.bottom, 14)
+
+      Divider()
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          noticeBox(
+            symbol: "checkmark.seal.fill",
+            tint: Color.accentColor,
+            title: "官方唯一作者渠道",
+            bodyText: "Marco Movie 作者在小红书、B站、抖音、微信公众号、视频号的官方统一账号均为「PILIPALA来信」，官方网站为 \(officialWebsite)。"
+          )
+
+          noticeBox(
+            symbol: "exclamationmark.shield.fill",
+            tint: Color.orange,
+            title: "防范二次打包与恶意软件风险",
+            bodyText: "本软件完全免费开源，请务必仅从官网或作者官方发布渠道下载安装包，切勿购买来路不明的付费转卖版本或下载被篡改的第三方打包程序，以免遭遇木马或凭据泄露。"
+          )
+
+          noticeBox(
+            symbol: "info.circle.fill",
+            tint: Color.green,
+            title: "工具中立性声明",
+            bodyText: "本软件仅提供通用媒体目录解析与本地播放能力，不内置、不提供、不托管任何影视或直播内容，所有配置源均由用户自行导入与管理。"
+          )
+        }
+        .padding(20)
+      }
+
+      Divider()
+
+      HStack {
+        Button {
+          if let url = URL(string: officialWebsite) {
+            NSWorkspace.shared.open(url)
+          }
+        } label: {
+          Label("访问官方网站", systemImage: "safari")
+        }
+        .buttonStyle(.bordered)
+
+        Spacer()
+
+        Button("我已知晓") {
+          Task {
+            await store.acknowledgeOfficialNotice()
+            dismiss()
+          }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 540, height: 470)
+  }
+
+  private func noticeBox(symbol: String, tint: Color, title: String, bodyText: String) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      Image(systemName: symbol)
+        .font(.system(size: 18))
+        .foregroundStyle(tint)
+        .frame(width: 24)
+        .padding(.top, 2)
+
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title)
+          .font(.subheadline.weight(.semibold))
+        Text(bodyText)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
+    )
+  }
+}
+
+// MARK: - 7. Software Update Sheet
+
+struct MarcoUpdateSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  private let officialWebsite = "https://marcotv.wlj9919.top"
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Label("检查软件更新", systemImage: "arrow.down.app")
+          .font(.headline)
+        Spacer()
+        Button {
+          dismiss()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(18)
+
+      Divider()
+
+      Group {
+        if store.isCheckingUpdate && store.updateInfo == nil {
+          VStack(spacing: 12) {
+            Spacer()
+            ProgressView("正在检查 macOS 最新版本…")
+            Spacer()
+          }
+        } else if let info = store.updateInfo {
+          updateInfoBody(info)
+        } else {
+          VStack(spacing: 12) {
+            Spacer()
+            Text("点击下方按钮检查是否有可用的 macOS 更新版本。")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+            Button("立即检查更新") {
+              Task { await store.checkForUpdates(presentSheet: true) }
+            }
+            .buttonStyle(.borderedProminent)
+            Spacer()
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+      Divider()
+
+      HStack {
+        Button {
+          let targetUrl = (store.updateInfo?.releaseUrl.isEmpty == false)
+            ? (store.updateInfo?.releaseUrl ?? officialWebsite)
+            : officialWebsite
+          if let url = URL(string: targetUrl) {
+            NSWorkspace.shared.open(url)
+          }
+        } label: {
+          Label("前往官网", systemImage: "safari")
+        }
+        .buttonStyle(.bordered)
+
+        Button("重新检查") {
+          Task { await store.checkForUpdates(presentSheet: true) }
+        }
+        .buttonStyle(.bordered)
+        .disabled(store.isCheckingUpdate)
+
+        Spacer()
+
+        if let info = store.updateInfo, info.hasUpdate, !info.downloadUrl.isEmpty {
+          Button {
+            Task { await store.downloadUpdatePackage() }
+          } label: {
+            Label("下载并校验", systemImage: "arrow.down.circle.fill")
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(store.updateDownloadProgress != nil && (store.updateDownloadProgress ?? 0) < 1.0)
+        }
+
+        Button("关闭") {
+          dismiss()
+        }
+        .keyboardShortcut(.cancelAction)
+      }
+      .padding(16)
+    }
+    .frame(width: 540, height: 460)
+  }
+
+  private func updateInfoBody(_ info: MarcoUpdateInfo) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack(spacing: 12) {
+          Image(systemName: info.hasUpdate ? "sparkles" : "checkmark.circle.fill")
+            .font(.system(size: 28))
+            .foregroundStyle(info.hasUpdate ? Color.accentColor : Color.green)
+
+          VStack(alignment: .leading, spacing: 3) {
+            Text(
+              info.hasUpdate
+                ? "发现新版本 v\(info.remoteVersion)"
+                : (info.isLocalNewer ? "当前为最新预览版本" : "当前已是最新版本")
+            )
+            .font(.title3.weight(.bold))
+
+            Text("当前版本：v\(info.currentVersion.isEmpty ? store.appVersion : info.currentVersion)  ·  远程版本：v\(info.remoteVersion)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+        }
+
+        if !info.notes.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("更新日志")
+              .font(.subheadline.weight(.semibold))
+            Text(info.notes)
+              .font(.callout)
+              .foregroundStyle(.primary)
+              .textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(12)
+              .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .fill(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+              )
+          }
+        }
+
+        if info.sizeBytes > 0 || !info.checksum.isEmpty || !info.packageFileName.isEmpty {
+          VStack(alignment: .leading, spacing: 5) {
+            if !info.packageFileName.isEmpty {
+              Text("安装包：\(info.packageFileName)")
+            }
+            if info.sizeBytes > 0 {
+              Text("文件大小：\(MarcoFormatters.byteSize(info.sizeBytes))")
+            }
+            if !info.checksum.isEmpty {
+              Text("SHA-256：\(info.checksum)")
+                .textSelection(.enabled)
+            }
+          }
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color.primary.opacity(0.04))
+          )
+        }
+
+        if let progress = store.updateDownloadProgress {
+          VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: min(1.0, max(0.0, progress)))
+              .progressViewStyle(.linear)
+            if !store.updateDownloadStatus.isEmpty {
+              Text(store.updateDownloadStatus)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .padding(12)
+          .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+              .fill(Color.accentColor.opacity(0.08))
+          )
+        }
+      }
+      .padding(20)
+    }
+  }
+}
+
+// MARK: - 8. Author Contact Sheet
+
+struct MarcoAuthorContactSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @State private var copied = false
+
+  private let authorHandle = "PILIPALA来信"
+  private let officialWebsite = "https://marcotv.wlj9919.top"
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 14) {
+        ZStack {
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(
+              LinearGradient(
+                colors: [
+                  Color(red: 0.17, green: 0.44, blue: 0.96),
+                  Color(red: 0.36, green: 0.25, blue: 0.92),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+              )
+            )
+            .frame(width: 58, height: 58)
+          Text("M")
+            .font(.system(size: 30, weight: .heavy, design: .rounded))
+            .foregroundStyle(Color.white)
+        }
+
+        VStack(spacing: 4) {
+          Text("联系作者")
+            .font(.title3.weight(.bold))
+          Text(authorHandle)
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+            .textSelection(.enabled)
+        }
+
+        Text("全平台唯一官方账号：小红书 · B站 · 抖音 · 微信公众号 · 视频号")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+
+        HStack(spacing: 10) {
+          Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(authorHandle, forType: .string)
+            copied = true
+            Task { @MainActor in
+              try? await Task.sleep(nanoseconds: 2_000_000_000)
+              copied = false
+            }
+          } label: {
+            Label(copied ? "已复制账号名" : "复制账号名", systemImage: copied ? "checkmark" : "doc.on.doc")
+          }
+          .buttonStyle(.borderedProminent)
+
+          Button {
+            if let url = URL(string: officialWebsite) {
+              NSWorkspace.shared.open(url)
+            }
+          } label: {
+            Label("访问官网", systemImage: "safari")
+          }
+          .buttonStyle(.bordered)
+        }
+        .padding(.top, 4)
+
+        Text(officialWebsite)
+          .font(.system(size: 11.5, design: .monospaced))
+          .foregroundStyle(.tertiary)
+      }
+      .padding(26)
+
+      Divider()
+
+      HStack {
+        Spacer()
+        Button("关闭") {
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+      }
+      .padding(14)
+    }
+    .frame(width: 430)
+  }
+}
