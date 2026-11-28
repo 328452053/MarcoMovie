@@ -271,8 +271,8 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
                     ].joined(separator: "\r\n")
                     let headerData = Data(headerStr.utf8)
                     if method == "HEAD" {
-                        connection.send(content: headerData, isComplete: true, completion: .contentProcessed { _ in
-                            connection.cancel()
+                        connection.send(content: headerData, isComplete: true, completion: .contentProcessed { [weak self] _ in
+                            self?.finishGracefully(connection)
                         })
                     } else {
                         sendHeaderThenChunks(headerData: headerData, body: slice, connection: connection)
@@ -281,8 +281,8 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
                 }
             }
             let err416 = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(total)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(err416.utf8), isComplete: true, completion: .contentProcessed { _ in
-                connection.cancel()
+            connection.send(content: Data(err416.utf8), isComplete: true, completion: .contentProcessed { [weak self] _ in
+                self?.finishGracefully(connection)
             })
             return
         }
@@ -298,8 +298,8 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
         ].joined(separator: "\r\n")
         let headerData = Data(headerStr.utf8)
         if method == "HEAD" {
-            connection.send(content: headerData, isComplete: true, completion: .contentProcessed { _ in
-                connection.cancel()
+            connection.send(content: headerData, isComplete: true, completion: .contentProcessed { [weak self] _ in
+                self?.finishGracefully(connection)
             })
             return
         }
@@ -309,8 +309,12 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
 
     private func sendHeaderThenChunks(headerData: Data, body: Data, connection: NWConnection) {
         connection.send(content: headerData, isComplete: body.isEmpty, completion: .contentProcessed { [weak self] err in
-            guard let self = self, err == nil, !body.isEmpty else {
+            guard let self = self, err == nil else {
                 connection.cancel()
+                return
+            }
+            if body.isEmpty {
+                self.finishGracefully(connection)
                 return
             }
             self.sendChunks(body, offset: 0, connection: connection)
@@ -319,8 +323,8 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
 
     private func sendChunks(_ body: Data, offset: Int, connection: NWConnection) {
         if offset >= body.count {
-            connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-                connection.cancel()
+            connection.send(content: nil, isComplete: true, completion: .contentProcessed { [weak self] _ in
+                self?.finishGracefully(connection)
             })
             return
         }
@@ -328,12 +332,45 @@ private final class StreamingRangeLoopbackServer: @unchecked Sendable {
         let slice = body.subdata(in: offset..<end)
         let isLast = (end >= body.count)
         connection.send(content: slice, isComplete: isLast, completion: .contentProcessed { [weak self] err in
-            if err != nil || isLast {
+            guard let self = self else {
                 connection.cancel()
                 return
             }
-            self?.sendChunks(body, offset: end, connection: connection)
+            if err != nil {
+                connection.cancel()
+                return
+            }
+            if isLast {
+                self.finishGracefully(connection)
+                return
+            }
+            self.sendChunks(body, offset: end, connection: connection)
         })
+    }
+
+    /// Wait for the peer to observe our TCP FIN and close its side before cancelling the
+    /// `NWConnection`, avoiding an abortive TCP RST on loopback that discards unread body bytes
+    /// before `URLSession` finishes `didReceive response:` -> `.allow`.
+    private func finishGracefully(_ connection: NWConnection) {
+        let closed = MarcoOnceFlag()
+        queue.asyncAfter(deadline: .now() + 2.0) {
+            if closed.tryClaim() {
+                connection.cancel()
+            }
+        }
+        drainPeer(connection, closed: closed)
+    }
+
+    private func drainPeer(_ connection: NWConnection, closed: MarcoOnceFlag) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
+            if isComplete || error != nil {
+                if closed.tryClaim() {
+                    connection.cancel()
+                }
+            } else {
+                self?.drainPeer(connection, closed: closed)
+            }
+        }
     }
 }
 

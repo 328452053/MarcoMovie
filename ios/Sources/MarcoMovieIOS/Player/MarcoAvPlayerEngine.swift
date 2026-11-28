@@ -1183,7 +1183,11 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private static func makeVocalProcessingTap(processor: MarcoVocalTapProcessor) -> MTAudioProcessingTap? {
+        #if compiler(>=6.2)
+        var tapOut: MTAudioProcessingTap?
+        #else
         var tapOut: Unmanaged<MTAudioProcessingTap>?
+        #endif
         let status: OSStatus = withExtendedLifetime(processor) {
             var callbacks = MTAudioProcessingTapCallbacks(
                 version: Int32(kMTAudioProcessingTapCallbacksVersion_0),
@@ -1234,7 +1238,11 @@ public final class MarcoAvPlayerEngine: NSObject,
         guard status == OSStatus(noErr) else {
             return nil
         }
+        #if compiler(>=6.2)
+        return tapOut
+        #else
         return tapOut?.takeRetainedValue()
+        #endif
     }
 
     private func teardownPictureInPicture(detachSourceLayer: Bool) {

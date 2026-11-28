@@ -1444,7 +1444,8 @@ private final class StreamingDirectFileDelegate: NSObject, URLSessionDataDelegat
         let wErr = writeError
         let wasCancelled = cancelledByCaller
         let finalReceived = receivedBytes
-        let finalTotal = max(totalBytes, receivedBytes)
+        let expectedTotal = totalBytes
+        let finalTotal = max(expectedTotal, receivedBytes)
         lock.unlock()
 
         guard let cont = cont else { return }
@@ -1466,6 +1467,11 @@ private final class StreamingDirectFileDelegate: NSObject, URLSessionDataDelegat
             } else {
                 cont.resume(throwing: error)
             }
+            return
+        }
+        if expectedTotal > 0 && finalReceived < expectedTotal {
+            onProgress(finalReceived, finalTotal)
+            cont.resume(throwing: MarcoError.networkFailure("离线下载未完成（已接收 \(finalReceived)/\(expectedTotal) 字节），可断点续传"))
             return
         }
         onProgress(finalReceived, finalTotal)
