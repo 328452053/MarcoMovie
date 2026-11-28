@@ -2,6 +2,7 @@
 
 import CryptoKit
 import Foundation
+import Network
 import XCTest
 @testable import MarcoIOSCore
 
@@ -106,6 +107,233 @@ private final class ThreadSafeStringList: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return values
+    }
+}
+
+private final class StreamingRangeLoopbackServer: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.pilipala.test.eco.range-server")
+    private let lock = NSLock()
+    private let payload: Data
+    private let chunkSize: Int
+    private let flakyDropAfterBytes: Int
+    private var flakyAttempts = 0
+    private var listener: NWListener?
+    private var connections: [NWConnection] = []
+    private var recordedRequests: [(method: String, target: String, headers: [String: String])] = []
+
+    init(payload: Data, chunkSize: Int = 16_384, flakyDropAfterBytes: Int = 65_536) {
+        self.payload = payload
+        self.chunkSize = max(1024, chunkSize)
+        self.flakyDropAfterBytes = flakyDropAfterBytes
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start() async throws -> UInt16 {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let nwListener = try NWListener(using: params)
+
+        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = MarcoOnceFlag()
+            nwListener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    guard once.tryClaim() else { return }
+                    if let p = nwListener.port?.rawValue, p > 0 {
+                        cont.resume(returning: p)
+                    } else {
+                        cont.resume(throwing: MarcoError.networkFailure("Range loopback server failed to bind port"))
+                    }
+                case .failed(let err):
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: err)
+                case .cancelled:
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: MarcoError.cancelled)
+                default:
+                    break
+                }
+            }
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.accept(conn)
+            }
+            nwListener.start(queue: queue)
+        }
+
+        lock.lock()
+        listener = nwListener
+        lock.unlock()
+        return boundPort
+    }
+
+    func stop() {
+        lock.lock()
+        let activeListener = listener
+        listener = nil
+        let activeConns = connections
+        connections.removeAll()
+        lock.unlock()
+        for conn in activeConns {
+            conn.cancel()
+        }
+        activeListener?.cancel()
+    }
+
+    func snapshotRequests() -> [(method: String, target: String, headers: [String: String])] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedRequests
+    }
+
+    private func accept(_ connection: NWConnection) {
+        lock.lock()
+        connections.append(connection)
+        lock.unlock()
+        connection.start(queue: queue)
+        receiveHeaders(connection: connection, buffer: Data())
+    }
+
+    private func receiveHeaders(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+            guard let self = self else {
+                connection.cancel()
+                return
+            }
+            if error != nil {
+                connection.cancel()
+                return
+            }
+            var next = buffer
+            if let data = data, !data.isEmpty {
+                next.append(data)
+            }
+            let delimiter = Data("\r\n\r\n".utf8)
+            if let range = next.range(of: delimiter) {
+                let headerText = String(decoding: next.subdata(in: 0..<range.lowerBound), as: UTF8.self)
+                self.handleRequest(headerText: headerText, connection: connection)
+                return
+            }
+            if isComplete || next.count > 65_536 {
+                connection.cancel()
+                return
+            }
+            self.receiveHeaders(connection: connection, buffer: next)
+        }
+    }
+
+    private func handleRequest(headerText: String, connection: NWConnection) {
+        let lines = headerText.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ", omittingEmptySubsequences: true)
+        let method = parts.count >= 1 ? String(parts[0]).uppercased() : "GET"
+        let target = parts.count >= 2 ? String(parts[1]) : "/"
+
+        var reqHeaders: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            reqHeaders[k] = v
+        }
+
+        lock.lock()
+        recordedRequests.append((method, target, reqHeaders))
+        var dropAfter: Int?
+        if target.hasPrefix("/flaky.mp4") && reqHeaders["range"] == nil {
+            flakyAttempts += 1
+            if flakyAttempts == 1 {
+                dropAfter = min(flakyDropAfterBytes, payload.count)
+            }
+        }
+        lock.unlock()
+
+        let total = payload.count
+        if let rangeHdr = reqHeaders["range"], rangeHdr.lowercased().hasPrefix("bytes=") {
+            let spec = String(rangeHdr.dropFirst(6)).components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            let bounds = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if bounds.count == 2, let start = Int(bounds[0]), start >= 0, start < total {
+                let parsedEnd = bounds[1].isEmpty ? (total - 1) : (Int(bounds[1]) ?? (total - 1))
+                let end = min(parsedEnd, total - 1)
+                if end >= start {
+                    let slice = payload.subdata(in: start..<(end + 1))
+                    let headerStr = [
+                        "HTTP/1.1 206 Partial Content",
+                        "Content-Type: video/mp4",
+                        "Accept-Ranges: bytes",
+                        "Content-Range: bytes \(start)-\(end)/\(total)",
+                        "Content-Length: \(slice.count)",
+                        "Connection: close",
+                        "",
+                        "",
+                    ].joined(separator: "\r\n")
+                    let headerData = Data(headerStr.utf8)
+                    if method == "HEAD" {
+                        connection.send(content: headerData, isComplete: true, completion: .contentProcessed { _ in
+                            connection.cancel()
+                        })
+                    } else {
+                        sendHeaderThenChunks(headerData: headerData, body: slice, connection: connection)
+                    }
+                    return
+                }
+            }
+            let err416 = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(total)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            connection.send(content: Data(err416.utf8), isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+
+        let headerStr = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: video/mp4",
+            "Accept-Ranges: bytes",
+            "Content-Length: \(total)",
+            "Connection: close",
+            "",
+            "",
+        ].joined(separator: "\r\n")
+        let headerData = Data(headerStr.utf8)
+        if method == "HEAD" {
+            connection.send(content: headerData, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+        let bodyToSend = dropAfter.map { payload.subdata(in: 0..<$0) } ?? payload
+        sendHeaderThenChunks(headerData: headerData, body: bodyToSend, connection: connection)
+    }
+
+    private func sendHeaderThenChunks(headerData: Data, body: Data, connection: NWConnection) {
+        connection.send(content: headerData, isComplete: body.isEmpty, completion: .contentProcessed { [weak self] err in
+            guard let self = self, err == nil, !body.isEmpty else {
+                connection.cancel()
+                return
+            }
+            self.sendChunks(body, offset: 0, connection: connection)
+        })
+    }
+
+    private func sendChunks(_ body: Data, offset: Int, connection: NWConnection) {
+        if offset >= body.count {
+            connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+        let end = min(body.count, offset + chunkSize)
+        let slice = body.subdata(in: offset..<end)
+        let isLast = (end >= body.count)
+        connection.send(content: slice, isComplete: isLast, completion: .contentProcessed { [weak self] err in
+            if err != nil || isLast {
+                connection.cancel()
+                return
+            }
+            self?.sendChunks(body, offset: end, connection: connection)
+        })
     }
 }
 
@@ -832,5 +1060,222 @@ final class EcosystemAndPrivacyTests: XCTestCase {
         await coordinator.waitForPendingResourceReleases()
         XCTAssertTrue(engine.tornDown)
         XCTAssertTrue(releasedIds.snapshot().contains("res_0_2"))
+    }
+
+    // MARK: - 9. P0/P1 Live Loopback Streaming Download Resume, Cast Range Relay & Danmu Single Offset
+
+    func testDownloadManagerDirectFileStreamingAndPartRangeResume() async throws {
+        // 256 KiB deterministic payload
+        var payload = Data(count: 262_144)
+        for i in 0..<payload.count {
+            payload[i] = UInt8((i &* 31 &+ 17) & 0xFF)
+        }
+        let expectedSha = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+
+        let server = StreamingRangeLoopbackServer(payload: payload, chunkSize: 16_384, flakyDropAfterBytes: 65_536)
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let storageDir = tempRoot.appendingPathComponent("dl_range_storage", isDirectory: true)
+        let dlDir = tempRoot.appendingPathComponent("dl_range_files", isDirectory: true)
+        let storage = IOSStorageManager(storageDirectory: storageDir, keychain: InMemoryKeychainStore(), documentsDirectory: dlDir)
+        let manager = DownloadManager(storage: storage, downloadsDirectory: dlDir)
+
+        // 1. Pre-existing `.part` file triggers HTTP `Range: bytes=98304-` -> `206 Partial Content` append -> atomic rename
+        let resumeTaskId = "dl_part_resume_1"
+        let prefixOffset = 98_304
+        let taskHashPrefix = SHA256.hash(data: Data(resumeTaskId.utf8)).map { String(format: "%02x", $0) }.joined().prefix(24)
+        let taskDir = dlDir.appendingPathComponent("dl_\(taskHashPrefix)", isDirectory: true)
+        try FileManager.default.createDirectory(at: taskDir, withIntermediateDirectories: true)
+        let partUrl = taskDir.appendingPathComponent("StreamMovie_EP01.mp4.part")
+        try payload.subdata(in: 0..<prefixOffset).write(to: partUrl)
+
+        let resumeTask = DownloadTask(
+            id: resumeTaskId,
+            siteKey: "pub_vod",
+            siteName: "测试站",
+            videoId: "v_stream_1",
+            title: "StreamMovie",
+            episodeName: "EP01",
+            sourceUrl: "http://127.0.0.1:\(port)/movie.mp4"
+        )
+        _ = await manager.enqueue(resumeTask)
+        await manager.waitUntilFinished(taskId: resumeTaskId)
+
+        let resumeTasks = await manager.allTasks()
+        let doneResume = try XCTUnwrap(resumeTasks.first(where: { $0.id == resumeTaskId }))
+        XCTAssertEqual(doneResume.status, .completed)
+        XCTAssertEqual(doneResume.progress, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(doneResume.receivedBytes, Int64(payload.count))
+        XCTAssertEqual(doneResume.totalBytes, Int64(payload.count))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partUrl.path), "`.part` file must be atomically renamed upon completion")
+
+        let resumedData = try Data(contentsOf: URL(fileURLWithPath: doneResume.filePath))
+        let resumedSha = SHA256.hash(data: resumedData).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(resumedData.count, payload.count)
+        XCTAssertEqual(resumedSha, expectedSha)
+
+        let movieReqs = server.snapshotRequests().filter { $0.target == "/movie.mp4" }
+        XCTAssertEqual(movieReqs.first?.headers["range"], "bytes=\(prefixOffset)-")
+
+        // 2. Mid-stream EOF preserves `.part`, then `resume(taskId:)` sends `Range:` and completes cleanly
+        let flakyTaskId = "dl_flaky_resume_2"
+        let flakyTask = DownloadTask(
+            id: flakyTaskId,
+            siteKey: "pub_vod",
+            siteName: "测试站",
+            videoId: "v_stream_2",
+            title: "FlakyMovie",
+            episodeName: "EP02",
+            sourceUrl: "http://127.0.0.1:\(port)/flaky.mp4"
+        )
+        _ = await manager.enqueue(flakyTask)
+        await manager.waitUntilFinished(taskId: flakyTaskId)
+
+        let flakyPass1Tasks = await manager.allTasks()
+        let afterFirstPass = try XCTUnwrap(flakyPass1Tasks.first(where: { $0.id == flakyTaskId }))
+        XCTAssertEqual(afterFirstPass.status, .failed)
+
+        let flakyHashPrefix = SHA256.hash(data: Data(flakyTaskId.utf8)).map { String(format: "%02x", $0) }.joined().prefix(24)
+        let flakyPartUrl = dlDir
+            .appendingPathComponent("dl_\(flakyHashPrefix)", isDirectory: true)
+            .appendingPathComponent("FlakyMovie_EP02.mp4.part")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flakyPartUrl.path), "Interrupted download MUST preserve `.part` file")
+        let partialAttrs = try FileManager.default.attributesOfItem(atPath: flakyPartUrl.path)
+        let partialSize = (partialAttrs[.size] as? NSNumber)?.intValue ?? 0
+        XCTAssertGreaterThan(partialSize, 0)
+        XCTAssertLessThan(partialSize, payload.count)
+
+        await manager.resume(taskId: flakyTaskId)
+        await manager.waitUntilFinished(taskId: flakyTaskId)
+
+        let flakyPass2Tasks = await manager.allTasks()
+        let completedFlaky = try XCTUnwrap(flakyPass2Tasks.first(where: { $0.id == flakyTaskId }))
+        XCTAssertEqual(completedFlaky.status, .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: flakyPartUrl.path))
+        let flakyFinalData = try Data(contentsOf: URL(fileURLWithPath: completedFlaky.filePath))
+        let flakyFinalSha = SHA256.hash(data: flakyFinalData).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(flakyFinalSha, expectedSha)
+
+        let flakyReqs = server.snapshotRequests().filter { $0.target == "/flaky.mp4" }
+        XCTAssertTrue(flakyReqs.contains(where: { $0.headers["range"] == "bytes=\(partialSize)-" }))
+    }
+
+    func testCastMediaRelayServerStreamingRangeRelayAgainstLoopbackUpstream() async throws {
+        var videoData = Data(count: 131_072)
+        for i in 0..<videoData.count {
+            videoData[i] = UInt8((i &* 13 &+ 7) & 0xFF)
+        }
+        let upstreamServer = StreamingRangeLoopbackServer(payload: videoData, chunkSize: 16_384)
+        let upstreamPort = try await upstreamServer.start()
+        defer { upstreamServer.stop() }
+
+        let relay = CastMediaRelayServer()
+        defer { relay.stop() }
+
+        let upstreamUrl = try XCTUnwrap(URL(string: "http://127.0.0.1:\(upstreamPort)/cast_video.mp4"))
+        let exposedUrl = try await relay.expose(
+            upstreamUrl: upstreamUrl,
+            headers: [
+                "Referer": "https://origin.marco.test/",
+                "User-Agent": "MarcoCastRelayTest",
+            ],
+            lanIp: "127.0.0.1"
+        )
+        XCTAssertTrue(relay.isRunning)
+        XCTAssertEqual(exposedUrl.host, "127.0.0.1")
+        XCTAssertTrue(exposedUrl.path.hasPrefix("/s/"))
+        XCTAssertTrue(exposedUrl.path.hasSuffix(".mp4"))
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+
+        // 1. Streaming `Range: bytes=1024-33791` forwarded to upstream and streamed back as 206 Partial Content
+        var rangeReq = URLRequest(url: exposedUrl)
+        rangeReq.httpMethod = "GET"
+        rangeReq.setValue("bytes=1024-33791", forHTTPHeaderField: "Range")
+        let (rangeData, rangeResp) = try await session.marcoData(for: rangeReq)
+        let rangeHttp = try XCTUnwrap(rangeResp as? HTTPURLResponse)
+        XCTAssertEqual(rangeHttp.statusCode, 206)
+        XCTAssertEqual(rangeHttp.value(forHTTPHeaderField: "Content-Range"), "bytes 1024-33791/131072")
+        XCTAssertEqual(rangeData, videoData.subdata(in: 1024..<33792))
+
+        // Verify upstream received Range + protected headers
+        let upstreamReqs = upstreamServer.snapshotRequests()
+        let firstReq = try XCTUnwrap(upstreamReqs.first)
+        XCTAssertEqual(firstReq.headers["range"], "bytes=1024-33791")
+        XCTAssertEqual(firstReq.headers["referer"], "https://origin.marco.test/")
+        XCTAssertEqual(firstReq.headers["user-agent"], "MarcoCastRelayTest")
+
+        // 2. HEAD request returns 200 with Content-Length and empty body
+        var headReq = URLRequest(url: exposedUrl)
+        headReq.httpMethod = "HEAD"
+        let (headData, headResp) = try await session.marcoData(for: headReq)
+        let headHttp = try XCTUnwrap(headResp as? HTTPURLResponse)
+        XCTAssertEqual(headHttp.statusCode, 200)
+        XCTAssertEqual(headHttp.value(forHTTPHeaderField: "Content-Length"), "131072")
+        XCTAssertTrue(headData.isEmpty)
+
+        // 3. Invalid token returns 404
+        let invalidTokenUrl = try XCTUnwrap(URL(string: "http://127.0.0.1:\(relay.listeningPort)/s/invalidtoken/video.mp4"))
+        let (_, invalidResp) = try await session.marcoData(from: invalidTokenUrl)
+        XCTAssertEqual((invalidResp as? HTTPURLResponse)?.statusCode, 404)
+
+        relay.stop()
+        XCTAssertFalse(relay.isRunning)
+    }
+
+    func testDanmuServiceAndSegmentCacheSingleTimeOffsetApplication() throws {
+        // 1. Positive offset (+2500 ms): `parseCommentsPayload` MUST preserve canonical unshifted timestamps
+        let positiveSettings = DanmuSettings(enabled: true, timeOffsetMs: 2_500)
+        let xmlPayload = """
+        <i>
+          <d p="1.0,1,25,16777215,0,0,0,early_1s">一秒弹幕</d>
+          <d p="10.0,1,25,16777215,0,0,0,mid_10s">十秒弹幕</d>
+        </i>
+        """
+        let xmlComments = try DanmuService.parseCommentsPayload(Data(xmlPayload.utf8), settings: positiveSettings)
+        XCTAssertEqual(xmlComments.count, 2)
+        XCTAssertEqual(xmlComments[0].id, "early_1s")
+        XCTAssertEqual(xmlComments[0].timeMs, 1_000, "Parser must NOT pre-apply timeOffsetMs")
+        XCTAssertEqual(xmlComments[1].id, "mid_10s")
+        XCTAssertEqual(xmlComments[1].timeMs, 10_000, "Parser must NOT pre-apply timeOffsetMs")
+
+        // 2. Negative offset (-3000 ms) on JSON tuple payload MUST NOT shift or destructively clamp early comments to 0 ms
+        let negativeSettings = DanmuSettings(enabled: true, timeOffsetMs: -3_000)
+        let tuplePayload = #"{"danmuku":[[1.0,1,16777215,"早段弹幕","j_1s"],[10.0,1,16777215,"中段弹幕","j_10s"]]}"#
+        let jsonComments = try DanmuService.parseCommentsPayload(Data(tuplePayload.utf8), settings: negativeSettings)
+        XCTAssertEqual(jsonComments.map(\.timeMs), [1_000, 10_000])
+
+        // 3. DanmuSegmentCache applies `timeOffsetMs` EXACTLY ONCE at query time
+        let cache = DanmuSegmentCache()
+        cache.setTimeOffsetMs(2_500)
+        cache.bindPreloadedItems(xmlComments, sessionId: "single_offset_ep")
+
+        // effectiveMs = rawPositionMs + 2500:
+        // At 7400 ms -> effective 9900 ms (< 10000 ms) => `mid_10s` NOT visible yet
+        XCTAssertFalse(cache.comments(atMs: 7_400).contains(where: { $0.id == "mid_10s" }))
+        // At 7500 ms -> effective 10000 ms => `mid_10s` becomes visible immediately (NOT at 5000 ms or 10000 ms!)
+        XCTAssertTrue(cache.comments(atMs: 7_500).contains(where: { $0.id == "mid_10s" }))
+        // At 19500 ms -> effective 22000 ms (exact 12000 ms lifetime boundary) => still visible
+        XCTAssertTrue(cache.comments(atMs: 19_500).contains(where: { $0.id == "mid_10s" }))
+        // At 19600 ms -> effective 22100 ms => expired
+        XCTAssertFalse(cache.comments(atMs: 19_600).contains(where: { $0.id == "mid_10s" }))
+
+        // 4. Negative offset (-3000 ms): applied ONCE without double-shifting or clamping 1.0s comment to 0 ms
+        cache.setTimeOffsetMs(-3_000)
+        // raw 2000 ms -> effective -1000 ms (< 0) => empty
+        XCTAssertTrue(cache.comments(atMs: 2_000).isEmpty)
+        // raw 3900 ms -> effective 900 ms (< 1000 ms) => `early_1s` NOT visible yet
+        XCTAssertFalse(cache.comments(atMs: 3_900).contains(where: { $0.id == "early_1s" }))
+        // raw 4000 ms -> effective 1000 ms => `early_1s` appears cleanly at 4.0s
+        XCTAssertTrue(cache.comments(atMs: 4_000).contains(where: { $0.id == "early_1s" }))
+        // raw 12900 ms -> effective 9900 ms => `mid_10s` NOT visible yet
+        XCTAssertFalse(cache.comments(atMs: 12_900).contains(where: { $0.id == "mid_10s" }))
+        // raw 13000 ms -> effective 10000 ms => `mid_10s` visible (if applied twice it would wait until 16000 ms!)
+        XCTAssertTrue(cache.comments(atMs: 13_000).contains(where: { $0.id == "mid_10s" }))
+        XCTAssertEqual(DanmuService.effectivePlaybackPositionMs(rawPositionMs: 13_000, timeOffsetMs: -3_000), 10_000)
     }
 }

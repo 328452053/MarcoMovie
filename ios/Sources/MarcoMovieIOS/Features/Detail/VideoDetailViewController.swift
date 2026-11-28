@@ -429,6 +429,131 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
     }
 }
 
+// MARK: - Offline Episode Picker Sheet
+
+private final class EpisodeDownloadPickerViewController: UITableViewController {
+    private let videoTitle: String
+    private let lineName: String
+    private let episodes: [CmsEpisode]
+    private var selectedIndices: Set<Int> = []
+    private let onConfirm: ([Int]) -> Void
+
+    private lazy var confirmButton = UIBarButtonItem(
+        title: "下载所选",
+        style: .done,
+        target: self,
+        action: #selector(confirmSelectedTapped)
+    )
+
+    init(
+        videoTitle: String,
+        lineName: String,
+        episodes: [CmsEpisode],
+        onConfirm: @escaping ([Int]) -> Void
+    ) {
+        self.videoTitle = videoTitle
+        self.lineName = lineName
+        self.episodes = episodes
+        self.onConfirm = onConfirm
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.title = "选择离线剧集"
+        navigationItem.prompt = "\(videoTitle) · \(lineName)"
+        tableView.backgroundColor = MarcoColors.canvasBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "取消",
+            style: .plain,
+            target: self,
+            action: #selector(cancelTapped)
+        )
+        let downloadAllButton = UIBarButtonItem(
+            title: "全部下载",
+            style: .plain,
+            target: self,
+            action: #selector(downloadAllTapped)
+        )
+        navigationItem.rightBarButtonItems = [confirmButton, downloadAllButton]
+        updateConfirmButtonState()
+    }
+
+    private func updateConfirmButtonState() {
+        if selectedIndices.isEmpty {
+            confirmButton.title = "下载所选"
+            confirmButton.isEnabled = false
+        } else {
+            confirmButton.title = "下载(\(selectedIndices.count))"
+            confirmButton.isEnabled = true
+        }
+    }
+
+    @objc private func cancelTapped() {
+        dismiss(animated: true)
+    }
+
+    @objc private func downloadAllTapped() {
+        MarcoHaptics.medium()
+        let allIndices = Array(episodes.indices)
+        dismiss(animated: true) { [onConfirm] in
+            onConfirm(allIndices)
+        }
+    }
+
+    @objc private func confirmSelectedTapped() {
+        let sorted = selectedIndices.sorted()
+        guard !sorted.isEmpty else { return }
+        MarcoHaptics.medium()
+        dismiss(animated: true) { [onConfirm] in
+            onConfirm(sorted)
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        "共 \(episodes.count) 集 · 轻点多选剧集，或点右上角「全部下载」"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        episodes.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "epDownloadRow")
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "epDownloadRow")
+        let ep = episodes[indexPath.row]
+        let isPicked = selectedIndices.contains(indexPath.row)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.textLabel?.text = ep.name
+        cell.textLabel?.font = MarcoTypography.cardTitle
+        cell.textLabel?.textColor = isPicked ? MarcoColors.accentTint : MarcoColors.primaryText
+        cell.detailTextLabel?.text = "第 \(indexPath.row + 1) 集"
+        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+        cell.accessoryType = isPicked ? .checkmark : .none
+        cell.tintColor = MarcoColors.accentTint
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        MarcoHaptics.selection()
+        if selectedIndices.contains(indexPath.row) {
+            selectedIndices.remove(indexPath.row)
+        } else {
+            selectedIndices.insert(indexPath.row)
+        }
+        updateConfirmButtonState()
+        tableView.reloadRows(at: [indexPath], with: .automatic)
+    }
+}
+
 // MARK: - Video Detail View Controller
 
 public final class VideoDetailViewController: UIViewController, UICollectionViewDelegate {
@@ -661,33 +786,36 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
 
     private func hydrateDetail() {
         let store = AppStateStore.shared
+        video.lines = sortLinesByNetdiskPreference(video.lines)
+        selectPreferredLineIndex()
         rebuildEpisodeMetadata()
         applySnapshot()
 
+        #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             if let rich = SimulatorDemoFixtures.videos.first(where: { $0.id == video.id }) {
                 video = rich
+                video.lines = sortLinesByNetdiskPreference(video.lines)
             }
+            selectPreferredLineIndex()
             rebuildEpisodeMetadata()
             applySnapshot()
             return
         }
+        #endif
 
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let hydrated = try await store.cmsClient.fetchDetailWithSameSiteRecovery(
+                var hydrated = try await store.cmsClient.fetchDetailWithSameSiteRecovery(
                     site: self.site,
                     video: self.video,
                     storage: store.storage
                 )
                 guard !Task.isCancelled else { return }
+                hydrated.lines = self.sortLinesByNetdiskPreference(hydrated.lines)
                 self.video = hydrated
-                if let hist = self.matchingWatchHistory(),
-                   let matchedLine = hydrated.lines.firstIndex(where: { $0.id == hist.lineId || $0.name == hist.line })
-                {
-                    self.selectedLineIndex = matchedLine
-                }
+                self.selectPreferredLineIndex()
                 self.rebuildEpisodeMetadata()
                 self.applySnapshot()
             } catch {
@@ -696,23 +824,117 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         }
     }
 
+    private func selectPreferredLineIndex() {
+        guard !video.lines.isEmpty else {
+            selectedLineIndex = 0
+            return
+        }
+        if let hist = matchingWatchHistory(),
+           let matchedLine = video.lines.firstIndex(where: {
+               (!hist.lineId.isEmpty && $0.id == hist.lineId) || (!hist.line.isEmpty && $0.name == hist.line)
+           })
+        {
+            selectedLineIndex = matchedLine
+            return
+        }
+        let prefLine = AppStateStore.shared.storage.preferences().preferredLine
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prefLine.isEmpty,
+           let matchedPref = video.lines.firstIndex(where: { $0.name == prefLine })
+        {
+            selectedLineIndex = matchedPref
+            return
+        }
+        selectedLineIndex = min(selectedLineIndex, video.lines.count - 1)
+    }
+
+    private func detectNetdiskProvider(for line: CmsLine) -> NetdiskProvider? {
+        let nameLower = line.name.lowercased()
+        let sampleUrl = (line.episodes.first?.url ?? "").lowercased()
+        let combined = "\(nameLower) \(sampleUrl)"
+        if combined.contains("pan.quark.cn") || combined.contains("quark") || combined.contains("夸克") || combined.contains("夸父") {
+            return .quark
+        }
+        if combined.contains("drive.uc.cn") || combined.contains("uc网盘") || combined.contains("uc盘") || combined.contains("优汐") || nameLower.hasPrefix("uc") || combined.contains("uc4k") {
+            return .uc
+        }
+        if combined.contains("pan.baidu.com") || combined.contains("baidu") || combined.contains("百度") || combined.contains("嘟嘟") {
+            return .baidu
+        }
+        if combined.contains("alipan") || combined.contains("aliyundrive") || combined.contains("阿里") || combined.contains("阿狸") {
+            return .ali
+        }
+        if combined.contains("115.com") || combined.contains("anxia.com") || combined.contains("115网盘") || combined.contains("115原画") || nameLower.hasPrefix("115") {
+            return .drive115
+        }
+        return nil
+    }
+
+    private func sortLinesByNetdiskPreference(_ lines: [CmsLine]) -> [CmsLine] {
+        guard lines.count > 1 else { return lines }
+        let store = AppStateStore.shared
+        let prefs = store.storage.preferences()
+        let prioritizeLoggedIn = prefs.prioritizeLoggedInDrives
+        let loggedInSet = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
+
+        var rankByDriveKey: [String: Int] = [:]
+        for (idx, rawKey) in prefs.netdiskDriveOrder.enumerated() {
+            if let provider = NetdiskProvider.fromKey(rawKey) {
+                rankByDriveKey[provider.rawValue] = idx
+            }
+        }
+        for provider in NetdiskProvider.defaultOrder where rankByDriveKey[provider.rawValue] == nil {
+            rankByDriveKey[provider.rawValue] = rankByDriveKey.count
+        }
+
+        let indexed = lines.enumerated().map { (idx: $0.offset, line: $0.element, provider: detectNetdiskProvider(for: $0.element)) }
+        guard indexed.contains(where: { $0.provider != nil }) else {
+            return lines
+        }
+
+        func sortKey(for entry: (idx: Int, line: CmsLine, provider: NetdiskProvider?)) -> (tier: Int, driveRank: Int, originalIdx: Int) {
+            guard let provider = entry.provider else {
+                // Keep direct / non-netdisk lines in tier 1 (after logged-in 4K drives when prioritizeLoggedInDrives is on,
+                // or in tier 0 when prioritizeLoggedInDrives is off).
+                return (prioritizeLoggedIn ? 1 : 0, Int.max, entry.idx)
+            }
+            let driveRank = rankByDriveKey[provider.rawValue] ?? 99
+            let isLoggedIn = loggedInSet.contains(provider.rawValue)
+            if prioritizeLoggedIn {
+                return (isLoggedIn ? 0 : 2, driveRank, entry.idx)
+            }
+            return (1, driveRank, entry.idx)
+        }
+
+        return indexed.sorted { lhs, rhs in
+            let lk = sortKey(for: lhs)
+            let rk = sortKey(for: rhs)
+            if lk.tier != rk.tier { return lk.tier < rk.tier }
+            if lk.driveRank != rk.driveRank { return lk.driveRank < rk.driveRank }
+            return lk.originalIdx < rk.originalIdx
+        }.map(\.line)
+    }
+
     private func rebuildEpisodeMetadata() {
         guard selectedLineIndex < video.lines.count else {
             episodeMeta = []
             return
         }
         let line = video.lines[selectedLineIndex]
+        #if DEBUG || targetEnvironment(simulator)
         if AppStateStore.shared.isSimulatorDemoMode {
             episodeMeta = SimulatorDemoFixtures.episodeMetadata(for: video, count: line.episodes.count)
-        } else {
-            episodeMeta = EpisodeScraperService.buildLineMetadata(for: line)
+            return
         }
+        #endif
+        episodeMeta = EpisodeScraperService.buildLineMetadata(for: line)
     }
 
     private func matchingWatchHistory() -> WatchHistoryItem? {
         if let explicit = autoResumeHistory { return explicit }
-        return AppStateStore.shared.storage.watchHistory().first {
-            $0.site == site.key && $0.id == video.id
+        let storage = AppStateStore.shared.storage
+        return storage.watchHistory().first {
+            storage.matchesSiteKey($0.site, site: site) && $0.id == video.id
         }
     }
 
@@ -750,7 +972,16 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     // MARK: - Actions
 
     private func playPrimaryAction() {
-        guard !video.lines.isEmpty else { return }
+        guard !video.lines.isEmpty,
+              selectedLineIndex < video.lines.count,
+              !video.lines[selectedLineIndex].episodes.isEmpty
+        else {
+            showAlert(
+                title: "暂无可播放线路",
+                message: "当前片源未返回有效的播放线路或分集，请尝试切换其他片源或在搜索页跨源查找。"
+            )
+            return
+        }
         let hist = matchingWatchHistory()
         let epIdx = hist?.index ?? 0
         let posMs = hist?.resumePosition ?? 0
@@ -776,43 +1007,84 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
             video: video,
             isPrivateSpace: site.isEffectivelyPrivate
         )
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        if site.isEffectivelyPrivate {
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.notifyMutatedPublicData()
+        }
         applySnapshot()
     }
 
     private func enqueueCurrentLineDownload() {
+        if site.isEffectivelyPrivate {
+            showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)
+            return
+        }
         guard selectedLineIndex < video.lines.count,
-              let firstEp = video.lines[selectedLineIndex].episodes.first
-        else { return }
+              !video.lines[selectedLineIndex].episodes.isEmpty
+        else {
+            showAlert(title: "暂无可离线剧集", message: "当前片源暂未返回可供离线缓存的分集线路。")
+            return
+        }
         let line = video.lines[selectedLineIndex]
-        let task = DownloadTask(
-            id: "\(site.key)_\(video.id)_\(line.id)_0",
-            siteKey: site.key,
-            siteName: site.name,
-            siteApi: site.api,
-            siteType: site.type,
-            videoId: video.id,
-            title: video.title,
-            poster: video.poster,
+        let picker = EpisodeDownloadPickerViewController(
+            videoTitle: video.title,
             lineName: line.name,
-            episodeName: firstEp.name,
-            episodeIndex: 0,
-            sourceUrl: firstEp.url,
-            headers: firstEp.headers,
-            sourceSite: site,
-            isPrivate: site.isEffectivelyPrivate,
-            subscriptionId: site.subscriptionId
+            episodes: line.episodes
+        ) { [weak self] selectedIndices in
+            self?.enqueueDownloadEpisodes(indices: selectedIndices, in: line)
+        }
+        let options = MarcoModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 480, height: 580),
+            wrapInNavigationController: true
         )
-        Task {
-            _ = await AppStateStore.shared.downloadManager.enqueue(task)
+        MarcoModalPresenter.present(picker, from: self, options: options)
+    }
+
+    private func enqueueDownloadEpisodes(indices: [Int], in line: CmsLine) {
+        let validIndices = indices.filter { $0 >= 0 && $0 < line.episodes.count }
+        guard !validIndices.isEmpty else { return }
+
+        let tasks: [DownloadTask] = validIndices.map { epIdx in
+            let ep = line.episodes[epIdx]
+            return DownloadTask(
+                id: "\(site.key)_\(video.id)_\(line.id)_\(epIdx)",
+                siteKey: site.key,
+                siteName: site.name,
+                siteApi: site.api,
+                siteType: site.type,
+                videoId: video.id,
+                title: video.title,
+                poster: video.poster,
+                lineName: line.name,
+                episodeName: ep.name,
+                episodeIndex: epIdx,
+                sourceUrl: ep.url,
+                headers: ep.headers,
+                sourceSite: site,
+                isPrivate: site.isEffectivelyPrivate,
+                subscriptionId: site.subscriptionId
+            )
+        }
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            var queuedCount = 0
+            for task in tasks {
+                let res = await AppStateStore.shared.downloadManager.enqueue(task)
+                if res.status != .failed {
+                    queuedCount += 1
+                }
+            }
             await MainActor.run {
-                let alert = UIAlertController(
-                    title: "已加入离线缓存",
-                    message: "《\(video.title)》\(firstEp.name) 已加入片库下载队列。",
-                    preferredStyle: .alert
-                )
-                alert.addAction(UIAlertAction(title: "好的", style: .default))
-                self.present(alert, animated: true)
+                let detailMsg: String
+                if queuedCount == 1, let onlyIdx = validIndices.first {
+                    detailMsg = "《\(self.video.title)》\(line.episodes[onlyIdx].name) 已加入片库下载队列。"
+                } else {
+                    detailMsg = "《\(self.video.title)》共 \(queuedCount) 集已加入片库下载队列。"
+                }
+                self.showAlert(title: "已加入离线缓存", message: detailMsg)
             }
         }
     }
@@ -820,13 +1092,20 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     private func presentAiWatchBrief() {
         let store = AppStateStore.shared
         guard !site.isEffectivelyPrivate && !store.isPrivacySpaceUnlocked else {
-            let alert = UIAlertController(
-                title: "隐私保护",
-                message: "隐私空间已自动熔断外部 AI 网络调用。",
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "好的", style: .default))
-            present(alert, animated: true)
+            showAlert(title: "隐私保护", message: "隐私空间已自动熔断外部 AI 网络调用。")
+            return
+        }
+        guard store.isAiLabUnlocked else {
+            showAlert(title: "AI 观影实验室未解锁", message: "请先前往「设置 → AI 观影实验室」输入 Ed25519 口令解锁后再使用无剧透观影导览。")
+            return
+        }
+        let aiCfg = store.storage.aiConfig()
+        guard aiCfg.enabled else {
+            showAlert(title: "AI 观影能力未开启", message: "请前往「设置 → AI 观影实验室」开启 AI 观影能力并配置模型接口。")
+            return
+        }
+        guard aiCfg.spoilerFreeRecapEnabled else {
+            showAlert(title: "无剧透观影导览已关闭", message: "请前往「设置 → AI 观影实验室」开启「无剧透观影导览」开关。")
             return
         }
 
@@ -849,6 +1128,12 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
                 loading.addAction(UIAlertAction(title: "关闭", style: .default))
             }
         }
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        present(alert, animated: true)
     }
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

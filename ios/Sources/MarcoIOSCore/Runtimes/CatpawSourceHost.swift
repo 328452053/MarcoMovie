@@ -132,33 +132,121 @@ public actor CatpawSourceHost {
         return (url, seq)
     }
 
-    /// Syncs local netdisk credentials into `wexfnwconfig.json` inside CatPaw's sandbox directory.
+    /// Syncs clean raw netdisk credentials into `wexfnwconfig.json`, `config_center.json`,
+    /// and legacy compat text files (`quark_cookie.txt`, `uc_cookie.txt`, `baidu_cookie.txt`,
+    /// `ali_token.txt`, `pan_order.txt`) inside CatPaw's sandbox directory.
     public func syncNetdiskConfig(from storage: IOSStorageManager) {
-        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        let quarkCookie = storage.netdiskCredential(for: "quark")
-        let ucCookie = storage.netdiskCredential(for: "uc")
-        let baiduCookie = storage.netdiskCredential(for: "baidu")
-        let aliToken = storage.netdiskCredential(for: "ali")
-        let drive115Cookie = storage.netdiskCredential(for: "115")
+        let fm = FileManager.default
+        try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+
+        let quarkCookie = Self.extractCleanCookie(driveKey: "quark", raw: storage.netdiskCredential(for: "quark"))
+        let ucCookie = Self.extractCleanCookie(driveKey: "uc", raw: storage.netdiskCredential(for: "uc"))
+        let baiduCookie = Self.extractCleanCookie(driveKey: "baidu", raw: storage.netdiskCredential(for: "baidu"))
+        let aliToken = Self.extractCleanAliToken(raw: storage.netdiskCredential(for: "ali"))
+        let drive115Cookie = Self.extractCleanCookie(driveKey: "115", raw: storage.netdiskCredential(for: "115"))
+        let order = storage.preferences().netdiskDriveOrder
+
         let cfgUrl = rootDirectory.appendingPathComponent("wexfnwconfig.json")
-        if quarkCookie.isEmpty && ucCookie.isEmpty && baiduCookie.isEmpty && aliToken.isEmpty && drive115Cookie.isEmpty
-            && !FileManager.default.fileExists(atPath: cfgUrl.path)
-        {
+        let centerUrl = rootDirectory.appendingPathComponent("config_center.json")
+        let compatFiles = [
+            ("quark_cookie.txt", quarkCookie),
+            ("uc_cookie.txt", ucCookie),
+            ("baidu_cookie.txt", baiduCookie),
+            ("ali_token.txt", aliToken),
+            ("pan_order.txt", order.joined(separator: ",")),
+        ]
+
+        let hasAnyCred = !quarkCookie.isEmpty || !ucCookie.isEmpty || !baiduCookie.isEmpty || !aliToken.isEmpty || !drive115Cookie.isEmpty
+        let anyExisting = fm.fileExists(atPath: cfgUrl.path)
+            || fm.fileExists(atPath: centerUrl.path)
+            || compatFiles.contains { fm.fileExists(atPath: rootDirectory.appendingPathComponent($0.0).path) }
+        if !hasAnyCred && !anyExisting {
             return
         }
+
         let payload: [String: Any] = [
             "pan": [
                 "quark": ["cookie": quarkCookie],
                 "uc": ["cookie": ucCookie],
                 "baidu": ["cookie": baiduCookie],
-                "ali": ["token": aliToken],
+                "ali": ["token": aliToken, "cookie": aliToken],
                 "115": ["cookie": drive115Cookie],
             ],
-            "order": storage.preferences().netdiskDriveOrder,
+            "order": order,
+            "panOrder": order.joined(separator: ","),
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
-            try? data.write(to: cfgUrl, options: [.atomic])
+
+        if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            var lineData = jsonData
+            lineData.append(0x0A)
+            try? lineData.write(to: cfgUrl, options: [.atomic])
+            try? lineData.write(to: centerUrl, options: [.atomic])
+
+            if let children = try? fm.contentsOfDirectory(
+                at: rootDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for child in children {
+                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    guard isDir else { continue }
+                    let stateDir = child.appendingPathComponent("state", isDirectory: true)
+                    var stateIsDir: ObjCBool = false
+                    if fm.fileExists(atPath: stateDir.path, isDirectory: &stateIsDir), stateIsDir.boolValue {
+                        try? lineData.write(to: stateDir.appendingPathComponent("wexfnwconfig.json"), options: [.atomic])
+                        try? lineData.write(to: stateDir.appendingPathComponent("config_center.json"), options: [.atomic])
+                    }
+                }
+            }
         }
+
+        for (fileName, value) in compatFiles {
+            let fileUrl = rootDirectory.appendingPathComponent(fileName)
+            if value.isEmpty {
+                if fm.fileExists(atPath: fileUrl.path) {
+                    try? fm.removeItem(at: fileUrl)
+                }
+            } else {
+                try? Data(value.utf8).write(to: fileUrl, options: [.atomic])
+            }
+        }
+    }
+
+    private static func extractCleanCookie(driveKey: String, raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let extracted = NetdiskSessionValidator.extractCookieHeader(driveKey: driveKey, credential: trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if extracted.hasPrefix("{") && extracted.hasSuffix("}") {
+            return ""
+        }
+        return extracted
+    }
+
+    private static func extractCleanAliToken(raw: String) -> String {
+        var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return "" }
+        if candidate.hasPrefix("{"),
+           let data = candidate.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            candidate = (
+                (json["token"] as? String)
+                    ?? (json["refresh_token"] as? String)
+                    ?? (json["cookie"] as? String)
+                    ?? ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let clean = NetdiskSessionValidator.extractAliRefreshToken(from: candidate) {
+            return clean
+        }
+        if candidate.lowercased().hasPrefix("ali_token=") {
+            candidate = String(candidate.dropFirst("ali_token=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if candidate.hasPrefix("{") && candidate.hasSuffix("}") {
+            return ""
+        }
+        return candidate
     }
 
     /// Ensures the embedded NodeMobile CatPaw host is started and healthy on loopback.
@@ -289,13 +377,83 @@ public actor CatpawSourceHost {
         return http.statusCode == 200
     }
 
-    private func stageBundledAssets() throws {
-        let requiredFiles = ["host.cjs", "fetch.cjs"]
-        for fileName in requiredFiles {
-            if let content = CatPawAssetLoader.loadAsset(named: fileName) {
-                let target = rootDirectory.appendingPathComponent(fileName)
-                try Data(content.utf8).write(to: target, options: [.atomic])
+    /// Recursively stages all bundled `Resources/catpaw/` files (`host.cjs`, `fetch.cjs`,
+    /// `drpy-assets.json`, and every `drpy-*.cjs` / `.js` / `.json` / `.txt` asset) into `rootDirectory`.
+    public func stageBundledAssets() throws {
+        guard let bundledDir = CatPawAssetLoader.bundledCatpawDirectory() else {
+            throw MarcoError.storageError("未找到内置 CatPaw 运行时资源目录 (catpaw/)")
+        }
+
+        let fm = FileManager.default
+        let sourceRoot = bundledDir.resolvingSymlinksInPath()
+        let rootPrefix = sourceRoot.path.hasSuffix("/") ? sourceRoot.path : (sourceRoot.path + "/")
+
+        do {
+            try fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw MarcoError.storageError("无法创建 CatPaw 运行时目录：\(error.localizedDescription)")
+        }
+
+        guard let enumerator = fm.enumerator(
+            at: sourceRoot,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: []
+        ) else {
+            throw MarcoError.storageError("无法枚举内置 CatPaw 运行时资源目录")
+        }
+
+        var stagedFiles = Set<String>()
+        while let rawObj = enumerator.nextObject() {
+            guard let itemUrl = rawObj as? URL else { continue }
+            let resolvedItem = itemUrl.resolvingSymlinksInPath()
+            guard resolvedItem.path.hasPrefix(rootPrefix) else { continue }
+            let relativePath = String(resolvedItem.path.dropFirst(rootPrefix.count))
+            guard !relativePath.isEmpty, resolvedItem.lastPathComponent != ".DS_Store" else { continue }
+
+            let values: URLResourceValues
+            do {
+                values = try resolvedItem.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            } catch {
+                throw MarcoError.storageError("读取 CatPaw 资源属性失败（\(relativePath)）：\(error.localizedDescription)")
             }
+
+            let targetUrl = rootDirectory.appendingPathComponent(relativePath)
+            if values.isDirectory == true {
+                do {
+                    try fm.createDirectory(at: targetUrl, withIntermediateDirectories: true)
+                } catch {
+                    throw MarcoError.storageError("创建 CatPaw 资源子目录失败（\(relativePath)）：\(error.localizedDescription)")
+                }
+                continue
+            }
+
+            if values.isRegularFile == true {
+                do {
+                    try fm.createDirectory(at: targetUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let data = try Data(contentsOf: resolvedItem)
+                    let needsWrite: Bool = {
+                        guard fm.fileExists(atPath: targetUrl.path),
+                              let existing = try? Data(contentsOf: targetUrl)
+                        else {
+                            return true
+                        }
+                        return existing != data
+                    }()
+                    if needsWrite {
+                        try data.write(to: targetUrl, options: [.atomic])
+                    }
+                    stagedFiles.insert(relativePath)
+                } catch {
+                    throw MarcoError.storageError("复制 CatPaw 资源文件失败（\(relativePath)）：\(error.localizedDescription)")
+                }
+            }
+        }
+
+        let requiredCoreFiles = ["host.cjs", "fetch.cjs", "drpy-assets.json"]
+        let missing = requiredCoreFiles.filter { !stagedFiles.contains($0) }
+        guard !stagedFiles.isEmpty && missing.isEmpty else {
+            let detail = missing.isEmpty ? "目录为空" : "缺少 \(missing.joined(separator: ", "))"
+            throw MarcoError.storageError("CatPaw 运行时资源不完整（\(detail)）")
         }
     }
 }

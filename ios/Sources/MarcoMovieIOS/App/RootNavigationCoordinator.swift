@@ -256,7 +256,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
 ///   and zero floating right-edge bars.
 /// - **iPhone / Compact Width**: 5-tab `UITabBarController` with Large Titles and smooth scroll-edge appearance.
 /// - Seamlessly re-adapts on iPad Split View / Slide Over transitions and supports Magic Keyboard shortcuts.
-public final class RootNavigationCoordinator: UIViewController, UITabBarControllerDelegate {
+public final class RootNavigationCoordinator: UIViewController, UITabBarControllerDelegate, UISplitViewControllerDelegate {
     private enum ShellMode {
         case regularSplit
         case compactTabs
@@ -365,7 +365,14 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
                 splitController?.setViewController(nav, for: .secondary)
             }
             updateSplitDisplayMode(for: section)
+            if view.bounds.width > 0 && view.bounds.width < 920,
+               let split = splitController,
+               split.displayMode != .secondaryOnly
+            {
+                split.hide(.primary)
+            }
             sidebarController?.selectSectionVisually(section)
+            notifyHomeBrandTitleVisibility()
         case .compactTabs:
             if section == .search {
                 let searchVC = makeSearchController()
@@ -406,6 +413,7 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
             navigate(to: .settings)
         case "detail":
             navigate(to: .home)
+            #if DEBUG || targetEnvironment(simulator)
             let detail = VideoDetailViewController(
                 video: SimulatorDemoFixtures.featuredVideo,
                 site: SimulatorDemoFixtures.demoSite
@@ -420,8 +428,10 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
                     animated: false
                 )
             }
+            #endif
         case "player":
             navigate(to: .home)
+            #if DEBUG || targetEnvironment(simulator)
             AppStateStore.shared.presentPlayer(
                 from: self,
                 video: SimulatorDemoFixtures.featuredVideo,
@@ -433,6 +443,7 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
                 isLive: false,
                 demoPreviewMode: true
             )
+            #endif
         default:
             navigate(to: .home)
         }
@@ -480,9 +491,11 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
     }
 
     private func buildRegularSplitShell() -> UIViewController {
+        let isPortraitOrNarrow = view.bounds.width > 0 && view.bounds.width < 920
         let split = UISplitViewController(style: .doubleColumn)
-        split.preferredDisplayMode = .oneBesideSecondary
-        split.preferredSplitBehavior = .tile
+        split.delegate = self
+        split.preferredDisplayMode = isPortraitOrNarrow ? .secondaryOnly : .oneBesideSecondary
+        split.preferredSplitBehavior = isPortraitOrNarrow ? .overlay : .tile
         split.presentsWithGesture = true
         split.primaryBackgroundStyle = .sidebar
         split.preferredPrimaryColumnWidth = 260
@@ -526,25 +539,53 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
         let width = targetSize?.width ?? view.bounds.width
         guard width > 0 else { return }
         let isPortraitOrNarrowRegular = width < 920
-        let key = "\(section.rawValue)|\(isPortraitOrNarrowRegular ? 1 : 0)"
+        let key = isPortraitOrNarrowRegular ? "portrait" : "landscape"
         guard key != lastAutoSplitLayoutKey else { return }
         lastAutoSplitLayoutKey = key
 
-        if section == .settings && isPortraitOrNarrowRegular {
+        // On iPad Portrait (< 920pt), default-collapse outer primary sidebar across ALL sections
+        // so Home, Discover, Search, Detail, Live, Library, and Settings enjoy full portrait width
+        // with the native top-left iPadOS sidebar toggle available at any time.
+        if isPortraitOrNarrowRegular {
+            split.preferredSplitBehavior = .overlay
             if split.preferredDisplayMode != .secondaryOnly {
                 split.preferredDisplayMode = .secondaryOnly
             }
             if split.displayMode != .secondaryOnly {
                 split.hide(.primary)
             }
+            notifyHomeBrandTitleVisibility(sidebarBeside: false)
         } else {
+            split.preferredSplitBehavior = .tile
             if split.preferredDisplayMode != .oneBesideSecondary {
                 split.preferredDisplayMode = .oneBesideSecondary
             }
             if split.displayMode == .secondaryOnly {
                 split.show(.primary)
             }
+            notifyHomeBrandTitleVisibility(sidebarBeside: true)
         }
+    }
+
+    public func splitViewController(
+        _ svc: UISplitViewController,
+        willChangeTo displayMode: UISplitViewController.DisplayMode
+    ) {
+        let isBeside = !svc.isCollapsed && (displayMode == .oneBesideSecondary || displayMode == .twoBesideSecondary)
+        notifyHomeBrandTitleVisibility(sidebarBeside: isBeside)
+    }
+
+    private func notifyHomeBrandTitleVisibility(sidebarBeside: Bool? = nil) {
+        guard let home = cachedControllers[.home] as? HomeViewController else { return }
+        let resolved: Bool
+        if let explicit = sidebarBeside {
+            resolved = explicit
+        } else if let split = splitController, !split.isCollapsed {
+            resolved = (split.displayMode == .oneBesideSecondary || split.displayMode == .twoBesideSecondary)
+        } else {
+            resolved = false
+        }
+        home.updateBrandTitleVisibility(sidebarVisibleBesideSecondary: resolved)
     }
 
     private func buildCompactTabShell() -> UIViewController {
@@ -566,6 +607,11 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
         tabBar.viewControllers = viewControllers
         if let selectedIdx = AppSection.compactTabs.firstIndex(of: activeSection) {
             tabBar.selectedIndex = selectedIdx
+        } else if activeSection == .search {
+            tabBar.selectedIndex = 0
+            if let homeNav = viewControllers.first as? UINavigationController {
+                homeNav.pushViewController(makeSearchController(), animated: false)
+            }
         } else {
             tabBar.selectedIndex = 0
         }

@@ -190,7 +190,7 @@ public final class SettingsSplitViewController: UIViewController, UITableViewDat
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "设置"
+        navigationItem.title = "设置"
         navigationItem.largeTitleDisplayMode = .automatic
         view.backgroundColor = MarcoColors.canvasBackground
 

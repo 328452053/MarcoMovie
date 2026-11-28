@@ -190,14 +190,13 @@ jobs:
             --expected-build "$BUILD_NUM" \
             --ipa "ios/dist/$IPA_NAME"
           (cd ios/dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
-          python3 scripts/platform_package_names.py --folder ios/dist --platform ios --version "$VERSION"
           cat "ios/dist/$IPA_NAME.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: MarcoMovie-iOS-iPadOS-IPA
           path: |
-            ios/dist/*.ipa
-            ios/dist/*.sha256
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa.sha256
       - name: Retain iOS build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4

@@ -1975,6 +1975,11 @@ public final class DanmuService: @unchecked Sendable {
         return nil
     }
 
+    /// Canonical single-application playback clock helper shared by `DanmuSegmentCache` and renderers.
+    public static func effectivePlaybackPositionMs(rawPositionMs: Int, timeOffsetMs: Int) -> Int {
+        DanmuSegmentCache.computeEffectiveMs(rawPositionMs: rawPositionMs, timeOffsetMs: timeOffsetMs)
+    }
+
     private static func appendIfAllowed(
         to list: inout [DanmuComment],
         id: String,
@@ -1985,6 +1990,7 @@ public final class DanmuService: @unchecked Sendable {
         settings: DanmuSettings,
         filter: DanmuBlockFilter
     ) {
+        guard timeSec.isFinite, timeSec >= 0 else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !filter.shouldBlock(trimmed) else { return }
         let mode: DanmuMode
@@ -1997,12 +2003,16 @@ public final class DanmuService: @unchecked Sendable {
         if mode == .top && !settings.showTop { return }
         if mode == .bottom && !settings.showBottom { return }
 
-        let adjustedMs = max(0, Int((timeSec * 1000.0).rounded()) + settings.timeOffsetMs)
-        let effectiveId = id.isEmpty ? "\(adjustedMs)_\(list.count)" : id
+        // Keep comment timestamps strictly on the canonical unshifted episode timeline.
+        // `settings.timeOffsetMs` is applied exactly once at query/render time via
+        // `DanmuSegmentCache.computeEffectiveMs(rawPositionMs:timeOffsetMs:)`, preventing
+        // double-offsetting and destructive 0ms clamping of early comments.
+        let rawMs = max(0, Int((timeSec * 1000.0).rounded()))
+        let effectiveId = id.isEmpty ? "\(rawMs)_\(list.count)" : id
         list.append(
             DanmuComment(
                 id: effectiveId,
-                timeMs: adjustedMs,
+                timeMs: rawMs,
                 mode: mode,
                 colorRgb: colorRgb & 0x00FF_FFFF,
                 text: String(trimmed.prefix(180))

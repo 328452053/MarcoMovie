@@ -394,102 +394,114 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 - (void)eventLoopMain {
     @autoreleasepool {
-        while (!_destroyed.load() && _mpv != NULL) {
-            mpv_event *ev = mpv_wait_event(_mpv, 0.25);
-            if (!ev || ev->event_id == MPV_EVENT_NONE) {
-                continue;
-            }
-            if (_destroyed.load()) {
-                break;
-            }
-            @autoreleasepool {
-                switch (ev->event_id) {
-                    case MPV_EVENT_START_FILE:
-                        [self emitEvent:@"start-file" payload:@{}];
-                        break;
-                    case MPV_EVENT_FILE_LOADED:
-                        [self emitEvent:@"file-loaded" payload:@{}];
-                        break;
-                    case MPV_EVENT_PLAYBACK_RESTART:
-                        [self emitEvent:@"playback-restart" payload:@{}];
-                        break;
-                    case MPV_EVENT_SEEK:
-                        [self emitEvent:@"seek" payload:@{}];
-                        break;
-                    case MPV_EVENT_VIDEO_RECONFIG:
-                        [self emitEvent:@"video-reconfig" payload:@{}];
-                        break;
-                    case MPV_EVENT_AUDIO_RECONFIG:
-                        [self emitEvent:@"audio-reconfig" payload:@{}];
-                        break;
-                    case MPV_EVENT_END_FILE: {
-                        NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionary];
-                        if (ev->data) {
-                            const mpv_event_end_file *ef = (const mpv_event_end_file *)ev->data;
-                            payload[@"reason"] = @((int)ef->reason);
-                            payload[@"error"] = @(ef->error);
-                            const char *errText = mpv_error_string(ef->error);
-                            if (errText) {
-                                payload[@"errorString"] = [NSString stringWithUTF8String:errText];
-                            }
-                        }
-                        [self emitEvent:@"end-file" payload:payload];
-                        break;
-                    }
-                    case MPV_EVENT_PROPERTY_CHANGE: {
-                        if (ev->data) {
-                            const mpv_event_property *prop = (const mpv_event_property *)ev->data;
-                            NSString *propName = prop->name ? [NSString stringWithUTF8String:prop->name] : @"";
+        @try {
+            while (!_destroyed.load()) {
+                mpv_handle *mpv = NULL;
+                {
+                    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+                    mpv = _mpv;
+                }
+                if (mpv == NULL) {
+                    break;
+                }
+                mpv_event *ev = mpv_wait_event(mpv, 0.25);
+                if (!ev || ev->event_id == MPV_EVENT_NONE) {
+                    continue;
+                }
+                if (_destroyed.load()) {
+                    break;
+                }
+                @autoreleasepool {
+                    switch (ev->event_id) {
+                        case MPV_EVENT_START_FILE:
+                            [self emitEvent:@"start-file" payload:@{}];
+                            break;
+                        case MPV_EVENT_FILE_LOADED:
+                            [self emitEvent:@"file-loaded" payload:@{}];
+                            break;
+                        case MPV_EVENT_PLAYBACK_RESTART:
+                            [self emitEvent:@"playback-restart" payload:@{}];
+                            break;
+                        case MPV_EVENT_SEEK:
+                            [self emitEvent:@"seek" payload:@{}];
+                            break;
+                        case MPV_EVENT_VIDEO_RECONFIG:
+                            [self emitEvent:@"video-reconfig" payload:@{}];
+                            break;
+                        case MPV_EVENT_AUDIO_RECONFIG:
+                            [self emitEvent:@"audio-reconfig" payload:@{}];
+                            break;
+                        case MPV_EVENT_END_FILE: {
                             NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionary];
-                            payload[@"name"] = propName;
-                            if (prop->data) {
-                                switch (prop->format) {
-                                    case MPV_FORMAT_DOUBLE:
-                                        payload[@"value"] = @(*(const double *)prop->data);
-                                        break;
-                                    case MPV_FORMAT_INT64:
-                                        payload[@"value"] = @(*(const int64_t *)prop->data);
-                                        break;
-                                    case MPV_FORMAT_FLAG:
-                                        payload[@"value"] = @((*(const int *)prop->data) != 0);
-                                        break;
-                                    case MPV_FORMAT_STRING:
-                                    case MPV_FORMAT_OSD_STRING: {
-                                        const char *strVal = *(const char * const *)prop->data;
-                                        if (strVal) {
-                                            payload[@"value"] = [NSString stringWithUTF8String:strVal];
-                                        }
-                                        break;
-                                    }
-                                    default:
-                                        break;
+                            if (ev->data) {
+                                const mpv_event_end_file *ef = (const mpv_event_end_file *)ev->data;
+                                payload[@"reason"] = @((int)ef->reason);
+                                payload[@"error"] = @(ef->error);
+                                const char *errText = mpv_error_string(ef->error);
+                                if (errText) {
+                                    payload[@"errorString"] = [NSString stringWithUTF8String:errText];
                                 }
                             }
-                            [self emitEvent:@"property-change" payload:payload];
+                            [self emitEvent:@"end-file" payload:payload];
+                            break;
                         }
-                        break;
-                    }
-                    case MPV_EVENT_LOG_MESSAGE: {
-                        if (ev->data) {
-                            const mpv_event_log_message *msg = (const mpv_event_log_message *)ev->data;
-                            [self emitEvent:@"log-message" payload:@{
-                                @"prefix": msg->prefix ? [NSString stringWithUTF8String:msg->prefix] : @"",
-                                @"level": msg->level ? [NSString stringWithUTF8String:msg->level] : @"",
-                                @"text": msg->text ? [NSString stringWithUTF8String:msg->text] : @"",
-                            }];
+                        case MPV_EVENT_PROPERTY_CHANGE: {
+                            if (ev->data) {
+                                const mpv_event_property *prop = (const mpv_event_property *)ev->data;
+                                NSString *propName = prop->name ? [NSString stringWithUTF8String:prop->name] : @"";
+                                NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionary];
+                                payload[@"name"] = propName;
+                                if (prop->data) {
+                                    switch (prop->format) {
+                                        case MPV_FORMAT_DOUBLE:
+                                            payload[@"value"] = @(*(const double *)prop->data);
+                                            break;
+                                        case MPV_FORMAT_INT64:
+                                            payload[@"value"] = @(*(const int64_t *)prop->data);
+                                            break;
+                                        case MPV_FORMAT_FLAG:
+                                            payload[@"value"] = @((*(const int *)prop->data) != 0);
+                                            break;
+                                        case MPV_FORMAT_STRING:
+                                        case MPV_FORMAT_OSD_STRING: {
+                                            const char *strVal = *(const char * const *)prop->data;
+                                            if (strVal) {
+                                                payload[@"value"] = [NSString stringWithUTF8String:strVal];
+                                            }
+                                            break;
+                                        }
+                                        default:
+                                            break;
+                                    }
+                                }
+                                [self emitEvent:@"property-change" payload:payload];
+                            }
+                            break;
                         }
-                        break;
+                        case MPV_EVENT_LOG_MESSAGE: {
+                            if (ev->data) {
+                                const mpv_event_log_message *msg = (const mpv_event_log_message *)ev->data;
+                                [self emitEvent:@"log-message" payload:@{
+                                    @"prefix": msg->prefix ? [NSString stringWithUTF8String:msg->prefix] : @"",
+                                    @"level": msg->level ? [NSString stringWithUTF8String:msg->level] : @"",
+                                    @"text": msg->text ? [NSString stringWithUTF8String:msg->text] : @"",
+                                }];
+                            }
+                            break;
+                        }
+                        case MPV_EVENT_SHUTDOWN:
+                            [self emitEvent:@"shutdown" payload:@{}];
+                            goto exit_loop;
+                        default:
+                            break;
                     }
-                    case MPV_EVENT_SHUTDOWN:
-                        [self emitEvent:@"shutdown" payload:@{}];
-                        goto exit_loop;
-                    default:
-                        break;
                 }
             }
+        exit_loop:
+            ;
+        } @finally {
+            dispatch_semaphore_signal(_eventThreadExited);
         }
-    exit_loop:
-        dispatch_semaphore_signal(_eventThreadExited);
     }
 }
 
@@ -505,6 +517,52 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv || !name || !value) return;
     mpv_set_property_string(_mpv, name.UTF8String, value.UTF8String);
+}
+
+- (void)setHttpHeaderFields:(NSArray<NSString *> *)fields {
+    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+    if (_destroyed.load() || !_mpv) return;
+
+    std::vector<std::string> storage;
+    if (fields.count > 0) {
+        storage.reserve(fields.count);
+        for (id item in fields) {
+            if (![item isKindOfClass:NSString.class]) {
+                continue;
+            }
+            NSString *trimmed = [(NSString *)item stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length == 0) {
+                continue;
+            }
+            if ([trimmed rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) {
+                continue;
+            }
+            const char *utf8 = trimmed.UTF8String;
+            if (utf8 && utf8[0] != '\0') {
+                storage.emplace_back(utf8);
+            }
+        }
+    }
+
+    std::vector<mpv_node> nodes;
+    nodes.reserve(storage.size());
+    for (size_t i = 0; i < storage.size(); i++) {
+        mpv_node entry = {};
+        entry.format = MPV_FORMAT_STRING;
+        entry.u.string = const_cast<char *>(storage[i].c_str());
+        nodes.push_back(entry);
+    }
+
+    mpv_node_list list = {};
+    list.num = static_cast<int>(nodes.size());
+    list.values = nodes.empty() ? NULL : nodes.data();
+    list.keys = NULL;
+
+    mpv_node root = {};
+    root.format = MPV_FORMAT_NODE_ARRAY;
+    root.u.list = &list;
+
+    mpv_set_property(_mpv, "http-header-fields", MPV_FORMAT_NODE, &root);
 }
 
 - (nullable NSString *)getPropertyString:(NSString *)name {
@@ -600,16 +658,18 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 
     mpv_handle *mpvToDestroy = NULL;
+    NSThread *eventThreadToWait = nil;
     {
         std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+        eventThreadToWait = _eventThread;
+        _eventThread = nil;
         if (_mpv) {
             mpv_wakeup(_mpv);
         }
     }
 
-    if (_eventThread) {
-        dispatch_semaphore_wait(_eventThreadExited, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
-        _eventThread = nil;
+    if (eventThreadToWait && NSThread.currentThread != eventThreadToWait) {
+        dispatch_semaphore_wait(_eventThreadExited, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)));
     }
 
     if (_renderQueue) {
@@ -674,6 +734,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (void)setPropertyString:(NSString *)name value:(NSString *)value {
     (void)name;
     (void)value;
+}
+
+- (void)setHttpHeaderFields:(NSArray<NSString *> *)fields {
+    (void)fields;
 }
 
 - (nullable NSString *)getPropertyString:(NSString *)name {

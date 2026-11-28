@@ -60,7 +60,6 @@ public final class DanmakuMetalLayerView: UIView {
 
     private var comments: [DanmuComment] = []
     private var nextCommentIndex: Int = 0
-    private var loadedTimeOffsetMs: Int = 0
     private var blockFilter = DanmuBlockFilter(rules: [])
 
     private var activeNodes: [ActiveDanmakuNode] = []
@@ -155,7 +154,6 @@ public final class DanmakuMetalLayerView: UIView {
     public func load(comments newComments: [DanmuComment]) {
         recycleAllActiveNodes()
         blockFilter = DanmuBlockFilter(rules: settings.blockRules)
-        loadedTimeOffsetMs = settings.timeOffsetMs
         comments = newComments
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !blockFilter.shouldBlock($0.text) }
             .sorted { $0.timeMs < $1.timeMs }
@@ -318,17 +316,22 @@ public final class DanmakuMetalLayerView: UIView {
         // 1. Emit due comments up to current interpolated playback timestamp.
         if isPlaybackPlaying && !comments.isEmpty {
             let currentMs = currentInterpolatedTimeMs()
-            let offsetDeltaMs = Int64(settings.timeOffsetMs - loadedTimeOffsetMs)
+            let effectiveMs = Int64(
+                DanmuSegmentCache.computeEffectiveMs(
+                    rawPositionMs: Int(currentMs),
+                    timeOffsetMs: settings.timeOffsetMs
+                )
+            )
             var emittedThisFrame = 0
             while nextCommentIndex < comments.count && emittedThisFrame < 6 {
                 let candidate = comments[nextCommentIndex]
-                let fireTimeMs = Int64(candidate.timeMs) + offsetDeltaMs
-                if fireTimeMs > currentMs {
+                let commentTimeMs = Int64(candidate.timeMs)
+                if commentTimeMs > effectiveMs {
                     break
                 }
                 nextCommentIndex += 1
-                // Skip stale comments older than 1.2s behind the playhead.
-                if currentMs - fireTimeMs <= 1_200 {
+                // Skip stale comments older than 1.2s behind the effective playhead.
+                if effectiveMs >= 0 && effectiveMs - commentTimeMs <= 1_200 {
                     spawnCommentIfPossible(candidate, allowOverflowFallback: false)
                     emittedThisFrame += 1
                 }
@@ -673,13 +676,18 @@ public final class DanmakuMetalLayerView: UIView {
     }
 
     private func seekCursor(toMs targetMs: Int64) {
-        let offsetDeltaMs = Int64(settings.timeOffsetMs - loadedTimeOffsetMs)
+        let effectiveTargetMs = Int64(
+            DanmuSegmentCache.computeEffectiveMs(
+                rawPositionMs: Int(targetMs),
+                timeOffsetMs: settings.timeOffsetMs
+            )
+        )
         var low = 0
         var high = comments.count
         while low < high {
             let mid = (low + high) >> 1
-            let fireMs = Int64(comments[mid].timeMs) + offsetDeltaMs
-            if fireMs < targetMs {
+            let commentTimeMs = Int64(comments[mid].timeMs)
+            if commentTimeMs < effectiveTargetMs {
                 low = mid + 1
             } else {
                 high = mid

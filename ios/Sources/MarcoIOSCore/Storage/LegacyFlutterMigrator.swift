@@ -155,14 +155,21 @@ public enum LegacyFlutterMigrator {
             let full = "flutter.\(key)"
             guard let obj = defaults.object(forKey: full) else { return nil }
             if let n = obj as? NSNumber { return n.intValue }
-            if let s = obj as? String { return Int(s) }
+            if let s = obj as? String { return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return nil
+        }
+        func fInt64(_ key: String) -> Int64? {
+            let full = "flutter.\(key)"
+            guard let obj = defaults.object(forKey: full) else { return nil }
+            if let n = obj as? NSNumber { return n.int64Value }
+            if let s = obj as? String { return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
             return nil
         }
         func fDouble(_ key: String) -> Double? {
             let full = "flutter.\(key)"
             guard let obj = defaults.object(forKey: full) else { return nil }
             if let n = obj as? NSNumber { return n.doubleValue }
-            if let s = obj as? String { return Double(s) }
+            if let s = obj as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
             return nil
         }
         func fStringList(_ key: String) -> [String]? {
@@ -171,24 +178,66 @@ public enum LegacyFlutterMigrator {
             if let raw = defaults.string(forKey: full),
                let parsed = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [Any]
             {
-                return parsed.compactMap { $0 as? String }
+                return parsed.compactMap { item in
+                    if let s = item as? String { return s }
+                    if let n = item as? NSNumber { return n.stringValue }
+                    return nil
+                }
             }
             return nil
         }
+        func candidateDataFiles(_ name: String) -> [URL] {
+            let dataDir = appSupportDir.appendingPathComponent("data", isDirectory: true)
+            return [
+                dataDir.appendingPathComponent(name),
+                dataDir.appendingPathComponent("\(name).bak"),
+                appSupportDir.appendingPathComponent(name),
+                appSupportDir.appendingPathComponent("\(name).bak"),
+            ]
+        }
+        func cleanDictStr(_ dict: [String: Any], keys: [String]) -> String {
+            for k in keys {
+                guard let raw = dict[k], !(raw is NSNull) else { continue }
+                if let s = raw as? String {
+                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                } else if let n = raw as? NSNumber {
+                    return n.stringValue
+                }
+            }
+            return ""
+        }
+        func cleanDictBool(_ dict: [String: Any], key: String, fallback: Bool) -> Bool {
+            guard let raw = dict[key], !(raw is NSNull) else { return fallback }
+            if let b = raw as? Bool { return b }
+            if let n = raw as? NSNumber { return n.intValue != 0 }
+            if let s = raw as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["1", "true", "yes"].contains(lower) { return true }
+                if ["0", "false", "no"].contains(lower) { return false }
+            }
+            return fallback
+        }
 
-        // 1. Decrypt legacy secure_credentials.enc (if still on disk) + read flutter_secure_storage Keychain
+        // 1. Decrypt legacy secure_credentials.enc (checking /data first + .bak fallback)
+        //    + read flutter_secure_storage Keychain
         var legacySecrets: [String: String] = [:]
-        let encFile = appSupportDir.appendingPathComponent("secure_credentials.enc")
-        if FileManager.default.fileExists(atPath: encFile.path),
-           let encData = try? Data(contentsOf: encFile)
-        {
+        var sawEncFile = false
+        var decryptedEncFile = false
+        for encFile in candidateDataFiles("secure_credentials.enc") {
+            guard FileManager.default.fileExists(atPath: encFile.path) else { continue }
+            sawEncFile = true
+            guard let encData = try? Data(contentsOf: encFile), !encData.isEmpty else { continue }
             if let decrypted = decryptLegacySecureCredentialsFile(encData) {
                 for (k, v) in decrypted where !v.isEmpty {
                     legacySecrets[k] = v
                 }
-            } else {
-                report.warnings.append("legacy_secure_credentials_decrypt_failed")
+                decryptedEncFile = true
+                break
             }
+        }
+        if sawEncFile && !decryptedEncFile {
+            report.warnings.append("legacy_secure_credentials_decrypt_failed")
         }
         for key in secretKeysToProbe {
             if let data = try? flutterKeychain.data(forAccount: key),
@@ -201,47 +250,55 @@ public enum LegacyFlutterMigrator {
             }
         }
 
-        // 2. Subscriptions: prefer Application Support/subscriptions.json, fallback to flutter.saved_subscriptions / flutter.config_raw_json
+        // 2. Subscriptions: prefer Application Support/data/subscriptions.json (+ .bak + root fallback),
+        //    then flutter.saved_subscriptions / flutter.config_raw_json
         var migratedSubs: [SubscriptionEntry] = []
-        let subsFile = appSupportDir.appendingPathComponent("subscriptions.json")
-        if FileManager.default.fileExists(atPath: subsFile.path),
-           let data = try? Data(contentsOf: subsFile),
-           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
-        {
+        var loadedSubsFromDisk = false
+        for subsFile in candidateDataFiles("subscriptions.json") {
+            guard FileManager.default.fileExists(atPath: subsFile.path),
+                  let data = try? Data(contentsOf: subsFile),
+                  !data.isEmpty,
+                  let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+            else { continue }
             migratedSubs = arr.map { SubscriptionEntry.fromDictionary($0) }
-        } else if let rawSubsStr = fStr("saved_subscriptions"),
-                  let arr = (try? JSONSerialization.jsonObject(with: Data(rawSubsStr.utf8))) as? [[String: Any]]
-        {
-            migratedSubs = arr.map { SubscriptionEntry.fromDictionary($0) }
-        } else if let rawConfig = fStr("config_raw_json"), !rawConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let origin = fStr("origin") ?? ""
-            let activeDepot = fStr("active_depot_name") ?? ""
-            var depots: [CmsDepot] = []
-            if let rawDepots = fStr("saved_depots"),
-               let dArr = (try? JSONSerialization.jsonObject(with: Data(rawDepots.utf8))) as? [[String: Any]]
+            loadedSubsFromDisk = true
+            break
+        }
+        if !loadedSubsFromDisk {
+            if let rawSubsStr = fStr("saved_subscriptions"),
+               let arr = (try? JSONSerialization.jsonObject(with: Data(rawSubsStr.utf8))) as? [[String: Any]]
             {
-                depots = dArr.map {
-                    CmsDepot(
-                        name: ($0["name"] as? String) ?? "",
-                        url: ($0["url"] as? String) ?? "",
-                        subscriptionId: ($0["subscriptionId"] as? String) ?? "migrated_primary"
-                    )
+                migratedSubs = arr.map { SubscriptionEntry.fromDictionary($0) }
+            } else if let rawConfig = fStr("config_raw_json"), !rawConfig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let origin = fStr("origin") ?? ""
+                let activeDepot = fStr("active_depot_name") ?? ""
+                var depots: [CmsDepot] = []
+                if let rawDepots = fStr("saved_depots"),
+                   let dArr = (try? JSONSerialization.jsonObject(with: Data(rawDepots.utf8))) as? [[String: Any]]
+                {
+                    depots = dArr.map {
+                        CmsDepot(
+                            name: ($0["name"] as? String) ?? "",
+                            url: ($0["url"] as? String) ?? "",
+                            subscriptionId: ($0["subscriptionId"] as? String) ?? "migrated_primary"
+                        )
+                    }
                 }
-            }
-            if let parsed = try? CmsParser.parseConfig(rawConfig, origin: origin) {
-                migratedSubs = [
-                    SubscriptionEntry(
-                        id: "migrated_primary",
-                        name: activeDepot.isEmpty ? "已迁移的订阅" : activeDepot,
-                        url: origin,
-                        rawContent: rawConfig,
-                        siteCount: parsed.sites.count,
-                        liveCount: parsed.lives.count,
-                        updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
-                        activeDepotName: activeDepot,
-                        depots: depots.isEmpty ? parsed.depots : depots
-                    ),
-                ]
+                if let parsed = try? CmsParser.parseConfig(rawConfig, origin: origin) {
+                    migratedSubs = [
+                        SubscriptionEntry(
+                            id: "migrated_primary",
+                            name: activeDepot.isEmpty ? "已迁移的订阅" : activeDepot,
+                            url: origin,
+                            rawContent: rawConfig,
+                            siteCount: parsed.sites.count,
+                            liveCount: parsed.lives.count,
+                            updatedAt: Int64(Date().timeIntervalSince1970 * 1000),
+                            activeDepotName: activeDepot,
+                            depots: depots.isEmpty ? parsed.depots : depots
+                        ),
+                    ]
+                }
             }
         }
         if !migratedSubs.isEmpty && storage.subscriptions().isEmpty {
@@ -249,18 +306,33 @@ public enum LegacyFlutterMigrator {
             report.subscriptionsMigrated = migratedSubs.count
         }
 
-        // 3. Watch History: prefer Application Support/watch_history.json, fallback to flutter.watch_history
-        var migratedHist: [WatchHistoryItem] = []
-        let histFile = appSupportDir.appendingPathComponent("watch_history.json")
-        if FileManager.default.fileExists(atPath: histFile.path),
-           let data = try? Data(contentsOf: histFile),
-           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
-        {
-            migratedHist = arr.map { WatchHistoryItem.fromDictionary($0) }
-        } else if let rawHist = fStr("watch_history"),
+        // 3. Watch History: respect `flutter.watch_history_prefs_pending_flush == true` priority;
+        //    otherwise prefer Application Support/data/watch_history.json (+ .bak + root fallback).
+        func readDiskWatchHistory() -> [WatchHistoryItem]? {
+            for histFile in candidateDataFiles("watch_history.json") {
+                guard FileManager.default.fileExists(atPath: histFile.path),
+                      let data = try? Data(contentsOf: histFile),
+                      !data.isEmpty,
+                      let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+                else { continue }
+                return arr.map { WatchHistoryItem.fromDictionary($0) }
+            }
+            return nil
+        }
+        func readPrefsWatchHistory() -> [WatchHistoryItem]? {
+            guard let rawHist = fStr("watch_history"),
+                  !rawHist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let arr = (try? JSONSerialization.jsonObject(with: Data(rawHist.utf8))) as? [[String: Any]]
-        {
-            migratedHist = arr.map { WatchHistoryItem.fromDictionary($0) }
+            else { return nil }
+            return arr.map { WatchHistoryItem.fromDictionary($0) }
+        }
+
+        let preferPrefsHistory = fBool("watch_history_prefs_pending_flush") == true
+        let migratedHist: [WatchHistoryItem]
+        if preferPrefsHistory {
+            migratedHist = readPrefsWatchHistory() ?? readDiskWatchHistory() ?? []
+        } else {
+            migratedHist = readDiskWatchHistory() ?? readPrefsWatchHistory() ?? []
         }
         if !migratedHist.isEmpty && storage.watchHistory().isEmpty {
             storage.saveWatchHistoryRaw(migratedHist)
@@ -293,7 +365,7 @@ public enum LegacyFlutterMigrator {
             storage.saveSearchHistory(privSearch, isPrivateSpace: true)
         }
 
-        // 6. Tombstones & Video Skip Records
+        // 6. Tombstones, Video Skip Records, Site Picker Overrides/Order/Removals & Scrape Overrides
         if let rawTombs = fStr("sync_tombstones"),
            let map = (try? JSONSerialization.jsonObject(with: Data(rawTombs.utf8))) as? [String: Any]
         {
@@ -314,6 +386,57 @@ public enum LegacyFlutterMigrator {
                 let outro = (entry["outro"] as? NSNumber)?.intValue ?? 0
                 let updated = (entry["updated"] as? NSNumber)?.int64Value ?? 0
                 storage.setVideoSkipRecord(VideoSkipRecord(intro: intro, outro: outro, updated: updated), for: k)
+            }
+        }
+        if let rawOverrides = fStr("picker_site_overrides"),
+           let map = (try? JSONSerialization.jsonObject(with: Data(rawOverrides.utf8))) as? [String: Any]
+        {
+            var overrides = storage.pickerSiteOverrides()
+            for (k, v) in map {
+                guard let dict = v as? [String: Any] else { continue }
+                let ov = SiteOverride.fromDictionary(dict)
+                if !ov.isEmpty {
+                    overrides[k] = ov
+                }
+            }
+            if !overrides.isEmpty {
+                storage.savePickerSiteOverrides(overrides)
+            }
+        }
+        if let siteOrder = fStringList("picker_site_order"), !siteOrder.isEmpty {
+            storage.savePickerSiteOrder(siteOrder)
+        }
+        if let removedSites = fStringList("picker_removed_sites"), !removedSites.isEmpty {
+            storage.savePickerRemovedSites(removedSites)
+        }
+        if let rawEpScrape = fStr("episode_scrape_overrides_v1"),
+           let map = (try? JSONSerialization.jsonObject(with: Data(rawEpScrape.utf8))) as? [String: Any]
+        {
+            var epOverrides = storage.episodeScrapeOverrides()
+            for (k, v) in map {
+                guard let dict = v as? [String: Any] else { continue }
+                let ov = EpisodeScrapeOverride.fromDictionary(dict)
+                if !ov.isDefault {
+                    epOverrides[k] = ov
+                }
+            }
+            if !epOverrides.isEmpty {
+                storage.saveEpisodeScrapeOverrides(epOverrides)
+            }
+        }
+        if let rawSeriesScrape = fStr("series_scrape_overrides_v1"),
+           let map = (try? JSONSerialization.jsonObject(with: Data(rawSeriesScrape.utf8))) as? [String: Any]
+        {
+            var seriesOverrides = storage.seriesScrapeOverrides()
+            for (k, v) in map {
+                guard let dict = v as? [String: Any] else { continue }
+                let ov = SeriesScrapeOverride.fromDictionary(dict)
+                if !ov.isEmpty {
+                    seriesOverrides[k] = ov
+                }
+            }
+            if !seriesOverrides.isEmpty {
+                storage.saveSeriesScrapeOverrides(seriesOverrides)
             }
         }
 
@@ -347,9 +470,13 @@ public enum LegacyFlutterMigrator {
             if let v = fStr("selected_site"), !v.isEmpty { prefs.selectedSiteKey = v }
             if let v = fStr("preferred_site"), !v.isEmpty { prefs.preferredSiteKey = v }
             if let v = fStr("preferred_line"), !v.isEmpty { prefs.preferredLine = v }
+            if let v = fStr("preferred_quality"), !v.isEmpty { prefs.preferredQuality = v }
+            if let v = fStr("player_kernel"), !v.isEmpty { prefs.playerKernel = v }
             if let v = fStr("ios_player_engine_mode") { prefs.iosEngineMode = IosPlaybackEngineMode.fromId(v) }
             if let v = fStr("ios_mpv_hdr_tone_mapping") { prefs.hdrToneMapping = IosHdrToneMappingMode.fromId(v) }
             if let v = fStr("vocal_loudness_preset") { prefs.vocalLoudness = VocalLoudnessPreset.fromId(v) }
+            if let v = fBool("ios_anime4k_lightweight") { prefs.anime4kLightweight = v }
+            if let v = fBool("ios_mpv_large_buffer") { prefs.iosMpvLargeBuffer = v }
             if let v = fStr("app_theme_mode") { prefs.appThemeMode = AppThemeMode.fromId(v) }
             if let v = fBool("ambient_glow_enabled") { prefs.ambientGlowEnabled = v }
             if let v = fStr("tv_ambient_theme"), !v.isEmpty { prefs.ambientTheme = v }
@@ -359,6 +486,8 @@ public enum LegacyFlutterMigrator {
             if let v = fInt("disk_cache_max_mb") ?? fInt("media_disk_cache_limit_mb") { prefs.diskCacheMaxMb = v }
             if let v = fStr("default_aspect_mode"), !v.isEmpty { prefs.defaultAspectMode = v }
             if let v = fBool("player_always_show_clock") { prefs.playerAlwaysShowClock = v }
+            if let v = fStr("grid_density"), !v.isEmpty { prefs.gridDensity = v }
+            if let v = fStr("card_subtitle_mode"), !v.isEmpty { prefs.cardSubtitleMode = v }
             if let v = fBool("show_hero_banner") { prefs.showHeroBanner = v }
             if let v = fBool("show_continue_watching") { prefs.showContinueWatching = v }
             if let v = fBool("show_curated_discovery") { prefs.showCuratedDiscovery = v }
@@ -398,7 +527,7 @@ public enum LegacyFlutterMigrator {
                 syncSubscriptions: fBool("webdav_sync_subs") ?? true,
                 syncHistory: fBool("webdav_sync_history") ?? true,
                 syncDanmu: fBool("webdav_sync_danmu") ?? true,
-                lastSyncTimeMs: Int64(fInt("sync_last_time") ?? 0),
+                lastSyncTimeMs: fInt64("sync_last_time") ?? 0,
                 lastSyncStatus: fStr("sync_last_status") ?? "",
                 lastDanmuSyncStatus: fStr("sync_danmu_last_status") ?? ""
             )
@@ -418,47 +547,74 @@ public enum LegacyFlutterMigrator {
             try? storage.saveSpiderGatewayConfig(gw)
         }
 
-        // 13. Danmaku Settings & Sync Doc
-        let danmuServerUrls = fStr("danmu_server_urls") ?? ""
-        let danmuEnabled = fBool("danmu_enabled") ?? false
-        if danmuEnabled || !danmuServerUrls.isEmpty || fStr("danmu_app_id") != nil {
+        // 13. Danmaku Settings, Auth Hints & 3-Way Sync Base (unconditionally migrate whenever any danmu key exists!)
+        let allDefaultsDict = defaults.dictionaryRepresentation()
+        let hasAnyLegacyDanmuKey = legacySecrets["danmu_app_secret"] != nil
+            || allDefaultsDict.keys.contains(where: { $0.hasPrefix("flutter.danmu_") })
+        if hasAnyLegacyDanmuKey {
+            let existingDs = storage.danmuSettings()
+            let danmuServerUrls = fStr("danmu_server_urls") ?? existingDs.serverUrls
+            let authOrigins = fStringList("danmu_authorized_credential_origins") ?? existingDs.authorizedCredentialOrigins
+            let pendingOrigins = fStringList("danmu_pending_auth_origins") ?? existingDs.pendingAuthOrigins
+            let dismissedOrigins = fStringList("danmu_dismissed_auth_origins") ?? existingDs.dismissedAuthOrigins
             let ds = DanmuSettings(
-                enabled: danmuEnabled,
+                enabled: fBool("danmu_enabled") ?? existingDs.enabled,
                 serverUrls: danmuServerUrls,
-                appId: fStr("danmu_app_id") ?? "",
-                appSecret: legacySecrets["danmu_app_secret"] ?? "",
-                opacity: fDouble("danmu_opacity") ?? 0.85,
-                displayArea: fDouble("danmu_display_area") ?? 0.50,
-                fontSize: fDouble("danmu_font_size") ?? 20.0,
-                speedMultiplier: fDouble("danmu_speed_multiplier") ?? 1.0,
-                timeOffsetMs: fInt("danmu_time_offset_ms") ?? 0,
-                showScroll: fBool("danmu_show_scroll") ?? true,
-                showTop: fBool("danmu_show_top") ?? true,
-                showBottom: fBool("danmu_show_bottom") ?? true,
-                maxRows: fInt("danmu_max_rows") ?? 14,
-                blockRules: fStringList("danmu_block_rules") ?? [],
-                authorizedCredentialOrigins: fStringList("danmu_authorized_credential_origins") ?? [],
-                pendingAuthOrigins: fStringList("danmu_pending_auth_origins") ?? [],
-                dismissedAuthOrigins: fStringList("danmu_dismissed_auth_origins") ?? []
+                appId: fStr("danmu_app_id") ?? existingDs.appId,
+                appSecret: legacySecrets["danmu_app_secret"] ?? existingDs.appSecret,
+                opacity: fDouble("danmu_opacity") ?? existingDs.opacity,
+                displayArea: fDouble("danmu_display_area") ?? existingDs.displayArea,
+                fontSize: fDouble("danmu_font_size") ?? existingDs.fontSize,
+                speedMultiplier: fDouble("danmu_speed_multiplier") ?? existingDs.speedMultiplier,
+                timeOffsetMs: fInt("danmu_time_offset_ms") ?? existingDs.timeOffsetMs,
+                showScroll: fBool("danmu_show_scroll") ?? existingDs.showScroll,
+                showTop: fBool("danmu_show_top") ?? existingDs.showTop,
+                showBottom: fBool("danmu_show_bottom") ?? existingDs.showBottom,
+                maxRows: fInt("danmu_max_rows") ?? existingDs.maxRows,
+                blockRules: fStringList("danmu_block_rules") ?? existingDs.blockRules,
+                authorizedCredentialOrigins: authOrigins,
+                pendingAuthOrigins: pendingOrigins,
+                dismissedAuthOrigins: dismissedOrigins
             )
             storage.saveDanmuSettings(ds)
 
-            let parsedOrigins = danmuServerUrls
-                .components(separatedBy: .newlines)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .map { DanmuSourceEntry(url: $0) }
+            let authHints = fStringList("danmu_sources_auth_hints") ?? []
+            if !authHints.isEmpty {
+                storage.saveDanmuAuthHints(authHints)
+            }
+            let authHintSet = Set(authHints.compactMap { DanmuService.normalizeOrigin($0) })
+            let authorizedSet = Set(authOrigins.compactMap { DanmuService.normalizeOrigin($0) })
+
+            let normalizedOrigins = DanmuService.parseConfiguredOrigins(danmuServerUrls)
+            let parsedEntries = normalizedOrigins.map { origin in
+                DanmuSourceEntry(
+                    url: origin,
+                    requiresAuth: authorizedSet.contains(origin) || authHintSet.contains(origin)
+                )
+            }
+            let updatedAt = fInt64("danmu_sources_updated_at") ?? 0
+            let revision = fInt("danmu_sources_revision") ?? 0
+            let clearedAt = fInt64("danmu_sources_cleared_at") ?? 0
+            let initialized = fBool("danmu_sources_initialized")
+                ?? (!parsedEntries.isEmpty || updatedAt > 0 || clearedAt > 0)
             let syncDoc = DanmuSourceSyncDocument(
-                updatedAt: Int64(fInt("danmu_sources_updated_at") ?? 0),
-                revision: fInt("danmu_sources_revision") ?? 0,
-                clearedAt: Int64(fInt("danmu_sources_cleared_at") ?? 0),
-                initialized: fBool("danmu_sources_initialized") ?? !parsedOrigins.isEmpty,
-                sources: parsedOrigins
+                updatedAt: updatedAt,
+                revision: revision,
+                clearedAt: clearedAt,
+                initialized: initialized,
+                sources: parsedEntries
             )
-            storage.saveDanmuSyncDocuments(current: syncDoc, base: syncDoc)
+            // Never overwrite sync base with current; restore true sync base only from danmu_sources_sync_base_v1.
+            storage.saveDanmuSyncDocuments(current: syncDoc, base: nil)
+
+            if let rawBase = fStr("danmu_sources_sync_base_v1"),
+               let baseDoc = parseLegacyDanmuSyncDocument(rawBase)
+            {
+                storage.saveDanmuSyncBase(baseDoc)
+            }
         }
 
-        // 14. AI Config, Profiles & Secrets
+        // 14. AI Config, Profiles, Secrets, OAuth Session, AI Lab Passcode & Usage
         if let rawAiCfg = fStr("marco_ai_config_v1"),
            let cfgData = rawAiCfg.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(AiConfig.self, from: cfgData)
@@ -492,92 +648,298 @@ public enum LegacyFlutterMigrator {
                 report.credentialsMigrated += 1
             }
         }
+        if let oauthSession = legacySecrets["marco_ai_oauth_session_v1"], !oauthSession.isEmpty {
+            storage.saveAiOAuthSessionJson(oauthSession)
+            report.credentialsMigrated += 1
+        }
+        let labTokenCandidate = [
+            legacySecrets["marco_ai_lab_token_v1"],
+            fStr("marco_ai_lab_unlock_passcode_v1"),
+            fStr("windows_ai_lab_unlock_passcode_v1"),
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
+        if let labToken = labTokenCandidate {
+            storage.saveAiLabPasscodeToken(labToken)
+            report.credentialsMigrated += 1
+        }
+        if let rawUsage = fStr("marco_ai_usage_v1"),
+           let usageData = rawUsage.data(using: .utf8),
+           let usage = try? JSONDecoder().decode(AiUsageSummary.self, from: usageData)
+        {
+            storage.saveAiUsageSummary(usage)
+        }
 
-        // 15. External Media Library & Emby Accounts (`flutter.emby.account.*`, `flutter.jellyfin.account.*`, etc.)
-        let allDefaultsDict = defaults.dictionaryRepresentation()
-        var embyAccounts = storage.embyAccounts()
+        // 15. External Media Library, Emby & Personal Cloud Accounts (all 8 Flutter account formats)
         var mediaAccounts = storage.mediaLibraryAccounts()
-        let prefixKinds: [(prefix: String, kind: MediaLibraryKind)] = [
-            ("flutter.emby.account.", .emby),
-            ("flutter.jellyfin.account.", .jellyfin),
-            ("flutter.plex.account.", .plex),
-            ("flutter.webdavlib.account.", .webdav),
-            ("flutter.alist.account.", .alist),
-            ("flutter.smbnas.account.", .smb2),
-            ("flutter.localfile.account.", .local),
-        ]
+        var personalCloudAccounts = storage.personalCloudAccounts()
+        let existingEmbyKeys = Set(storage.embyAccounts().map(\.key))
+        var migratedEmbyKeys = existingEmbyKeys
+
         for (defKey, rawVal) in allDefaultsDict {
             guard let jsonStr = rawVal as? String,
-                  let dict = (try? JSONSerialization.jsonObject(with: Data(jsonStr.utf8))) as? [String: Any]
+                  let jsonData = jsonStr.data(using: .utf8),
+                  let jsonObj = try? JSONSerialization.jsonObject(with: jsonData)
             else { continue }
-            for (prefix, kind) in prefixKinds where defKey.hasPrefix(prefix) {
-                let accKey = String(defKey.dropFirst(prefix.count))
+
+            // 15a. `flutter.localfile.account.<key>` -> Flutter stores a ROOT JSON ARRAY!
+            if defKey.hasPrefix("flutter.localfile.account.") {
+                let accKey = String(defKey.dropFirst("flutter.localfile.account.".count))
                 guard !accKey.isEmpty else { continue }
-                if kind == .emby {
-                    var copy = dict
-                    if copy["key"] == nil { copy["key"] = accKey }
-                    if let emby = EmbyAccount.fromDictionary(copy),
-                       !embyAccounts.contains(where: { $0.key == emby.key })
-                    {
-                        embyAccounts.append(emby)
-                        report.mediaAccountsMigrated += 1
+                if let rawArray = jsonObj as? [[String: Any]] {
+                    var remappedItems: [[String: String]] = []
+                    var derivedRootPath = ""
+                    for item in rawArray {
+                        let title = cleanDictStr(item, keys: ["title", "name"])
+                        let relPath = cleanDictStr(item, keys: ["relPath"])
+                        let absPath = cleanDictStr(item, keys: ["path"])
+                        let resolvedPath: String
+                        if !relPath.isEmpty {
+                            resolvedPath = documentsDir.appendingPathComponent(relPath).path
+                        } else {
+                            resolvedPath = IOSStorageManager.remapSandboxFilePath(absPath, currentDocumentsDir: documentsDir)
+                        }
+                        if derivedRootPath.isEmpty {
+                            if !relPath.isEmpty && relPath.hasPrefix("MarcoLocalMedia/\(accKey)/") {
+                                derivedRootPath = documentsDir.appendingPathComponent("MarcoLocalMedia/\(accKey)").path
+                            } else if !resolvedPath.isEmpty {
+                                derivedRootPath = (resolvedPath as NSString).deletingLastPathComponent
+                            }
+                        }
+                        remappedItems.append([
+                            "title": title.isEmpty ? "本地视频" : title,
+                            "relPath": relPath,
+                            "path": resolvedPath,
+                        ])
                     }
-                } else {
-                    let label = ((dict["label"] ?? dict["name"]) as? String) ?? accKey
-                    let baseUrl = ((dict["baseUrl"] ?? dict["url"] ?? dict["serverUrl"]) as? String) ?? ""
-                    let host = (dict["host"] as? String) ?? ""
-                    let port = (dict["port"] as? NSNumber)?.intValue
-                    let path = (dict["path"] as? String) ?? ""
-                    let share = (dict["share"] as? String) ?? ""
-                    let user = (dict["username"] as? String) ?? ""
-                    let domain = (dict["domain"] as? String) ?? ""
-                    let userId = (dict["userId"] as? String) ?? ""
-                    let deviceId = (dict["deviceId"] as? String) ?? ""
+                    var extra: [String: String] = ["itemCount": "\(remappedItems.count)"]
+                    if let itemsData = try? JSONSerialization.data(withJSONObject: remappedItems, options: [.sortedKeys]) {
+                        extra["itemsJson"] = String(decoding: itemsData, as: UTF8.self)
+                    }
                     let account = MediaLibraryAccount(
-                        kind: kind,
+                        kind: .local,
                         key: accKey,
-                        label: label,
-                        baseUrl: baseUrl,
-                        host: host,
-                        port: port,
-                        path: path,
-                        shareName: share,
-                        username: user,
-                        domain: domain,
-                        userId: userId,
-                        deviceId: deviceId,
-                        allowInvalidCert: (dict["allowInvalidCert"] as? Bool) ?? false,
-                        allowCloudSync: (dict["allowCloudSync"] as? Bool) ?? false,
-                        updatedAt: (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0
+                        label: "本机影片",
+                        path: derivedRootPath,
+                        extra: extra
                     )
                     if !mediaAccounts.contains(where: { $0.id == account.id }) {
                         mediaAccounts.append(account)
-                        if let tokenOrPass = (dict["token"] ?? dict["accessToken"] ?? dict["password"]) as? String,
-                           !tokenOrPass.isEmpty
-                        {
-                            try? storage.setMediaLibrarySecret(tokenOrPass, for: account)
-                        }
+                        report.mediaAccountsMigrated += 1
+                    }
+                } else if let dict = jsonObj as? [String: Any] {
+                    let rawPath = cleanDictStr(dict, keys: ["path", "relPath"])
+                    let resolvedPath = IOSStorageManager.remapSandboxFilePath(rawPath, currentDocumentsDir: documentsDir)
+                    let label = cleanDictStr(dict, keys: ["label", "name"])
+                    let account = MediaLibraryAccount(
+                        kind: .local,
+                        key: accKey,
+                        label: label.isEmpty ? accKey : label,
+                        path: resolvedPath
+                    )
+                    if !mediaAccounts.contains(where: { $0.id == account.id }) {
+                        mediaAccounts.append(account)
                         report.mediaAccountsMigrated += 1
                     }
                 }
+                continue
+            }
+
+            guard let dict = jsonObj as? [String: Any] else { continue }
+
+            // 15b. `flutter.emby.account.<key>` -> upsert EmbyAccount + MediaLibraryAccount(.emby)
+            if defKey.hasPrefix("flutter.emby.account.") {
+                let accKey = String(defKey.dropFirst("flutter.emby.account.".count))
+                guard !accKey.isEmpty else { continue }
+                var copy = dict
+                if copy["key"] == nil { copy["key"] = accKey }
+                if let emby = EmbyAccount.fromDictionary(copy) {
+                    let isNew = !migratedEmbyKeys.contains(emby.key)
+                    storage.upsertEmbyAccount(emby)
+                    migratedEmbyKeys.insert(emby.key)
+
+                    var extra: [String: String] = [:]
+                    if !emby.rawRoot.isEmpty { extra["rawRoot"] = emby.rawRoot }
+                    let embyMedia = MediaLibraryAccount(
+                        kind: .emby,
+                        key: emby.key,
+                        label: emby.label,
+                        baseUrl: emby.baseUrl,
+                        username: emby.username,
+                        userId: emby.userId,
+                        deviceId: emby.deviceId,
+                        allowInvalidCert: emby.allowInvalidCert,
+                        allowCloudSync: emby.allowCloudSync,
+                        extra: extra,
+                        updatedAt: emby.updatedAt
+                    )
+                    if let idx = mediaAccounts.firstIndex(where: { $0.id == embyMedia.id }) {
+                        mediaAccounts[idx] = embyMedia
+                    } else {
+                        mediaAccounts.append(embyMedia)
+                    }
+                    if !emby.accessToken.isEmpty {
+                        try? storage.setMediaLibrarySecret(emby.accessToken, for: embyMedia)
+                    }
+                    if isNew {
+                        report.mediaAccountsMigrated += 1
+                    }
+                }
+                continue
+            }
+
+            // 15c. `flutter.cloudlib.account.<key>` -> PersonalCloudAccount
+            if defKey.hasPrefix("flutter.cloudlib.account.") {
+                let accKey = String(defKey.dropFirst("flutter.cloudlib.account.".count))
+                guard !accKey.isEmpty else { continue }
+                if let cloudAcc = PersonalCloudAccount.fromDictionary(dict, key: accKey),
+                   !personalCloudAccounts.contains(where: { $0.id == cloudAcc.id })
+                {
+                    personalCloudAccounts.append(cloudAcc)
+                    report.mediaAccountsMigrated += 1
+                }
+                continue
+            }
+
+            // 15d. `jellyfin`, `plex`, `webdavlib`, `alist`, `smbnas`
+            let dictPrefixes: [(prefix: String, kind: MediaLibraryKind)] = [
+                ("flutter.jellyfin.account.", .jellyfin),
+                ("flutter.plex.account.", .plex),
+                ("flutter.webdavlib.account.", .webdav),
+                ("flutter.alist.account.", .alist),
+                ("flutter.smbnas.account.", .smb2),
+            ]
+            for (prefix, kind) in dictPrefixes where defKey.hasPrefix(prefix) {
+                let accKey = String(defKey.dropFirst(prefix.count))
+                guard !accKey.isEmpty else { continue }
+                let baseUrl: String
+                let host: String
+                let port: Int?
+                let path: String
+                let shareName: String
+                let username: String
+                let domain: String
+                let userId: String
+                let deviceId: String
+                let secret: String
+                var extra: [String: String] = [:]
+
+                switch kind {
+                case .jellyfin:
+                    baseUrl = cleanDictStr(dict, keys: ["base", "baseUrl", "serverUrl", "url"])
+                    host = cleanDictStr(dict, keys: ["rawHost", "host"])
+                    port = (dict["port"] as? NSNumber)?.intValue
+                        ?? Int(cleanDictStr(dict, keys: ["rawPort"]))
+                    path = cleanDictStr(dict, keys: ["rawSubpath", "path"])
+                    shareName = ""
+                    username = cleanDictStr(dict, keys: ["username"])
+                    domain = ""
+                    userId = cleanDictStr(dict, keys: ["userId", "user"])
+                    deviceId = cleanDictStr(dict, keys: ["deviceId", "device"])
+                    secret = cleanDictStr(dict, keys: ["token", "accessToken"])
+                case .plex:
+                    baseUrl = cleanDictStr(dict, keys: ["base", "baseUrl", "serverUrl", "url"])
+                    host = ""
+                    port = nil
+                    path = ""
+                    shareName = ""
+                    username = ""
+                    domain = ""
+                    userId = ""
+                    deviceId = ""
+                    secret = cleanDictStr(dict, keys: ["token", "accessToken"])
+                case .webdav:
+                    baseUrl = cleanDictStr(dict, keys: ["base", "baseUrl", "url"])
+                    host = ""
+                    port = nil
+                    path = cleanDictStr(dict, keys: ["path"])
+                    shareName = ""
+                    username = cleanDictStr(dict, keys: ["user", "username"])
+                    domain = ""
+                    userId = ""
+                    deviceId = ""
+                    secret = cleanDictStr(dict, keys: ["pass", "password"])
+                case .alist:
+                    baseUrl = cleanDictStr(dict, keys: ["base", "baseUrl", "url"])
+                    host = ""
+                    port = nil
+                    let rawRootPath = cleanDictStr(dict, keys: ["rootPath", "path"])
+                    path = rawRootPath.isEmpty ? "/" : rawRootPath
+                    shareName = ""
+                    username = cleanDictStr(dict, keys: ["user", "username"])
+                    domain = ""
+                    userId = ""
+                    deviceId = ""
+                    secret = cleanDictStr(dict, keys: ["token", "accessToken"])
+                case .smb2:
+                    let companionWebdav = cleanDictStr(dict, keys: ["webdav", "baseUrl"])
+                    baseUrl = companionWebdav
+                    if !companionWebdav.isEmpty { extra["webdav"] = companionWebdav }
+                    host = cleanDictStr(dict, keys: ["host"])
+                    port = (dict["port"] as? NSNumber)?.intValue ?? 445
+                    path = cleanDictStr(dict, keys: ["path"])
+                    shareName = cleanDictStr(dict, keys: ["share", "shareName"])
+                    username = cleanDictStr(dict, keys: ["user", "username"])
+                    domain = cleanDictStr(dict, keys: ["domain"])
+                    userId = ""
+                    deviceId = ""
+                    secret = cleanDictStr(dict, keys: ["pass", "password"])
+                default:
+                    continue
+                }
+
+                let rawLabel = cleanDictStr(dict, keys: ["label", "name"])
+                let fallbackLabel: String = {
+                    if !host.isEmpty { return shareName.isEmpty ? host : "\(host)/\(shareName)" }
+                    if let parsedHost = URL(string: baseUrl)?.host, !parsedHost.isEmpty { return parsedHost }
+                    if !username.isEmpty { return username }
+                    return accKey
+                }()
+                let account = MediaLibraryAccount(
+                    kind: kind,
+                    key: accKey,
+                    label: rawLabel.isEmpty ? fallbackLabel : rawLabel,
+                    baseUrl: baseUrl,
+                    host: host,
+                    port: port,
+                    path: path,
+                    shareName: shareName,
+                    username: username,
+                    domain: domain,
+                    userId: userId,
+                    deviceId: deviceId,
+                    allowInvalidCert: cleanDictBool(dict, key: "allowInvalidCert", fallback: false),
+                    allowCloudSync: cleanDictBool(dict, key: "allowCloudSync", fallback: kind == .jellyfin),
+                    extra: extra,
+                    updatedAt: (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0
+                )
+                if !mediaAccounts.contains(where: { $0.id == account.id }) {
+                    mediaAccounts.append(account)
+                    if !secret.isEmpty {
+                        try? storage.setMediaLibrarySecret(secret, for: account)
+                    }
+                    report.mediaAccountsMigrated += 1
+                }
             }
         }
-        if !embyAccounts.isEmpty { storage.saveEmbyAccounts(embyAccounts) }
         if !mediaAccounts.isEmpty { storage.saveMediaLibraryAccounts(mediaAccounts) }
+        if !personalCloudAccounts.isEmpty { storage.savePersonalCloudAccounts(personalCloudAccounts) }
 
-        // 16. Offline Downloads (`marco_downloads.json` in Documents or Application Support)
+        // 16. Offline Downloads (`marco_downloads.json` in Application Support, /data, or Documents)
         let downloadCandidates = [
-            documentsDir.appendingPathComponent("marco_downloads.json"),
             appSupportDir.appendingPathComponent("marco_downloads.json"),
+            appSupportDir.appendingPathComponent("marco_downloads.json.bak"),
+            appSupportDir.appendingPathComponent("data", isDirectory: true).appendingPathComponent("marco_downloads.json"),
+            appSupportDir.appendingPathComponent("data", isDirectory: true).appendingPathComponent("marco_downloads.json.bak"),
+            documentsDir.appendingPathComponent("marco_downloads.json"),
+            documentsDir.appendingPathComponent("marco_downloads.json.bak"),
         ]
-        for dlFile in downloadCandidates where FileManager.default.fileExists(atPath: dlFile.path) {
-            if let data = try? Data(contentsOf: dlFile),
-               let tasks = try? JSONDecoder().decode([DownloadTask].self, from: data),
-               !tasks.isEmpty,
-               storage.downloadTasks().isEmpty
-            {
-                let normalized = tasks.map { task -> DownloadTask in
+        if storage.downloadTasks().isEmpty {
+            for dlFile in downloadCandidates where FileManager.default.fileExists(atPath: dlFile.path) {
+                guard let data = try? Data(contentsOf: dlFile), !data.isEmpty else { continue }
+                let decodedTasks = decodeDownloadTasksResiliently(data)
+                guard !decodedTasks.isEmpty else { continue }
+                let normalized = decodedTasks.map { task -> DownloadTask in
                     var copy = task
+                    copy.filePath = IOSStorageManager.remapSandboxFilePath(copy.filePath, currentDocumentsDir: documentsDir)
                     if copy.status == .downloading || copy.status == .queued {
                         copy.status = .paused
                     }
@@ -591,6 +953,70 @@ public enum LegacyFlutterMigrator {
 
         defaults.set(true, forKey: migrationFlagKey)
         return report
+    }
+
+    // MARK: - Migration Decode Helpers
+
+    private static func decodeDownloadTasksResiliently(_ data: Data) -> [DownloadTask] {
+        let decoder = JSONDecoder()
+        if let tasks = try? decoder.decode([DownloadTask].self, from: data) {
+            return tasks
+        }
+        guard let rawArray = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else {
+            return []
+        }
+        var out: [DownloadTask] = []
+        for elem in rawArray {
+            guard JSONSerialization.isValidJSONObject(elem),
+                  let elemData = try? JSONSerialization.data(withJSONObject: elem),
+                  let task = try? decoder.decode(DownloadTask.self, from: elemData)
+            else { continue }
+            out.append(task)
+        }
+        return out
+    }
+
+    private static func parseLegacyDanmuSyncDocument(_ rawJson: String) -> DanmuSourceSyncDocument? {
+        let trimmed = rawJson.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rawSources = obj["sources"] as? [Any]
+        else {
+            return nil
+        }
+        let schema = (obj["schemaVersion"] as? NSNumber)?.intValue ?? DanmuSourceSyncDocument.currentSchemaVersion
+        guard schema == DanmuSourceSyncDocument.currentSchemaVersion else { return nil }
+
+        var entries: [DanmuSourceEntry] = []
+        var seen = Set<String>()
+        for item in rawSources {
+            let rawUrl: String
+            let reqAuth: Bool
+            if let s = item as? String {
+                rawUrl = s
+                reqAuth = false
+            } else if let m = item as? [String: Any], let u = m["url"] as? String {
+                rawUrl = u
+                reqAuth = (m["requiresAuth"] as? Bool) ?? false
+            } else {
+                continue
+            }
+            guard let norm = DanmuService.normalizeOrigin(rawUrl), seen.insert(norm).inserted else { continue }
+            entries.append(DanmuSourceEntry(url: norm, requiresAuth: reqAuth))
+        }
+        let updatedAt = (obj["updatedAt"] as? NSNumber)?.int64Value ?? 0
+        let revision = (obj["revision"] as? NSNumber)?.intValue ?? 0
+        let clearedAt = (obj["clearedAt"] as? NSNumber)?.int64Value ?? 0
+        let initialized = (obj["initialized"] as? Bool) ?? (updatedAt > 0 || revision > 0 || !entries.isEmpty)
+        return DanmuSourceSyncDocument(
+            schemaVersion: schema,
+            updatedAt: max(0, updatedAt),
+            revision: max(0, revision),
+            clearedAt: max(0, clearedAt),
+            initialized: initialized,
+            sources: entries
+        )
     }
 
     // MARK: - Crypto Helpers

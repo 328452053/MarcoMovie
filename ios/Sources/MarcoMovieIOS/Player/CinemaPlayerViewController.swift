@@ -110,9 +110,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private var activeEngineMode: IosPlaybackEngineMode = .avplayer
     private var currentResolvedURL: URL?
+    private var currentOriginalStreamURL: String = ""
     private var currentResolvedHeaders: [String: String] = [:]
     private var currentResolutionBadge: String = ""
     private var hasFallbackOccurredForCurrentLoad = false
+    private var hasSniffedFallbackForCurrentLoad = false
 
     // MARK: Playback & Settings State
 
@@ -128,6 +130,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var vocalLoudness: VocalLoudnessPreset = .off
     private var hdrToneMapping: IosHdrToneMappingMode = .auto
     private var showRemainingTime = false
+    private var alwaysShowClock = false
     private var danmuSettings = DanmuSettings()
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
@@ -260,6 +263,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private let toastPill = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18)
     private let toastLabel = UILabel()
+
+    private let alwaysClockSurface = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 12)
+    private let alwaysClockLabel = UILabel()
 
     private let skipBannerSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
     private let skipBannerLabel = UILabel()
@@ -423,6 +429,7 @@ public final class CinemaPlayerViewController: UIViewController,
         vocalLoudness = prefs.vocalLoudness
         hdrToneMapping = prefs.hdrToneMapping
         activeEngineMode = prefs.iosEngineMode
+        alwaysShowClock = prefs.playerAlwaysShowClock
 
         danmuSettings = storage.danmuSettings()
         danmakuView.applySettings(danmuSettings)
@@ -442,6 +449,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func configureDelegates() {
         avEngine.delegate = self
         avEngine.attach(to: avLayerView)
+        avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
         mpvMetalView.delegate = self
     }
 
@@ -459,7 +467,7 @@ public final class CinemaPlayerViewController: UIViewController,
             stageContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        for sub in [avLayerView, mpvMetalView, demoBackdropView, danmakuView] {
+        for sub in [avLayerView, mpvMetalView, demoBackdropView] {
             sub.translatesAutoresizingMaskIntoConstraints = false
             stageContainer.addSubview(sub)
             NSLayoutConstraint.activate([
@@ -469,6 +477,18 @@ public final class CinemaPlayerViewController: UIViewController,
                 sub.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
             ])
         }
+
+        // Pin danmaku strictly below the vertical safe area (+4pt breathing room) so portrait iPhone
+        // bullet comments never pierce the Dynamic Island, notch, or status bar clock.
+        danmakuView.translatesAutoresizingMaskIntoConstraints = false
+        stageContainer.addSubview(danmakuView)
+        NSLayoutConstraint.activate([
+            danmakuView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            danmakuView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
+            danmakuView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
+            danmakuView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+        ])
+
         mpvMetalView.isHidden = true
         demoBackdropView.isHidden = !context.demoPreviewMode
 
@@ -582,7 +602,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         clockLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
         clockLabel.textColor = UIColor.white.withAlphaComponent(0.84)
-        clockLabel.isHidden = !storage.preferences().playerAlwaysShowClock
+        clockLabel.isHidden = !alwaysShowClock
         clockLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         clockLabel.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -1078,6 +1098,26 @@ public final class CinemaPlayerViewController: UIViewController,
             errorOverlaySurface.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             errorOverlaySurface.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
+
+        // 7. Always-Visible System Clock Badge (shown inside safe area when main HUD is hidden)
+        alwaysClockSurface.translatesAutoresizingMaskIntoConstraints = false
+        alwaysClockSurface.isUserInteractionEnabled = false
+        alwaysClockSurface.isHidden = !alwaysShowClock
+        alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
+
+        alwaysClockLabel.translatesAutoresizingMaskIntoConstraints = false
+        alwaysClockLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
+        alwaysClockLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        alwaysClockSurface.contentView.addSubview(alwaysClockLabel)
+        view.addSubview(alwaysClockSurface)
+        NSLayoutConstraint.activate([
+            alwaysClockLabel.topAnchor.constraint(equalTo: alwaysClockSurface.contentView.topAnchor, constant: 4),
+            alwaysClockLabel.bottomAnchor.constraint(equalTo: alwaysClockSurface.contentView.bottomAnchor, constant: -4),
+            alwaysClockLabel.leadingAnchor.constraint(equalTo: alwaysClockSurface.contentView.leadingAnchor, constant: 10),
+            alwaysClockLabel.trailingAnchor.constraint(equalTo: alwaysClockSurface.contentView.trailingAnchor, constant: -10),
+            alwaysClockSurface.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            alwaysClockSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+        ])
     }
 
     private func configureInlineBannerButton(_ button: UIButton, title: String, primary: Bool) {
@@ -1338,8 +1378,12 @@ public final class CinemaPlayerViewController: UIViewController,
         introHandledForEpisode = false
         outroHandledForEpisode = false
         hasFallbackOccurredForCurrentLoad = false
+        hasSniffedFallbackForCurrentLoad = false
+        currentOriginalStreamURL = ""
         audioTracks = []
         subtitleTracks = []
+        subtitleBackdropView.isHidden = true
+        subtitleLabel.text = nil
         currentPositionMs = max(0, startPositionMs)
         currentDurationMs = 0
         currentBufferedMs = 0
@@ -1363,14 +1407,16 @@ public final class CinemaPlayerViewController: UIViewController,
         resolveTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let resolvedURL: URL
-                let resolvedHeaders: [String: String]
-                let badge: String
+                var resolvedURL: URL
+                var resolvedHeaders: [String: String]
+                var originalUrlStr: String
+                var badge: String
 
                 if let rawDirect = directUrl, !rawDirect.isEmpty {
                     let (url, hdrs) = try await self.prepareDirectStreamURL(rawDirect, headers: self.context.directHeaders)
                     resolvedURL = url
                     resolvedHeaders = hdrs
+                    originalUrlStr = url.absoluteString
                     badge = self.context.isLive ? "LIVE" : ""
                 } else if let site = self.context.site, let ep = episode {
                     let configParses = self.storage.mergedConfig().parses
@@ -1388,24 +1434,48 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.activeRangeProxyResourceId = resolved.rangeProxyResourceId
                     resolvedURL = try await self.wrapOfflineHlsIfNeeded(url: resolved.playableUrl)
                     resolvedHeaders = resolved.headers
+                    originalUrlStr = resolved.originalUrl
                     badge = resolved.resolutionBadge
                 } else if let ep = episode, !ep.url.isEmpty {
                     let (url, hdrs) = try await self.prepareDirectStreamURL(ep.url, headers: ep.headers)
                     resolvedURL = url
                     resolvedHeaders = hdrs
+                    originalUrlStr = url.absoluteString
                     badge = ""
                 } else {
                     throw MarcoError.invalidFormat("当前剧集缺少可播放地址")
                 }
 
+                // Automatic headless WKWebView sniff when stream resolution yields a non-direct HTML/web page URL.
+                if Self.isLikelyWebPageURL(originalUrlStr) {
+                    self.hasSniffedFallbackForCurrentLoad = true
+                    let candidates = self.buildWebSniffCandidates(
+                        primaryUrl: originalUrlStr,
+                        primaryHeaders: resolvedHeaders,
+                        site: self.context.site,
+                        episode: episode
+                    )
+                    if let sniffed = try await self.attemptHeadlessWebSniffFallback(candidates: candidates) {
+                        resolvedURL = sniffed.url
+                        resolvedHeaders = sniffed.headers
+                        originalUrlStr = sniffed.originalUrl
+                        if badge.isEmpty {
+                            badge = NetdiskShareResolver.inferResolutionBadge(from: originalUrlStr, fallbackQuality: "auto")
+                        }
+                    } else if Self.isExplicitHtmlDocumentURL(originalUrlStr) {
+                        throw MarcoError.invalidFormat("网页嗅探未发现可播放的视频流")
+                    }
+                }
+
                 try Task.checkCancellation()
                 await MainActor.run {
                     self.currentResolvedURL = resolvedURL
+                    self.currentOriginalStreamURL = originalUrlStr
                     self.currentResolvedHeaders = resolvedHeaders
                     self.currentResolutionBadge = badge
                     self.refreshMetadataLabels()
 
-                    let desiredEngine = self.selectInitialEngine(for: resolvedURL.absoluteString)
+                    let desiredEngine = self.selectInitialEngine(for: originalUrlStr.isEmpty ? resolvedURL.absoluteString : originalUrlStr)
                     self.startPlayback(
                         on: desiredEngine,
                         url: resolvedURL,
@@ -1420,12 +1490,299 @@ public final class CinemaPlayerViewController: UIViewController,
             } catch is CancellationError {
                 return
             } catch {
+                // Automatic headless web sniffer fallback when resolvePlayableStream fails on a web-wrapped URL.
+                if !self.hasSniffedFallbackForCurrentLoad {
+                    let fallbackCandidates = self.buildWebSniffCandidates(
+                        primaryUrl: directUrl ?? episode?.url ?? "",
+                        primaryHeaders: LiveCatalogParser.mergeHeaders([
+                            self.context.site?.headers ?? [:],
+                            episode?.headers ?? [:],
+                            self.context.directHeaders,
+                        ]),
+                        site: self.context.site,
+                        episode: episode
+                    )
+                    if !fallbackCandidates.isEmpty {
+                        self.hasSniffedFallbackForCurrentLoad = true
+                        if let sniffed = try? await self.attemptHeadlessWebSniffFallback(candidates: fallbackCandidates),
+                           !Task.isCancelled
+                        {
+                            let sniffBadge = self.context.isLive
+                                ? "LIVE"
+                                : NetdiskShareResolver.inferResolutionBadge(from: sniffed.originalUrl, fallbackQuality: "auto")
+                            await MainActor.run {
+                                self.currentResolvedURL = sniffed.url
+                                self.currentOriginalStreamURL = sniffed.originalUrl
+                                self.currentResolvedHeaders = sniffed.headers
+                                self.currentResolutionBadge = sniffBadge
+                                self.refreshMetadataLabels()
+                                let desiredEngine = self.selectInitialEngine(for: sniffed.originalUrl)
+                                self.startPlayback(
+                                    on: desiredEngine,
+                                    url: sniffed.url,
+                                    headers: sniffed.headers,
+                                    startPositionMs: startPositionMs
+                                )
+                            }
+                            if !self.context.isLive && self.danmuSettings.enabled {
+                                self.fetchDanmakuForCurrentEpisode()
+                            }
+                            return
+                        }
+                    }
+                }
+                if Task.isCancelled { return }
                 await MainActor.run {
                     self.setBufferingOverlay(visible: false, text: nil)
                     self.showPlaybackError(error.localizedDescription)
                 }
             }
         }
+    }
+
+    private func buildWebSniffCandidates(
+        primaryUrl: String,
+        primaryHeaders: [String: String],
+        site: CmsSite?,
+        episode: CmsEpisode?
+    ) -> [(url: String, headers: [String: String])] {
+        var candidates: [(url: String, headers: [String: String])] = []
+        var seen = Set<String>()
+
+        func appendIfHttp(_ raw: String, headers: [String: String]) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let normalized = CmsParser.normalizeUrl(trimmed)
+            guard let parsed = URL(string: normalized),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = parsed.host?.lowercased(),
+                  !host.isEmpty,
+                  host != "127.0.0.1",
+                  host != "localhost",
+                  host != "::1",
+                  !Self.isLikelyDirectMediaURL(normalized),
+                  seen.insert(normalized).inserted
+            else {
+                return
+            }
+            candidates.append((normalized, headers))
+        }
+
+        appendIfHttp(primaryUrl, headers: primaryHeaders)
+        if let ep = episode, !ep.url.isEmpty {
+            let epHeaders = LiveCatalogParser.mergeHeaders([site?.headers ?? [:], ep.headers])
+            appendIfHttp(ep.url, headers: epHeaders)
+            if let playBase = site?.playUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+               !playBase.isEmpty,
+               let wrapped = Self.composeWebParseURL(base: playBase, target: ep.url)
+            {
+                appendIfHttp(wrapped, headers: epHeaders)
+            }
+            if candidates.count < 2 {
+                let webParses = storage.mergedConfig().parses.filter { $0.type == 0 || $0.type == 2 }
+                for parse in webParses where candidates.count < 2 {
+                    if let wrapped = Self.composeWebParseURL(base: parse.url, target: ep.url) {
+                        let parseHeaders = LiveCatalogParser.mergeHeaders([epHeaders, parse.headers])
+                        appendIfHttp(wrapped, headers: parseHeaders)
+                    }
+                }
+            }
+        }
+
+        return Array(candidates.prefix(2))
+    }
+
+    private func attemptHeadlessWebSniffFallback(
+        candidates: [(url: String, headers: [String: String])]
+    ) async throws -> (url: URL, headers: [String: String], originalUrl: String)? {
+        guard !candidates.isEmpty else { return nil }
+        await MainActor.run {
+            self.setBufferingOverlay(visible: true, text: "正在嗅探视频流...")
+        }
+        for candidate in candidates {
+            try Task.checkCancellation()
+            guard let sniffed = await AppStateStore.shared.sniffPlayableMedia(
+                urlString: candidate.url,
+                headers: candidate.headers,
+                timeoutMs: 12_000
+            ) else {
+                continue
+            }
+            try Task.checkCancellation()
+            let normalized = CmsParser.normalizeUrl(sniffed.url)
+            guard let rawMediaURL = URL(string: normalized),
+                  let scheme = rawMediaURL.scheme?.lowercased(),
+                  ["http", "https", "rtmp", "rtsp"].contains(scheme)
+            else {
+                continue
+            }
+
+            let mergedHeaders = LiveCatalogParser.mergeHeaders([candidate.headers, sniffed.headers])
+            let prefs = storage.preferences()
+            let needsProxy = !mergedHeaders.isEmpty
+                || (prefs.hlsAdStripEnabled && rawMediaURL.path.lowercased().hasSuffix(".m3u8"))
+            if needsProxy && (scheme == "http" || scheme == "https") {
+                if let oldSid = activeHeaderProxySessionId {
+                    headerProxy.revokeSession(oldSid)
+                    activeHeaderProxySessionId = nil
+                }
+                if let (sessionId, proxiedUrl) = try? await headerProxy.registerStreamWithId(
+                    url: rawMediaURL,
+                    headers: mergedHeaders,
+                    isLive: context.isLive,
+                    stripHlsAds: prefs.hlsAdStripEnabled,
+                    adHosts: storage.mergedConfig().ads
+                ) {
+                    activeHeaderProxySessionId = sessionId
+                    return (proxiedUrl, mergedHeaders, rawMediaURL.absoluteString)
+                }
+            }
+            return (rawMediaURL, mergedHeaders, rawMediaURL.absoluteString)
+        }
+        return nil
+    }
+
+    private func attemptLateSniffOrShowError(reason: String) {
+        guard !isDismissing else { return }
+        let candidateUrl = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hasSniffedFallbackForCurrentLoad,
+              !context.demoPreviewMode,
+              !candidateUrl.isEmpty,
+              !Self.isLikelyDirectMediaURL(candidateUrl)
+        else {
+            setBufferingOverlay(visible: false, text: nil)
+            showPlaybackError(reason)
+            return
+        }
+
+        let candidates = buildWebSniffCandidates(
+            primaryUrl: candidateUrl,
+            primaryHeaders: currentResolvedHeaders,
+            site: context.site,
+            episode: currentEpisode()
+        )
+        guard !candidates.isEmpty else {
+            setBufferingOverlay(visible: false, text: nil)
+            showPlaybackError(reason)
+            return
+        }
+
+        hasSniffedFallbackForCurrentLoad = true
+        let carryPosMs = currentPositionMs
+        resolveTask?.cancel()
+        resolveTask = Task { [weak self] in
+            guard let self = self else { return }
+            if let sniffed = try? await self.attemptHeadlessWebSniffFallback(candidates: candidates),
+               !Task.isCancelled
+            {
+                await MainActor.run {
+                    self.currentResolvedURL = sniffed.url
+                    self.currentOriginalStreamURL = sniffed.originalUrl
+                    self.currentResolvedHeaders = sniffed.headers
+                    self.hasFallbackOccurredForCurrentLoad = false
+                    self.refreshMetadataLabels()
+                    let desiredEngine = self.selectInitialEngine(for: sniffed.originalUrl)
+                    self.startPlayback(
+                        on: desiredEngine,
+                        url: sniffed.url,
+                        headers: sniffed.headers,
+                        startPositionMs: carryPosMs
+                    )
+                }
+                return
+            }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                self.setBufferingOverlay(visible: false, text: nil)
+                self.showPlaybackError(reason)
+            }
+        }
+    }
+
+    private static func isLikelyDirectMediaURL(_ urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return false }
+        let lower = trimmed.lowercased()
+        if trimmed.hasPrefix("/")
+            || lower.hasPrefix("file://")
+            || lower.hasPrefix("rtmp://")
+            || lower.hasPrefix("rtsp://")
+            || lower.hasPrefix("demo://")
+        {
+            return true
+        }
+        if let host = URL(string: trimmed)?.host?.lowercased(),
+           host == "127.0.0.1" || host == "localhost" || host == "::1"
+        {
+            return true
+        }
+        let noFragment = lower.components(separatedBy: "#").first ?? lower
+        let pathOnly = noFragment.components(separatedBy: "?").first ?? noFragment
+        let directExts = [
+            ".m3u8", ".m3u", ".mp4", ".m4v", ".mov", ".flv", ".mkv", ".ts", ".m2ts",
+            ".webm", ".mpd", ".avi", ".wmv", ".rmvb", ".rm", ".vob", ".ogv", ".3gp",
+            ".mp3", ".aac", ".flac", ".m4a",
+        ]
+        if directExts.contains(where: { pathOnly.hasSuffix($0) }) {
+            return true
+        }
+        if lower.range(
+            of: #"[?&](?:type|format|mime)=[^&#]*(?:m3u8|mp4|flv|mpegurl|video)"#,
+            options: .regularExpression
+        ) != nil {
+            return true
+        }
+        return false
+    }
+
+    private static func isExplicitHtmlDocumentURL(_ urlString: String) -> Bool {
+        let lower = urlString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let noFragment = lower.components(separatedBy: "#").first ?? lower
+        let pathOnly = noFragment.components(separatedBy: "?").first ?? noFragment
+        return pathOnly.hasSuffix(".html")
+            || pathOnly.hasSuffix(".htm")
+            || pathOnly.hasSuffix(".shtml")
+            || pathOnly.hasSuffix(".xhtml")
+    }
+
+    private static func isLikelyWebPageURL(_ urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isLikelyDirectMediaURL(trimmed) else { return false }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return false }
+        if !CmsEpisode(name: "", url: trimmed).isDirectPlayable {
+            return true
+        }
+        let noFragment = lower.components(separatedBy: "#").first ?? lower
+        let pathOnly = noFragment.components(separatedBy: "?").first ?? noFragment
+        let webPageExts = [".html", ".htm", ".shtml", ".xhtml", ".php", ".asp", ".aspx", ".jsp", ".cfm"]
+        if webPageExts.contains(where: { pathOnly.hasSuffix($0) }) {
+            return true
+        }
+        let webPlayerSegments = ["/vodplay/", "/vod-play", "/player/", "/embed/", "/watch/", "/video/"]
+        return webPlayerSegments.contains(where: { pathOnly.contains($0) })
+    }
+
+    private static func composeWebParseURL(base: String, target: String) -> String? {
+        let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerBase = cleanBase.lowercased()
+        guard !cleanTarget.isEmpty,
+              lowerBase.hasPrefix("http://") || lowerBase.hasPrefix("https://")
+        else {
+            return nil
+        }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        let encoded = cleanTarget.addingPercentEncoding(withAllowedCharacters: allowed) ?? cleanTarget
+        if cleanBase.contains("=") && (cleanBase.hasSuffix("=") || cleanBase.hasSuffix("&")) {
+            return cleanBase + encoded
+        }
+        if cleanBase.contains("?") {
+            return "\(cleanBase)&url=\(encoded)"
+        }
+        return "\(cleanBase)?url=\(encoded)"
     }
 
     private func prepareDirectStreamURL(_ raw: String, headers: [String: String]) async throws -> (URL, [String: String]) {
@@ -1479,6 +1836,8 @@ public final class CinemaPlayerViewController: UIViewController,
         activeEngineMode = engine
         updateEngineBadge(animated: false)
         setBufferingOverlay(visible: true, text: engine == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...")
+        subtitleBackdropView.isHidden = true
+        subtitleLabel.text = nil
 
         switch engine {
         case .avplayer:
@@ -1488,6 +1847,7 @@ public final class CinemaPlayerViewController: UIViewController,
             avLayerView.setAspectMode(aspectMode)
             avEngine.setRate(currentRate)
             avEngine.setVocalLoudness(vocalLoudness)
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
             avEngine.open(
                 url: url,
                 headers: headers,
@@ -1740,11 +2100,7 @@ public final class CinemaPlayerViewController: UIViewController,
         avEngine.setVocalLoudness(preset)
         mpvMetalView.setVocalLoudness(preset)
         storage.updatePreferences { $0.vocalLoudness = preset }
-        if activeEngineMode == .avplayer && preset != .off && MarcoMpvMetalView.isRuntimeAvailable {
-            showToast("人声增强：\(preset.labelZh)（切换 libmpv 可享完整动态均衡）")
-        } else {
-            showToast("人声增强：\(preset.labelZh)")
-        }
+        showToast("人声增强：\(preset.labelZh)")
         rebuildMenus()
     }
 
@@ -2548,9 +2904,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func setHudVisible(_ visible: Bool, animated: Bool) {
         isHudVisible = visible
+        alwaysClockSurface.isHidden = !alwaysShowClock
         let changes = {
             self.hudContainerView.alpha = visible ? 1.0 : 0.0
             self.lockToggleButton.alpha = (visible || self.isScreenLocked) ? (self.isScreenLocked ? 0.65 : 1.0) : 0.0
+            self.alwaysClockSurface.alpha = (self.alwaysShowClock && !visible) ? 0.82 : 0.0
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
@@ -2697,18 +3055,30 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private static let clockFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm"
+        return fmt
+    }()
+
     private func startClockTimerIfNeeded() {
-        guard storage.preferences().playerAlwaysShowClock else { return }
+        clockUpdateTimer?.invalidate()
+        clockUpdateTimer = nil
+        alwaysShowClock = storage.preferences().playerAlwaysShowClock
+        clockLabel.isHidden = !alwaysShowClock
+        alwaysClockSurface.isHidden = !alwaysShowClock
+        alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
+        guard alwaysShowClock else { return }
         updateClockText()
-        clockUpdateTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+        clockUpdateTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.updateClockText()
         }
     }
 
     private func updateClockText() {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        clockLabel.text = fmt.string(from: Date())
+        let text = Self.clockFormatter.string(from: Date())
+        clockLabel.text = text
+        alwaysClockLabel.text = text
     }
 
     // MARK: - MarcoAvPlayerEngineDelegate
@@ -2756,6 +3126,7 @@ public final class CinemaPlayerViewController: UIViewController,
             subtitleBackdropView.isHidden = true
             subtitleLabel.text = nil
         } else {
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
             subtitleLabel.text = lines.joined(separator: "\n")
             subtitleBackdropView.isHidden = false
         }
@@ -2769,6 +3140,9 @@ public final class CinemaPlayerViewController: UIViewController,
         error: String?
     ) {
         pipButton.setSymbol(isActive ? "pip.exit" : "pip.enter", pointSize: 14)
+        if isActive {
+            subtitleBackdropView.isHidden = true
+        }
         if let err = error, !err.isEmpty, phase == "failed" {
             showToast(err)
         }
@@ -2802,8 +3176,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 reason: "AVPlayer 无法解码，已自动切换至 libmpv"
             )
         } else {
-            setBufferingOverlay(visible: false, text: nil)
-            showPlaybackError(reason)
+            attemptLateSniffOrShowError(reason: reason)
         }
     }
 
@@ -2868,8 +3241,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
         guard activeEngineMode == .mpv else { return }
-        setBufferingOverlay(visible: false, text: nil)
-        showPlaybackError(message)
+        attemptLateSniffOrShowError(reason: message)
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
@@ -2961,7 +3333,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
 // MARK: - HUD Control Components
 
-private final class CinemaHudButton: UIButton {
+private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     private let diameter: CGFloat
 
     init(symbolName: String, pointSize: CGFloat, diameter: CGFloat = 36) {
@@ -2978,6 +3350,7 @@ private final class CinemaHudButton: UIButton {
             widthAnchor.constraint(equalToConstant: diameter),
             heightAnchor.constraint(equalToConstant: diameter),
         ])
+        addInteraction(UIPointerInteraction(delegate: self))
     }
 
     @available(*, unavailable)
@@ -3000,9 +3373,21 @@ private final class CinemaHudButton: UIButton {
             alpha = isHighlighted ? 0.65 : 1.0
         }
     }
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard window != nil else { return nil }
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(ovalIn: bounds)
+        let preview = UITargetedPreview(view: self, parameters: params)
+        return UIPointerStyle(effect: .highlight(preview))
+    }
 }
 
-private final class CinemaCenterPlayButton: UIButton {
+private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelegate {
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
@@ -3014,6 +3399,7 @@ private final class CinemaCenterPlayButton: UIButton {
             widthAnchor.constraint(equalToConstant: 64),
             heightAnchor.constraint(equalToConstant: 64),
         ])
+        addInteraction(UIPointerInteraction(delegate: self))
     }
 
     @available(*, unavailable)
@@ -3038,9 +3424,21 @@ private final class CinemaCenterPlayButton: UIButton {
             }
         }
     }
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard window != nil else { return nil }
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(ovalIn: bounds)
+        let preview = UITargetedPreview(view: self, parameters: params)
+        return UIPointerStyle(effect: .lift(preview))
+    }
 }
 
-private final class CinemaHudPillButton: UIButton {
+private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate {
     private var currentTitleText: String
     private var currentSymbolName: String?
     private var isCompact = false
@@ -3060,6 +3458,7 @@ private final class CinemaHudPillButton: UIButton {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         rebuildAppearance()
+        addInteraction(UIPointerInteraction(delegate: self))
     }
 
     @available(*, unavailable)
@@ -3155,6 +3554,18 @@ private final class CinemaHudPillButton: UIButton {
                 titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
             }
         }
+    }
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard window != nil else { return nil }
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height * 0.5)
+        let preview = UITargetedPreview(view: self, parameters: params)
+        return UIPointerStyle(effect: .lift(preview))
     }
 }
 

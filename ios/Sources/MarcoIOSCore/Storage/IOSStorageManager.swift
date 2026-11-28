@@ -45,7 +45,7 @@ public final class SystemKeychainStore: KeychainStoreProtocol {
     }
 
     public func data(forAccount account: String) throws -> Data? {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
@@ -53,7 +53,12 @@ public final class SystemKeychainStore: KeychainStoreProtocol {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        var status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+            result = nil
+            status = SecItemCopyMatching(query as CFDictionary, &result)
+        }
         if status == errSecItemNotFound {
             return nil
         }
@@ -668,6 +673,7 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     private let lock = NSRecursiveLock()
     public let storageDirectory: URL
+    public let documentsDirectory: URL
     public let keychain: KeychainStoreProtocol
     public let defaults: UserDefaults
 
@@ -680,16 +686,24 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var preferencesCache = PlaybackPreferences()
     private var tombstonesCache: [String: Int64] = [:]
     private var videoSkipRecordsCache: [String: VideoSkipRecord] = [:]
+    private var privateVideoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var standaloneLivesCache: [StandaloneLiveSource] = []
     private var siteOverridesCache: [String: SiteOverride] = [:]
+    private var pickerSiteOrderCache: [String] = []
+    private var pickerRemovedSitesCache: [String] = []
+    private var episodeScrapeOverridesCache: [String: EpisodeScrapeOverride] = [:]
+    private var seriesScrapeOverridesCache: [String: SeriesScrapeOverride] = [:]
     private var danmuSettingsCache = DanmuSettings()
+    private var danmuAuthHintsCache: [String] = []
     private var danmuSyncDocCache = DanmuSourceSyncDocument()
-    private var danmuSyncBaseDocCache = DanmuSourceSyncDocument()
+    private var danmuSyncBaseDocCache: DanmuSourceSyncDocument?
     private var aiConfigCache = AiConfig()
     private var aiProfilesCache: [AiProviderProfile] = []
     private var aiUsageCache = AiUsageSummary()
+    private var hasSavedAiUsageCache = false
     private var embyAccountsCache: [EmbyAccount] = []
     private var mediaLibraryAccountsCache: [MediaLibraryAccount] = []
+    private var personalCloudAccountsCache: [PersonalCloudAccount] = []
     private var downloadTasksCache: [DownloadTask] = []
     private var spiderGatewayCache = SpiderGatewayConfig()
 
@@ -717,7 +731,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     public init(
         storageDirectory: URL? = nil,
         keychain: KeychainStoreProtocol = SystemKeychainStore(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        documentsDirectory: URL? = nil
     ) {
         if let customDir = storageDirectory {
             self.storageDirectory = customDir
@@ -725,6 +740,12 @@ public final class IOSStorageManager: @unchecked Sendable {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.temporaryDirectory
             self.storageDirectory = appSupport.appendingPathComponent("MarcoMovie", isDirectory: true)
+        }
+        if let customDocs = documentsDirectory {
+            self.documentsDirectory = customDocs
+        } else {
+            self.documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? self.storageDirectory.deletingLastPathComponent()
         }
         self.keychain = keychain
         self.defaults = defaults
@@ -750,6 +771,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         videoSkipRecordsCache = readCodable(from: file("video_skip_records.json")) ?? [:]
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
         siteOverridesCache = readCodable(from: file("site_overrides.json")) ?? [:]
+        pickerSiteOrderCache = readCodable(from: file("picker_site_order.json")) ?? []
+        pickerRemovedSitesCache = readCodable(from: file("picker_removed_sites.json")) ?? []
+        episodeScrapeOverridesCache = readCodable(from: file("episode_scrape_overrides.json")) ?? [:]
+        seriesScrapeOverridesCache = readCodable(from: file("series_scrape_overrides.json")) ?? [:]
         danmuSettingsCache = readCodable(from: file("danmu_settings.json")) ?? DanmuSettings()
         if let secretData = try? keychain.data(forAccount: Self.accountDanmuAppSecret),
            let secret = String(data: secretData, encoding: .utf8),
@@ -757,14 +782,27 @@ public final class IOSStorageManager: @unchecked Sendable {
         {
             danmuSettingsCache.appSecret = secret
         }
+        danmuAuthHintsCache = readCodable(from: file("danmu_auth_hints.json")) ?? []
         danmuSyncDocCache = readCodable(from: file("danmu_sync_doc.json")) ?? DanmuSourceSyncDocument()
-        danmuSyncBaseDocCache = readCodable(from: file("danmu_sync_base.json")) ?? DanmuSourceSyncDocument()
+        danmuSyncBaseDocCache = readCodable(from: file("danmu_sync_base.json"))
         aiConfigCache = readCodable(from: file("ai_config.json")) ?? AiConfig()
         aiProfilesCache = readCodable(from: file("ai_profiles.json")) ?? []
-        aiUsageCache = readCodable(from: file("ai_usage.json")) ?? AiUsageSummary()
+        if let loadedUsage: AiUsageSummary = readCodable(from: file("ai_usage.json")) {
+            aiUsageCache = loadedUsage
+            hasSavedAiUsageCache = true
+        } else {
+            aiUsageCache = AiUsageSummary()
+            hasSavedAiUsageCache = false
+        }
         embyAccountsCache = readCodable(from: file("emby_accounts.json")) ?? []
         mediaLibraryAccountsCache = readCodable(from: file("media_library_accounts.json")) ?? []
-        downloadTasksCache = readCodable(from: file("downloads.json")) ?? []
+        personalCloudAccountsCache = readCodable(from: file("personal_cloud_accounts.json")) ?? []
+        let loadedDownloads: [DownloadTask] = readCodable(from: file("downloads.json")) ?? []
+        downloadTasksCache = loadedDownloads.map { task in
+            var copy = task
+            copy.filePath = Self.remapSandboxFilePath(copy.filePath, currentDocumentsDir: documentsDirectory)
+            return copy
+        }
         spiderGatewayCache = readCodable(from: file("spider_gateway.json")) ?? SpiderGatewayConfig()
         if let tokData = try? keychain.data(forAccount: Self.accountSpiderGatewaySecret),
            let tok = String(data: tokData, encoding: .utf8),
@@ -1103,8 +1141,9 @@ public final class IOSStorageManager: @unchecked Sendable {
                 site.subscriptionId = sub.id
                 site.isPrivate = subPriv || site.isEffectivelyPrivate
 
-                if let override = siteOverrides[canonicalKey] ?? siteOverrides[originalRawKey] {
+                if let override = Self.resolveSiteOverride(for: site, in: siteOverrides) {
                     site = override.applyTo(site)
+                    site.isPrivate = subPriv || site.isEffectivelyPrivate
                 }
 
                 allOwners.append(
@@ -1120,6 +1159,9 @@ public final class IOSStorageManager: @unchecked Sendable {
                         unsupportedReason: site.unsupportedReason
                     )
                 )
+                if let override = Self.resolveSiteOverride(for: site, in: siteOverrides), override.hidden == true {
+                    continue
+                }
                 scopedSites.append(site)
             }
 
@@ -1179,7 +1221,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         let ambigRaw = ambiguousLegacyRawKeysCache
         lock.unlock()
 
-        return Self.buildOwnershipConfig(
+        let rawConfig = Self.buildOwnershipConfig(
             from: allSubsSnapshot,
             standaloneLives: livesSnap,
             siteOverrides: overridesSnap,
@@ -1187,6 +1229,403 @@ public final class IOSStorageManager: @unchecked Sendable {
             knownPrivateSiteKeys: privKeys,
             ambiguousLegacyRawKeys: ambigRaw
         )
+        return applySiteOverrides(to: rawConfig)
+    }
+
+    // MARK: - Bidirectional Site Key Normalization & Privacy Guard
+
+    public static func equivalentSiteKeys(for site: CmsSite) -> Set<String> {
+        var keys = Set<String>()
+        func add(_ s: String) {
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { keys.insert(trimmed) }
+        }
+        add(site.key)
+        add(site.rawKey)
+        add(site.sourceKey)
+        let subId = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = site.rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let src = site.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subId.isEmpty {
+            if !raw.isEmpty {
+                add("\(raw)_\(subId)")
+                add(CmsSite.canonicalScopedKey(rawKey: raw, subscriptionId: subId))
+            }
+            if !src.isEmpty {
+                add("\(src)_\(subId)")
+                add(CmsSite.canonicalScopedKey(rawKey: src, subscriptionId: subId))
+            }
+        }
+        if let parsed = CmsSite.parseScopedKey(site.key) {
+            add(parsed.rawKey)
+            add("\(parsed.rawKey)_\(parsed.subscriptionId)")
+            let baseRaw = stripIntraSubDisambiguator(parsed.rawKey)
+            if baseRaw != parsed.rawKey && !baseRaw.isEmpty {
+                add(baseRaw)
+                add("\(baseRaw)_\(parsed.subscriptionId)")
+                add(CmsSite.canonicalScopedKey(rawKey: baseRaw, subscriptionId: parsed.subscriptionId))
+            }
+        }
+        return keys
+    }
+
+    private static func stripIntraSubDisambiguator(_ rawKey: String) -> String {
+        guard let hashIdx = rawKey.lastIndex(of: "#") else { return rawKey }
+        let suffix = rawKey[rawKey.index(after: hashIdx)...]
+        guard !suffix.isEmpty, suffix.allSatisfy({ $0.isNumber }) else { return rawKey }
+        let base = String(rawKey[..<hashIdx])
+        return base.isEmpty ? rawKey : base
+    }
+
+    /// Bidirectional equivalence check comparing canonical scoped keys (`sub::<subId>::<rawKey>`),
+    /// legacy suffixed keys (`<rawKey>_<subId>`), and bare raw keys (`<rawKey>`).
+    public static func siteKeysEquivalent(_ a: String, _ b: String) -> Bool {
+        let cleanA = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanB = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanA.isEmpty, !cleanB.isEmpty else { return false }
+        if cleanA == cleanB { return true }
+
+        let parsedA = CmsSite.parseScopedKey(cleanA)
+        let parsedB = CmsSite.parseScopedKey(cleanB)
+
+        if let pa = parsedA, let pb = parsedB {
+            guard pa.subscriptionId == pb.subscriptionId else { return false }
+            return pa.rawKey == pb.rawKey
+                || stripIntraSubDisambiguator(pa.rawKey) == stripIntraSubDisambiguator(pb.rawKey)
+        }
+        if let pa = parsedA {
+            let baseRaw = stripIntraSubDisambiguator(pa.rawKey)
+            return cleanB == pa.rawKey
+                || cleanB == baseRaw
+                || cleanB == "\(pa.rawKey)_\(pa.subscriptionId)"
+                || cleanB == "\(baseRaw)_\(pa.subscriptionId)"
+        }
+        if let pb = parsedB {
+            let baseRaw = stripIntraSubDisambiguator(pb.rawKey)
+            return cleanA == pb.rawKey
+                || cleanA == baseRaw
+                || cleanA == "\(pb.rawKey)_\(pb.subscriptionId)"
+                || cleanA == "\(baseRaw)_\(pb.subscriptionId)"
+        }
+        return false
+    }
+
+    public func matchesSiteKey(_ storedKey: String, site: CmsSite) -> Bool {
+        let clean = storedKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        if Self.equivalentSiteKeys(for: site).contains(clean) {
+            return true
+        }
+        if Self.siteKeysEquivalent(clean, site.key) {
+            return true
+        }
+        return false
+    }
+
+    public func resolveSite(matching key: String, in sites: [CmsSite]) -> CmsSite? {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        if let exact = sites.first(where: { $0.key == clean }) {
+            return exact
+        }
+        if let scopedOrSuffixed = sites.first(where: { site in
+            guard !site.subscriptionId.isEmpty else { return false }
+            let raw = site.rawKey
+            let src = site.sourceKey
+            return clean == "\(raw)_\(site.subscriptionId)"
+                || clean == "\(src)_\(site.subscriptionId)"
+                || clean == CmsSite.canonicalScopedKey(rawKey: raw, subscriptionId: site.subscriptionId)
+                || clean == CmsSite.canonicalScopedKey(rawKey: src, subscriptionId: site.subscriptionId)
+        }) {
+            return scopedOrSuffixed
+        }
+        if let byRaw = sites.first(where: { $0.rawKey == clean || $0.sourceKey == clean }) {
+            return byRaw
+        }
+        return sites.first(where: { matchesSiteKey(clean, site: $0) })
+    }
+
+    public static func sitePickerIdentities(for site: CmsSite) -> [String] {
+        var identities: [String] = []
+        var seen = Set<String>()
+        func add(_ value: String) {
+            let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                identities.append(clean)
+            }
+        }
+        func addJsonTuple(_ subId: String, _ siteKey: String, _ api: String) {
+            let arr = [subId, siteKey, api]
+            if let data = try? JSONSerialization.data(withJSONObject: arr, options: [.withoutEscapingSlashes]),
+               let str = String(data: data, encoding: .utf8)
+            {
+                add(str)
+            }
+            if let escapedData = try? JSONSerialization.data(withJSONObject: arr, options: []),
+               let escapedStr = String(data: escapedData, encoding: .utf8)
+            {
+                add(escapedStr)
+            }
+        }
+
+        add(site.key)
+        addJsonTuple(site.subscriptionId, site.sourceKey, site.sourceApi)
+        addJsonTuple(site.subscriptionId, site.rawKey, site.sourceApi)
+        addJsonTuple(site.subscriptionId, site.key, site.sourceApi)
+        addJsonTuple(site.subscriptionId, site.sourceKey, site.api)
+        addJsonTuple(site.subscriptionId, site.key, site.api)
+        if !site.subscriptionId.isEmpty {
+            addJsonTuple(site.subscriptionId, "\(site.sourceKey)_\(site.subscriptionId)", site.sourceApi)
+            addJsonTuple(site.subscriptionId, "\(site.rawKey)_\(site.subscriptionId)", site.sourceApi)
+            add("\(site.rawKey)_\(site.subscriptionId)")
+            add("\(site.sourceKey)_\(site.subscriptionId)")
+            add(CmsSite.canonicalScopedKey(rawKey: site.rawKey, subscriptionId: site.subscriptionId))
+        }
+        add(site.rawKey)
+        add(site.sourceKey)
+        return identities
+    }
+
+    private static func matchesPickerIdentityKey(_ storedId: String, site: CmsSite, precomputed: Set<String>) -> Bool {
+        let clean = storedId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        if precomputed.contains(clean) { return true }
+        if clean.hasPrefix("["),
+           let data = clean.data(using: .utf8),
+           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String],
+           arr.count == 3
+        {
+            let subId = arr[0]
+            let key = arr[1]
+            let api = arr[2]
+            let subMatches = subId.isEmpty || subId == site.subscriptionId
+            let keyMatches = key == site.key
+                || key == site.rawKey
+                || key == site.sourceKey
+                || (!site.subscriptionId.isEmpty && (key == "\(site.rawKey)_\(site.subscriptionId)" || key == "\(site.sourceKey)_\(site.subscriptionId)"))
+                || siteKeysEquivalent(key, site.key)
+            let apiMatches = api.isEmpty || api == site.sourceApi || api == site.api
+            return subMatches && keyMatches && apiMatches
+        }
+        return siteKeysEquivalent(clean, site.key)
+    }
+
+    private static func resolveSiteOverride(for site: CmsSite, in overrides: [String: SiteOverride]) -> SiteOverride? {
+        guard !overrides.isEmpty else { return nil }
+        let orderedIds = sitePickerIdentities(for: site)
+        for id in orderedIds {
+            if let ov = overrides[id] { return ov }
+        }
+        let idSet = Set(orderedIds)
+        for (storedKey, ov) in overrides {
+            if matchesPickerIdentityKey(storedKey, site: site, precomputed: idSet) {
+                return ov
+            }
+        }
+        return nil
+    }
+
+    /// Applies persisted `pickerSiteOverrides`, `pickerRemovedSites`, and `pickerSiteOrder`
+    /// onto `config` cleanly and idempotently.
+    public func applySiteOverrides(to config: CmsConfig) -> CmsConfig {
+        lock.lock()
+        let overridesSnap = siteOverridesCache
+        let removedSnap = pickerRemovedSitesCache
+        let orderSnap = pickerSiteOrderCache
+        lock.unlock()
+
+        guard !overridesSnap.isEmpty || !removedSnap.isEmpty || !orderSnap.isEmpty else {
+            return config
+        }
+
+        var nextSites: [CmsSite] = []
+        var updatedOwners = config.siteOwners
+        var extraPrivateKeys = config.knownPrivateSiteKeys
+
+        for site in config.sites {
+            let ids = Set(Self.sitePickerIdentities(for: site))
+            let isRemoved = removedSnap.contains { Self.matchesPickerIdentityKey($0, site: site, precomputed: ids) }
+            if isRemoved { continue }
+
+            let override = Self.resolveSiteOverride(for: site, in: overridesSnap)
+            if override?.hidden == true { continue }
+
+            let effective = override?.applyTo(site) ?? site
+            if effective.isEffectivelyPrivate {
+                extraPrivateKeys.insert(effective.key)
+                if !effective.subscriptionId.isEmpty {
+                    extraPrivateKeys.insert("\(effective.rawKey)_\(effective.subscriptionId)")
+                }
+            }
+            if let idx = updatedOwners.firstIndex(where: { $0.canonicalKey == effective.key }) {
+                updatedOwners[idx].siteName = effective.name
+                updatedOwners[idx].isPrivate = effective.isEffectivelyPrivate
+                updatedOwners[idx].isSupported = effective.supported
+                updatedOwners[idx].unsupportedReason = effective.unsupportedReason
+            }
+            nextSites.append(effective)
+        }
+
+        if !orderSnap.isEmpty && nextSites.count > 1 {
+            let indexed = nextSites.enumerated().map { originalIdx, site -> (rank: Int, originalIdx: Int, site: CmsSite) in
+                let ids = Set(Self.sitePickerIdentities(for: site))
+                let rank = orderSnap.firstIndex { Self.matchesPickerIdentityKey($0, site: site, precomputed: ids) } ?? Int.max
+                return (rank, originalIdx, site)
+            }
+            nextSites = indexed.sorted { lhs, rhs in
+                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+                return lhs.originalIdx < rhs.originalIdx
+            }.map(\.site)
+        }
+
+        var out = config
+        out.sites = nextSites
+        out.siteOwners = updatedOwners
+        out.knownPrivateSiteKeys = extraPrivateKeys
+        return out
+    }
+
+    /// Conservative fail-closed privacy-leak guard for watch history shown in public UI.
+    /// Rejects any entry belonging to a private site/subscription OR any orphaned legacy entry
+    /// whose site cannot be confirmed against a currently loaded public site or known non-private
+    /// external media library scheme.
+    public func isHistoryConfirmedPublic(_ item: WatchHistoryItem, config: CmsConfig) -> Bool {
+        let cleanSite = item.site.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty else { return false }
+
+        if config.isPrivateSiteKey(cleanSite) {
+            return false
+        }
+        let subId = item.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subId.isEmpty && config.privateSubscriptionIds.contains(subId) {
+            return false
+        }
+
+        lock.lock()
+        let isKnownPrivSub = !subId.isEmpty && knownPrivateSubscriptionIdsCache.contains(subId)
+        let isKnownPrivSite = knownPrivateSiteKeysCache.contains(cleanSite)
+        lock.unlock()
+        if isKnownPrivSub || isKnownPrivSite {
+            return false
+        }
+
+        if config.isPublicDisplayAllowed(cleanSite) {
+            return true
+        }
+
+        let hasMatchingPrivateSite = config.sites.contains { $0.isEffectivelyPrivate && matchesSiteKey(cleanSite, site: $0) }
+        if hasMatchingPrivateSite {
+            return false
+        }
+        if config.sites.contains(where: { !$0.isEffectivelyPrivate && matchesSiteKey(cleanSite, site: $0) }) {
+            return true
+        }
+
+        let lower = cleanSite.lowercased()
+        let knownMediaLibraryPrefixes = [
+            "emby://",
+            "jellyfin://",
+            "plex://",
+            "webdavlib://",
+            "alist://",
+            "smbnas://",
+            "localfile://",
+            "cloudlib://",
+        ]
+        if knownMediaLibraryPrefixes.contains(where: { lower.hasPrefix($0) }) {
+            return true
+        }
+
+        if ProcessInfo.processInfo.arguments.contains("-MarcoSimVerifyMode"),
+           (lower.hasPrefix("demo_") || lower.hasPrefix("sim_"))
+        {
+            return true
+        }
+
+        return false
+    }
+
+    public func visiblePublicWatchHistory(for config: CmsConfig) -> [WatchHistoryItem] {
+        watchHistory().filter { isHistoryConfirmedPublic($0, config: config) }
+    }
+
+    // MARK: - Sandbox Container UUID Path Remapping
+
+    private static let sandboxContainerDocumentsRegex = try? NSRegularExpression(
+        pattern: #"/Containers/Data/Application/[0-9A-Fa-f-]+/Documents/(.+)$"#,
+        options: []
+    )
+
+    /// Rewrites iOS sandbox container UUID paths (e.g.
+    /// `/var/mobile/Containers/Data/Application/<OLD-UUID>/Documents/Marco Movie/foo.mp4`)
+    /// to `<currentDocumentsDir>/Marco Movie/foo.mp4` (also supporting `MarcoDownloads/`
+    /// and `MarcoLocalMedia/`).
+    public static func remapSandboxFilePath(_ rawPath: String, currentDocumentsDir: URL) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let normalized: String
+        if trimmed.lowercased().hasPrefix("file://"), let parsed = URL(string: trimmed) {
+            normalized = parsed.path
+        } else {
+            normalized = trimmed
+        }
+
+        let currentDocsPath = currentDocumentsDir.standardizedFileURL.path
+        if normalized.hasPrefix(currentDocsPath + "/") || normalized == currentDocsPath {
+            return normalized
+        }
+
+        var relativeSubpath: String?
+        if let range = normalized.range(of: "/Documents/Marco Movie/") {
+            relativeSubpath = "Marco Movie/" + String(normalized[range.upperBound...])
+        } else if let range = normalized.range(of: "/Documents/MarcoDownloads/") {
+            relativeSubpath = "MarcoDownloads/" + String(normalized[range.upperBound...])
+        } else if let range = normalized.range(of: "/Documents/MarcoLocalMedia/") {
+            relativeSubpath = "MarcoLocalMedia/" + String(normalized[range.upperBound...])
+        } else if let re = sandboxContainerDocumentsRegex,
+                  let match = re.firstMatch(in: normalized, range: NSRange(normalized.startIndex..., in: normalized)),
+                  let capRange = Range(match.range(at: 1), in: normalized)
+        {
+            relativeSubpath = String(normalized[capRange])
+        } else if !normalized.hasPrefix("/") {
+            for relPrefix in ["Marco Movie/", "MarcoDownloads/", "MarcoLocalMedia/"] where normalized.hasPrefix(relPrefix) {
+                relativeSubpath = normalized
+                break
+            }
+        }
+
+        guard let rel = relativeSubpath, !rel.isEmpty else {
+            return trimmed
+        }
+
+        let remapped = currentDocumentsDir.appendingPathComponent(rel).path
+        let fm = FileManager.default
+        if fm.fileExists(atPath: remapped) {
+            return remapped
+        }
+        if rel.hasPrefix("MarcoDownloads/") {
+            let tail = String(rel.dropFirst("MarcoDownloads/".count))
+            let legacyAlt = currentDocumentsDir.appendingPathComponent("Marco Movie").appendingPathComponent(tail).path
+            if fm.fileExists(atPath: legacyAlt) {
+                return legacyAlt
+            }
+        } else if rel.hasPrefix("Marco Movie/") {
+            let tail = String(rel.dropFirst("Marco Movie/".count))
+            let nativeAlt = currentDocumentsDir.appendingPathComponent("MarcoDownloads").appendingPathComponent(tail).path
+            if fm.fileExists(atPath: nativeAlt) {
+                return nativeAlt
+            }
+        }
+        // If original path is not an outdated Containers/Data/Application UUID path and already exists on disk, preserve it.
+        if !normalized.contains("/Containers/Data/Application/"), fm.fileExists(atPath: normalized) {
+            return normalized
+        }
+        return remapped
+    }
+
+    public func remapDownloadPath(_ rawPath: String) -> String {
+        Self.remapSandboxFilePath(rawPath, currentDocumentsDir: documentsDirectory)
     }
 
     // MARK: - Watch History & Favorites
@@ -1301,8 +1740,16 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func isFavorite(site: String, id: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        let targetKey = "\(site)\n\(id)"
-        return favoritesCache.contains { $0.key == targetKey }
+        let cleanSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty, !cleanId.isEmpty else { return false }
+        if favoritesCache.contains(where: { $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite) }) {
+            return true
+        }
+        if privateFavoritesCache.contains(where: { $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite) }) {
+            return true
+        }
+        return false
     }
 
     @discardableResult
@@ -1317,7 +1764,9 @@ public final class IOSStorageManager: @unchecked Sendable {
         let targetKey = "\(site)\n\(video.id)"
 
         if isPrivateSpace {
-            if let idx = privateFavoritesCache.firstIndex(where: { $0.key == targetKey }) {
+            if let idx = privateFavoritesCache.firstIndex(where: {
+                $0.key == targetKey || ($0.id == video.id && siteKeysEquivalentLocked($0.site, site))
+            }) {
                 privateFavoritesCache.remove(at: idx)
                 writeCodableAtomically(privateFavoritesCache, to: file("private_favorites.json"))
                 return false
@@ -1347,16 +1796,10 @@ public final class IOSStorageManager: @unchecked Sendable {
             tombstonesCache["fav:\(targetKey)"] = effectiveDelTs
             tombstonesCache.removeValue(forKey: "add:\(targetKey)")
             nowFav = false
-        } else if let parsed = CmsSite.parseScopedKey(site),
-                  let legacyIdx = favoritesCache.firstIndex(where: { existing in
-                      guard existing.id == video.id, existing.site != site else { return false }
-                      if existing.site == "\(parsed.rawKey)_\(parsed.subscriptionId)" { return true }
-                      if existing.site == parsed.rawKey {
-                          return isUnambiguousLegacyRawKeyLocked(parsed.rawKey, forSubscriptionId: parsed.subscriptionId)
-                      }
-                      return false
-                  })
-        {
+        } else if let legacyIdx = favoritesCache.firstIndex(where: { existing in
+            guard existing.id == video.id, existing.site != site else { return false }
+            return siteKeysEquivalentLocked(existing.site, site)
+        }) {
             let removed = favoritesCache.remove(at: legacyIdx)
             let prevAddTs = tombstonesCache["add:\(removed.key)"] ?? 0
             let effectiveDelTs = max(nowMs, max(removed.updated, prevAddTs) + 1)
@@ -1389,16 +1832,58 @@ public final class IOSStorageManager: @unchecked Sendable {
         return nowFav
     }
 
-    public func removeFavorite(site: String, id: String, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+    public func removeFavorite(
+        site: String,
+        id: String,
+        isPrivate: Bool? = nil,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
         lock.lock()
         defer { lock.unlock() }
-        let targetKey = "\(site)\n\(id)"
-        let removedTs = favoritesCache.first(where: { $0.key == targetKey })?.updated ?? 0
-        let prevAddTs = tombstonesCache["add:\(targetKey)"] ?? 0
-        let effectiveDelTs = max(nowMs, max(removedTs, prevAddTs) + 1)
-        favoritesCache.removeAll { $0.key == targetKey }
-        tombstonesCache["fav:\(targetKey)"] = effectiveDelTs
-        tombstonesCache.removeValue(forKey: "add:\(targetKey)")
+        let cleanSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty, !cleanId.isEmpty else { return }
+
+        var removedFromPrivate = false
+        if isPrivate != false {
+            let hadPrivateMatch = privateFavoritesCache.contains {
+                $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite)
+            }
+            if hadPrivateMatch {
+                privateFavoritesCache.removeAll {
+                    $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite)
+                }
+                writeCodableAtomically(privateFavoritesCache, to: file("private_favorites.json"))
+                removedFromPrivate = true
+                if isPrivate == true {
+                    return
+                }
+            } else if isPrivate == true {
+                return
+            }
+        }
+
+        let targetKey = "\(cleanSite)\n\(cleanId)"
+        let matchingPublic = favoritesCache.filter {
+            $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite)
+        }
+        if !matchingPublic.isEmpty {
+            for item in matchingPublic {
+                let prevAddTs = tombstonesCache["add:\(item.key)"] ?? 0
+                let effectiveDelTs = max(nowMs, max(item.updated, prevAddTs) + 1)
+                tombstonesCache["fav:\(item.key)"] = effectiveDelTs
+                tombstonesCache.removeValue(forKey: "add:\(item.key)")
+            }
+            favoritesCache.removeAll {
+                $0.id == cleanId && siteKeysEquivalentLocked($0.site, cleanSite)
+            }
+        } else if removedFromPrivate || isKnownPrivateSiteKeyLocked(cleanSite) {
+            return
+        } else {
+            let prevAddTs = tombstonesCache["add:\(targetKey)"] ?? 0
+            tombstonesCache["fav:\(targetKey)"] = max(nowMs, prevAddTs + 1)
+            tombstonesCache.removeValue(forKey: "add:\(targetKey)")
+        }
         mutationVersionCounter &+= 1
         boundTombstonesLocked()
         writeCodableAtomically(favoritesCache, to: file("favorites.json"))
@@ -1478,7 +1963,47 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func videoSkipRecord(for key: String) -> VideoSkipRecord? {
         lock.lock()
         defer { lock.unlock() }
-        return videoSkipRecordsCache[key]
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return nil }
+        let parts = cleanKey.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            let siteKey = String(parts[0])
+            let videoId = String(parts[1])
+            if isKnownPrivateSiteKeyLocked(siteKey) {
+                return lookupVideoSkipLocked(in: privateVideoSkipRecordsCache, siteKey: siteKey, videoId: videoId, exactKey: cleanKey)
+            }
+            return lookupVideoSkipLocked(in: videoSkipRecordsCache, siteKey: siteKey, videoId: videoId, exactKey: cleanKey)
+        }
+        return videoSkipRecordsCache[cleanKey] ?? privateVideoSkipRecordsCache[cleanKey]
+    }
+
+    public func videoSkipRecord(
+        site: String,
+        videoId: String,
+        subscriptionId: String = "",
+        rawSiteKey: String = "",
+        isPrivate: Bool = false
+    ) -> VideoSkipRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleanSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanVideoId = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty, !cleanVideoId.isEmpty else { return nil }
+        let cleanSub = subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRaw = rawSiteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let candidateSites = buildVideoSkipCandidateSites(site: cleanSite, subscriptionId: cleanSub, rawSiteKey: cleanRaw)
+        let effectivePrivate = isPrivate
+            || (!cleanSub.isEmpty && knownPrivateSubscriptionIdsCache.contains(cleanSub))
+            || candidateSites.contains(where: { isKnownPrivateSiteKeyLocked($0) })
+        let store = effectivePrivate ? privateVideoSkipRecordsCache : videoSkipRecordsCache
+
+        for cand in candidateSites {
+            if let hit = store["\(cand)\n\(cleanVideoId)"] {
+                return hit
+            }
+        }
+        return lookupVideoSkipLocked(in: store, siteKey: cleanSite, videoId: cleanVideoId, exactKey: "\(cleanSite)\n\(cleanVideoId)")
     }
 
     public func allVideoSkipRecords() -> [String: VideoSkipRecord] {
@@ -1490,16 +2015,83 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func setVideoSkipRecord(_ record: VideoSkipRecord?, for key: String) {
         lock.lock()
         defer { lock.unlock() }
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty else { return }
+        let parts = cleanKey.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 && isKnownPrivateSiteKeyLocked(String(parts[0])) {
+            if let rec = record {
+                privateVideoSkipRecordsCache[cleanKey] = rec
+            } else {
+                privateVideoSkipRecordsCache.removeValue(forKey: cleanKey)
+            }
+            return
+        }
         if let rec = record {
-            videoSkipRecordsCache[key] = rec
+            videoSkipRecordsCache[cleanKey] = rec
             if videoSkipRecordsCache.count > Self.maxVideoSkipRecords {
                 let kept = videoSkipRecordsCache.sorted { $0.value.updated > $1.value.updated }.prefix(Self.maxVideoSkipRecords)
                 videoSkipRecordsCache = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
             }
         } else {
-            videoSkipRecordsCache.removeValue(forKey: key)
+            videoSkipRecordsCache.removeValue(forKey: cleanKey)
         }
         writeCodableAtomically(videoSkipRecordsCache, to: file("video_skip_records.json"))
+    }
+
+    public func setVideoSkipRecord(
+        _ record: VideoSkipRecord?,
+        site: String,
+        videoId: String,
+        subscriptionId: String = "",
+        rawSiteKey: String = "",
+        isPrivate: Bool = false
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        let cleanSite = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanVideoId = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSite.isEmpty, !cleanVideoId.isEmpty else { return }
+        let cleanSub = subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRaw = rawSiteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateSites = buildVideoSkipCandidateSites(site: cleanSite, subscriptionId: cleanSub, rawSiteKey: cleanRaw)
+        let effectivePrivate = isPrivate
+            || (!cleanSub.isEmpty && knownPrivateSubscriptionIdsCache.contains(cleanSub))
+            || candidateSites.contains(where: { isKnownPrivateSiteKeyLocked($0) })
+        let primaryKey = "\(cleanSite)\n\(cleanVideoId)"
+
+        if effectivePrivate {
+            // Strictly RAM-only for private space; never written to disk.
+            for cand in candidateSites {
+                privateVideoSkipRecordsCache.removeValue(forKey: "\(cand)\n\(cleanVideoId)")
+            }
+            if let rec = record, rec.intro > 0 || rec.outro > 0 {
+                privateVideoSkipRecordsCache[primaryKey] = rec
+            }
+            return
+        }
+
+        for existingKey in Array(videoSkipRecordsCache.keys) {
+            let parts = existingKey.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, String(parts[1]) == cleanVideoId else { continue }
+            let existingSite = String(parts[0])
+            if candidateSites.contains(existingSite) || siteKeysEquivalentLocked(existingSite, cleanSite) {
+                videoSkipRecordsCache.removeValue(forKey: existingKey)
+            }
+        }
+        if let rec = record, rec.intro > 0 || rec.outro > 0 {
+            videoSkipRecordsCache[primaryKey] = rec
+            if videoSkipRecordsCache.count > Self.maxVideoSkipRecords {
+                let kept = videoSkipRecordsCache.sorted { $0.value.updated > $1.value.updated }.prefix(Self.maxVideoSkipRecords)
+                videoSkipRecordsCache = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+            }
+        }
+        writeCodableAtomically(videoSkipRecordsCache, to: file("video_skip_records.json"))
+    }
+
+    public func clearPrivateVideoSkipRecords() {
+        lock.lock()
+        defer { lock.unlock() }
+        privateVideoSkipRecordsCache = [:]
     }
 
     public func standaloneLiveSources() -> [StandaloneLiveSource] {
@@ -1526,6 +2118,66 @@ public final class IOSStorageManager: @unchecked Sendable {
         defer { lock.unlock() }
         siteOverridesCache = overrides.filter { !$0.value.isEmpty }
         writeCodableAtomically(siteOverridesCache, to: file("site_overrides.json"))
+    }
+
+    public func pickerSiteOverrides() -> [String: SiteOverride] {
+        siteOverrides()
+    }
+
+    public func savePickerSiteOverrides(_ overrides: [String: SiteOverride]) {
+        saveSiteOverrides(overrides)
+    }
+
+    public func pickerSiteOrder() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return pickerSiteOrderCache
+    }
+
+    public func savePickerSiteOrder(_ order: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        pickerSiteOrderCache = order
+        writeCodableAtomically(pickerSiteOrderCache, to: file("picker_site_order.json"))
+    }
+
+    public func pickerRemovedSites() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return pickerRemovedSitesCache
+    }
+
+    public func savePickerRemovedSites(_ ids: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        pickerRemovedSitesCache = ids
+        writeCodableAtomically(pickerRemovedSitesCache, to: file("picker_removed_sites.json"))
+    }
+
+    public func episodeScrapeOverrides() -> [String: EpisodeScrapeOverride] {
+        lock.lock()
+        defer { lock.unlock() }
+        return episodeScrapeOverridesCache
+    }
+
+    public func saveEpisodeScrapeOverrides(_ overrides: [String: EpisodeScrapeOverride]) {
+        lock.lock()
+        defer { lock.unlock() }
+        episodeScrapeOverridesCache = overrides.filter { !$0.value.isDefault }
+        writeCodableAtomically(episodeScrapeOverridesCache, to: file("episode_scrape_overrides.json"))
+    }
+
+    public func seriesScrapeOverrides() -> [String: SeriesScrapeOverride] {
+        lock.lock()
+        defer { lock.unlock() }
+        return seriesScrapeOverridesCache
+    }
+
+    public func saveSeriesScrapeOverrides(_ overrides: [String: SeriesScrapeOverride]) {
+        lock.lock()
+        defer { lock.unlock() }
+        seriesScrapeOverridesCache = overrides.filter { !$0.value.isEmpty }
+        writeCodableAtomically(seriesScrapeOverridesCache, to: file("series_scrape_overrides.json"))
     }
 
     // MARK: - Preferences
@@ -1567,16 +2219,47 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
+    public func danmuAuthHints() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return danmuAuthHintsCache
+    }
+
+    public func saveDanmuAuthHints(_ hints: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        danmuAuthHintsCache = hints
+        writeCodableAtomically(danmuAuthHintsCache, to: file("danmu_auth_hints.json"))
+    }
+
     public func danmuSyncDocument() -> DanmuSourceSyncDocument {
         lock.lock()
         defer { lock.unlock() }
         return danmuSyncDocCache
     }
 
-    public func danmuSyncBaseDocument() -> DanmuSourceSyncDocument {
+    public func danmuSyncBase() -> DanmuSourceSyncDocument? {
         lock.lock()
         defer { lock.unlock() }
         return danmuSyncBaseDocCache
+    }
+
+    public func saveDanmuSyncBase(_ base: DanmuSourceSyncDocument?) {
+        lock.lock()
+        defer { lock.unlock() }
+        danmuSyncBaseDocCache = base
+        let baseUrl = file("danmu_sync_base.json")
+        if let base = base {
+            writeCodableAtomically(base, to: baseUrl)
+        } else {
+            try? FileManager.default.removeItem(at: baseUrl)
+        }
+    }
+
+    public func danmuSyncBaseDocument() -> DanmuSourceSyncDocument {
+        lock.lock()
+        defer { lock.unlock() }
+        return danmuSyncBaseDocCache ?? DanmuSourceSyncDocument()
     }
 
     public func saveDanmuSyncDocuments(current: DanmuSourceSyncDocument, base: DanmuSourceSyncDocument? = nil) {
@@ -1586,7 +2269,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(danmuSyncDocCache, to: file("danmu_sync_doc.json"))
         if let base = base {
             danmuSyncBaseDocCache = base
-            writeCodableAtomically(danmuSyncBaseDocCache, to: file("danmu_sync_base.json"))
+            writeCodableAtomically(base, to: file("danmu_sync_base.json"))
         }
     }
 
@@ -1626,7 +2309,37 @@ public final class IOSStorageManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         aiUsageCache = usage
+        hasSavedAiUsageCache = true
         writeCodableAtomically(aiUsageCache, to: file("ai_usage.json"))
+    }
+
+    public func aiUsageSummary() -> AiUsageSummary? {
+        lock.lock()
+        defer { lock.unlock() }
+        if !hasSavedAiUsageCache
+            && aiUsageCache.monthKey.isEmpty
+            && aiUsageCache.promptTokens == 0
+            && aiUsageCache.completionTokens == 0
+            && aiUsageCache.requestCount == 0
+        {
+            return nil
+        }
+        return aiUsageCache
+    }
+
+    public func saveAiUsageSummary(_ summary: AiUsageSummary?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let usageUrl = file("ai_usage.json")
+        if let summary = summary {
+            aiUsageCache = summary
+            hasSavedAiUsageCache = true
+            writeCodableAtomically(summary, to: usageUrl)
+        } else {
+            aiUsageCache = AiUsageSummary()
+            hasSavedAiUsageCache = false
+            try? FileManager.default.removeItem(at: usageUrl)
+        }
     }
 
     public func aiSecret(forProfileId profileId: String? = nil) -> String {
@@ -1645,6 +2358,40 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
+    public func aiOAuthSessionJson() -> String? {
+        guard let data = try? keychain.data(forAccount: Self.accountAiOAuthSession),
+              let raw = String(data: data, encoding: .utf8)
+        else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func saveAiOAuthSessionJson(_ json: String?) {
+        let trimmed = json?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            try? keychain.removeData(forAccount: Self.accountAiOAuthSession)
+        } else {
+            try? keychain.setData(Data(trimmed.utf8), forAccount: Self.accountAiOAuthSession)
+        }
+    }
+
+    public func aiLabPasscodeToken() -> String? {
+        guard let data = try? keychain.data(forAccount: Self.accountAiLabToken),
+              let raw = String(data: data, encoding: .utf8)
+        else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func saveAiLabPasscodeToken(_ token: String?) {
+        let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            try? keychain.removeData(forAccount: Self.accountAiLabToken)
+        } else {
+            try? keychain.setData(Data(trimmed.utf8), forAccount: Self.accountAiLabToken)
+        }
+    }
+
     public func embyAccounts() -> [EmbyAccount] {
         lock.lock()
         defer { lock.unlock() }
@@ -1655,6 +2402,17 @@ public final class IOSStorageManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         embyAccountsCache = accounts
+        writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
+    }
+
+    public func upsertEmbyAccount(_ account: EmbyAccount) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let idx = embyAccountsCache.firstIndex(where: { $0.key == account.key }) {
+            embyAccountsCache[idx] = account
+        } else {
+            embyAccountsCache.append(account)
+        }
         writeCodableAtomically(embyAccountsCache, to: file("emby_accounts.json"))
     }
 
@@ -1671,12 +2429,118 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
     }
 
+    public func upsertMediaLibraryAccount(_ account: MediaLibraryAccount) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let idx = mediaLibraryAccountsCache.firstIndex(where: { $0.kind == account.kind && $0.key == account.key }) {
+            mediaLibraryAccountsCache[idx] = account
+        } else {
+            mediaLibraryAccountsCache.append(account)
+        }
+        writeCodableAtomically(mediaLibraryAccountsCache, to: file("media_library_accounts.json"))
+    }
+
+    public func personalCloudAccounts() -> [PersonalCloudAccount] {
+        lock.lock()
+        defer { lock.unlock() }
+        return personalCloudAccountsCache
+    }
+
+    public func savePersonalCloudAccounts(_ accounts: [PersonalCloudAccount]) {
+        lock.lock()
+        defer { lock.unlock() }
+        personalCloudAccountsCache = accounts
+        writeCodableAtomically(personalCloudAccountsCache, to: file("personal_cloud_accounts.json"))
+    }
+
+    public static func webDavPasswordKeychainAccount(forAccountId accountId: String) -> String {
+        "media_webdav_pass_\(accountId)"
+    }
+
+    public static func smbPasswordKeychainAccount(forAccountId accountId: String) -> String {
+        "media_smb_pass_\(accountId)"
+    }
+
+    public func mediaWebDavPassword(forAccountId accountId: String) -> String? {
+        let key = Self.webDavPasswordKeychainAccount(forAccountId: accountId)
+        if let data = try? keychain.data(forAccount: key),
+           let str = String(data: data, encoding: .utf8),
+           !str.isEmpty
+        {
+            return str
+        }
+        let legacyKey = "medialib_secret_\(MediaLibraryKind.webdav.rawValue)_\(accountId)"
+        if let data = try? keychain.data(forAccount: legacyKey),
+           let str = String(data: data, encoding: .utf8),
+           !str.isEmpty
+        {
+            return str
+        }
+        return nil
+    }
+
+    public func setMediaWebDavPassword(_ password: String?, forAccountId accountId: String) throws {
+        let key = Self.webDavPasswordKeychainAccount(forAccountId: accountId)
+        if let pass = password, !pass.isEmpty {
+            try keychain.setData(Data(pass.utf8), forAccount: key)
+        } else {
+            try keychain.removeData(forAccount: key)
+        }
+    }
+
+    public func mediaSmbPassword(forAccountId accountId: String) -> String? {
+        let key = Self.smbPasswordKeychainAccount(forAccountId: accountId)
+        if let data = try? keychain.data(forAccount: key),
+           let str = String(data: data, encoding: .utf8),
+           !str.isEmpty
+        {
+            return str
+        }
+        let legacyKey = "medialib_secret_\(MediaLibraryKind.smb2.rawValue)_\(accountId)"
+        if let data = try? keychain.data(forAccount: legacyKey),
+           let str = String(data: data, encoding: .utf8),
+           !str.isEmpty
+        {
+            return str
+        }
+        return nil
+    }
+
+    public func setMediaSmbPassword(_ password: String?, forAccountId accountId: String) throws {
+        let key = Self.smbPasswordKeychainAccount(forAccountId: accountId)
+        if let pass = password, !pass.isEmpty {
+            try keychain.setData(Data(pass.utf8), forAccount: key)
+        } else {
+            try keychain.removeData(forAccount: key)
+        }
+    }
+
     public func mediaLibrarySecret(for account: MediaLibraryAccount) -> String {
+        switch account.kind {
+        case .webdav:
+            if let pass = mediaWebDavPassword(forAccountId: account.key) {
+                return pass
+            }
+        case .smb2:
+            if let pass = mediaSmbPassword(forAccountId: account.key) {
+                return pass
+            }
+        default:
+            break
+        }
         guard let data = try? keychain.data(forAccount: account.secretKeychainKey) else { return "" }
         return String(decoding: data, as: UTF8.self)
     }
 
     public func setMediaLibrarySecret(_ secret: String, for account: MediaLibraryAccount) throws {
+        switch account.kind {
+        case .webdav:
+            try setMediaWebDavPassword(secret.isEmpty ? nil : secret, forAccountId: account.key)
+        case .smb2:
+            try setMediaSmbPassword(secret.isEmpty ? nil : secret, forAccountId: account.key)
+        default:
+            break
+        }
         if secret.isEmpty {
             try keychain.removeData(forAccount: account.secretKeychainKey)
         } else {
@@ -1687,13 +2551,21 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func downloadTasks() -> [DownloadTask] {
         lock.lock()
         defer { lock.unlock() }
-        return downloadTasksCache
+        return downloadTasksCache.map { task in
+            var copy = task
+            copy.filePath = Self.remapSandboxFilePath(copy.filePath, currentDocumentsDir: documentsDirectory)
+            return copy
+        }
     }
 
     public func saveDownloadTasks(_ tasks: [DownloadTask]) {
         lock.lock()
         defer { lock.unlock() }
-        downloadTasksCache = tasks
+        downloadTasksCache = tasks.map { task in
+            var copy = task
+            copy.filePath = Self.remapSandboxFilePath(copy.filePath, currentDocumentsDir: documentsDirectory)
+            return copy
+        }
         writeCodableAtomically(downloadTasksCache, to: file("downloads.json"))
     }
 
@@ -1968,6 +2840,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func resetAllData() throws {
         lock.lock()
         defer { lock.unlock() }
+        let mediaAccountsToClear = mediaLibraryAccountsCache
         subscriptionsCache = []
         favoritesCache = []
         privateFavoritesCache = []
@@ -1977,16 +2850,24 @@ public final class IOSStorageManager: @unchecked Sendable {
         preferencesCache = PlaybackPreferences()
         tombstonesCache = [:]
         videoSkipRecordsCache = [:]
+        privateVideoSkipRecordsCache = [:]
         standaloneLivesCache = []
         siteOverridesCache = [:]
+        pickerSiteOrderCache = []
+        pickerRemovedSitesCache = []
+        episodeScrapeOverridesCache = [:]
+        seriesScrapeOverridesCache = [:]
         danmuSettingsCache = DanmuSettings()
+        danmuAuthHintsCache = []
         danmuSyncDocCache = DanmuSourceSyncDocument()
-        danmuSyncBaseDocCache = DanmuSourceSyncDocument()
+        danmuSyncBaseDocCache = nil
         aiConfigCache = AiConfig()
         aiProfilesCache = []
         aiUsageCache = AiUsageSummary()
+        hasSavedAiUsageCache = false
         embyAccountsCache = []
         mediaLibraryAccountsCache = []
+        personalCloudAccountsCache = []
         downloadTasksCache = []
         spiderGatewayCache = SpiderGatewayConfig()
         knownPrivateSubscriptionIdsCache = []
@@ -2004,9 +2885,96 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? keychain.removeData(forAccount: Self.accountAiOAuthSession)
         try? keychain.removeData(forAccount: Self.accountAiLabToken)
         try? keychain.removeData(forAccount: Self.accountDanmuAppSecret)
+        for acc in mediaAccountsToClear {
+            try? keychain.removeData(forAccount: acc.secretKeychainKey)
+            try? keychain.removeData(forAccount: Self.webDavPasswordKeychainAccount(forAccountId: acc.key))
+            try? keychain.removeData(forAccount: Self.smbPasswordKeychainAccount(forAccountId: acc.key))
+        }
         for provider in NetdiskProvider.allCases {
             try? keychain.removeData(forAccount: provider.keychainKey)
         }
+    }
+
+    private func siteKeysEquivalentLocked(_ a: String, _ b: String) -> Bool {
+        if Self.siteKeysEquivalent(a, b) {
+            return true
+        }
+        let cleanA = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanB = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanA.isEmpty, !cleanB.isEmpty else { return false }
+        for sub in subscriptionsCache where !sub.id.isEmpty {
+            let suffix = "_\(sub.id)"
+            if cleanA.hasSuffix(suffix) {
+                let rawA = String(cleanA.dropLast(suffix.count))
+                if !rawA.isEmpty && (cleanB == rawA || cleanB == CmsSite.canonicalScopedKey(rawKey: rawA, subscriptionId: sub.id)) {
+                    return true
+                }
+            }
+            if cleanB.hasSuffix(suffix) {
+                let rawB = String(cleanB.dropLast(suffix.count))
+                if !rawB.isEmpty && (cleanA == rawB || cleanA == CmsSite.canonicalScopedKey(rawKey: rawB, subscriptionId: sub.id)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private func isKnownPrivateSiteKeyLocked(_ siteKey: String) -> Bool {
+        let clean = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        if knownPrivateSiteKeysCache.contains(clean) {
+            return true
+        }
+        if let parsed = CmsSite.parseScopedKey(clean), knownPrivateSubscriptionIdsCache.contains(parsed.subscriptionId) {
+            return true
+        }
+        for privSubId in knownPrivateSubscriptionIdsCache where !privSubId.isEmpty && clean.hasSuffix("_\(privSubId)") {
+            return true
+        }
+        return false
+    }
+
+    private func buildVideoSkipCandidateSites(site: String, subscriptionId: String, rawSiteKey: String) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func add(_ s: String) {
+            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, seen.insert(clean).inserted { out.append(clean) }
+        }
+        add(site)
+        if let parsed = CmsSite.parseScopedKey(site) {
+            add("\(parsed.rawKey)_\(parsed.subscriptionId)")
+            add(parsed.rawKey)
+        }
+        if !subscriptionId.isEmpty && !rawSiteKey.isEmpty {
+            add(CmsSite.canonicalScopedKey(rawKey: rawSiteKey, subscriptionId: subscriptionId))
+            add("\(rawSiteKey)_\(subscriptionId)")
+        }
+        add(rawSiteKey)
+        return out
+    }
+
+    private func lookupVideoSkipLocked(
+        in store: [String: VideoSkipRecord],
+        siteKey: String,
+        videoId: String,
+        exactKey: String
+    ) -> VideoSkipRecord? {
+        if let direct = store[exactKey] {
+            return direct
+        }
+        var best: VideoSkipRecord?
+        for (storedKey, rec) in store {
+            let parts = storedKey.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, String(parts[1]) == videoId else { continue }
+            if siteKeysEquivalentLocked(String(parts[0]), siteKey) {
+                if best == nil || rec.updated > best!.updated {
+                    best = rec
+                }
+            }
+        }
+        return best
     }
 
     // MARK: - Private Identity Trackers & Persistence Helpers

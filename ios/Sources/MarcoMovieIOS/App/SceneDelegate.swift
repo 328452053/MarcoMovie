@@ -46,11 +46,18 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func handleIncomingDeepLink(_ url: URL) {
-        guard let message = AppStateStore.shared.handleDeepLink(url),
-              let root = rootCoordinator
-        else { return }
-        let alert = UIAlertController(title: "配置绑定", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好的", style: .default))
-        MarcoModalPresenter.topPresenter(from: root).present(alert, animated: true)
+        Task { @MainActor [weak self] in
+            guard let self = self, let root = self.rootCoordinator else { return }
+            do {
+                guard let message = try await AppStateStore.shared.handleDeepLink(url) else { return }
+                let alert = UIAlertController(title: "配置绑定", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "好的", style: .default))
+                MarcoModalPresenter.topPresenter(from: root).present(alert, animated: true)
+            } catch {
+                let alert = UIAlertController(title: "配置绑定失败", message: error.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "好的", style: .default))
+                MarcoModalPresenter.topPresenter(from: root).present(alert, animated: true)
+            }
+        }
     }
 }

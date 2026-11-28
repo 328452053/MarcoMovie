@@ -127,15 +127,27 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
 
         switch channel.health {
         case .reachable:
-            statusDot.backgroundColor = MarcoColors.success
+            let slow = (channel.latencyMs ?? 0) >= 600
+            statusDot.backgroundColor = slow ? MarcoColors.ratingGold : MarcoColors.success
+        case .checking:
+            statusDot.backgroundColor = MarcoColors.ratingGold
         case .unreachable:
             statusDot.backgroundColor = MarcoColors.destructive
-        default:
+        case .unknown:
             statusDot.backgroundColor = MarcoColors.accentTint
         }
-        if let ms = channel.latencyMs {
-            latencyLabel.text = "\(ms) ms · 在线"
-        } else {
+        switch channel.health {
+        case .reachable:
+            if let ms = channel.latencyMs {
+                latencyLabel.text = ms >= 600 ? "\(ms) ms · 较慢" : "\(ms) ms · 在线"
+            } else {
+                latencyLabel.text = "在线"
+            }
+        case .checking:
+            latencyLabel.text = "测速中…"
+        case .unreachable:
+            latencyLabel.text = "不可达"
+        case .unknown:
             latencyLabel.text = isSelected ? "当前预览" : "实时直播"
         }
 
@@ -157,6 +169,168 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
     }
 }
 
+// MARK: - Standalone Live Source Manager (Add / Edit / Toggle / Delete)
+
+private final class StandaloneLiveManagerViewController: UITableViewController {
+    private var entries: [StandaloneLiveSource] = []
+    private let onMutated: () -> Void
+
+    init(onMutated: @escaping () -> Void) {
+        self.onMutated = onMutated
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.title = "独立直播源管理"
+        tableView.backgroundColor = MarcoColors.canvasBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(closeTapped)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: MarcoSymbols.image("plus", pointSize: 16, weight: .semibold),
+            style: .plain,
+            target: self,
+            action: #selector(addTapped)
+        )
+        reloadEntries()
+    }
+
+    private func reloadEntries() {
+        entries = AppStateStore.shared.storage.standaloneLiveSources()
+        tableView.reloadData()
+    }
+
+    private func persistAndNotify() {
+        AppStateStore.shared.storage.saveStandaloneLiveSources(entries)
+        AppStateStore.shared.reloadConfig()
+        onMutated()
+        tableView.reloadData()
+    }
+
+    @objc private func closeTapped() {
+        dismiss(animated: true)
+    }
+
+    @objc private func addTapped() {
+        promptEditor(existingIndex: nil)
+    }
+
+    private func promptEditor(existingIndex: Int?) {
+        let existing = existingIndex.map { entries[$0] }
+        let alert = UIAlertController(
+            title: existing == nil ? "添加独立直播源" : "编辑独立直播源",
+            message: "支持您自有的 M3U / M3U8 / TXT 直播频道列表地址。",
+            preferredStyle: .alert
+        )
+        alert.addTextField {
+            $0.placeholder = "直播源名称（例如：客厅电视源）"
+            $0.text = existing?.name
+        }
+        alert.addTextField {
+            $0.placeholder = "https:// 直播源地址"
+            $0.text = existing?.url
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let name = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let url = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !url.isEmpty else { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if let idx = existingIndex, idx < self.entries.count {
+                self.entries[idx].name = name.isEmpty ? "自建直播源" : name
+                self.entries[idx].url = url
+                self.entries[idx].updatedAt = nowMs
+            } else {
+                self.entries.append(StandaloneLiveSource(
+                    id: UUID().uuidString,
+                    name: name.isEmpty ? "自建直播源" : name,
+                    url: url,
+                    enabled: true,
+                    updatedAt: nowMs
+                ))
+            }
+            self.persistAndNotify()
+        })
+        present(alert, animated: true)
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        "独立直播源（\(entries.count)）· 轻点编辑名称/地址，左滑删除"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        max(entries.count, 1)
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if entries.isEmpty {
+            let emptyCell = UITableViewCell(style: .default, reuseIdentifier: nil)
+            emptyCell.backgroundColor = MarcoColors.cardSurface
+            emptyCell.selectionStyle = .none
+            emptyCell.textLabel?.text = "暂无独立直播源，点击右上角「+」添加"
+            emptyCell.textLabel?.font = MarcoTypography.body
+            emptyCell.textLabel?.textColor = MarcoColors.secondaryText
+            return emptyCell
+        }
+        let item = entries[indexPath.row]
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.textLabel?.text = item.name
+        cell.textLabel?.font = MarcoTypography.cardTitle
+        cell.textLabel?.textColor = MarcoColors.primaryText
+        cell.detailTextLabel?.text = item.url.isEmpty ? "内联直播列表" : item.url
+        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+        cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+
+        let toggle = UISwitch()
+        toggle.isOn = item.enabled
+        toggle.onTintColor = MarcoColors.accentTint
+        let targetId = item.id
+        toggle.addAction(UIAction { [weak self, weak toggle] _ in
+            guard let self = self, let toggle = toggle else { return }
+            MarcoHaptics.selection()
+            if let idx = self.entries.firstIndex(where: { $0.id == targetId }) {
+                self.entries[idx].enabled = toggle.isOn
+                self.entries[idx].updatedAt = Int64(Date().timeIntervalSince1970 * 1000)
+                self.persistAndNotify()
+            }
+        }, for: .valueChanged)
+        cell.accessoryView = toggle
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard !entries.isEmpty, indexPath.row < entries.count else { return }
+        promptEditor(existingIndex: indexPath.row)
+    }
+
+    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        !entries.isEmpty
+    }
+
+    override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
+        guard editingStyle == .delete, indexPath.row < entries.count else { return }
+        entries.remove(at: indexPath.row)
+        persistAndNotify()
+    }
+}
+
 // MARK: - Live TV View Controller
 
 public final class LiveTvViewController: UIViewController, UICollectionViewDelegate, UISearchBarDelegate {
@@ -167,6 +341,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
     private let topBarWrapper = UIView()
     private let searchBar = UISearchBar()
     private let sourceSegment = UISegmentedControl(items: ["默认直播源"])
+    private let sourcePickerButton = UIButton(type: .system)
 
     /// Compact-only horizontal group strip; Regular-only left sidebar group tree.
     private let compactGroupScroll = UIScrollView()
@@ -197,18 +372,15 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
     private var filterText: String = ""
     private var activePreviewChannel: LiveChannel?
     private var loadTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    private var isProbingChannels = false
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "电视直播"
+        navigationItem.title = "电视直播"
         view.backgroundColor = MarcoColors.canvasBackground
 
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            image: MarcoSymbols.image("plus.circle", pointSize: 17, weight: .medium),
-            style: .plain,
-            target: self,
-            action: #selector(addStandaloneLiveSourceTapped)
-        )
+        rebuildNavigationItems()
 
         setupBoundedTopControls()
         setupGroupViews()
@@ -227,6 +399,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
 
     deinit {
         loadTask?.cancel()
+        probeTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -236,6 +409,43 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             applyAdaptiveLayout(for: traitCollection)
             channelsCollectionView.collectionViewLayout.invalidateLayout()
         }
+    }
+
+    private func rebuildNavigationItems() {
+        let manageMenu = UIMenu(title: "独立直播源", children: [
+            UIAction(title: "添加独立直播源", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
+                self?.addStandaloneLiveSourceTapped()
+            },
+            UIAction(title: "管理独立直播源（编辑 / 启停 / 删除）", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                self?.openStandaloneLiveManager()
+            },
+        ])
+        let manageItem = UIBarButtonItem(
+            title: nil,
+            image: MarcoSymbols.image("plus.circle", pointSize: 17, weight: .medium),
+            primaryAction: nil,
+            menu: manageMenu
+        )
+
+        let probeItem: UIBarButtonItem
+        if isProbingChannels {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            let tap = UITapGestureRecognizer(target: self, action: #selector(toggleChannelProbeTapped))
+            spinner.addGestureRecognizer(tap)
+            spinner.isUserInteractionEnabled = true
+            probeItem = UIBarButtonItem(customView: spinner)
+        } else {
+            probeItem = UIBarButtonItem(
+                image: MarcoSymbols.image("speedometer", pointSize: 16, weight: .medium),
+                style: .plain,
+                target: self,
+                action: #selector(toggleChannelProbeTapped)
+            )
+            probeItem.accessibilityLabel = "频道并发测速"
+        }
+
+        navigationItem.rightBarButtonItems = [manageItem, probeItem]
     }
 
     // MARK: - View Construction
@@ -254,6 +464,16 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         sourceSegment.selectedSegmentIndex = 0
         sourceSegment.addTarget(self, action: #selector(sourceSegmentChanged), for: .valueChanged)
         topBarWrapper.addSubview(sourceSegment)
+
+        sourcePickerButton.translatesAutoresizingMaskIntoConstraints = false
+        sourcePickerButton.showsMenuAsPrimaryAction = true
+        sourcePickerButton.titleLabel?.font = MarcoTypography.cardTitle
+        sourcePickerButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        sourcePickerButton.backgroundColor = MarcoColors.subtleFill
+        sourcePickerButton.applyContinuousCorners(10)
+        sourcePickerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        sourcePickerButton.isHidden = true
+        topBarWrapper.addSubview(sourcePickerButton)
 
         let guide = view.safeAreaLayoutGuide
         let prefWidth = topBarWrapper.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -32)
@@ -276,6 +496,11 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             sourceSegment.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
             sourceSegment.heightAnchor.constraint(equalToConstant: 32),
             sourceSegment.bottomAnchor.constraint(equalTo: topBarWrapper.bottomAnchor),
+
+            sourcePickerButton.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
+            sourcePickerButton.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
+            sourcePickerButton.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
+            sourcePickerButton.heightAnchor.constraint(equalToConstant: 32),
         ])
     }
 
@@ -491,9 +716,15 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
     }
 
     private func reloadSourcesAndChannels() {
+        probeTask?.cancel()
+        isProbingChannels = false
+        rebuildNavigationItems()
+
         sources = AppStateStore.shared.visibleLiveSources()
         sourceSegment.removeAllSegments()
         if sources.isEmpty {
+            sourceSegment.isHidden = false
+            sourcePickerButton.isHidden = true
             sourceSegment.insertSegment(withTitle: "暂无直播源", at: 0, animated: false)
             sourceSegment.selectedSegmentIndex = 0
             sourceSegment.isEnabled = false
@@ -501,18 +732,56 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             applyGroupsAndChannels()
             return
         }
-        sourceSegment.isEnabled = true
-        for (idx, src) in sources.prefix(4).enumerated() {
-            sourceSegment.insertSegment(withTitle: src.name, at: idx, animated: false)
+
+        selectedSourceIndex = min(max(0, selectedSourceIndex), sources.count - 1)
+
+        if sources.count <= 4 {
+            sourceSegment.isHidden = false
+            sourcePickerButton.isHidden = true
+            sourceSegment.isEnabled = true
+            for (idx, src) in sources.enumerated() {
+                sourceSegment.insertSegment(withTitle: src.name, at: idx, animated: false)
+            }
+            sourceSegment.selectedSegmentIndex = selectedSourceIndex
+        } else {
+            // Unbounded source picker menu when > 4 live sources are configured (never truncating at 4).
+            sourceSegment.isHidden = true
+            sourcePickerButton.isHidden = false
+            rebuildSourcePickerMenu()
         }
-        selectedSourceIndex = min(selectedSourceIndex, max(0, sourceSegment.numberOfSegments - 1))
-        sourceSegment.selectedSegmentIndex = selectedSourceIndex
         loadChannelsForActiveSource()
+    }
+
+    private func rebuildSourcePickerMenu() {
+        guard selectedSourceIndex < sources.count else { return }
+        let active = sources[selectedSourceIndex]
+        sourcePickerButton.setTitle("直播源：\(active.name)（\(selectedSourceIndex + 1)/\(sources.count)） ▾", for: .normal)
+        sourcePickerButton.menu = UIMenu(
+            title: "切换直播源（共 \(sources.count) 个）",
+            children: sources.enumerated().map { idx, src in
+                let label = src.group.isEmpty ? src.name : "\(src.name) · \(src.group)"
+                return UIAction(
+                    title: label,
+                    state: idx == selectedSourceIndex ? .on : .off
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    MarcoHaptics.selection()
+                    self.selectedSourceIndex = idx
+                    self.rebuildSourcePickerMenu()
+                    self.loadChannelsForActiveSource()
+                }
+            }
+        )
     }
 
     private func loadChannelsForActiveSource() {
         loadTask?.cancel()
+        probeTask?.cancel()
+        isProbingChannels = false
+        rebuildNavigationItems()
+
         let store = AppStateStore.shared
+        #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             groups = SimulatorDemoFixtures.liveGroups
             if selectedGroupName.isEmpty || !groups.contains(where: { $0.name == selectedGroupName }) {
@@ -525,6 +794,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             applyGroupsAndChannels()
             return
         }
+        #endif
 
         guard selectedSourceIndex < sources.count else {
             groups = []
@@ -546,6 +816,155 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
                 self.groups = []
                 self.applyGroupsAndChannels()
             }
+        }
+    }
+
+    // MARK: - Real Concurrent Channel Reachability & Latency Probing
+
+    @objc private func toggleChannelProbeTapped() {
+        MarcoHaptics.selection()
+        if isProbingChannels {
+            probeTask?.cancel()
+            isProbingChannels = false
+            rebuildNavigationItems()
+            return
+        }
+        startConcurrentChannelProbe()
+    }
+
+    private func startConcurrentChannelProbe() {
+        guard !groups.isEmpty else { return }
+        let targetGroupIndex = groups.firstIndex(where: { $0.name == selectedGroupName }) ?? 0
+        guard targetGroupIndex < groups.count else { return }
+        let targetGroupName = groups[targetGroupIndex].name
+        let channelsToProbe = groups[targetGroupIndex].channels
+        guard !channelsToProbe.isEmpty else { return }
+
+        probeTask?.cancel()
+        isProbingChannels = true
+        rebuildNavigationItems()
+
+        // Mark channels in current group as checking
+        for idx in groups[targetGroupIndex].channels.indices {
+            groups[targetGroupIndex].channels[idx].health = .checking
+            groups[targetGroupIndex].channels[idx].latencyMs = nil
+        }
+        applyGroupsAndChannels()
+
+        let probeCfg = URLSessionConfiguration.ephemeral
+        probeCfg.timeoutIntervalForRequest = 3.0
+        probeCfg.timeoutIntervalForResource = 3.5
+        probeCfg.httpShouldSetCookies = false
+        let probeSession = URLSession(configuration: probeCfg)
+
+        probeTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    self.isProbingChannels = false
+                    self.rebuildNavigationItems()
+                }
+            }
+
+            let maxConcurrency = 6
+            await withTaskGroup(of: (channelId: String, health: LiveStreamHealth, latencyMs: Int?).self) { group in
+                var nextIdx = 0
+                let total = channelsToProbe.count
+
+                func enqueueOne() {
+                    guard nextIdx < total else { return }
+                    let ch = channelsToProbe[nextIdx]
+                    nextIdx += 1
+                    let probeUrlStr = ch.episodes.first?.url ?? ch.urls.first ?? ""
+                    let probeHeaders = ch.episodes.first?.headers ?? [:]
+                    let chId = ch.id
+                    group.addTask {
+                        let outcome = await Self.probeSingleChannel(
+                            urlString: probeUrlStr,
+                            headers: probeHeaders,
+                            session: probeSession
+                        )
+                        return (channelId: chId, health: outcome.health, latencyMs: outcome.latencyMs)
+                    }
+                }
+
+                for _ in 0..<min(maxConcurrency, total) {
+                    enqueueOne()
+                }
+
+                for await result in group {
+                    if Task.isCancelled { break }
+                    await MainActor.run { [weak self] in
+                        guard let self = self,
+                              let gIdx = self.groups.firstIndex(where: { $0.name == targetGroupName }),
+                              let cIdx = self.groups[gIdx].channels.firstIndex(where: { $0.id == result.channelId })
+                        else { return }
+                        self.groups[gIdx].channels[cIdx].health = result.health
+                        self.groups[gIdx].channels[cIdx].latencyMs = result.latencyMs
+                        self.applyGroupsAndChannels()
+                    }
+                    enqueueOne()
+                }
+            }
+        }
+    }
+
+    private static func probeSingleChannel(
+        urlString: String,
+        headers: [String: String],
+        session: URLSession
+    ) async -> (health: LiveStreamHealth, latencyMs: Int?) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            return (.unreachable, nil)
+        }
+
+        func makeReq(method: String, rangeHeader: String? = nil) -> URLRequest {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.0)
+            req.httpMethod = method
+            req.httpShouldHandleCookies = false
+            req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            if let r = rangeHeader {
+                req.setValue(r, forHTTPHeaderField: "Range")
+            }
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            return req
+        }
+
+        let startHead = Date()
+        do {
+            let (_, resp) = try await session.marcoData(for: makeReq(method: "HEAD"))
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...399).contains(code) {
+                let ms = max(1, Int(Date().timeIntervalSince(startHead) * 1000))
+                return (.reachable, ms)
+            }
+            // Retry with short ranged GET if server rejects HEAD (403/405/501/400).
+            if ![400, 403, 405, 501].contains(code) {
+                return (.unreachable, nil)
+            }
+        } catch {
+            if Task.isCancelled { return (.unknown, nil) }
+        }
+
+        let startGet = Date()
+        do {
+            let (_, resp) = try await session.marcoData(for: makeReq(method: "GET", rangeHeader: "bytes=0-1023"))
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...399).contains(code) {
+                let ms = max(1, Int(Date().timeIntervalSince(startGet) * 1000))
+                return (.reachable, ms)
+            }
+            return (.unreachable, nil)
+        } catch {
+            return (.unreachable, nil)
         }
     }
 
@@ -583,7 +1002,8 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         }
 
         // Filter channels
-        let baseChannels: [LiveChannel]
+        let hideUnreachable = AppStateStore.shared.storage.preferences().liveHideUnreachable
+        var baseChannels: [LiveChannel]
         if !filterText.isEmpty {
             let lower = filterText.lowercased()
             baseChannels = groups.flatMap(\.channels).filter {
@@ -591,6 +1011,9 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             }
         } else {
             baseChannels = groups.first(where: { $0.name == selectedGroupName })?.channels ?? []
+        }
+        if hideUnreachable {
+            baseChannels = baseChannels.filter { $0.health != .unreachable }
         }
 
         var cSnap = NSDiffableDataSourceSnapshot<ChannelSection, LiveChannel>()
@@ -707,8 +1130,21 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
                 updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
             ))
             AppStateStore.shared.storage.saveStandaloneLiveSources(list)
+            AppStateStore.shared.reloadConfig()
             self?.reloadSourcesAndChannels()
         })
         present(alert, animated: true)
+    }
+
+    private func openStandaloneLiveManager() {
+        let manager = StandaloneLiveManagerViewController { [weak self] in
+            self?.reloadSourcesAndChannels()
+        }
+        let options = MarcoModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 500, height: 580),
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(manager, from: self, options: options)
     }
 }

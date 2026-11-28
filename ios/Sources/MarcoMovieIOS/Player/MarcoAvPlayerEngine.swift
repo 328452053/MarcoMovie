@@ -5,10 +5,13 @@
 
 import AVFoundation
 import AVKit
+import AudioToolbox
 import CoreMedia
 import Foundation
 import MarcoIOSCore
 import MediaPlayer
+import MediaToolbox
+import os
 import UIKit
 
 // MARK: - Shared Video Aspect Mode & Track Models
@@ -305,6 +308,8 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var requestedRate: Float = 1.0
     private var requestedVolume: Float = 1.0
     private var vocalLoudnessPreset: VocalLoudnessPreset = .off
+    private var activeVocalTapProcessors: [MarcoVocalTapProcessor] = []
+    private weak var activeAudioMixItem: AVPlayerItem?
 
     private var nowPlayingTitle = ""
     private var nowPlayingSubtitle = ""
@@ -319,7 +324,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var legibleTrackConfirmedText = false
     private var legibleTrackConfirmedNonText = false
     private var suppressNativeSubtitleRenderingRequested = false
-    private var suppressNativeSubtitleAllowNonText = false
+    private var allowNativeNonTextSubtitleRendering = true
 
     private var lastProgressPositionMs: Int64 = -1
     private var lastProgressBufferedMs: Int64 = -1
@@ -724,9 +729,10 @@ public final class MarcoAvPlayerEngine: NSObject,
         setVideoGravity(mode.avVideoGravity)
     }
 
-    /// Configures dialogue/vocal loudness enhancement for AVPlayer.
-    /// Tunes `AVAudioSession` mode (`.spokenAudio` for `.cinemaVocal`, `.moviePlayback` otherwise)
-    /// and applies track-level gain via `AVMutableAudioMix` where supported by the asset.
+    /// Configures dialogue/vocal loudness enhancement for AVPlayer across `.light`, `.standard`, and `.cinemaVocal`.
+    /// Tunes `AVAudioSession` mode (`.moviePlayback` / `.default` / `.spokenAudio`) and attaches a real-time
+    /// `MTAudioProcessingTap` (high-pass filter, vocal presence EQ, dynamic range compressor, and soft limiter)
+    /// via `AVMutableAudioMix` with smooth mid-playback preset transitions.
     public func setVocalLoudness(_ preset: VocalLoudnessPreset) {
         performOnMain { [weak self] in
             guard let self = self else { return }
@@ -762,11 +768,18 @@ public final class MarcoAvPlayerEngine: NSObject,
         readMediaSelectionTracks(characteristic: .legible)
     }
 
-    public func setSuppressNativeSubtitleRendering(_ suppress: Bool, allowNonText: Bool = false) {
+    /// Suppresses native Apple caption rendering on `AVPlayerItemLegibleOutput` so custom UIKit
+    /// subtitle overlays never double-render over native text tracks.
+    /// - Parameters:
+    ///   - suppress: Whether to suppress native inline subtitle rendering.
+    ///   - allowNonText: When `true` (default), bitmap/PGS/graphical subtitle tracks remain rendered
+    ///     natively by AVPlayer while extractable text tracks are suppressed. Native rendering is
+    ///     always restored automatically inside Picture-in-Picture.
+    public func setSuppressNativeSubtitleRendering(_ suppress: Bool, allowNonText: Bool = true) {
         performOnMain { [weak self] in
             guard let self = self else { return }
             self.suppressNativeSubtitleRenderingRequested = suppress
-            self.suppressNativeSubtitleAllowNonText = suppress && allowNonText
+            self.allowNativeNonTextSubtitleRendering = allowNonText
             self.applyEffectiveLegibleSuppression()
         }
     }
@@ -982,7 +995,7 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.lastProgressBufferedMs = -1
             self.lastProgressPlaying = false
             self.suppressNativeSubtitleRenderingRequested = false
-            self.suppressNativeSubtitleAllowNonText = false
+            self.allowNativeNonTextSubtitleRendering = true
             self.selectedLegibleStaticFormat = .unknown
             self.legibleTrackConfirmedText = false
             self.legibleTrackConfirmedNonText = false
@@ -1064,10 +1077,21 @@ public final class MarcoAvPlayerEngine: NSObject,
         return player
     }
 
+    private static func audioSessionMode(for preset: VocalLoudnessPreset) -> AVAudioSession.Mode {
+        switch preset {
+        case .off, .light:
+            return .moviePlayback
+        case .standard:
+            return .default
+        case .cinemaVocal:
+            return .spokenAudio
+        }
+    }
+
     @discardableResult
     private func configureAudioSession(forceActivate: Bool = false) -> Bool {
         let session = AVAudioSession.sharedInstance()
-        let desiredMode: AVAudioSession.Mode = (vocalLoudnessPreset == .cinemaVocal) ? .spokenAudio : .moviePlayback
+        let desiredMode = Self.audioSessionMode(for: vocalLoudnessPreset)
         if !audioSessionConfigured || session.category != .playback || session.mode != desiredMode {
             do {
                 try session.setCategory(.playback, mode: desiredMode, options: [])
@@ -1101,31 +1125,116 @@ public final class MarcoAvPlayerEngine: NSObject,
         }
     }
 
-    private func applyAudioDialogueMixIfSupported(to item: AVPlayerItem) {
-        let audioTracks = item.asset.tracks(withMediaType: .audio)
-        guard !audioTracks.isEmpty else {
-            item.audioMix = nil
-            return
-        }
+    private func applyAudioDialogueMixIfSupported(to item: AVPlayerItem, rebuild: Bool = false) {
         guard vocalLoudnessPreset != .off else {
+            for proc in activeVocalTapProcessors {
+                proc.updatePreset(.off)
+            }
+            activeVocalTapProcessors.removeAll()
+            activeAudioMixItem = nil
             item.audioMix = nil
             return
         }
-        let mix = AVMutableAudioMix()
-        let gainFactor: Float = {
-            switch vocalLoudnessPreset {
-            case .off: return 1.0
-            case .light: return 1.0
-            case .standard: return 1.0
-            case .cinemaVocal: return 1.0
+
+        // Hot-update existing tap processors mid-playback with zero pipeline rebuild or audio click.
+        if !rebuild,
+           activeAudioMixItem === item,
+           !activeVocalTapProcessors.isEmpty,
+           item.audioMix != nil
+        {
+            for proc in activeVocalTapProcessors {
+                proc.updatePreset(vocalLoudnessPreset)
             }
-        }()
-        mix.inputParameters = audioTracks.map { track in
-            let params = AVMutableAudioMixInputParameters(track: track)
-            params.setVolume(gainFactor, at: .zero)
-            return params
+            return
         }
+
+        var audioTracks = item.asset.tracks(withMediaType: .audio)
+        if audioTracks.isEmpty {
+            audioTracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .audio }
+        }
+        guard !audioTracks.isEmpty else {
+            activeVocalTapProcessors.removeAll()
+            activeAudioMixItem = nil
+            item.audioMix = nil
+            return
+        }
+
+        let mix = AVMutableAudioMix()
+        var createdProcessors: [MarcoVocalTapProcessor] = []
+        var inputParams: [AVMutableAudioMixInputParameters] = []
+        createdProcessors.reserveCapacity(audioTracks.count)
+        inputParams.reserveCapacity(audioTracks.count)
+
+        for track in audioTracks {
+            let params = AVMutableAudioMixInputParameters(track: track)
+            params.setVolume(1.0, at: .zero)
+            let processor = MarcoVocalTapProcessor(preset: vocalLoudnessPreset)
+            if let tap = Self.makeVocalProcessingTap(processor: processor) {
+                params.audioTapProcessor = tap
+                createdProcessors.append(processor)
+            }
+            inputParams.append(params)
+        }
+
+        mix.inputParameters = inputParams
+        activeVocalTapProcessors = createdProcessors
+        activeAudioMixItem = item
         item.audioMix = mix
+    }
+
+    private static func makeVocalProcessingTap(processor: MarcoVocalTapProcessor) -> MTAudioProcessingTap? {
+        var tapOut: Unmanaged<MTAudioProcessingTap>?
+        let status: OSStatus = withExtendedLifetime(processor) {
+            var callbacks = MTAudioProcessingTapCallbacks(
+                version: Int32(kMTAudioProcessingTapCallbacksVersion_0),
+                clientInfo: Unmanaged.passUnretained(processor).toOpaque(),
+                init: { _, clientInfo, tapStorageOut in
+                    guard let info = clientInfo else { return }
+                    _ = Unmanaged<MarcoVocalTapProcessor>.fromOpaque(info).retain()
+                    tapStorageOut.pointee = info
+                },
+                finalize: { tap in
+                    let storage = MTAudioProcessingTapGetStorage(tap)
+                    Unmanaged<MarcoVocalTapProcessor>.fromOpaque(storage).release()
+                },
+                prepare: { tap, maxFrames, processingFormat in
+                    let storage = MTAudioProcessingTapGetStorage(tap)
+                    let proc = Unmanaged<MarcoVocalTapProcessor>.fromOpaque(storage).takeUnretainedValue()
+                    proc.prepare(maxFrames: maxFrames, format: processingFormat.pointee)
+                },
+                unprepare: { tap in
+                    let storage = MTAudioProcessingTapGetStorage(tap)
+                    let proc = Unmanaged<MarcoVocalTapProcessor>.fromOpaque(storage).takeUnretainedValue()
+                    proc.unprepare()
+                },
+                process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+                    let readStatus = MTAudioProcessingTapGetSourceAudio(
+                        tap,
+                        numberFrames,
+                        bufferListInOut,
+                        flagsOut,
+                        nil,
+                        numberFramesOut
+                    )
+                    guard readStatus == OSStatus(noErr) else { return }
+                    let frames = Int(numberFramesOut.pointee)
+                    guard frames > 0 else { return }
+                    let storage = MTAudioProcessingTapGetStorage(tap)
+                    let proc = Unmanaged<MarcoVocalTapProcessor>.fromOpaque(storage).takeUnretainedValue()
+                    proc.process(bufferList: bufferListInOut, frameCount: frames)
+                }
+            )
+            return MTAudioProcessingTapCreate(
+                kCFAllocatorDefault,
+                &callbacks,
+                MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PreEffects),
+                &tapOut
+            )
+        }
+        guard status == OSStatus(noErr) else {
+            return nil
+        }
+        return tapOut?.takeRetainedValue()
     }
 
     private func teardownPictureInPicture(detachSourceLayer: Bool) {
@@ -1485,7 +1594,11 @@ public final class MarcoAvPlayerEngine: NSObject,
                 let hasDisabledAudio = !audioTracks.isEmpty && audioTracks.allSatisfy { !$0.isPlayable }
                 if hasDisabledAudio {
                     self.triggerFallbackToMpv(reason: "AVPlayer 不支持当前音轨编码")
+                    return
                 }
+                self.applyAudioDialogueMixIfSupported(to: item)
+                self.refreshSelectedLegibleTrackCapability(for: item)
+                self.applyEffectiveLegibleSuppression()
             }
         }
     }
@@ -1511,6 +1624,11 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func cleanupItemObservers() {
+        for proc in activeVocalTapProcessors {
+            proc.updatePreset(.off)
+        }
+        activeVocalTapProcessors.removeAll()
+        activeAudioMixItem = nil
         if let output = legibleOutput {
             output.setDelegate(nil, queue: nil)
             legibleOutputItem?.remove(output)
@@ -1687,7 +1805,9 @@ public final class MarcoAvPlayerEngine: NSObject,
         }
         if let rawId = trackId, let idx = Int(rawId), idx >= 0 && idx < group.options.count {
             item.select(group.options[idx], in: group)
-            if characteristic == .legible {
+            if characteristic == .audible {
+                applyAudioDialogueMixIfSupported(to: item, rebuild: true)
+            } else if characteristic == .legible {
                 selectedLegibleStaticFormat = .unknown
                 legibleTrackConfirmedText = false
                 legibleTrackConfirmedNonText = false
@@ -1704,12 +1824,23 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func applyEffectiveLegibleSuppression() {
-        let liveTextTrackReady = !legibleTrackConfirmedNonText
-            && (legibleTrackConfirmedText || selectedLegibleStaticFormat == .text)
-        let shouldSuppress = suppressNativeSubtitleRenderingRequested
-            && !isPipActiveOrStarting
-            && (suppressNativeSubtitleAllowNonText || liveTextTrackReady)
-        legibleOutput?.suppressesPlayerRendering = shouldSuppress
+        // System Picture-in-Picture cannot display custom UIKit overlays, so always restore
+        // native Apple subtitle rendering while PiP is active or starting.
+        guard suppressNativeSubtitleRenderingRequested, !isPipActiveOrStarting else {
+            legibleOutput?.suppressesPlayerRendering = false
+            return
+        }
+        if allowNativeNonTextSubtitleRendering {
+            // Suppress native rendering only for extractable text tracks so bitmap/PGS/graphical
+            // subtitle tracks remain visible natively while text cues render cleanly via UIKit.
+            let isNonTextTrack = legibleTrackConfirmedNonText || selectedLegibleStaticFormat == .bitmap
+            let liveTextTrackReady = !isNonTextTrack
+                && (legibleTrackConfirmedText || selectedLegibleStaticFormat == .text)
+            legibleOutput?.suppressesPlayerRendering = liveTextTrackReady
+        } else {
+            // Suppress all inline native subtitle rendering (e.g. external SRT overriding embedded tracks).
+            legibleOutput?.suppressesPlayerRendering = true
+        }
     }
 
     private func clearLegibleSubtitleState(forceEmit: Bool = false) {
@@ -1955,3 +2086,360 @@ public final class MarcoAvPlayerEngine: NSObject,
         }
     }
 }
+
+// MARK: - Real-Time MTAudioProcessingTap Vocal Enhancement DSP
+
+private struct MarcoVocalDspProfile {
+    let highPassHz: Float
+    let vocalEqHz: Float
+    let vocalEqQ: Float
+    let vocalEqGainDb: Float
+    let compressorThreshold: Float
+    let compressorRatio: Float
+    let attackSec: Float
+    let releaseSec: Float
+    let makeupGain: Float
+    let ceiling: Float
+
+    var isBypassed: Bool {
+        highPassHz <= 0 && abs(vocalEqGainDb) < 0.01 && compressorRatio <= 1.01 && abs(makeupGain - 1.0) < 0.01
+    }
+
+    static func forPreset(_ preset: VocalLoudnessPreset) -> MarcoVocalDspProfile {
+        switch preset {
+        case .off:
+            return MarcoVocalDspProfile(
+                highPassHz: 0,
+                vocalEqHz: 1800,
+                vocalEqQ: 1.0,
+                vocalEqGainDb: 0,
+                compressorThreshold: 1.0,
+                compressorRatio: 1.0,
+                attackSec: 0.015,
+                releaseSec: 0.150,
+                makeupGain: 1.0,
+                ceiling: 0.98
+            )
+        case .light:
+            // Mirrors libmpv light dynamic normalization: gentle presence lift + 2:1 soft dynamics.
+            return MarcoVocalDspProfile(
+                highPassHz: 0,
+                vocalEqHz: 2000,
+                vocalEqQ: 1.0,
+                vocalEqGainDb: 1.4,
+                compressorThreshold: 0.32,
+                compressorRatio: 2.0,
+                attackSec: 0.012,
+                releaseSec: 0.160,
+                makeupGain: 1.35,
+                ceiling: 0.94
+            )
+        case .standard:
+            // Mirrors libmpv standard loudness: 65Hz rumble cleanup + 1.9kHz dialogue lift + 3:1 compression.
+            return MarcoVocalDspProfile(
+                highPassHz: 65,
+                vocalEqHz: 1900,
+                vocalEqQ: 1.1,
+                vocalEqGainDb: 2.8,
+                compressorThreshold: 0.18,
+                compressorRatio: 3.0,
+                attackSec: 0.008,
+                releaseSec: 0.140,
+                makeupGain: 1.78,
+                ceiling: 0.95
+            )
+        case .cinemaVocal:
+            // Mirrors libmpv cinema vocal: 90Hz HPF + 1.8kHz +4.2dB vocal presence + 4:1 dialogue dynamics.
+            return MarcoVocalDspProfile(
+                highPassHz: 90,
+                vocalEqHz: 1800,
+                vocalEqQ: 1.2,
+                vocalEqGainDb: 4.2,
+                compressorThreshold: 0.11,
+                compressorRatio: 4.0,
+                attackSec: 0.005,
+                releaseSec: 0.110,
+                makeupGain: 2.25,
+                ceiling: 0.96
+            )
+        }
+    }
+}
+
+private struct MarcoBiquadCoeffs {
+    var b0: Float = 1
+    var b1: Float = 0
+    var b2: Float = 0
+    var a1: Float = 0
+    var a2: Float = 0
+
+    static let identity = MarcoBiquadCoeffs()
+
+    static func highPass(sampleRate: Float, cutoffHz: Float, q: Float = 0.70710678) -> MarcoBiquadCoeffs {
+        guard cutoffHz > 10, sampleRate > 1000 else { return .identity }
+        let clampedHz = min(cutoffHz, sampleRate * 0.45)
+        let w0 = 2.0 * Float.pi * clampedHz / sampleRate
+        let c = cosf(w0)
+        let s = sinf(w0)
+        let alpha = s / (2.0 * max(0.1, q))
+        let a0 = 1.0 + alpha
+        guard a0.isFinite && abs(a0) > 1e-6 else { return .identity }
+        return MarcoBiquadCoeffs(
+            b0: ((1.0 + c) * 0.5) / a0,
+            b1: -(1.0 + c) / a0,
+            b2: ((1.0 + c) * 0.5) / a0,
+            a1: (-2.0 * c) / a0,
+            a2: (1.0 - alpha) / a0
+        )
+    }
+
+    static func peakingEq(sampleRate: Float, centerHz: Float, q: Float, gainDb: Float) -> MarcoBiquadCoeffs {
+        guard abs(gainDb) >= 0.01, centerHz > 20, sampleRate > 1000 else { return .identity }
+        let clampedHz = min(centerHz, sampleRate * 0.45)
+        let a = powf(10.0, gainDb / 40.0)
+        let w0 = 2.0 * Float.pi * clampedHz / sampleRate
+        let c = cosf(w0)
+        let s = sinf(w0)
+        let alpha = s / (2.0 * max(0.1, q))
+        let a0 = 1.0 + alpha / a
+        guard a0.isFinite && abs(a0) > 1e-6 else { return .identity }
+        return MarcoBiquadCoeffs(
+            b0: (1.0 + alpha * a) / a0,
+            b1: (-2.0 * c) / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: (-2.0 * c) / a0,
+            a2: (1.0 - alpha / a) / a0
+        )
+    }
+}
+
+private struct MarcoBiquadState {
+    var z1: Float = 0
+    var z2: Float = 0
+
+    mutating func reset() {
+        z1 = 0
+        z2 = 0
+    }
+
+    mutating func process(_ x: Float, coeffs: MarcoBiquadCoeffs) -> Float {
+        let y = coeffs.b0 * x + z1
+        z1 = coeffs.b1 * x - coeffs.a1 * y + z2
+        z2 = coeffs.b2 * x - coeffs.a2 * y
+        if !y.isFinite || !z1.isFinite || !z2.isFinite {
+            z1 = 0
+            z2 = 0
+            return x
+        }
+        return y
+    }
+}
+
+/// Lock-free (trylock) real-time audio processor driven by `MTAudioProcessingTap`.
+/// Performs zero heap allocations on the audio render thread and slews gain smoothly across
+/// mid-playback preset transitions (`.off`, `.light`, `.standard`, `.cinemaVocal`).
+private final class MarcoVocalTapProcessor {
+    private static let maxFilterChannels = 8
+
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock>
+    private var pendingPreset: VocalLoudnessPreset
+
+    // Audio-thread-owned DSP state (preallocated once in init; never reallocated in `process`).
+    private var activePreset: VocalLoudnessPreset = .off
+    private var profile: MarcoVocalDspProfile = MarcoVocalDspProfile.forPreset(.off)
+    private var isSupportedFloatPcm = false
+    private var isNonInterleaved = true
+    private var channelCount = 2
+    private var sampleRate: Float = 48_000
+
+    private var hpfEnabled = false
+    private var eqEnabled = false
+    private var hpfCoeffs = MarcoBiquadCoeffs.identity
+    private var eqCoeffs = MarcoBiquadCoeffs.identity
+    private var attackCoeff: Float = 0.99
+    private var releaseCoeff: Float = 0.999
+    private var compExponent: Float = 0
+    private var gainSlewAlpha: Float = 0.002
+    private var smoothedGain: Float = 1.0
+
+    private var hpfStates: [MarcoBiquadState]
+    private var eqStates: [MarcoBiquadState]
+    private var envelopes: [Float]
+
+    init(preset: VocalLoudnessPreset) {
+        self.lockPtr = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        self.lockPtr.initialize(to: os_unfair_lock())
+        self.pendingPreset = preset
+        self.hpfStates = Array(repeating: MarcoBiquadState(), count: Self.maxFilterChannels)
+        self.eqStates = Array(repeating: MarcoBiquadState(), count: Self.maxFilterChannels)
+        self.envelopes = Array(repeating: 0, count: Self.maxFilterChannels)
+        configureDsp(for: preset, resetFilterHistory: true)
+    }
+
+    deinit {
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
+    }
+
+    func updatePreset(_ preset: VocalLoudnessPreset) {
+        os_unfair_lock_lock(lockPtr)
+        pendingPreset = preset
+        os_unfair_lock_unlock(lockPtr)
+    }
+
+    func prepare(maxFrames: CMItemCount, format: AudioStreamBasicDescription) {
+        _ = maxFrames
+        let isLinearPcm = format.mFormatID == kAudioFormatLinearPCM
+        let isFloat = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let is32Bit = format.mBitsPerChannel == 32
+        isSupportedFloatPcm = isLinearPcm && isFloat && is32Bit
+        isNonInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        channelCount = max(1, Int(format.mChannelsPerFrame))
+        let sr = format.mSampleRate.isFinite && format.mSampleRate >= 8_000
+            ? min(format.mSampleRate, 192_000)
+            : 48_000
+        sampleRate = Float(sr)
+        gainSlewAlpha = 1.0 - expf(-1.0 / max(1.0, 0.015 * sampleRate))
+
+        os_unfair_lock_lock(lockPtr)
+        let target = pendingPreset
+        os_unfair_lock_unlock(lockPtr)
+        smoothedGain = 1.0
+        configureDsp(for: target, resetFilterHistory: true)
+    }
+
+    func unprepare() {
+        for idx in 0..<Self.maxFilterChannels {
+            hpfStates[idx].reset()
+            eqStates[idx].reset()
+            envelopes[idx] = 0
+        }
+        smoothedGain = 1.0
+    }
+
+    func process(bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
+        guard isSupportedFloatPcm, frameCount > 0 else { return }
+
+        if os_unfair_lock_trylock(lockPtr) {
+            let target = pendingPreset
+            os_unfair_lock_unlock(lockPtr)
+            if target != activePreset {
+                configureDsp(for: target, resetFilterHistory: false)
+            }
+        }
+
+        let targetGain = profile.makeupGain
+        if profile.isBypassed && abs(smoothedGain - 1.0) < 0.001 {
+            smoothedGain = 1.0
+            return
+        }
+
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+        let startGain = smoothedGain
+        var finalGain = startGain
+
+        if isNonInterleaved {
+            for ch in 0..<buffers.count {
+                guard let rawData = buffers[ch].mData else { continue }
+                let availFloats = Int(buffers[ch].mDataByteSize) / MemoryLayout<Float>.size
+                let count = min(frameCount, availFloats)
+                guard count > 0 else { continue }
+                let samples = rawData.assumingMemoryBound(to: Float.self)
+                var gain = startGain
+                for i in 0..<count {
+                    gain += (targetGain - gain) * gainSlewAlpha
+                    samples[i] = processSample(samples[i], channel: ch, makeupGain: gain)
+                }
+                if ch == 0 {
+                    finalGain = gain
+                }
+            }
+        } else if buffers.count > 0, let rawData = buffers[0].mData {
+            let channels = max(1, channelCount)
+            let availFloats = Int(buffers[0].mDataByteSize) / MemoryLayout<Float>.size
+            let totalFrames = min(frameCount, availFloats / channels)
+            guard totalFrames > 0 else { return }
+            let samples = rawData.assumingMemoryBound(to: Float.self)
+            var gain = startGain
+            for frame in 0..<totalFrames {
+                gain += (targetGain - gain) * gainSlewAlpha
+                let base = frame * channels
+                for ch in 0..<channels {
+                    samples[base + ch] = processSample(samples[base + ch], channel: ch, makeupGain: gain)
+                }
+            }
+            finalGain = gain
+        }
+
+        smoothedGain = finalGain
+    }
+
+    private func configureDsp(for preset: VocalLoudnessPreset, resetFilterHistory: Bool) {
+        activePreset = preset
+        let next = MarcoVocalDspProfile.forPreset(preset)
+        profile = next
+
+        hpfEnabled = next.highPassHz > 10
+        hpfCoeffs = hpfEnabled
+            ? MarcoBiquadCoeffs.highPass(sampleRate: sampleRate, cutoffHz: next.highPassHz)
+            : .identity
+
+        eqEnabled = abs(next.vocalEqGainDb) >= 0.01
+        eqCoeffs = eqEnabled
+            ? MarcoBiquadCoeffs.peakingEq(
+                sampleRate: sampleRate,
+                centerHz: next.vocalEqHz,
+                q: next.vocalEqQ,
+                gainDb: next.vocalEqGainDb
+            )
+            : .identity
+
+        attackCoeff = expf(-1.0 / max(1.0, next.attackSec * sampleRate))
+        releaseCoeff = expf(-1.0 / max(1.0, next.releaseSec * sampleRate))
+        compExponent = next.compressorRatio > 1.01 ? (1.0 - (1.0 / next.compressorRatio)) : 0
+
+        if resetFilterHistory {
+            for idx in 0..<Self.maxFilterChannels {
+                hpfStates[idx].reset()
+                eqStates[idx].reset()
+                envelopes[idx] = 0
+            }
+        }
+    }
+
+    @inline(__always)
+    private func processSample(_ input: Float, channel: Int, makeupGain: Float) -> Float {
+        guard input.isFinite else { return 0 }
+        var sample = input
+        if channel < Self.maxFilterChannels {
+            if hpfEnabled {
+                sample = hpfStates[channel].process(sample, coeffs: hpfCoeffs)
+            }
+            if eqEnabled {
+                sample = eqStates[channel].process(sample, coeffs: eqCoeffs)
+            }
+            if compExponent > 0 {
+                let level = abs(sample)
+                let prevEnv = envelopes[channel]
+                let coeff = level > prevEnv ? attackCoeff : releaseCoeff
+                let env = coeff * prevEnv + (1.0 - coeff) * level
+                envelopes[channel] = env
+                if env > profile.compressorThreshold {
+                    let gainReduction = powf(profile.compressorThreshold / env, compExponent)
+                    sample *= gainReduction
+                }
+            }
+        }
+
+        var out = sample * makeupGain
+        let knee: Float = 0.85
+        let absOut = abs(out)
+        if absOut > knee {
+            let head = max(0.02, profile.ceiling - knee)
+            let shaped = knee + head * tanhf((absOut - knee) / head)
+            out = out >= 0 ? shaped : -shaped
+        }
+        return out.isFinite ? out : input
+    }
+}
+

@@ -22,7 +22,7 @@ public final class CuratedDiscoveryViewController: UIViewController, UICollectio
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "精选发现"
+        navigationItem.title = "精选发现"
         view.backgroundColor = MarcoColors.canvasBackground
 
         ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
@@ -188,12 +188,14 @@ public final class CuratedDiscoveryViewController: UIViewController, UICollectio
         let prefs = store.storage.preferences()
         ambientGlowView.isHidden = !prefs.ambientGlowEnabled
 
+        #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             modules = composeEightCuratedModules(from: SimulatorDemoFixtures.videos, prefs: prefs)
             applyModules()
             refreshControl.endRefreshing()
             return
         }
+        #endif
 
         guard let site = store.activeSite else {
             modules = []
@@ -304,13 +306,46 @@ public final class CuratedDiscoveryViewController: UIViewController, UICollectio
 
     private func updateEmptyState() {
         if modules.isEmpty {
-            let label = UILabel()
-            label.text = "导入订阅片源后，将在此自动生成 8 组 Apple TV+ 风格精选发现片单。"
-            label.font = MarcoTypography.body
-            label.textColor = MarcoColors.secondaryText
-            label.textAlignment = .center
-            label.numberOfLines = 0
-            collectionView.backgroundView = label
+            let container = UIView()
+            let stack = UIStackView()
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            stack.axis = .vertical
+            stack.spacing = 10
+            stack.alignment = .center
+
+            let icon = UIImageView(image: MarcoSymbols.image(
+                "sparkles.tv",
+                pointSize: 38,
+                weight: .regular,
+                hierarchicalColor: MarcoColors.tertiaryText
+            ))
+            icon.contentMode = .scaleAspectFit
+
+            let titleLabel = UILabel()
+            titleLabel.text = "暂无精选片单"
+            titleLabel.font = MarcoTypography.sectionHeader
+            titleLabel.textColor = MarcoColors.primaryText
+            titleLabel.textAlignment = .center
+
+            let subtitleLabel = UILabel()
+            subtitleLabel.text = "在首页或设置导入您的合规订阅片源后，将在此自动生成精选发现片单。"
+            subtitleLabel.font = MarcoTypography.body
+            subtitleLabel.textColor = MarcoColors.secondaryText
+            subtitleLabel.textAlignment = .center
+            subtitleLabel.numberOfLines = 0
+
+            stack.addArrangedSubview(icon)
+            stack.addArrangedSubview(titleLabel)
+            stack.addArrangedSubview(subtitleLabel)
+            container.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -24),
+                stack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 32),
+                stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -32),
+                stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            ])
+            collectionView.backgroundView = container
         } else {
             collectionView.backgroundView = nil
         }
@@ -321,7 +356,17 @@ public final class CuratedDiscoveryViewController: UIViewController, UICollectio
         MarcoHaptics.selection()
 
         let store = AppStateStore.shared
-        let site = store.activeSite ?? SimulatorDemoFixtures.demoSite
+        let resolvedSite: CmsSite?
+        if let active = store.activeSite {
+            resolvedSite = active
+        } else {
+            #if DEBUG || targetEnvironment(simulator)
+            resolvedSite = store.isSimulatorDemoMode ? SimulatorDemoFixtures.demoSite : nil
+            #else
+            resolvedSite = nil
+            #endif
+        }
+        guard let site = resolvedSite else { return }
         let detail = VideoDetailViewController(video: item.video, site: site)
         let sourceView: UIView?
         if let posterCell = collectionView.cellForItem(at: indexPath) as? PosterCardCell {

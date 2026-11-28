@@ -132,7 +132,7 @@ public actor DownloadManager {
         } else {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = 30
-            cfg.timeoutIntervalForResource = 300
+            cfg.timeoutIntervalForResource = 60 * 60 * 24 * 7
             cfg.httpShouldSetCookies = false
             self.session = URLSession(configuration: cfg)
         }
@@ -140,6 +140,8 @@ public actor DownloadManager {
         self.onProgress = onProgress
         try? FileManager.default.createDirectory(at: self.downloadsDirectory, withIntermediateDirectories: true)
     }
+
+    private var lastPersistedProgressAt: [String: TimeInterval] = [:]
 
     public func setProgressHandler(_ handler: (@Sendable (DownloadProgressEvent) -> Void)?) {
         self.onProgress = handler
@@ -152,8 +154,94 @@ public actor DownloadManager {
         return false
     }
 
+    /// Remaps legacy iOS sandbox container UUID file paths (`/Containers/Data/Application/<OLD-UUID>/...`)
+    /// onto the active container's `Downloads` / `Documents` / `Application Support` / `Caches` directory,
+    /// delegating to `IOSStorageManager.remapSandboxFilePath` for `/Documents/Marco Movie/` and `/Documents/MarcoDownloads/`.
+    public static func remapSandboxFilePath(_ rawPath: String, downloadsDirectory: URL? = nil) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: trimmed) {
+            return trimmed
+        }
+
+        let docsDir = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        let effectiveDownloadsDir = downloadsDirectory ?? docsDir?.appendingPathComponent("MarcoDownloads", isDirectory: true)
+
+        if let docs = docsDir {
+            let viaStorage = IOSStorageManager.remapSandboxFilePath(trimmed, currentDocumentsDir: docs)
+            if viaStorage != trimmed && fm.fileExists(atPath: viaStorage) {
+                return viaStorage
+            }
+        }
+
+        let isLegacyContainerPath = trimmed.contains("/Containers/Data/Application/")
+        let appSupportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let cachesDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+
+        let markers: [(marker: String, base: URL?)] = [
+            ("/Documents/MarcoDownloads/", effectiveDownloadsDir),
+            ("/Documents/Marco Movie/", effectiveDownloadsDir),
+            ("/Documents/", docsDir),
+            ("/Library/Application Support/", appSupportDir),
+            ("/Library/Caches/", cachesDir),
+        ]
+
+        var firstContainerFallback: String?
+        for (marker, baseUrl) in markers {
+            guard let base = baseUrl, let range = trimmed.range(of: marker) else { continue }
+            let suffix = String(trimmed[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !suffix.isEmpty else { continue }
+            let candidate = base.appendingPathComponent(suffix).path
+            if fm.fileExists(atPath: candidate) {
+                return candidate
+            }
+            if isLegacyContainerPath && firstContainerFallback == nil {
+                firstContainerFallback = candidate
+            }
+        }
+
+        if let dlDir = effectiveDownloadsDir, let dlRange = trimmed.range(of: "/dl_") {
+            let suffix = String(trimmed[trimmed.index(after: dlRange.lowerBound)...])
+            if !suffix.isEmpty {
+                let candidate = dlDir.appendingPathComponent(suffix).path
+                if fm.fileExists(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+
+        if let docs = docsDir {
+            let viaStorage = IOSStorageManager.remapSandboxFilePath(trimmed, currentDocumentsDir: docs)
+            if viaStorage != trimmed {
+                return viaStorage
+            }
+        }
+
+        return firstContainerFallback ?? trimmed
+    }
+
+    private func loadTasksWithRemappedPaths() -> [DownloadTask] {
+        var tasks = storage.downloadTasks()
+        var changed = false
+        for idx in tasks.indices where !tasks[idx].filePath.isEmpty {
+            let viaStorage = storage.remapDownloadPath(tasks[idx].filePath)
+            let remapped = FileManager.default.fileExists(atPath: viaStorage)
+                ? viaStorage
+                : Self.remapSandboxFilePath(viaStorage, downloadsDirectory: downloadsDirectory)
+            if remapped != tasks[idx].filePath {
+                tasks[idx].filePath = remapped
+                changed = true
+            }
+        }
+        if changed {
+            persistTasks(tasks)
+        }
+        return tasks
+    }
+
     public func allTasks(includePrivate: Bool = false) -> [DownloadTask] {
-        let all = storage.downloadTasks()
+        let all = loadTasksWithRemappedPaths()
         return includePrivate ? all : all.filter { !Self.isTaskPrivate($0) }
     }
 
@@ -273,13 +361,14 @@ public actor DownloadManager {
 
     public func delete(taskId: String, removeFiles: Bool = true) {
         activeTasks.removeValue(forKey: taskId)?.cancel()
-        var tasks = storage.downloadTasks()
+        var tasks = loadTasksWithRemappedPaths()
         if let idx = tasks.firstIndex(where: { $0.id == taskId }) {
             let removed = tasks.remove(at: idx)
             persistTasks(tasks)
             if removeFiles {
                 if !removed.filePath.isEmpty {
-                    let target = URL(fileURLWithPath: removed.filePath)
+                    let remappedPath = Self.remapSandboxFilePath(removed.filePath, downloadsDirectory: downloadsDirectory)
+                    let target = URL(fileURLWithPath: remappedPath)
                     if target.pathExtension.lowercased() == "m3u8" {
                         try? FileManager.default.removeItem(at: target.deletingLastPathComponent())
                     } else {
@@ -426,7 +515,7 @@ public actor DownloadManager {
             activeTasks.removeValue(forKey: taskId)
             scheduleNext()
         }
-        guard let task = storage.downloadTasks().first(where: { $0.id == taskId }) else { return }
+        guard let task = loadTasksWithRemappedPaths().first(where: { $0.id == taskId }) else { return }
         if Self.isTaskPrivate(task) {
             failTask(id: taskId, message: Self.privacyBlockedMessage)
             return
@@ -458,7 +547,28 @@ public actor DownloadManager {
         }
     }
 
-    // MARK: - Direct File Resumable Range Download (`.part` -> Atomic Rename)
+    // MARK: - Direct File Resumable Range Streaming Download (`.part` -> Atomic Rename, O(1) RAM)
+
+    private func recordStreamingProgress(taskId: String, receivedBytes: Int64, totalBytes: Int64) {
+        var tasks = storage.downloadTasks()
+        guard let idx = tasks.firstIndex(where: { $0.id == taskId }) else { return }
+        guard tasks[idx].status == .downloading else { return }
+        tasks[idx].receivedBytes = max(0, receivedBytes)
+        if totalBytes > 0 {
+            tasks[idx].totalBytes = max(totalBytes, receivedBytes)
+            tasks[idx].progress = min(0.999, Double(receivedBytes) / Double(tasks[idx].totalBytes))
+        }
+        let updated = tasks[idx]
+        let now = ProcessInfo.processInfo.systemUptime
+        let prevPersist = lastPersistedProgressAt[taskId] ?? 0
+        if now - prevPersist >= 1.5 {
+            lastPersistedProgressAt[taskId] = now
+            persistTasks(tasks)
+        } else {
+            storage.saveDownloadTasks(tasks.filter { !Self.isTaskPrivate($0) })
+        }
+        emitProgress(for: updated)
+    }
 
     private func downloadDirectFile(task: DownloadTask, mediaUrl: URL) async throws {
         let dir = taskDirectory(for: task.id)
@@ -471,41 +581,60 @@ public actor DownloadManager {
         var existingBytes: Int64 = 0
         if FileManager.default.fileExists(atPath: partUrl.path),
            let attrs = try? FileManager.default.attributesOfItem(atPath: partUrl.path),
-           let size = (attrs[.size] as? NSNumber)?.int64Value
+           let size = (attrs[.size] as? NSNumber)?.int64Value,
+           size > 0
         {
             existingBytes = size
         }
 
         var req = URLRequest(url: mediaUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
         req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         for (k, v) in task.headers { req.setValue(v, forHTTPHeaderField: k) }
         if existingBytes > 0 {
             req.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
         }
 
-        let (data, resp) = try await session.marcoData(for: req)
-        try Task.checkCancellation()
-        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            throw MarcoError.networkFailure("下载请求失败 (HTTP \(code))")
+        let streamCfg = session.configuration
+        streamCfg.timeoutIntervalForRequest = 60
+        streamCfg.timeoutIntervalForResource = 60 * 60 * 24 * 7
+        streamCfg.httpShouldSetCookies = false
+
+        let taskId = task.id
+        let delegate = StreamingDirectFileDelegate(
+            partUrl: partUrl,
+            existingBytes: existingBytes
+        ) { [weak self] received, total in
+            guard let self = self else { return }
+            Task {
+                await self.recordStreamingProgress(
+                    taskId: taskId,
+                    receivedBytes: received,
+                    totalBytes: total
+                )
+            }
+        }
+        let streamQueue = OperationQueue()
+        streamQueue.maxConcurrentOperationCount = 1
+        streamQueue.name = "com.pilipala.marcoMovie.ios.download-stream"
+        let streamSession = URLSession(configuration: streamCfg, delegate: delegate, delegateQueue: streamQueue)
+        defer {
+            streamSession.invalidateAndCancel()
+            lastPersistedProgressAt.removeValue(forKey: taskId)
         }
 
-        if http.statusCode == 206 && existingBytes > 0 {
-            let fh = try FileHandle(forWritingTo: partUrl)
-            defer { try? fh.close() }
-            _ = try fh.seekToEnd()
-            try fh.write(contentsOf: data)
-        } else {
-            try data.write(to: partUrl, options: [.atomic])
-        }
+        let result = try await delegate.run(request: req, using: streamSession)
+        try Task.checkCancellation()
 
         if FileManager.default.fileExists(atPath: destUrl.path) {
             try? FileManager.default.removeItem(at: destUrl)
         }
         try FileManager.default.moveItem(at: partUrl, to: destUrl)
 
-        let finalSize: Int64 = ((try? FileManager.default.attributesOfItem(atPath: destUrl.path))?[.size] as? NSNumber)?.int64Value ?? Int64(data.count)
+        let finalSize: Int64 = ((try? FileManager.default.attributesOfItem(atPath: destUrl.path))?[.size] as? NSNumber)?.int64Value
+            ?? max(result.receivedBytes, result.totalBytes)
         updateTask(id: task.id) { t in
             t.status = .completed
             t.progress = 1.0
@@ -1066,5 +1195,280 @@ public actor DownloadManager {
         if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
         if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
         return nil
+    }
+}
+
+// MARK: - O(1)-RAM Streaming Direct File Delegate
+
+/// Streams HTTP response chunks directly into a `.part` file via `FileHandle` (constant O(1) RAM)
+/// while preserving `.part` on pause/cancellation/error for exact byte-offset HTTP 206 resumption.
+private final class StreamingDirectFileDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let partUrl: URL
+    private let existingBytes: Int64
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+
+    private var fileHandle: FileHandle?
+    private var receivedBytes: Int64
+    private var totalBytes: Int64 = 0
+    private var writeError: Error?
+    private var alreadyComplete416 = false
+    private var cancelledByCaller = false
+    private var lastReportUptime: TimeInterval = 0
+    private var continuation: CheckedContinuation<(receivedBytes: Int64, totalBytes: Int64), Error>?
+
+    init(
+        partUrl: URL,
+        existingBytes: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) {
+        self.partUrl = partUrl
+        self.existingBytes = max(0, existingBytes)
+        self.receivedBytes = max(0, existingBytes)
+        self.onProgress = onProgress
+    }
+
+    func run(
+        request: URLRequest,
+        using session: URLSession
+    ) async throws -> (receivedBytes: Int64, totalBytes: Int64) {
+        try Task.checkCancellation()
+
+        final class TaskHolder: @unchecked Sendable {
+            private let boxLock = NSLock()
+            private var task: URLSessionDataTask?
+            private var cancelled = false
+
+            func attach(_ t: URLSessionDataTask) -> Bool {
+                boxLock.lock()
+                defer { boxLock.unlock() }
+                task = t
+                return cancelled
+            }
+
+            func cancel() -> URLSessionDataTask? {
+                boxLock.lock()
+                defer { boxLock.unlock() }
+                cancelled = true
+                return task
+            }
+        }
+
+        let holder = TaskHolder()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                self.lock.lock()
+                self.continuation = cont
+                self.lock.unlock()
+
+                let dataTask = session.dataTask(with: request)
+                if holder.attach(dataTask) {
+                    self.lock.lock()
+                    self.cancelledByCaller = true
+                    self.lock.unlock()
+                    dataTask.cancel()
+                } else {
+                    dataTask.resume()
+                }
+            }
+        } onCancel: {
+            if let active = holder.cancel() {
+                self.lock.lock()
+                self.cancelledByCaller = true
+                self.lock.unlock()
+                active.cancel()
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            lock.lock()
+            writeError = MarcoError.networkFailure("下载响应无效")
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        let code = http.statusCode
+        if code == 416 && existingBytes > 0 {
+            if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let slash = cr.lastIndex(of: "/"),
+               let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)),
+               total == existingBytes
+            {
+                lock.lock()
+                alreadyComplete416 = true
+                receivedBytes = existingBytes
+                totalBytes = existingBytes
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            lock.lock()
+            writeError = MarcoError.networkFailure("断点续传范围无效 (HTTP 416)")
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        guard (200...299).contains(code) else {
+            lock.lock()
+            writeError = MarcoError.networkFailure("下载请求失败 (HTTP \(code))")
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        var reportValues: (Int64, Int64)?
+        do {
+            let fm = FileManager.default
+            if code == 206 && existingBytes > 0 && fm.fileExists(atPath: partUrl.path) {
+                let fh = try FileHandle(forWritingTo: partUrl)
+                _ = try fh.seekToEnd()
+                var total: Int64 = 0
+                if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                   let slash = cr.lastIndex(of: "/"),
+                   let parsedTotal = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
+                {
+                    total = parsedTotal
+                } else if http.expectedContentLength > 0 {
+                    total = existingBytes + http.expectedContentLength
+                }
+                lock.lock()
+                fileHandle = fh
+                receivedBytes = existingBytes
+                totalBytes = total
+                lastReportUptime = ProcessInfo.processInfo.systemUptime
+                reportValues = (receivedBytes, totalBytes)
+                lock.unlock()
+            } else {
+                if !fm.fileExists(atPath: partUrl.path) {
+                    guard fm.createFile(atPath: partUrl.path, contents: nil) else {
+                        throw MarcoError.storageError("无法创建离线下载临时文件")
+                    }
+                }
+                let fh = try FileHandle(forWritingTo: partUrl)
+                try fh.truncate(atOffset: 0)
+                var total: Int64 = 0
+                if http.expectedContentLength > 0 {
+                    total = http.expectedContentLength
+                } else if let cl = http.value(forHTTPHeaderField: "Content-Length"),
+                          let parsed = Int64(cl.trimmingCharacters(in: .whitespaces)),
+                          parsed > 0
+                {
+                    total = parsed
+                }
+                lock.lock()
+                fileHandle = fh
+                receivedBytes = 0
+                totalBytes = total
+                lastReportUptime = ProcessInfo.processInfo.systemUptime
+                reportValues = (0, total)
+                lock.unlock()
+            }
+        } catch {
+            lock.lock()
+            writeError = error
+            try? fileHandle?.close()
+            fileHandle = nil
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        if let rv = reportValues {
+            onProgress(rv.0, rv.1)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        guard !data.isEmpty else { return }
+        var shouldCancel = false
+        var reportValues: (Int64, Int64)?
+
+        lock.lock()
+        if let fh = fileHandle, writeError == nil {
+            do {
+                try fh.write(contentsOf: data)
+                receivedBytes += Int64(data.count)
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastReportUptime >= 0.25 || (totalBytes > 0 && receivedBytes >= totalBytes) {
+                    lastReportUptime = now
+                    reportValues = (receivedBytes, totalBytes)
+                }
+            } catch {
+                writeError = error
+                try? fh.close()
+                fileHandle = nil
+                shouldCancel = true
+            }
+        } else {
+            shouldCancel = true
+        }
+        lock.unlock()
+
+        if let rv = reportValues {
+            onProgress(rv.0, rv.1)
+        }
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        // Close FileHandle cleanly and ALWAYS preserve `.part` on disk for resuming!
+        if let fh = fileHandle {
+            try? fh.synchronize()
+            try? fh.close()
+            fileHandle = nil
+        }
+        let cont = continuation
+        continuation = nil
+        let isComplete416 = alreadyComplete416
+        let wErr = writeError
+        let wasCancelled = cancelledByCaller
+        let finalReceived = receivedBytes
+        let finalTotal = max(totalBytes, receivedBytes)
+        lock.unlock()
+
+        guard let cont = cont else { return }
+        if isComplete416 {
+            onProgress(finalReceived, finalTotal)
+            cont.resume(returning: (finalReceived, finalTotal))
+            return
+        }
+        if let wErr = wErr {
+            onProgress(finalReceived, finalTotal)
+            cont.resume(throwing: wErr)
+            return
+        }
+        if let error = error {
+            onProgress(finalReceived, finalTotal)
+            let nsErr = error as NSError
+            if wasCancelled || (nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled) {
+                cont.resume(throwing: CancellationError())
+            } else {
+                cont.resume(throwing: error)
+            }
+            return
+        }
+        onProgress(finalReceived, finalTotal)
+        cont.resume(returning: (finalReceived, finalTotal))
     }
 }

@@ -38,6 +38,7 @@ public final class CastMediaRelayServer: @unchecked Sendable {
     private var upstreamUrl: URL?
     private var upstreamHeaders: [String: String] = [:]
     private var lanHost: String = "127.0.0.1"
+    private var activeRelays: [UUID: CastRelayStreamDelegate] = [:]
     private let session: URLSession
 
     public init(session: URLSession? = nil) {
@@ -45,8 +46,8 @@ public final class CastMediaRelayServer: @unchecked Sendable {
             self.session = session
         } else {
             let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 120
+            cfg.timeoutIntervalForRequest = 30
+            cfg.timeoutIntervalForResource = 60 * 60 * 24
             cfg.httpShouldSetCookies = false
             cfg.httpCookieAcceptPolicy = .never
             self.session = URLSession(configuration: cfg)
@@ -144,7 +145,12 @@ public final class CastMediaRelayServer: @unchecked Sendable {
         token = ""
         upstreamUrl = nil
         upstreamHeaders = [:]
+        let relays = Array(activeRelays.values)
+        activeRelays.removeAll()
         lock.unlock()
+        for relay in relays {
+            relay.abort()
+        }
         active?.cancel()
     }
 
@@ -282,64 +288,68 @@ public final class CastMediaRelayServer: @unchecked Sendable {
             return
         }
 
-        var outReq = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        var outReq = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         outReq.httpMethod = method
+        outReq.httpShouldHandleCookies = false
         for (k, v) in baseHeaders {
             let lk = k.lowercased()
-            if lk == "host" || lk == "connection" || lk == "content-length" { continue }
+            if lk == "host" || lk == "connection" || lk == "content-length" || lk == "transfer-encoding" { continue }
             if !v.isEmpty { outReq.setValue(v, forHTTPHeaderField: k) }
         }
         if let rangeVal = reqHeaders["range"], !rangeVal.isEmpty {
             outReq.setValue(rangeVal, forHTTPHeaderField: "Range")
         }
-
-        do {
-            let (data, resp) = try await session.marcoData(for: outReq)
-            let http = resp as? HTTPURLResponse
-            let statusCode = http?.statusCode ?? 200
-            let contentType = http?.value(forHTTPHeaderField: "Content-Type")
-                ?? CastService.inferDlnaMimeType(for: targetUrl.absoluteString)
-            let isPlaylist = contentType.lowercased().contains("mpegurl")
-                || targetUrl.path.lowercased().hasSuffix(".m3u8")
-
-            var payload = data
-            var finalContentType = contentType
-            if isPlaylist && method == "GET" {
-                let text = String(decoding: data, as: UTF8.self)
-                let rewritten = Self.rewriteLoopbackPlaylist(
-                    text,
-                    upstream: rootUpstream,
-                    lanHost: currentLanHost,
-                    relayPort: currentPort,
-                    token: currentToken
-                )
-                payload = Data(rewritten.utf8)
-                finalContentType = "application/vnd.apple.mpegurl; charset=utf-8"
-            }
-
-            let statusText = statusCode == 206 ? "206 Partial Content" : (statusCode == 200 ? "200 OK" : "\(statusCode) Status")
-            var respLines = [
-                "HTTP/1.1 \(statusText)",
-                "Content-Type: \(finalContentType)",
-                "Accept-Ranges: bytes",
-                "Content-Length: \(method == "HEAD" ? (http?.expectedContentLength ?? Int64(payload.count)) : Int64(payload.count))",
-                "Connection: close",
-            ]
-            if let cr = http?.value(forHTTPHeaderField: "Content-Range"), !cr.isEmpty {
-                respLines.append("Content-Range: \(cr)")
-            }
-            respLines.append("")
-            respLines.append("")
-            var fullResp = Data(respLines.joined(separator: "\r\n").utf8)
-            if method != "HEAD" {
-                fullResp.append(payload)
-            }
-            connection.send(content: fullResp, completion: .contentProcessed { _ in
-                connection.cancel()
-            })
-        } catch {
-            sendSimpleHttpResponse(connection: connection, status: "502 Bad Gateway", body: Data())
+        if let ifRangeVal = reqHeaders["if-range"], !ifRangeVal.isEmpty {
+            outReq.setValue(ifRangeVal, forHTTPHeaderField: "If-Range")
         }
+        let likelyPlaylist = targetUrl.path.lowercased().hasSuffix(".m3u8")
+        if !likelyPlaylist {
+            outReq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        }
+
+        let relayId = UUID()
+        let streamCfg = session.configuration
+        streamCfg.timeoutIntervalForRequest = 30
+        streamCfg.timeoutIntervalForResource = 60 * 60 * 24
+        streamCfg.httpShouldSetCookies = false
+        streamCfg.httpCookieAcceptPolicy = .never
+
+        let delegate = CastRelayStreamDelegate(
+            connection: connection,
+            method: method,
+            targetUrl: targetUrl,
+            rootUpstream: rootUpstream,
+            lanHost: currentLanHost,
+            relayPort: currentPort,
+            token: currentToken,
+            onFinished: { [weak self] in
+                self?.removeActiveRelay(relayId)
+            }
+        )
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.name = "com.pilipala.marcoMovie.ios.cast-relay.stream"
+
+        let streamSession = URLSession(configuration: streamCfg, delegate: delegate, delegateQueue: delegateQueue)
+        lock.lock()
+        activeRelays[relayId] = delegate
+        lock.unlock()
+
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled:
+                delegate.abort()
+            default:
+                break
+            }
+        }
+        delegate.start(request: outReq, using: streamSession)
+    }
+
+    private func removeActiveRelay(_ id: UUID) {
+        lock.lock()
+        activeRelays.removeValue(forKey: id)
+        lock.unlock()
     }
 
     private func sendSimpleHttpResponse(connection: NWConnection, status: String, body: Data) {
@@ -978,17 +988,16 @@ public final class CastService: @unchecked Sendable {
     }
 
     private func runBonjourDiscovery(timeoutSeconds: TimeInterval) async -> [String] {
-        let locBag = ThreadSafeStringSet()
+        let endpointBag = ThreadSafeEndpointBag()
         let browseQueue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.cast-bonjour")
         let browsers: [NWBrowser] = Self.bonjourServiceTypes.map { serviceType in
             let descriptor = NWBrowser.Descriptor.bonjour(type: serviceType, domain: "local.")
             let browser = NWBrowser(for: descriptor, using: .tcp)
             browser.browseResultsChangedHandler = { results, _ in
                 for result in results {
-                    if case .service(let name, let type, _, _) = result.endpoint {
-                        if type.contains("_marcomovie-cast") {
-                            locBag.insert("bonjour://\(name)")
-                        }
+                    if case .service(let name, let type, let domain, _) = result.endpoint {
+                        let key = "\(name)|\(type)|\(domain)"
+                        endpointBag.insert(key: key, endpoint: result.endpoint)
                     }
                 }
             }
@@ -996,10 +1005,112 @@ public final class CastService: @unchecked Sendable {
             return browser
         }
 
-        let sleepNs = UInt64(max(0.2, timeoutSeconds) * 1_000_000_000)
-        try? await Task.sleep(nanoseconds: sleepNs)
+        let browseDuration = min(max(0.3, timeoutSeconds * 0.55), 1.3)
+        try? await Task.sleep(nanoseconds: UInt64(browseDuration * 1_000_000_000))
         for b in browsers { b.cancel() }
-        return locBag.allItems().filter { $0.hasPrefix("http://") || $0.hasPrefix("https://") }
+
+        let discoveredEndpoints = endpointBag.allEndpoints()
+        guard !discoveredEndpoints.isEmpty else { return [] }
+
+        let locBag = ThreadSafeStringSet()
+        let resolvedHosts = ThreadSafeResolvedHostBag()
+        await withTaskGroup(of: (ip: String, port: UInt16)?.self) { group in
+            for ep in discoveredEndpoints {
+                group.addTask {
+                    await Self.resolveBonjourEndpoint(ep, timeoutSeconds: 0.8)
+                }
+            }
+            for await resolved in group {
+                if let hit = resolved {
+                    resolvedHosts.insert(ip: hit.ip, port: hit.port)
+                }
+            }
+        }
+
+        let dlnaProbePorts: [UInt16] = [18652, 49152, 49153, 49154, 8200, 9197, 38400, 52235, 1990, 8008]
+        let descriptorPaths = ["/dlna/device.xml", "/description.xml", "/desc.xml", "/dmr/description.xml", "/rootDesc.xml"]
+
+        let hostsByIp = resolvedHosts.snapshot()
+        await withTaskGroup(of: Void.self) { group in
+            for (ip, servicePorts) in hostsByIp {
+                for sp in servicePorts where sp > 0 {
+                    for path in descriptorPaths.prefix(4) {
+                        locBag.insert("http://\(ip):\(sp)\(path)")
+                    }
+                }
+                locBag.insert("http://\(ip):\(Self.marcoTvPreferredPort)/dlna/device.xml")
+
+                for p in dlnaProbePorts where !servicePorts.contains(p) {
+                    group.addTask {
+                        if await Self.tcpProbe(host: ip, port: p, timeoutSeconds: 0.35) {
+                            for path in descriptorPaths {
+                                locBag.insert("http://\(ip):\(p)\(path)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return locBag.allItems()
+    }
+
+    private static func resolveBonjourEndpoint(
+        _ endpoint: NWEndpoint,
+        timeoutSeconds: TimeInterval
+    ) async -> (ip: String, port: UInt16)? {
+        let resolveQueue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.cast-bonjour-resolve")
+        let conn = NWConnection(to: endpoint, using: .tcp)
+        return await withCheckedContinuation { continuation in
+            let once = MarcoOnceFlag()
+            func tryResolve(from path: NWPath?) -> Bool {
+                guard let remote = path?.remoteEndpoint,
+                      case .hostPort(let host, let port) = remote
+                else { return false }
+                let ip: String
+                switch host {
+                case .ipv4(let v4):
+                    ip = v4.debugDescription.components(separatedBy: "%").first ?? ""
+                case .ipv6(let v6):
+                    let raw = v6.debugDescription.components(separatedBy: "%").first ?? ""
+                    ip = raw.hasPrefix("::ffff:") ? String(raw.dropFirst(7)) : ""
+                case .name(let name, _):
+                    ip = isPrivateLanIpv4(name) ? name : ""
+                @unknown default:
+                    ip = ""
+                }
+                guard !ip.isEmpty, (isPrivateLanIpv4(ip) || ip == "127.0.0.1") else { return false }
+                if once.tryClaim() {
+                    conn.cancel()
+                    continuation.resume(returning: (ip, port.rawValue))
+                }
+                return true
+            }
+
+            conn.pathUpdateHandler = { path in
+                _ = tryResolve(from: path)
+            }
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .preparing, .ready, .waiting:
+                    _ = tryResolve(from: conn.currentPath)
+                case .failed, .cancelled:
+                    if !tryResolve(from: conn.currentPath), once.tryClaim() {
+                        conn.cancel()
+                        continuation.resume(returning: nil)
+                    }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: resolveQueue)
+            resolveQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                if !tryResolve(from: conn.currentPath), once.tryClaim() {
+                    conn.cancel()
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
     }
 
     private func probeMarcoTvSubnet(peers: [String]) async -> [String] {
@@ -1159,5 +1270,388 @@ private final class ThreadSafeStringSet: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return items
+    }
+}
+
+private final class ThreadSafeEndpointBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var endpoints: [NWEndpoint] = []
+    private var seen = Set<String>()
+
+    func insert(key: String, endpoint: NWEndpoint) {
+        lock.lock()
+        if seen.insert(key).inserted {
+            endpoints.append(endpoint)
+        }
+        lock.unlock()
+    }
+
+    func allEndpoints() -> [NWEndpoint] {
+        lock.lock()
+        defer { lock.unlock() }
+        return endpoints
+    }
+}
+
+private final class ThreadSafeResolvedHostBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var portsByIp: [String: Set<UInt16>] = [:]
+
+    func insert(ip: String, port: UInt16) {
+        lock.lock()
+        var set = portsByIp[ip] ?? Set<UInt16>()
+        if port > 0 { set.insert(port) }
+        portsByIp[ip] = set
+        lock.unlock()
+    }
+
+    func snapshot() -> [String: Set<UInt16>] {
+        lock.lock()
+        defer { lock.unlock() }
+        return portsByIp
+    }
+}
+
+/// Streams upstream media responses chunk-by-chunk directly onto the TV renderer's `NWConnection`
+/// with backpressure (O(1) RAM for multi-GB videos), buffering only small `.m3u8` playlists <= 2 MiB
+/// for loopback URL rewriting.
+private final class CastRelayStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let maxPlaylistBufferBytes = 2 * 1024 * 1024
+
+    private final class SendResultBox: @unchecked Sendable {
+        private let boxLock = NSLock()
+        private var ok = false
+        func set(_ value: Bool) { boxLock.lock(); ok = value; boxLock.unlock() }
+        func get() -> Bool { boxLock.lock(); defer { boxLock.unlock() }; return ok }
+    }
+
+    private let lock = NSLock()
+    private let connection: NWConnection
+    private let method: String
+    private let targetUrl: URL
+    private let rootUpstream: URL
+    private let lanHost: String
+    private let relayPort: UInt16
+    private let token: String
+    private let onFinished: @Sendable () -> Void
+
+    private var streamSession: URLSession?
+    private var dataTask: URLSessionDataTask?
+    private var activeSendSemaphore: DispatchSemaphore?
+    private var aborted = false
+    private var finished = false
+    private var headersSent = false
+    private var isHeadHandled = false
+    private var bufferingPlaylist = false
+    private var playlistStatusCode = 200
+    private var playlistBuffer = Data()
+
+    init(
+        connection: NWConnection,
+        method: String,
+        targetUrl: URL,
+        rootUpstream: URL,
+        lanHost: String,
+        relayPort: UInt16,
+        token: String,
+        onFinished: @escaping @Sendable () -> Void
+    ) {
+        self.connection = connection
+        self.method = method
+        self.targetUrl = targetUrl
+        self.rootUpstream = rootUpstream
+        self.lanHost = lanHost
+        self.relayPort = relayPort
+        self.token = token
+        self.onFinished = onFinished
+    }
+
+    func start(request: URLRequest, using session: URLSession) {
+        let task = session.dataTask(with: request)
+        lock.lock()
+        let alreadyAborted = aborted
+        streamSession = session
+        dataTask = task
+        lock.unlock()
+        if alreadyAborted {
+            task.cancel()
+            session.invalidateAndCancel()
+            notifyFinishedOnce()
+        } else {
+            task.resume()
+        }
+    }
+
+    func abort() {
+        lock.lock()
+        aborted = true
+        let sem = activeSendSemaphore
+        let task = dataTask
+        let sess = streamSession
+        lock.unlock()
+        sem?.signal()
+        task?.cancel()
+        sess?.invalidateAndCancel()
+        connection.cancel()
+        notifyFinishedOnce()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        if aborted {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        lock.unlock()
+
+        let http = response as? HTTPURLResponse
+        let statusCode = http?.statusCode ?? 200
+        let contentType = http?.value(forHTTPHeaderField: "Content-Type")
+            ?? CastService.inferDlnaMimeType(for: targetUrl.absoluteString)
+        let expectedLen = http?.expectedContentLength ?? -1
+
+        let looksPlaylist = contentType.lowercased().contains("mpegurl")
+            || targetUrl.path.lowercased().hasSuffix(".m3u8")
+        let shouldBufferPlaylist = (method == "GET")
+            && looksPlaylist
+            && (200...299).contains(statusCode)
+            && (expectedLen < 0 || expectedLen <= Int64(Self.maxPlaylistBufferBytes))
+
+        if shouldBufferPlaylist {
+            lock.lock()
+            bufferingPlaylist = true
+            playlistStatusCode = statusCode
+            playlistBuffer.removeAll(keepingCapacity: true)
+            lock.unlock()
+            completionHandler(.allow)
+            return
+        }
+
+        let headerData = buildResponseHeaderData(
+            statusCode: statusCode,
+            contentType: contentType,
+            contentRange: http?.value(forHTTPHeaderField: "Content-Range"),
+            contentLength: Self.resolveContentLength(from: http)
+        )
+
+        let sent = sendSync(headerData)
+        lock.lock()
+        headersSent = sent
+        if method == "HEAD" {
+            isHeadHandled = true
+        }
+        lock.unlock()
+
+        if !sent {
+            completionHandler(.cancel)
+            return
+        }
+        if method == "HEAD" {
+            let conn = connection
+            conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        if aborted {
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        if bufferingPlaylist {
+            if playlistBuffer.count + data.count <= Self.maxPlaylistBufferBytes {
+                playlistBuffer.append(data)
+                lock.unlock()
+                return
+            }
+            // Oversized playlist: abort buffering cleanly to protect memory
+            bufferingPlaylist = false
+            playlistBuffer.removeAll(keepingCapacity: false)
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        lock.unlock()
+
+        if !sendSync(data) {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let wasAborted = aborted
+        let wasHead = isHeadHandled
+        let wasPlaylist = bufferingPlaylist
+        let plStatus = playlistStatusCode
+        let plData = playlistBuffer
+        let didSendHeaders = headersSent
+        playlistBuffer.removeAll(keepingCapacity: false)
+        let sess = streamSession
+        streamSession = nil
+        dataTask = nil
+        lock.unlock()
+
+        defer {
+            sess?.invalidateAndCancel()
+            notifyFinishedOnce()
+        }
+
+        if wasAborted || wasHead {
+            return
+        }
+
+        if wasPlaylist {
+            if error != nil {
+                sendQuickError(status: "502 Bad Gateway")
+                return
+            }
+            let text = String(decoding: plData, as: UTF8.self)
+            let rewritten = CastMediaRelayServer.rewriteLoopbackPlaylist(
+                text,
+                upstream: rootUpstream,
+                lanHost: lanHost,
+                relayPort: relayPort,
+                token: token
+            )
+            let rewrittenData = Data(rewritten.utf8)
+            var full = buildResponseHeaderData(
+                statusCode: plStatus,
+                contentType: "application/vnd.apple.mpegurl; charset=utf-8",
+                contentRange: nil,
+                contentLength: Int64(rewrittenData.count)
+            )
+            full.append(rewrittenData)
+            let conn = connection
+            conn.send(content: full, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+            return
+        }
+
+        if !didSendHeaders {
+            sendQuickError(status: "502 Bad Gateway")
+            return
+        }
+        let conn = connection
+        conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    private func sendSync(_ data: Data) -> Bool {
+        lock.lock()
+        if aborted {
+            lock.unlock()
+            return false
+        }
+        let sem = DispatchSemaphore(value: 0)
+        activeSendSemaphore = sem
+        lock.unlock()
+
+        let resultBox = SendResultBox()
+        let once = MarcoOnceFlag()
+        connection.send(content: data, completion: .contentProcessed { err in
+            if once.tryClaim() {
+                resultBox.set(err == nil)
+                sem.signal()
+            }
+        })
+        let waitOutcome = sem.wait(timeout: .now() + 30.0)
+
+        lock.lock()
+        if activeSendSemaphore === sem {
+            activeSendSemaphore = nil
+        }
+        let wasAborted = aborted
+        lock.unlock()
+
+        if waitOutcome == .timedOut || wasAborted {
+            return false
+        }
+        return resultBox.get()
+    }
+
+    private func sendQuickError(status: String) {
+        let raw = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let conn = connection
+        conn.send(content: Data(raw.utf8), completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    private func buildResponseHeaderData(
+        statusCode: Int,
+        contentType: String,
+        contentRange: String?,
+        contentLength: Int64?
+    ) -> Data {
+        let statusText: String
+        switch statusCode {
+        case 200: statusText = "200 OK"
+        case 206: statusText = "206 Partial Content"
+        case 416: statusText = "416 Range Not Satisfiable"
+        default: statusText = "\(statusCode) Status"
+        }
+        var respLines = [
+            "HTTP/1.1 \(statusText)",
+            "Content-Type: \(contentType)",
+            "Accept-Ranges: bytes",
+        ]
+        if let cr = contentRange, !cr.isEmpty {
+            respLines.append("Content-Range: \(cr)")
+        }
+        if let cl = contentLength, cl >= 0 {
+            respLines.append("Content-Length: \(cl)")
+        }
+        respLines.append("Connection: close")
+        respLines.append("")
+        respLines.append("")
+        return Data(respLines.joined(separator: "\r\n").utf8)
+    }
+
+    private static func resolveContentLength(from http: HTTPURLResponse?) -> Int64? {
+        guard let http = http else { return nil }
+        if let cl = http.value(forHTTPHeaderField: "Content-Length"),
+           let parsed = Int64(cl.trimmingCharacters(in: .whitespaces)),
+           parsed >= 0
+        {
+            return parsed
+        }
+        if http.expectedContentLength >= 0 {
+            return http.expectedContentLength
+        }
+        return nil
+    }
+
+    private func notifyFinishedOnce() {
+        lock.lock()
+        let shouldNotify = !finished
+        finished = true
+        lock.unlock()
+        if shouldNotify {
+            onFinished()
+        }
     }
 }

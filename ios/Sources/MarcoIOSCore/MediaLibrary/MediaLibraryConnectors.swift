@@ -2,6 +2,22 @@
 
 import Foundation
 
+private final class AllowInvalidCertSessionDelegate: NSObject, URLSessionDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
+
 /// Unified external media library protocol dispatcher supporting Emby, Jellyfin, Plex,
 /// WebDAV media folders, AList/OpenList NAS, SMB2 NAS shares, and local on-device folders.
 public enum ExternalMediaLibraryDispatcher {
@@ -17,6 +33,29 @@ public enum ExternalMediaLibraryDispatcher {
     public static let videoExtensions: Set<String> = [
         "mp4", "mkv", "mov", "m4v", "avi", "ts", "m2ts", "flv", "webm", "wmv", "rmvb", "m3u8", "iso",
     ]
+
+    private static let invalidCertDelegate = AllowInvalidCertSessionDelegate()
+    private static let insecureTlsSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg, delegate: invalidCertDelegate, delegateQueue: nil)
+    }()
+
+    /// Returns a URLSession trusting self-signed TLS certificates when `allowInvalidCert == true`,
+    /// while preserving custom test `URLProtocol` sessions when injected.
+    public static func sessionFor(allowInvalidCert: Bool, fallback: URLSession) -> URLSession {
+        guard allowInvalidCert else { return fallback }
+        let hasCustomProtocol = (fallback.configuration.protocolClasses ?? []).contains { cls in
+            let name = NSStringFromClass(cls)
+            return !name.hasPrefix("_") && !name.hasPrefix("NS")
+        }
+        if hasCustomProtocol {
+            return fallback
+        }
+        return insecureTlsSession
+    }
 
     public static func isVideoFileName(_ name: String) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()
@@ -43,7 +82,14 @@ public enum ExternalMediaLibraryDispatcher {
             guard let account = storage.embyAccounts().first(where: { $0.key == key }) else {
                 throw MarcoError.unsupportedSite("未找到对应的 Emby 账号配置")
             }
-            return try await embyOrJellyfinHome(baseUrl: account.baseUrl, userId: account.userId, token: account.accessToken, isJellyfin: false, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: account.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinHome(
+                baseUrl: account.baseUrl,
+                userId: account.userId,
+                token: account.accessToken,
+                isJellyfin: false,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(jellyfinPrefix) {
             let key = String(site.api.dropFirst(jellyfinPrefix.count))
@@ -51,7 +97,14 @@ public enum ExternalMediaLibraryDispatcher {
                 throw MarcoError.unsupportedSite("未找到对应的 Jellyfin 账号配置")
             }
             let token = storage.mediaLibrarySecret(for: acc)
-            return try await embyOrJellyfinHome(baseUrl: acc.baseUrl, userId: acc.userId, token: token, isJellyfin: true, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinHome(
+                baseUrl: acc.baseUrl,
+                userId: acc.userId,
+                token: token,
+                isJellyfin: true,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(plexPrefix) {
             let key = String(site.api.dropFirst(plexPrefix.count))
@@ -59,7 +112,8 @@ public enum ExternalMediaLibraryDispatcher {
                 throw MarcoError.unsupportedSite("未找到对应的 Plex 账号配置")
             }
             let token = storage.mediaLibrarySecret(for: acc)
-            return try await plexHome(baseUrl: acc.baseUrl, token: token, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await plexHome(baseUrl: acc.baseUrl, token: token, session: effectiveSession)
         }
         if site.api.hasPrefix(webdavPrefix) {
             let key = String(site.api.dropFirst(webdavPrefix.count))
@@ -67,7 +121,8 @@ public enum ExternalMediaLibraryDispatcher {
                 throw MarcoError.unsupportedSite("未找到对应的 WebDAV 媒体库配置")
             }
             let pass = storage.mediaLibrarySecret(for: acc)
-            let listing = try await webdavList(account: acc, password: pass, subPath: acc.path, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            let listing = try await webdavList(account: acc, password: pass, subPath: acc.path, query: "", session: effectiveSession)
             return SiteHomePayload(categories: [CmsCategory(id: acc.path, name: "根目录")], listing: listing)
         }
         if site.api.hasPrefix(alistPrefix) {
@@ -76,7 +131,8 @@ public enum ExternalMediaLibraryDispatcher {
                 throw MarcoError.unsupportedSite("未找到对应的 AList 媒体库配置")
             }
             let token = storage.mediaLibrarySecret(for: acc)
-            let listing = try await alistList(account: acc, token: token, path: acc.path.isEmpty ? "/" : acc.path, page: 1, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            let listing = try await alistList(account: acc, token: token, path: acc.path.isEmpty ? "/" : acc.path, page: 1, session: effectiveSession)
             return SiteHomePayload(categories: [CmsCategory(id: acc.path.isEmpty ? "/" : acc.path, name: "根目录")], listing: listing)
         }
         if site.api.hasPrefix(smbPrefix) {
@@ -110,27 +166,66 @@ public enum ExternalMediaLibraryDispatcher {
         if site.api.hasPrefix(embyPrefix) {
             let key = String(site.api.dropFirst(embyPrefix.count))
             guard let acc = storage.embyAccounts().first(where: { $0.key == key }) else { return CmsListing() }
-            return try await embyOrJellyfinList(baseUrl: acc.baseUrl, userId: acc.userId, token: acc.accessToken, parentId: categoryId, query: query, page: page, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinList(
+                baseUrl: acc.baseUrl,
+                userId: acc.userId,
+                token: acc.accessToken,
+                parentId: categoryId,
+                query: query,
+                page: page,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(jellyfinPrefix) {
             let key = String(site.api.dropFirst(jellyfinPrefix.count))
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .jellyfin && $0.key == key }) else { return CmsListing() }
-            return try await embyOrJellyfinList(baseUrl: acc.baseUrl, userId: acc.userId, token: storage.mediaLibrarySecret(for: acc), parentId: categoryId, query: query, page: page, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinList(
+                baseUrl: acc.baseUrl,
+                userId: acc.userId,
+                token: storage.mediaLibrarySecret(for: acc),
+                parentId: categoryId,
+                query: query,
+                page: page,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(plexPrefix) {
             let key = String(site.api.dropFirst(plexPrefix.count))
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .plex && $0.key == key }) else { return CmsListing() }
-            return try await plexList(baseUrl: acc.baseUrl, token: storage.mediaLibrarySecret(for: acc), sectionKey: categoryId, query: query, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await plexList(
+                baseUrl: acc.baseUrl,
+                token: storage.mediaLibrarySecret(for: acc),
+                sectionKey: categoryId,
+                query: query,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(webdavPrefix) {
             let key = String(site.api.dropFirst(webdavPrefix.count))
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .webdav && $0.key == key }) else { return CmsListing() }
-            return try await webdavList(account: acc, password: storage.mediaLibrarySecret(for: acc), subPath: categoryId, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await webdavList(
+                account: acc,
+                password: storage.mediaLibrarySecret(for: acc),
+                subPath: categoryId,
+                query: query,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(alistPrefix) {
             let key = String(site.api.dropFirst(alistPrefix.count))
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .alist && $0.key == key }) else { return CmsListing() }
-            return try await alistList(account: acc, token: storage.mediaLibrarySecret(for: acc), path: categoryId.isEmpty ? "/" : categoryId, page: page, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await alistList(
+                account: acc,
+                token: storage.mediaLibrarySecret(for: acc),
+                path: categoryId.isEmpty ? "/" : categoryId,
+                page: page,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(smbPrefix) {
             let key = String(site.api.dropFirst(smbPrefix.count))
@@ -154,12 +249,42 @@ public enum ExternalMediaLibraryDispatcher {
         if site.api.hasPrefix(embyPrefix) {
             let key = String(site.api.dropFirst(embyPrefix.count))
             guard let acc = storage.embyAccounts().first(where: { $0.key == key }) else { return fallback }
-            return try await embyOrJellyfinDetail(baseUrl: acc.baseUrl, userId: acc.userId, token: acc.accessToken, fallback: fallback, scheme: "mmemby", accountKey: key, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinDetail(
+                baseUrl: acc.baseUrl,
+                userId: acc.userId,
+                token: acc.accessToken,
+                fallback: fallback,
+                scheme: "mmemby",
+                accountKey: key,
+                session: effectiveSession
+            )
         }
         if site.api.hasPrefix(jellyfinPrefix) {
             let key = String(site.api.dropFirst(jellyfinPrefix.count))
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .jellyfin && $0.key == key }) else { return fallback }
-            return try await embyOrJellyfinDetail(baseUrl: acc.baseUrl, userId: acc.userId, token: storage.mediaLibrarySecret(for: acc), fallback: fallback, scheme: "mmjellyfin", accountKey: key, session: session)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await embyOrJellyfinDetail(
+                baseUrl: acc.baseUrl,
+                userId: acc.userId,
+                token: storage.mediaLibrarySecret(for: acc),
+                fallback: fallback,
+                scheme: "mmjellyfin",
+                accountKey: key,
+                session: effectiveSession
+            )
+        }
+        if site.api.hasPrefix(plexPrefix) {
+            let key = String(site.api.dropFirst(plexPrefix.count))
+            guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .plex && $0.key == key }) else { return fallback }
+            let token = storage.mediaLibrarySecret(for: acc)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            return try await plexDetail(
+                baseUrl: acc.baseUrl,
+                token: token,
+                fallback: fallback,
+                session: effectiveSession
+            )
         }
         return fallback
     }
@@ -189,8 +314,9 @@ public enum ExternalMediaLibraryDispatcher {
                 token = acc.accessToken
             }
             let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
-            let direct = "\(cleanBase)/Videos/\(itemId)/stream?static=true"
-            return CmsEpisode(name: episode.name, url: direct, headers: ["X-Emby-Token": token])
+            let tokenQuery = token.isEmpty ? "" : "&api_key=\(qEnc(token))"
+            let direct = "\(cleanBase)/Videos/\(itemId)/stream?static=true\(tokenQuery)"
+            return CmsEpisode(name: episode.name, url: direct, headers: token.isEmpty ? [:] : ["X-Emby-Token": token])
         }
         if lower.hasPrefix("mmalist://play?") {
             guard let comps = URLComponents(string: episode.url),
@@ -200,17 +326,38 @@ public enum ExternalMediaLibraryDispatcher {
             else { return episode }
             let cleanBase = acc.baseUrl.hasSuffix("/") ? String(acc.baseUrl.dropLast()) : acc.baseUrl
             let token = storage.mediaLibrarySecret(for: acc)
+            let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
             let obj = try await postJson(
                 urlString: "\(cleanBase)/api/fs/get",
                 headers: token.isEmpty ? [:] : ["Authorization": token],
                 payload: ["path": path, "password": ""],
-                session: session
+                session: effectiveSession
             )
             if let dataMap = obj["data"] as? [String: Any],
                let rawUrl = dataMap["raw_url"] as? String, !rawUrl.isEmpty
             {
                 return CmsEpisode(name: episode.name, url: rawUrl)
             }
+        }
+        if lower.hasPrefix("mmsmb://play?") {
+            guard let comps = URLComponents(string: episode.url),
+                  let key = comps.queryItems?.first(where: { $0.name == "key" })?.value,
+                  let path = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+                  let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .smb2 && $0.key == key })
+            else {
+                throw MarcoError.unsupportedSite("未找到对应的 SMB 共享配置")
+            }
+            let password = storage.mediaLibrarySecret(for: acc)
+            let registered = try await SmbMediaStreamProxy.shared.registerFile(
+                host: acc.host,
+                port: UInt16(acc.port ?? 445),
+                share: acc.shareName,
+                username: acc.username,
+                password: password,
+                domain: acc.domain,
+                relativePath: path
+            )
+            return CmsEpisode(name: episode.name, url: registered.proxyUrl.absoluteString)
         }
         if lower.hasPrefix("mmlocal://play?") {
             if let comps = URLComponents(string: episode.url),
@@ -223,6 +370,18 @@ public enum ExternalMediaLibraryDispatcher {
     }
 
     // MARK: - Emby / Jellyfin
+
+    public static func embyImageUrl(
+        baseUrl: String,
+        itemId: String,
+        imageType: String = "Primary",
+        maxHeight: Int = 600,
+        token: String
+    ) -> String {
+        let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        let tokenParam = token.isEmpty ? "" : "&api_key=\(qEnc(token))"
+        return "\(cleanBase)/Items/\(itemId)/Images/\(imageType)?maxHeight=\(maxHeight)\(tokenParam)"
+    }
 
     private static func embyOrJellyfinHome(
         baseUrl: String,
@@ -272,7 +431,11 @@ public enum ExternalMediaLibraryDispatcher {
         let items = (obj["Items"] as? [[String: Any]]) ?? []
         let videos: [CmsVideo] = items.compactMap { item in
             guard let id = item["Id"] as? String, let name = item["Name"] as? String else { return nil }
-            let poster = "\(cleanBase)/Items/\(id)/Images/Primary?maxHeight=600"
+            let imageTags = item["ImageTags"] as? [String: Any]
+            let hasPrimary = (imageTags?["Primary"] as? String)?.isEmpty == false
+            let hasBackdrop = ((item["BackdropImageTags"] as? [String])?.isEmpty == false)
+            let imageType = (!hasPrimary && hasBackdrop) ? "Backdrop" : "Primary"
+            let poster = embyImageUrl(baseUrl: cleanBase, itemId: id, imageType: imageType, maxHeight: 600, token: token)
             let year = (item["ProductionYear"] as? NSNumber)?.stringValue ?? ""
             let overview = (item["Overview"] as? String) ?? ""
             let score = (item["CommunityRating"] as? NSNumber)?.doubleValue
@@ -331,10 +494,22 @@ public enum ExternalMediaLibraryDispatcher {
             let playUrl = "\(scheme)://play?key=\(qEnc(accountKey))&id=\(qEnc(fallback.id))"
             lines = [CmsLine(name: "直连原画", episodes: [CmsEpisode(name: "正片", url: playUrl)])]
         }
+
+        let poster: String = {
+            if !fallback.poster.isEmpty {
+                if !token.isEmpty && !fallback.poster.lowercased().contains("api_key=") && fallback.poster.hasPrefix(cleanBase) {
+                    let sep = fallback.poster.contains("?") ? "&" : "?"
+                    return "\(fallback.poster)\(sep)api_key=\(qEnc(token))"
+                }
+                return fallback.poster
+            }
+            return embyImageUrl(baseUrl: cleanBase, itemId: fallback.id, imageType: "Primary", maxHeight: 600, token: token)
+        }()
+
         return CmsVideo(
             id: fallback.id,
             title: (item["Name"] as? String) ?? fallback.title,
-            poster: fallback.poster,
+            poster: poster,
             remarks: fallback.remarks,
             year: (item["ProductionYear"] as? NSNumber)?.stringValue ?? fallback.year,
             description: (item["Overview"] as? String) ?? fallback.description,
@@ -382,27 +557,130 @@ public enum ExternalMediaLibraryDispatcher {
         )
         let mc = (obj["MediaContainer"] as? [String: Any]) ?? [:]
         let items = (mc["Metadata"] as? [[String: Any]]) ?? []
+        let plexHeaders: [String: String] = token.isEmpty ? [:] : ["X-Plex-Token": token]
         let videos: [CmsVideo] = items.compactMap { item in
             guard let rk = item["ratingKey"] as? String, let title = item["title"] as? String else { return nil }
-            let thumb = (item["thumb"] as? String).map { "\(cleanBase)\($0)?X-Plex-Token=\(token)" } ?? ""
+            let thumb = (item["thumb"] as? String).map { "\(cleanBase)\($0)?X-Plex-Token=\(qEnc(token))" } ?? ""
+            let itemType = ((item["type"] as? String) ?? "").lowercased()
             var lines: [CmsLine] = []
             if let medias = item["Media"] as? [[String: Any]],
                let firstPart = (medias.first?["Part"] as? [[String: Any]])?.first,
                let partKey = firstPart["key"] as? String
             {
-                let playUrl = "\(cleanBase)\(partKey)?X-Plex-Token=\(token)"
-                lines = [CmsLine(name: "Plex 原画", episodes: [CmsEpisode(name: "正片", url: playUrl)])]
+                let playUrl = "\(cleanBase)\(partKey)?X-Plex-Token=\(qEnc(token))"
+                lines = [CmsLine(name: "Plex 原画", episodes: [CmsEpisode(name: "正片", url: playUrl, headers: plexHeaders)])]
             }
+            let leafCount = (item["leafCount"] as? NSNumber)?.intValue ?? 0
+            let remarks: String = {
+                if itemType == "show" { return leafCount > 0 ? "共 \(leafCount) 集" : "剧集" }
+                if itemType == "season" { return leafCount > 0 ? "共 \(leafCount) 集" : "季" }
+                return "电影"
+            }()
             return CmsVideo(
                 id: rk,
                 title: title,
                 poster: thumb,
+                remarks: remarks,
                 year: (item["year"] as? NSNumber)?.stringValue ?? "",
                 description: (item["summary"] as? String) ?? "",
+                doubanScore: (item["audienceRating"] as? NSNumber)?.doubleValue ?? (item["rating"] as? NSNumber)?.doubleValue,
                 lines: lines
             )
         }
         return CmsListing(page: 1, pageCount: 1, videos: videos)
+    }
+
+    private static func plexDetail(
+        baseUrl: String,
+        token: String,
+        fallback: CmsVideo,
+        session: URLSession
+    ) async throws -> CmsVideo {
+        let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        let reqHeaders = ["X-Plex-Token": token, "Accept": "application/json"]
+        let playHeaders: [String: String] = token.isEmpty ? [:] : ["X-Plex-Token": token]
+
+        let metaObj = try await getJson(
+            urlString: "\(cleanBase)/library/metadata/\(qEnc(fallback.id))",
+            headers: reqHeaders,
+            session: session
+        )
+        let mc = (metaObj["MediaContainer"] as? [String: Any]) ?? [:]
+        let meta = (mc["Metadata"] as? [[String: Any]])?.first ?? [:]
+        let itemType = ((meta["type"] as? String) ?? "").lowercased()
+        let childCount = (meta["childCount"] as? NSNumber)?.intValue ?? 0
+        let leafCount = (meta["leafCount"] as? NSNumber)?.intValue ?? 0
+        let isSeriesOrContainer = itemType == "show" || itemType == "season" || childCount > 0 || leafCount > 0
+
+        var lines: [CmsLine] = []
+        if isSeriesOrContainer {
+            let leavesObj = try await getJson(
+                urlString: "\(cleanBase)/library/metadata/\(qEnc(fallback.id))/allLeaves",
+                headers: reqHeaders,
+                session: session
+            )
+            let leavesMc = (leavesObj["MediaContainer"] as? [String: Any]) ?? [:]
+            let episodes = (leavesMc["Metadata"] as? [[String: Any]]) ?? []
+            var bySeason: [Int: [(epIndex: Int, episode: CmsEpisode)]] = [:]
+
+            for ep in episodes {
+                guard let medias = ep["Media"] as? [[String: Any]],
+                      let firstPart = (medias.first?["Part"] as? [[String: Any]])?.first,
+                      let partKey = firstPart["key"] as? String
+                else { continue }
+                let seasonNum = (ep["parentIndex"] as? NSNumber)?.intValue ?? 1
+                let epNum = (ep["index"] as? NSNumber)?.intValue ?? 0
+                let epTitle = (ep["title"] as? String) ?? "第 \(epNum) 集"
+                let label = epNum > 0 ? "第\(epNum)集 \(epTitle)" : epTitle
+                let playUrl = "\(cleanBase)\(partKey)?X-Plex-Token=\(qEnc(token))"
+                bySeason[seasonNum, default: []].append(
+                    (epNum, CmsEpisode(name: label, url: playUrl, headers: playHeaders))
+                )
+            }
+
+            for seasonNum in bySeason.keys.sorted() {
+                let sortedEps = (bySeason[seasonNum] ?? [])
+                    .sorted { lhs, rhs in
+                        if lhs.epIndex != rhs.epIndex { return lhs.epIndex < rhs.epIndex }
+                        return lhs.episode.name < rhs.episode.name
+                    }
+                    .map(\.episode)
+                if !sortedEps.isEmpty {
+                    lines.append(CmsLine(name: "第 \(seasonNum) 季", episodes: sortedEps))
+                }
+            }
+        }
+
+        if lines.isEmpty,
+           let medias = meta["Media"] as? [[String: Any]],
+           let firstPart = (medias.first?["Part"] as? [[String: Any]])?.first,
+           let partKey = firstPart["key"] as? String
+        {
+            let playUrl = "\(cleanBase)\(partKey)?X-Plex-Token=\(qEnc(token))"
+            lines = [CmsLine(name: "Plex 原画", episodes: [CmsEpisode(name: "正片", url: playUrl, headers: playHeaders)])]
+        }
+        if lines.isEmpty {
+            lines = fallback.lines
+        }
+
+        let poster = (meta["thumb"] as? String).map { "\(cleanBase)\($0)?X-Plex-Token=\(qEnc(token))" } ?? fallback.poster
+        let title = (meta["title"] as? String) ?? fallback.title
+        let year = (meta["year"] as? NSNumber)?.stringValue ?? fallback.year
+        let summary = (meta["summary"] as? String) ?? fallback.description
+        let score = (meta["audienceRating"] as? NSNumber)?.doubleValue
+            ?? (meta["rating"] as? NSNumber)?.doubleValue
+            ?? fallback.doubanScore
+
+        return CmsVideo(
+            id: fallback.id,
+            title: title,
+            poster: poster,
+            remarks: fallback.remarks,
+            year: year,
+            description: summary,
+            doubanScore: score,
+            lines: lines
+        )
     }
 
     // MARK: - WebDAV Media Folder
@@ -411,54 +689,177 @@ public enum ExternalMediaLibraryDispatcher {
         account: MediaLibraryAccount,
         password: String,
         subPath: String,
+        query: String,
         session: URLSession
     ) async throws -> CmsListing {
         let cleanBase = account.baseUrl.hasSuffix("/") ? String(account.baseUrl.dropLast()) : account.baseUrl
         let cleanSub = subPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let targetStr = cleanSub.isEmpty ? "\(cleanBase)/" : "\(cleanBase)/\(cleanSub)/"
+        let encodedSub: String = cleanSub
+            .split(separator: "/")
+            .map { seg -> String in
+                let raw = String(seg)
+                let decoded = raw.removingPercentEncoding ?? raw
+                var allowed = CharacterSet.urlPathAllowed
+                allowed.remove(charactersIn: "/?#")
+                return decoded.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+            }
+            .joined(separator: "/")
+        let targetStr = encodedSub.isEmpty ? "\(cleanBase)/" : "\(cleanBase)/\(encodedSub)/"
         guard let url = URL(string: targetStr) else { throw MarcoError.invalidFormat("无效的 WebDAV 目录地址") }
 
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = "PROPFIND"
         req.setValue("1", forHTTPHeaderField: "Depth")
+        req.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data(
+            """
+            <?xml version="1.0" encoding="utf-8"?>
+            <D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:resourcetype/><D:getcontentlength/></D:prop></D:propfind>
+            """.utf8
+        )
+        var authHeaders: [String: String] = [:]
         if !account.username.isEmpty || !password.isEmpty {
-            let auth = Data("\(account.username):\(password)".utf8).base64EncodedString()
-            req.setValue("Basic \(auth)", forHTTPHeaderField: "Authorization")
+            let auth = "Basic \(Data("\(account.username):\(password)".utf8).base64EncodedString())"
+            req.setValue(auth, forHTTPHeaderField: "Authorization")
+            authHeaders["Authorization"] = auth
         }
         let (data, resp) = try await session.marcoData(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("WebDAV PROPFIND 返回 HTTP \(http.statusCode)")
         }
         let xml = String(decoding: data, as: UTF8.self)
-        guard let hrefRe = try? NSRegularExpression(pattern: #"<(?:[a-zA-Z0-9_-]+:)?href>([^<]+)</(?:[a-zA-Z0-9_-]+:)?href>"#, options: [.caseInsensitive]) else {
-            return CmsListing()
+        var videos = webdavParsePropfindXml(
+            xml,
+            baseUrl: cleanBase,
+            targetUrlString: targetStr,
+            currentSubPath: cleanSub,
+            authHeaders: authHeaders
+        )
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !trimmedQuery.isEmpty {
+            videos = videos.filter { $0.title.lowercased().contains(trimmedQuery) }
         }
-        var videos: [CmsVideo] = []
-        let authHeaders: [String: String] = (!account.username.isEmpty || !password.isEmpty)
-            ? ["Authorization": "Basic \(Data("\(account.username):\(password)".utf8).base64EncodedString())"]
-            : [:]
-        for m in hrefRe.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)) {
-            guard let r = Range(m.range(at: 1), in: xml) else { continue }
-            let href = String(xml[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let fullUrl = CmsParser.resolveUrl(base: targetStr, relative: href)
-            if fullUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == targetStr.trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
+        return CmsListing(page: 1, pageCount: 1, videos: videos)
+    }
+
+    /// Parses a WebDAV `PROPFIND` XML multistatus response with namespace-agnostic `<*:collection`
+    /// folder detection and returns sorted folder + playable video entries.
+    public static func webdavParsePropfindXml(
+        _ xml: String,
+        baseUrl: String,
+        targetUrlString: String,
+        currentSubPath: String,
+        authHeaders: [String: String]
+    ) -> [CmsVideo] {
+        guard let responseRe = try? NSRegularExpression(
+            pattern: #"<(?:[a-zA-Z0-9_-]+:)?response\b[^>]*>([\s\S]*?)</(?:[a-zA-Z0-9_-]+:)?response>"#,
+            options: [.caseInsensitive]
+        ),
+            let hrefRe = try? NSRegularExpression(
+                pattern: #"<(?:[a-zA-Z0-9_-]+:)?href\b[^>]*>([^<]+)</(?:[a-zA-Z0-9_-]+:)?href>"#,
+                options: [.caseInsensitive]
+            ),
+            let collectionRe = try? NSRegularExpression(
+                pattern: #"<(?:[a-zA-Z0-9_-]+:)?collection\b[^>]*/?>"#,
+                options: [.caseInsensitive]
+            )
+        else {
+            return []
+        }
+
+        let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        let basePath = normalizeDavPath(URL(string: cleanBase)?.path ?? "")
+        let targetPath = normalizeDavPath(URL(string: targetUrlString)?.path ?? "")
+
+        var folders: [CmsVideo] = []
+        var files: [CmsVideo] = []
+        var seenIds = Set<String>()
+
+        let matches = responseRe.matches(in: xml, range: NSRange(xml.startIndex..., in: xml))
+        let blocks: [String]
+        if !matches.isEmpty {
+            blocks = matches.compactMap { m in
+                Range(m.range(at: 1), in: xml).map { String(xml[$0]) }
+            }
+        } else {
+            // Fallback for non-standard servers omitting <response> wrapper
+            blocks = hrefRe.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)).compactMap { m in
+                Range(m.range, in: xml).map { String(xml[$0]) }
+            }
+        }
+
+        for block in blocks {
+            guard let hrefMatch = hrefRe.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)),
+                  let hrefRange = Range(hrefMatch.range(at: 1), in: block)
+            else { continue }
+
+            let rawHref = decodeXmlEntities(String(block[hrefRange])).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawHref.isEmpty else { continue }
+
+            let fullUrl = CmsParser.resolveUrl(base: targetUrlString, relative: rawHref)
+            let fullPath = normalizeDavPath(URL(string: fullUrl)?.path ?? rawHref)
+
+            // Skip self directory entry
+            if fullPath == targetPath ||
+                fullUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == targetUrlString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            {
                 continue
             }
-            let decodedName = (href.removingPercentEncoding ?? href).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let leaf = (decodedName as NSString).lastPathComponent
-            guard !leaf.isEmpty else { continue }
-            if isVideoFileName(leaf) {
-                videos.append(
+
+            let decodedLeaf = (fullPath as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !decodedLeaf.isEmpty, decodedLeaf != ".", decodedLeaf != ".." else { continue }
+
+            let isCollection = collectionRe.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)) != nil
+                || rawHref.hasSuffix("/")
+
+            if isCollection {
+                let childSubPath: String = {
+                    if !basePath.isEmpty && fullPath.hasPrefix(basePath + "/") {
+                        return String(fullPath.dropFirst(basePath.count + 1))
+                    }
+                    if basePath.isEmpty && !fullPath.isEmpty {
+                        return fullPath
+                    }
+                    return currentSubPath.isEmpty ? decodedLeaf : "\(currentSubPath)/\(decodedLeaf)"
+                }()
+                guard !childSubPath.isEmpty, seenIds.insert("dir:\(childSubPath)").inserted else { continue }
+                folders.append(
+                    CmsVideo(
+                        id: childSubPath,
+                        title: decodedLeaf,
+                        remarks: "WebDAV 文件夹",
+                        tag: folderTag
+                    )
+                )
+            } else if isVideoFileName(decodedLeaf) {
+                guard seenIds.insert("file:\(fullUrl)").inserted else { continue }
+                files.append(
                     CmsVideo(
                         id: fullUrl,
-                        title: cleanMediaTitle(leaf),
-                        remarks: (leaf as NSString).pathExtension.uppercased(),
+                        title: cleanMediaTitle(decodedLeaf),
+                        remarks: (decodedLeaf as NSString).pathExtension.uppercased(),
                         lines: [CmsLine(name: "WebDAV 原画", episodes: [CmsEpisode(name: "正片", url: fullUrl, headers: authHeaders)])]
                     )
                 )
             }
         }
-        return CmsListing(page: 1, pageCount: 1, videos: videos)
+
+        folders.sort { $0.title.lowercased() < $1.title.lowercased() }
+        files.sort { $0.title.lowercased() < $1.title.lowercased() }
+        return folders + files
+    }
+
+    private static func normalizeDavPath(_ raw: String) -> String {
+        let decoded = raw.removingPercentEncoding ?? raw
+        return decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private static func decodeXmlEntities(_ s: String) -> String {
+        s.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
     }
 
     // MARK: - AList / OpenList
@@ -514,8 +915,14 @@ public enum ExternalMediaLibraryDispatcher {
             password: password,
             domain: account.domain
         )
-        defer { Task { await client.close() } }
-        let entries = try await client.listDirectory(relativePath)
+        let entries: [Smb2Entry]
+        do {
+            entries = try await client.listDirectory(relativePath)
+            await client.close()
+        } catch {
+            await client.close()
+            throw error
+        }
         let videos: [CmsVideo] = entries.compactMap { entry in
             if entry.isDir {
                 return CmsVideo(id: entry.relativePath, title: entry.name, remarks: "SMB 文件夹", tag: folderTag)

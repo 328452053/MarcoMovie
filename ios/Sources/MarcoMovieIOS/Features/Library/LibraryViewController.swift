@@ -15,8 +15,10 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
     private let privacyPill = UILabel()
     private let progressBar = UIProgressView(progressViewStyle: .default)
     private let actionButton = UIButton(type: .system)
+    private let deleteButton = UIButton(type: .system)
 
     var onActionTapped: (() -> Void)?
+    var onDeleteTapped: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -47,13 +49,24 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
         actionButton.translatesAutoresizingMaskIntoConstraints = false
         actionButton.titleLabel?.font = MarcoTypography.caption
         actionButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         actionButton.addTarget(self, action: #selector(handleAction), for: .touchUpInside)
+
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.setImage(
+            MarcoSymbols.image("trash", pointSize: 14, weight: .medium, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        deleteButton.accessibilityLabel = "删除下载"
+        deleteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
 
         card.addSubview(titleLabel)
         card.addSubview(subtitleLabel)
         card.addSubview(privacyPill)
         card.addSubview(progressBar)
         card.addSubview(actionButton)
+        card.addSubview(deleteButton)
 
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -68,8 +81,13 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
             privacyPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             privacyPill.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -10),
 
+            deleteButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            deleteButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            deleteButton.widthAnchor.constraint(equalToConstant: 30),
+            deleteButton.heightAnchor.constraint(equalToConstant: 30),
+
             actionButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            actionButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            actionButton.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -6),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
@@ -119,6 +137,11 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
     @objc private func handleAction() {
         MarcoHaptics.selection()
         onActionTapped?()
+    }
+
+    @objc private func handleDelete() {
+        MarcoHaptics.warning()
+        onDeleteTapped?()
     }
 }
 
@@ -262,10 +285,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
     private var activeTab: HubTab = .favorites
     private var cachedDownloads: [DownloadTask] = []
+    private var netdiskQrPollTask: Task<Void, Never>?
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        title = "我的片库"
+        navigationItem.title = "我的片库"
         view.backgroundColor = MarcoColors.canvasBackground
 
         setupSegmentHeader()
@@ -276,6 +300,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     }
 
     deinit {
+        netdiskQrPollTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -455,6 +480,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadGroupRowCell.reuseIdentifier, for: ip) as! DownloadGroupRowCell
                 cell.configure(task: task)
                 cell.onActionTapped = { [weak self] in self?.handleDownloadAction(task) }
+                cell.onDeleteTapped = { [weak self] in self?.confirmDeleteDownload(task) }
                 return cell
 
             case .netdisk(let provider):
@@ -554,11 +580,14 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     private func reloadData() {
         let store = AppStateStore.shared
         Task {
+            #if DEBUG || targetEnvironment(simulator)
             if store.isSimulatorDemoMode {
                 cachedDownloads = SimulatorDemoFixtures.downloads
-            } else {
-                cachedDownloads = await store.downloadManager.allTasks(includePrivate: store.isPrivacySpaceUnlocked)
+                applySnapshot()
+                return
             }
+            #endif
+            cachedDownloads = await store.downloadManager.allTasks(includePrivate: store.isPrivacySpaceUnlocked)
             applySnapshot()
         }
     }
@@ -566,10 +595,12 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     private func applySnapshot() {
         let store = AppStateStore.shared
         var snapshot = NSDiffableDataSourceSnapshot<SectionKind, HubItem>()
+        var isCurrentTabEmpty = false
 
         switch activeTab {
         case .favorites:
             let items: [FavoriteItem]
+            #if DEBUG || targetEnvironment(simulator)
             if store.isSimulatorDemoMode {
                 items = SimulatorDemoFixtures.favorites
             } else if store.isPrivacySpaceUnlocked {
@@ -577,22 +608,25 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             } else {
                 items = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }
             }
+            #else
+            if store.isPrivacySpaceUnlocked {
+                items = store.storage.privateFavorites() + store.storage.favorites()
+            } else {
+                items = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }
+            }
+            #endif
+            isCurrentTabEmpty = items.isEmpty
             snapshot.appendSections([.main])
             snapshot.appendItems(items.map { .favorite($0) }, toSection: .main)
 
         case .history:
-            let items: [WatchHistoryItem]
-            if store.isSimulatorDemoMode {
-                items = SimulatorDemoFixtures.watchHistory
-            } else {
-                items = store.storage.watchHistory().filter {
-                    store.isPrivacySpaceUnlocked || !store.config.isPrivateSiteKey($0.site)
-                }
-            }
+            let items = store.visibleWatchHistory()
+            isCurrentTabEmpty = items.isEmpty
             snapshot.appendSections([.main])
             snapshot.appendItems(items.map { .history($0) }, toSection: .main)
 
         case .downloads:
+            isCurrentTabEmpty = cachedDownloads.isEmpty
             let grouped = Dictionary(grouping: cachedDownloads, by: { $0.title.isEmpty ? "未命名缓存" : $0.title })
             for seriesTitle in grouped.keys.sorted() {
                 let sec = SectionKind.downloadSeries(seriesTitle)
@@ -614,6 +648,243 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         }
 
         dataSource.apply(snapshot, animatingDifferences: false)
+        updateNavigationButtons(historyNonEmpty: activeTab == .history && !isCurrentTabEmpty && !store.isSimulatorDemoMode)
+        updateEmptyState(isEmpty: isCurrentTabEmpty)
+    }
+
+    private func updateNavigationButtons(historyNonEmpty: Bool) {
+        if historyNonEmpty {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "清空记录",
+                style: .plain,
+                target: self,
+                action: #selector(confirmClearWatchHistory)
+            )
+            navigationItem.rightBarButtonItem?.tintColor = MarcoColors.destructive
+        } else {
+            navigationItem.rightBarButtonItem = nil
+        }
+    }
+
+    private func updateEmptyState(isEmpty: Bool) {
+        guard isEmpty else {
+            collectionView.backgroundView = nil
+            return
+        }
+        switch activeTab {
+        case .favorites:
+            collectionView.backgroundView = makeEmptyStateView(
+                symbol: "heart.slash",
+                title: "暂无收藏影片",
+                subtitle: "在影片详情页轻点「收藏」，您喜爱的影视作品将在此集中展示。"
+            )
+        case .history:
+            collectionView.backgroundView = makeEmptyStateView(
+                symbol: "clock",
+                title: "暂无观看记录",
+                subtitle: "播放任意影片后，观看进度与续播断点将自动记录在这里。"
+            )
+        case .downloads:
+            collectionView.backgroundView = makeEmptyStateView(
+                symbol: "arrow.down.circle",
+                title: "暂无离线缓存",
+                subtitle: "在影片详情页轻点「离线」选择剧集，即可将视频缓存至本地离线观看。"
+            )
+        case .netdisks, .mediaServers:
+            collectionView.backgroundView = nil
+        }
+    }
+
+    private func makeEmptyStateView(symbol: String, title: String, subtitle: String) -> UIView {
+        let container = UIView()
+        let stack = UIStackView()
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.alignment = .center
+
+        let icon = UIImageView(image: MarcoSymbols.image(
+            symbol,
+            pointSize: 38,
+            weight: .regular,
+            hierarchicalColor: MarcoColors.tertiaryText
+        ))
+        icon.contentMode = .scaleAspectFit
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = MarcoTypography.sectionHeader
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.textAlignment = .center
+
+        let subLabel = UILabel()
+        subLabel.text = subtitle
+        subLabel.font = MarcoTypography.body
+        subLabel.textColor = MarcoColors.secondaryText
+        subLabel.textAlignment = .center
+        subLabel.numberOfLines = 0
+
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(subLabel)
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -24),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -32),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+        ])
+        return container
+    }
+
+    @objc private func confirmClearWatchHistory() {
+        let alert = UIAlertController(
+            title: "清空观看记录",
+            message: "确认清空所有观看历史与续播进度？此操作不可撤销。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+            let store = AppStateStore.shared
+            store.storage.clearWatchHistory()
+            store.notifyMutatedPublicData()
+            self?.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    // MARK: - Context Menus (Favorites / History / Downloads)
+
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        contextMenuConfigurationForItemAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard let item = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        switch item {
+        case .favorite(let fav):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let openAction = UIAction(title: "查看详情", image: UIImage(systemName: "info.circle")) { _ in
+                    self?.openFavorite(fav, sourceView: (collectionView.cellForItem(at: indexPath) as? PosterCardCell)?.zoomSourceView)
+                }
+                let removeAction = UIAction(
+                    title: "取消收藏",
+                    image: UIImage(systemName: "heart.slash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.removeFavoriteItem(fav)
+                }
+                return UIMenu(title: fav.title, children: [openAction, removeAction])
+            }
+
+        case .history(let hist):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let resumeAction = UIAction(title: "继续观看", image: UIImage(systemName: "play.fill")) { _ in
+                    self?.openHistory(hist)
+                }
+                let deleteAction = UIAction(
+                    title: "删除此条记录",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    let store = AppStateStore.shared
+                    store.storage.removeWatchHistory(site: hist.site, id: hist.id)
+                    store.notifyMutatedPublicData()
+                    self?.reloadData()
+                }
+                return UIMenu(title: hist.title, children: [resumeAction, deleteAction])
+            }
+
+        case .download(let task):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let primaryTitle: String
+                let primaryIcon: String
+                switch task.status {
+                case .completed: primaryTitle = "离线播放"; primaryIcon = "play.fill"
+                case .downloading, .queued: primaryTitle = "暂停下载"; primaryIcon = "pause.fill"
+                case .paused, .failed: primaryTitle = "继续下载"; primaryIcon = "arrow.clockwise"
+                }
+                let primaryAction = UIAction(title: primaryTitle, image: UIImage(systemName: primaryIcon)) { _ in
+                    self?.handleDownloadAction(task)
+                }
+                let deleteAction = UIAction(
+                    title: "删除缓存与本地文件",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.confirmDeleteDownload(task)
+                }
+                return UIMenu(title: "\(task.title) · \(task.episodeName)", children: [primaryAction, deleteAction])
+            }
+
+        default:
+            return nil
+        }
+    }
+
+    private func removeFavoriteItem(_ fav: FavoriteItem) {
+        let store = AppStateStore.shared
+        let privFavs = store.storage.privateFavorites()
+        if privFavs.contains(where: { $0.key == fav.key }) {
+            let filtered = privFavs.filter { $0.key != fav.key }
+            store.storage.savePrivateFavorites(filtered)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.storage.removeFavorite(site: fav.site, id: fav.id)
+            store.notifyMutatedPublicData()
+        }
+        reloadData()
+    }
+
+    private func confirmDeleteDownload(_ task: DownloadTask) {
+        let alert = UIAlertController(
+            title: "删除离线缓存",
+            message: "将移除《\(task.title)》\(task.episodeName) 的下载记录及本地媒体文件，确认删除？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            Task { [weak self] in
+                await AppStateStore.shared.downloadManager.delete(taskId: task.id, removeFiles: true)
+                await MainActor.run {
+                    self?.reloadData()
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func openFavorite(_ fav: FavoriteItem, sourceView: UIView?) {
+        let store = AppStateStore.shared
+        let site = store.storage.resolveSite(matching: fav.site, in: store.visibleAvailableSites())
+            ?? AppStateStore.makeSyntheticPlaybackSite(key: fav.site, name: "收藏片源")
+        var video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode,
+           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == fav.id })
+        {
+            video = demoVideo
+        }
+        #endif
+        let detail = VideoDetailViewController(video: video, site: site)
+        MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak sourceView] in sourceView })
+    }
+
+    private func openHistory(_ hist: WatchHistoryItem) {
+        let store = AppStateStore.shared
+        let site = store.storage.resolveSite(matching: hist.site, in: store.visibleAvailableSites())
+            ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
+        var video = CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode,
+           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == hist.id })
+        {
+            video = demoVideo
+        }
+        #endif
+        let detail = VideoDetailViewController(video: video, site: site, autoResumeHistory: hist)
+        navigationController?.pushViewController(detail, animated: true)
     }
 
     // MARK: - Selection & Actions
@@ -625,21 +896,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
         switch item {
         case .favorite(let fav):
-            let site = store.visibleAvailableSites().first(where: { $0.key == fav.site })
-                ?? AppStateStore.makeSyntheticPlaybackSite(key: fav.site, name: "收藏片源")
-            let video = SimulatorDemoFixtures.videos.first(where: { $0.id == fav.id })
-                ?? CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
-            let detail = VideoDetailViewController(video: video, site: site)
             let cell = collectionView.cellForItem(at: indexPath) as? PosterCardCell
-            MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak cell] in cell?.zoomSourceView })
+            openFavorite(fav, sourceView: cell?.zoomSourceView)
 
         case .history(let hist):
-            let site = store.visibleAvailableSites().first(where: { $0.key == hist.site })
-                ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
-            let video = SimulatorDemoFixtures.videos.first(where: { $0.id == hist.id })
-                ?? CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
-            let detail = VideoDetailViewController(video: video, site: site, autoResumeHistory: hist)
-            navigationController?.pushViewController(detail, animated: true)
+            openHistory(hist)
 
         case .download(let task):
             handleDownloadAction(task)
@@ -650,10 +911,8 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 navigationController?.pushViewController(browser, animated: true)
             } else if let kind = NetdiskDriveKind(identifier: provider.rawValue) {
                 NetdiskWebAuthViewController.present(from: self, drive: kind) { [weak self] result in
-                    if case .credential(let cred) = result {
-                        try? AppStateStore.shared.storage.setNetdiskCredential(cred, for: provider.rawValue)
-                        self?.reloadData()
-                    }
+                    guard let self = self, let result = result else { return }
+                    self.handleNetdiskAuthResult(result, for: provider)
                 }
             }
 
@@ -688,13 +947,94 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             navigationController?.pushViewController(browser, animated: true)
 
         case .blurayInfo:
-            let alert = UIAlertController(
+            showAlert(
                 title: "蓝光 ISO 与原盘播放",
-                message: "前往「设置 → 媒体库与局域网」添加 SMB2 / WebDAV / Emby 后，即可直接浏览与播放 BDMV / ISO 蓝光原盘。",
-                preferredStyle: .alert
+                message: "前往「设置 → 媒体库与局域网」添加 SMB2 / WebDAV / Emby 后，即可直接浏览与播放 BDMV / ISO 蓝光原盘。"
             )
-            alert.addAction(UIAlertAction(title: "好的", style: .default))
-            present(alert, animated: true)
+        }
+    }
+
+    private func handleNetdiskAuthResult(_ result: NetdiskAuthWebResult, for provider: NetdiskProvider) {
+        switch result {
+        case .credential(let raw):
+            let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: provider.rawValue, rawCredential: raw)
+            do {
+                try AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+                reloadData()
+            } catch {
+                showAlert(title: "凭据保存失败", message: error.localizedDescription)
+            }
+        case .bizExt(let b64):
+            guard let rt = NetdiskService.extractAliRefreshTokenFromBizExt(b64) else {
+                showAlert(title: "授权解析失败", message: "未能从阿里云盘回调中解析刷新令牌，请重试或改用扫码登录。")
+                return
+            }
+            let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: provider.rawValue, rawCredential: "ali_token=\(rt)")
+            do {
+                try AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+                reloadData()
+            } catch {
+                showAlert(title: "凭据保存失败", message: error.localizedDescription)
+            }
+        case .openScanApp:
+            launchNetdiskQrLogin(for: provider)
+        }
+    }
+
+    private func launchNetdiskQrLogin(for provider: NetdiskProvider) {
+        netdiskQrPollTask?.cancel()
+        let alert = UIAlertController(title: "\(provider.displayName) 扫码登录", message: "正在获取登录二维码…", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.netdiskQrPollTask?.cancel()
+        })
+        present(alert, animated: true)
+
+        netdiskQrPollTask = Task { [weak self, weak alert] in
+            guard let self = self else { return }
+            do {
+                let session = try await AppStateStore.shared.netdiskService.startQrSession(driveKey: provider.rawValue)
+                if let qrImg = MarcoQrCodeGenerator.image(for: session.qrUrl, size: CGSize(width: 200, height: 200)) {
+                    let imgVC = UIViewController()
+                    let iv = UIImageView(image: qrImg)
+                    iv.contentMode = .scaleAspectFit
+                    iv.translatesAutoresizingMaskIntoConstraints = false
+                    imgVC.view.addSubview(iv)
+                    NSLayoutConstraint.activate([
+                        iv.centerXAnchor.constraint(equalTo: imgVC.view.centerXAnchor),
+                        iv.topAnchor.constraint(equalTo: imgVC.view.topAnchor, constant: 8),
+                        iv.bottomAnchor.constraint(equalTo: imgVC.view.bottomAnchor, constant: -8),
+                        iv.widthAnchor.constraint(equalToConstant: 184),
+                        iv.heightAnchor.constraint(equalToConstant: 184),
+                    ])
+                    alert?.setValue(imgVC, forKey: "contentViewController")
+                }
+                alert?.message = "请使用对应网盘 App 扫描二维码并确认登录"
+
+                for _ in 0..<60 {
+                    if Task.isCancelled { return }
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let poll = await AppStateStore.shared.netdiskService.pollQrSession(session)
+                    alert?.message = poll.message
+                    if poll.state == .confirmed && !poll.credential.isEmpty {
+                        let normalized = NetdiskSessionValidator.normalizeCredential(
+                            driveKey: provider.rawValue,
+                            rawCredential: poll.credential
+                        )
+                        try? AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+                        alert?.dismiss(animated: true)
+                        self.reloadData()
+                        return
+                    }
+                    if poll.state == .expired {
+                        return
+                    }
+                }
+            } catch {
+                alert?.message = error.localizedDescription
+            }
         }
     }
 
@@ -718,5 +1058,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 reloadData()
             }
         }
+    }
+
+    private func showAlert(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好的", style: .default))
+        present(alert, animated: true)
     }
 }

@@ -75,7 +75,14 @@ public final class AppStateStore {
     public private(set) var config: CmsConfig = CmsConfig()
     public private(set) var activeSite: CmsSite?
     public private(set) var isPrivacySpaceUnlocked: Bool = false
+    #if DEBUG || targetEnvironment(simulator)
     public var isSimulatorDemoMode: Bool = false
+    #else
+    public var isSimulatorDemoMode: Bool {
+        get { false }
+        set {}
+    }
+    #endif
     public private(set) var cachedAiLabClaims: AiLabPasscodeClaims?
     public private(set) var latestDownloadProgress: [String: DownloadProgressEvent] = [:]
 
@@ -85,6 +92,8 @@ public final class AppStateStore {
     private static let requiredLogoTaps = 5
 
     private var logoTapTimestamps: [TimeInterval] = []
+    private var autoSyncTask: Task<Void, Never>?
+    private var isAutoSyncRunning = false
 
     private init() {
         let storage = IOSStorageManager()
@@ -112,16 +121,38 @@ public final class AppStateStore {
     // MARK: - Bootstrapping & Lifecycle
 
     private func bootstrap() {
-        // 1. Run idempotent zero-loss Flutter v0.8.7 migration on first native launch.
+        // 1. Wire WKWebView headless media sniffer into CmsClient for web-sniff play URLs.
+        cmsClient.setWebSniffer { url, headers, rules, ads, timeoutMs in
+            let mappedRules: [WebSniffRule] = rules.map { rule in
+                WebSniffRule(
+                    hosts: rule.hosts,
+                    regex: rule.regex,
+                    exclude: rule.exclude,
+                    clickScript: rule.combinedClickScript
+                )
+            }
+            guard let sniffed = await HeadlessMediaWebSniffer.sniff(
+                urlString: url,
+                headers: headers,
+                timeoutMs: timeoutMs,
+                rules: mappedRules,
+                ads: ads
+            ) else {
+                return nil
+            }
+            return (url: sniffed.url, headers: sniffed.headers)
+        }
+
+        // 2. Run idempotent zero-loss Flutter v0.8.7 migration on first native launch.
         lastMigrationReport = LegacyFlutterMigrator.migrateIfNeeded(into: storage)
 
-        // 2. Apply persisted theme mode across UIKit appearance system.
+        // 3. Apply persisted theme mode across UIKit appearance system.
         applyStoredTheme(animated: false)
 
-        // 3. Hydrate cached AI Lab passcode status from Keychain.
+        // 4. Hydrate cached AI Lab passcode status from Keychain.
         reloadAiLabClaims()
 
-        // 4. Wire download progress broadcast to NotificationCenter.
+        // 5. Wire download progress broadcast to NotificationCenter.
         Task {
             await downloadManager.setProgressHandler { event in
                 Task { @MainActor in
@@ -130,11 +161,14 @@ public final class AppStateStore {
             }
         }
 
-        // 5. Wire LAN config server callbacks.
+        // 6. Wire LAN config server callbacks.
         configureLanServerCallbacks(lanServer)
 
-        // 6. Load merged CMS config & active site.
+        // 7. Load merged CMS config (with site overrides applied) & active site.
         reloadConfig()
+
+        // 8. Trigger debounced startup WebDAV auto-sync when enabled.
+        scheduleAutoSyncIfEnabled(delaySeconds: 1.5)
     }
 
     public func handleSceneDidBecomeActive() {
@@ -156,18 +190,21 @@ public final class AppStateStore {
     // MARK: - Config, Sites & Subscriptions
 
     public func reloadConfig() {
-        config = storage.mergedConfig()
+        let rawMerged = storage.mergedConfig()
+        config = storage.applySiteOverrides(to: rawMerged)
         let pool = visibleAvailableSites()
         let prefs = storage.preferences()
 
-        if let current = activeSite, pool.contains(where: { $0.key == current.key }) {
-            activeSite = pool.first(where: { $0.key == current.key })
+        if let current = activeSite,
+           let resolvedCurrent = storage.resolveSite(matching: current.key, in: pool)
+        {
+            activeSite = resolvedCurrent
         } else if !prefs.selectedSiteKey.isEmpty,
-                  let selected = pool.first(where: { $0.key == prefs.selectedSiteKey })
+                  let selected = storage.resolveSite(matching: prefs.selectedSiteKey, in: pool)
         {
             activeSite = selected
         } else if !prefs.preferredSiteKey.isEmpty,
-                  let preferred = pool.first(where: { $0.key == prefs.preferredSiteKey })
+                  let preferred = storage.resolveSite(matching: prefs.preferredSiteKey, in: pool)
         {
             activeSite = preferred
         } else {
@@ -178,21 +215,46 @@ public final class AppStateStore {
     }
 
     public func visibleAvailableSites() -> [CmsSite] {
+        #if DEBUG || targetEnvironment(simulator)
         if isSimulatorDemoMode {
             return SimulatorDemoFixtures.sites
         }
+        #endif
         return isPrivacySpaceUnlocked ? config.availableSites : config.publicAvailableSites
     }
 
+    public func visibleWatchHistory() -> [WatchHistoryItem] {
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode {
+            return SimulatorDemoFixtures.watchHistory
+        }
+        #endif
+        if isPrivacySpaceUnlocked {
+            return storage.watchHistory()
+        }
+        return storage.visiblePublicWatchHistory(for: config)
+    }
+
     public func visibleLiveSources() -> [LiveSource] {
+        #if DEBUG || targetEnvironment(simulator)
         if isSimulatorDemoMode {
             return SimulatorDemoFixtures.liveSources
         }
+        #endif
         let mergedLives = isPrivacySpaceUnlocked ? config.allSupportedLives : config.publicSupportedLives
         let standalone = storage.standaloneLiveSources()
             .filter { $0.enabled }
             .map { $0.toLiveSource() }
-        return standalone + mergedLives
+        var seenKeys = Set<String>()
+        var deduped: [LiveSource] = []
+        for source in standalone + mergedLives {
+            let normalizedUrl = source.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = !normalizedUrl.isEmpty ? "url:\(normalizedUrl)" : "id:\(source.id)"
+            if seenKeys.insert(key).inserted {
+                deduped.append(source)
+            }
+        }
+        return deduped
     }
 
     public func selectSite(_ site: CmsSite) {
@@ -212,25 +274,45 @@ public final class AppStateStore {
         group: String = "默认分组",
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
+        let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
         let fetched = try await cmsClient.fetchConfig(
-            from: rawUrl,
+            from: normalized,
             defaultGroup: group,
             isPrivate: isPrivate,
             defaultName: name
         )
         let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (URL(string: CmsParser.extractAndNormalizeUrl(rawUrl))?.host ?? "订阅源")
+            ? (URL(string: normalized)?.host ?? "订阅源")
             : name.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let saved = try storage.upsertSubscription(
-            name: resolvedName,
-            url: CmsParser.extractAndNormalizeUrl(rawUrl),
-            rawContent: fetched.rawContent,
-            group: group,
-            isPrivate: isPrivate,
-            depots: fetched.config.depots
-        )
+        let saved: (entry: SubscriptionEntry, config: CmsConfig)
+        if fetched.config.isMultiDepotOnly, let firstDepot = fetched.config.depots.first {
+            let depotFetched = try await cmsClient.fetchDepotConfig(firstDepot)
+            saved = try storage.upsertSubscription(
+                name: resolvedName.isEmpty ? firstDepot.name : resolvedName,
+                url: firstDepot.url,
+                rawContent: depotFetched.rawContent,
+                group: group,
+                isPrivate: isPrivate,
+                warehouseUrl: normalized,
+                activeDepotUrl: firstDepot.url,
+                activeDepotName: firstDepot.name,
+                depots: fetched.config.depots
+            )
+        } else {
+            saved = try storage.upsertSubscription(
+                name: resolvedName,
+                url: normalized,
+                rawContent: fetched.rawContent,
+                group: group,
+                isPrivate: isPrivate,
+                depots: fetched.config.depots
+            )
+        }
         reloadConfig()
+        if !saved.entry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         return saved.entry
     }
 
@@ -257,6 +339,9 @@ public final class AppStateStore {
             depots: parsed.depots
         )
         reloadConfig()
+        if !saved.entry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         return saved.entry
     }
 
@@ -276,6 +361,159 @@ public final class AppStateStore {
             depots: subscription.depots
         )
         reloadConfig()
+        if !subscription.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+    }
+
+    /// Re-fetches a remote URL or multi-depot warehouse subscription and updates local content/depots in place.
+    @discardableResult
+    public func refreshSubscription(_ subscription: SubscriptionEntry) async throws -> SubscriptionEntry {
+        let cleanWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = subscription.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanActiveDepot = subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let saved: (entry: SubscriptionEntry, config: CmsConfig)
+        if !cleanWarehouse.isEmpty {
+            let whFetched = try await cmsClient.fetchConfig(
+                from: cleanWarehouse,
+                defaultGroup: subscription.group,
+                isPrivate: subscription.isEffectivelyPrivate,
+                subscriptionId: subscription.id,
+                defaultName: subscription.name
+            )
+            let updatedDepots = whFetched.config.depots.isEmpty ? subscription.depots : whFetched.config.depots
+            let chosenDepot = updatedDepots.first(where: { $0.url == cleanActiveDepot })
+                ?? updatedDepots.first(where: { $0.name == subscription.activeDepotName })
+                ?? updatedDepots.first
+            if let depot = chosenDepot {
+                let depotFetched = try await cmsClient.fetchDepotConfig(depot)
+                saved = try storage.upsertSubscription(
+                    id: subscription.id,
+                    name: subscription.name,
+                    url: depot.url,
+                    rawContent: depotFetched.rawContent,
+                    group: subscription.group,
+                    isPrivate: subscription.isPrivate,
+                    enabled: subscription.enabled,
+                    warehouseUrl: cleanWarehouse,
+                    activeDepotUrl: depot.url,
+                    activeDepotName: depot.name,
+                    depots: updatedDepots
+                )
+            } else {
+                saved = try storage.upsertSubscription(
+                    id: subscription.id,
+                    name: subscription.name,
+                    url: cleanWarehouse,
+                    rawContent: whFetched.rawContent,
+                    group: subscription.group,
+                    isPrivate: subscription.isPrivate,
+                    enabled: subscription.enabled,
+                    warehouseUrl: cleanWarehouse,
+                    depots: updatedDepots
+                )
+            }
+        } else {
+            let targetUrl = !cleanActiveDepot.isEmpty ? cleanActiveDepot : cleanUrl
+            guard !targetUrl.isEmpty else {
+                throw MarcoError.invalidFormat("本地 JSON 订阅不含远程地址，无法在线刷新")
+            }
+            let fetched = try await cmsClient.fetchConfig(
+                from: targetUrl,
+                defaultGroup: subscription.group,
+                isPrivate: subscription.isEffectivelyPrivate,
+                subscriptionId: subscription.id,
+                defaultName: subscription.name
+            )
+            if fetched.config.isMultiDepotOnly, let firstDepot = fetched.config.depots.first {
+                let depotFetched = try await cmsClient.fetchDepotConfig(firstDepot)
+                saved = try storage.upsertSubscription(
+                    id: subscription.id,
+                    name: subscription.name,
+                    url: firstDepot.url,
+                    rawContent: depotFetched.rawContent,
+                    group: subscription.group,
+                    isPrivate: subscription.isPrivate,
+                    enabled: subscription.enabled,
+                    warehouseUrl: targetUrl,
+                    activeDepotUrl: firstDepot.url,
+                    activeDepotName: firstDepot.name,
+                    depots: fetched.config.depots
+                )
+            } else {
+                saved = try storage.upsertSubscription(
+                    id: subscription.id,
+                    name: subscription.name,
+                    url: targetUrl,
+                    rawContent: fetched.rawContent,
+                    group: subscription.group,
+                    isPrivate: subscription.isPrivate,
+                    enabled: subscription.enabled,
+                    warehouseUrl: subscription.warehouseUrl,
+                    activeDepotUrl: subscription.activeDepotUrl,
+                    activeDepotName: subscription.activeDepotName,
+                    depots: fetched.config.depots.isEmpty ? subscription.depots : fetched.config.depots
+                )
+            }
+        }
+
+        reloadConfig()
+        if !saved.entry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        return saved.entry
+    }
+
+    // MARK: - WebDAV Auto-Sync & Extra Native Preferences
+
+    /// High-RAM (6 GB+) libmpv 256 MiB demuxer large-buffer preference backed by `PlaybackPreferences.iosMpvLargeBuffer`.
+    public var isMpvLargeBufferEnabled: Bool {
+        get {
+            storage.preferences().iosMpvLargeBuffer
+        }
+        set {
+            storage.updatePreferences { $0.iosMpvLargeBuffer = newValue }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        }
+    }
+
+    /// Broadcasts public data mutation (history / favorites / subscriptions) and triggers debounced WebDAV auto-sync.
+    public func notifyMutatedPublicData() {
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        scheduleAutoSyncIfEnabled(delaySeconds: 3.0)
+    }
+
+    /// Debounced background WebDAV bidirectional sync when `webDavConfig.autoSync == true` and configured.
+    public func scheduleAutoSyncIfEnabled(delaySeconds: Double = 2.5) {
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode { return }
+        #endif
+        let cfg = storage.loadWebDavConfig()
+        guard cfg.isConfigured, cfg.autoSync else { return }
+
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            if delaySeconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            }
+            guard !Task.isCancelled, let self = self else { return }
+            guard !self.isAutoSyncRunning else { return }
+            let liveCfg = self.storage.loadWebDavConfig()
+            guard liveCfg.isConfigured, liveCfg.autoSync else { return }
+            self.isAutoSyncRunning = true
+            defer { self.isAutoSyncRunning = false }
+            do {
+                let summary = try await self.webDavSync.syncNow()
+                if summary.changed || summary.subscriptionsChanged {
+                    self.reloadConfig()
+                } else {
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+                }
+            } catch {
+                // Keep background auto-sync non-intrusive; failure reason is stored in WebDavConfig.lastSyncStatus.
+            }
+        }
     }
 
     // MARK: - Web Media Sniffer Bridge
@@ -501,28 +739,197 @@ public final class AppStateStore {
         }
     }
 
-    public func handleDeepLink(_ url: URL) -> String? {
+    /// Executes the full encrypted `marco-bind-box-v1` LAN / WebDAV QR bind protocol:
+    /// 1. `GET parsed.bindUrl` and decrypt the peer's envelope via `WebdavBindCrypto.openJson`.
+    /// 2. If peer returns `mode == "config"` with a valid HTTP(S) WebDAV URL, persist locally & run immediate `webDavSync.syncNow()`.
+    /// 3. If peer returns `mode == "unconfigured"` and local WebDAV IS configured, seal local WebDAV config via `WebdavBindCrypto.sealJson` and `POST` to `parsed.bindUrl`.
+    /// 4. Falls back to bidirectional LAN JSON sync against `parsed.syncUrl` when neither side has WebDAV configured or peer only exposes `/sync`.
+    public func executeBindTarget(_ parsed: ParsedBindTarget) async throws -> String {
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 12
+        sessionCfg.timeoutIntervalForResource = 20
+        sessionCfg.httpShouldSetCookies = false
+        let bindSession = URLSession(configuration: sessionCfg)
+
+        guard let bindEndpoint = URL(string: parsed.bindUrl) else {
+            throw MarcoError.invalidFormat("无效的加密绑定目标地址")
+        }
+
+        var getReq = URLRequest(url: bindEndpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        getReq.httpMethod = "GET"
+        getReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let (getData, getResp) = try await bindSession.marcoData(for: getReq)
+        let status = (getResp as? HTTPURLResponse)?.statusCode ?? 0
+
+        if status == 404 || status == 405 {
+            return try await performLanPeerSync(syncUrlString: parsed.syncUrl, session: bindSession)
+        }
+        guard (200...299).contains(status) else {
+            let errText = String(decoding: getData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MarcoError.networkFailure(errText.isEmpty ? "对端绑定服务返回 HTTP \(status)" : errText)
+        }
+
+        let envelopeText = String(decoding: getData, as: UTF8.self)
+        let decrypted: [String: Any]
+        do {
+            decrypted = try WebdavBindCrypto.openJson(key: parsed.key, envelopeJson: envelopeText)
+        } catch {
+            throw MarcoError.invalidFormat("加密绑定载荷验签或解密失败，请确认扫描了最新的二维码")
+        }
+
+        let mode = ((decrypted["mode"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        if mode == "config" {
+            let rawUrl = ((decrypted["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawUrl.isEmpty,
+                  let validUrl = URL(string: rawUrl),
+                  let scheme = validUrl.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = validUrl.host,
+                  !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw MarcoError.invalidFormat("对端返回的 WebDAV 地址无效")
+            }
+
+            var nextCfg = storage.loadWebDavConfig()
+            nextCfg.url = rawUrl
+            nextCfg.username = ((decrypted["username"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            nextCfg.password = (decrypted["password"] as? String) ?? ""
+            if let auto = decrypted["auto"] as? Bool { nextCfg.autoSync = auto }
+            if let syncSubs = decrypted["syncSubs"] as? Bool { nextCfg.syncSubscriptions = syncSubs }
+            if let syncHist = decrypted["syncHistory"] as? Bool { nextCfg.syncHistory = syncHist }
+            try storage.saveWebDavConfig(nextCfg)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+
+            do {
+                let summary = try await webDavSync.syncNow()
+                reloadConfig()
+                return "已导入对端 WebDAV 配置并完成云同步（订阅 \(summary.subscriptionCount) · 收藏 \(summary.favoriteCount) · 历史 \(summary.historyCount)）"
+            } catch {
+                return "已导入对端 WebDAV 配置，但立即同步失败：\(error.localizedDescription)"
+            }
+        }
+
+        if mode == "unconfigured" {
+            let localCfg = storage.loadWebDavConfig()
+            let localUrl = localCfg.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if localCfg.isConfigured,
+               let parsedLocal = URL(string: localUrl),
+               let scheme = parsedLocal.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https"),
+               !(parsedLocal.host ?? "").isEmpty
+            {
+                let outboundPayload: [String: Any] = [
+                    "v": 1,
+                    "type": "webdav_bind",
+                    "mode": "config",
+                    "url": localUrl,
+                    "username": localCfg.username,
+                    "password": localCfg.password,
+                    "auto": localCfg.autoSync,
+                    "syncSubs": localCfg.syncSubscriptions,
+                    "syncHistory": localCfg.syncHistory,
+                ]
+                let sealedBody = try WebdavBindCrypto.sealJson(key: parsed.key, payload: outboundPayload)
+
+                var postReq = URLRequest(url: bindEndpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+                postReq.httpMethod = "POST"
+                postReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                postReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                postReq.httpBody = Data(sealedBody.utf8)
+
+                let (postData, postResp) = try await bindSession.marcoData(for: postReq)
+                let postStatus = (postResp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(postStatus) else {
+                    let errText = String(decoding: postData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw MarcoError.networkFailure(errText.isEmpty ? "推送 WebDAV 配置失败（HTTP \(postStatus)）" : errText)
+                }
+
+                let ackText = String(decoding: postData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if ackText.contains(WebdavBindCrypto.alg) {
+                    _ = try WebdavBindCrypto.openJson(key: parsed.key, envelopeJson: ackText)
+                }
+                scheduleAutoSyncIfEnabled(delaySeconds: 0.5)
+                return "已将本机 WebDAV 配置加密推送至对端设备，对端已绑定完成"
+            }
+
+            // Neither side has WebDAV configured — fall back to direct LAN bidirectional JSON sync.
+            return try await performLanPeerSync(syncUrlString: parsed.syncUrl, session: bindSession)
+        }
+
+        // Unknown bind mode — attempt LAN sync endpoint fallback.
+        return try await performLanPeerSync(syncUrlString: parsed.syncUrl, session: bindSession)
+    }
+
+    private func performLanPeerSync(syncUrlString: String, session: URLSession) async throws -> String {
+        guard let syncUrl = URL(string: syncUrlString) else {
+            throw MarcoError.invalidFormat("无效的局域网同步接口地址")
+        }
+        let outboundJson = try webDavSync.exportSyncPayload()
+        var postReq = URLRequest(url: syncUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        postReq.httpMethod = "POST"
+        postReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        postReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        postReq.httpBody = Data(outboundJson.utf8)
+
+        let (data, resp) = try await session.marcoData(for: postReq)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+
+        let responseJson: String
+        if (200...299).contains(status) {
+            responseJson = String(decoding: data, as: UTF8.self)
+        } else if status == 405 {
+            var getReq = URLRequest(url: syncUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            getReq.httpMethod = "GET"
+            getReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (getData, getResp) = try await session.marcoData(for: getReq)
+            let getStatus = (getResp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(getStatus) else {
+                throw MarcoError.networkFailure("局域网同步失败（HTTP \(getStatus)）")
+            }
+            responseJson = String(decoding: getData, as: UTF8.self)
+        } else {
+            let errText = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw MarcoError.networkFailure(errText.isEmpty ? "局域网同步失败（HTTP \(status)）" : errText)
+        }
+
+        let merged = try webDavSync.mergeSyncPayload(responseJson)
+        reloadConfig()
+        return "已完成局域网点对点双向同步（订阅 \(merged.subscriptionCount) · 收藏 \(merged.favoriteCount) · 历史 \(merged.historyCount)）"
+    }
+
+    public func handleDeepLink(_ url: URL) async throws -> String? {
+        if let parsed = WebdavBindCrypto.parseBindQrInput(url.absoluteString) {
+            return try await executeBindTarget(parsed)
+        }
+
         guard let scheme = url.scheme?.lowercased(), scheme == "marcomovie" else { return nil }
         let host = (url.host ?? "").lowercased()
 
         if host == "bind" || url.absoluteString.contains(WebdavBindCrypto.bindSchemeFragment) {
-            if let parsed = WebdavBindCrypto.parseBindQrInput(url.absoluteString) {
-                return "已识别绑定地址：\(parsed.baseEndpointUrl)"
-            }
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let items = comps.queryItems
             {
-                let webdavUrl = items.first(where: { $0.name == "url" })?.value ?? ""
-                let user = items.first(where: { $0.name == "user" || $0.name == "username" })?.value ?? ""
+                let webdavUrl = (items.first(where: { $0.name == "url" })?.value ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let user = (items.first(where: { $0.name == "user" || $0.name == "username" })?.value ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 let pass = items.first(where: { $0.name == "pass" || $0.name == "password" })?.value ?? ""
                 if !webdavUrl.isEmpty {
                     var cfg = storage.loadWebDavConfig()
                     cfg.url = webdavUrl
                     if !user.isEmpty { cfg.username = user }
                     if !pass.isEmpty { cfg.password = pass }
-                    try? storage.saveWebDavConfig(cfg)
+                    try storage.saveWebDavConfig(cfg)
                     NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
-                    return "已通过链接绑定 WebDAV 配置"
+                    do {
+                        let summary = try await webDavSync.syncNow()
+                        reloadConfig()
+                        return "已通过链接绑定 WebDAV 并完成同步（订阅 \(summary.subscriptionCount) · 收藏 \(summary.favoriteCount) · 历史 \(summary.historyCount)）"
+                    } catch {
+                        return "已通过链接绑定 WebDAV 配置，但立即同步失败：\(error.localizedDescription)"
+                    }
                 }
             }
         }
@@ -614,7 +1021,11 @@ public final class AppStateStore {
                 )
                 Task { @MainActor in
                     self.storage.upsertWatchHistory(item)
-                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+                    if isPriv {
+                        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+                    } else {
+                        self.notifyMutatedPublicData()
+                    }
                 }
             }
         )

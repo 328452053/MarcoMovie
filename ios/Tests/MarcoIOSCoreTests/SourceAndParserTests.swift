@@ -4,6 +4,77 @@ import Foundation
 import XCTest
 @testable import MarcoIOSCore
 
+private final class MockPythonBridgeTransport: PythonNativeBridgeTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var openedProxy: String?
+    private var calls: [(method: String, argumentsJSON: String)] = []
+
+    var isAvailable: Bool { true }
+
+    func capabilities() -> PythonRuntimeStatus {
+        PythonRuntimeStatus(ready: true, backend: "mock-cpython", version: "3.14-test", maxSessions: 2)
+    }
+
+    func openSession(
+        sessionId: String,
+        package: PythonPackageDescriptor,
+        proxyBaseURL: String?
+    ) async throws {
+        lock.lock()
+        openedProxy = proxyBaseURL
+        lock.unlock()
+    }
+
+    func callSession(
+        sessionId: String,
+        callId: String,
+        method: String,
+        argumentsJSON: String,
+        timeoutMs: Int
+    ) async throws -> String {
+        lock.lock()
+        calls.append((method, argumentsJSON))
+        lock.unlock()
+
+        switch method {
+        case "home":
+            return #"{"class":[{"type_id":"1","type_name":"科幻"}],"list":[]}"#
+        case "homeVod":
+            return #"{"list":[{"vod_id":"py_101","vod_name":"星际 Python","vod_pic":"https://img.marco.test/py.jpg"}]}"#
+        case "category":
+            return #"{"page":1,"pagecount":3,"list":[{"vod_id":"py_cat_1","vod_name":"太空漫游"}]}"#
+        case "detail":
+            return #"{"list":[{"vod_id":"py_101","vod_name":"星际 Python","vod_play_from":"PY专线","vod_play_url":"第1集$https://stream.marco.test/py1.m3u8"}]}"#
+        case "search":
+            return #"{"list":[{"vod_id":"py_s_1","vod_name":"搜索命中片"}]}"#
+        case "play":
+            return #"{"parse":0,"url":"https://stream.marco.test/py_final.m3u8","header":{"Referer":"https://py.marco.test/"}}"#
+        case "liveContent":
+            return "#EXTM3U\n#EXTINF:-1,CCTV-1\nhttps://live.marco.test/py_cctv1.m3u8"
+        case "proxy":
+            let b64 = Data("HELLO_PY_PROXY_BYTES".utf8).base64EncodedString()
+            return #"[200,"application/octet-stream","\#(b64)",{"X-Py-Proxy":"ok"},true]"#
+        default:
+            throw MarcoError.scriptExecutionFailed("Unexpected RPC method: \(method)")
+        }
+    }
+
+    func cancelCall(sessionId: String, callId: String) {}
+    func closeSession(sessionId: String) async {}
+
+    func snapshotProxyBaseURL() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return openedProxy
+    }
+
+    func snapshotCalls() -> [(method: String, argumentsJSON: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+}
+
 final class SourceAndParserTests: XCTestCase {
     func testConfigDecoderJsoncBase64DeflateAndAes128Cbc() throws {
         // 1. JSONC comment stripping (including // inside strings preserved!)
@@ -255,5 +326,182 @@ final class SourceAndParserTests: XCTestCase {
         let decryptedB64 = try XCTUnwrap(decryptedDict["data"])
         let decoded = try XCTUnwrap(CatPawCrypto.decodeLooseBase64(decryptedB64))
         XCTAssertEqual(String(decoding: decoded, as: UTF8.self), "CatPawCryptoTestPayload")
+    }
+
+    func testPythonSourceHostShortRpcMethodsAndLiveLoopbackProxyForwarding() async throws {
+        let transport = MockPythonBridgeTransport()
+        let host = PythonSourceHost(transport: transport)
+        let site = CmsSite(key: "py_demo", name: "Python测试源", type: 3, api: "https://py.marco.test/spider.py")
+        let dummyPy = "class Spider:\n    pass\n"
+
+        let home = try await host.homeContent(site: site, scriptSource: dummyPy)
+        XCTAssertEqual(home.categories.first?.name, "科幻")
+        XCTAssertEqual(home.listing.videos.first?.title, "星际 Python")
+
+        let cat = try await host.categoryContent(site: site, scriptSource: dummyPy, tid: "1", page: 1)
+        XCTAssertEqual(cat.videos.first?.id, "py_cat_1")
+
+        let detail = try await host.detailContent(site: site, scriptSource: dummyPy, ids: ["py_101"])
+        XCTAssertEqual(detail?.lines.first?.episodes.first?.url, "https://stream.marco.test/py1.m3u8")
+
+        let search = try await host.searchContent(site: site, scriptSource: dummyPy, keyword: "太空", page: 1)
+        XCTAssertEqual(search.first?.id, "py_s_1")
+
+        let play = try await host.playerContent(site: site, scriptSource: dummyPy, flag: "PY专线", id: "py_101")
+        XCTAssertEqual(play.parse, 0)
+        XCTAssertEqual(play.url, "https://stream.marco.test/py_final.m3u8")
+        XCTAssertEqual(play.headers["Referer"], "https://py.marco.test/")
+
+        let live = try await host.liveContent(site: site, scriptSource: dummyPy, url: "https://live.marco.test/list.m3u")
+        XCTAssertTrue(live.contains("CCTV-1"))
+
+        // Verify live loopback PythonLocalProxyServer forwards HTTP request to RPC method "proxy"
+        // and decodes `[status, mime, body, headers, isBase64]`
+        let proxyBase = try XCTUnwrap(transport.snapshotProxyBaseURL())
+        XCTAssertTrue(proxyBase.hasPrefix("http://127.0.0.1:"))
+        XCTAssertTrue(proxyBase.contains("/_spider/"))
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+
+        let proxyUrl = try XCTUnwrap(URL(string: "\(proxyBase)&seg=seg_42"))
+        let (proxyData, proxyResp) = try await session.marcoData(from: proxyUrl)
+        let http = try XCTUnwrap(proxyResp as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        XCTAssertEqual(http.value(forHTTPHeaderField: "Content-Type"), "application/octet-stream")
+        XCTAssertEqual(http.value(forHTTPHeaderField: "X-Py-Proxy"), "ok")
+        XCTAssertEqual(String(decoding: proxyData, as: UTF8.self), "HELLO_PY_PROXY_BYTES")
+
+        // Verify HTTP Range slicing on binary proxy response
+        var rangeReq = URLRequest(url: proxyUrl)
+        rangeReq.setValue("bytes=0-4", forHTTPHeaderField: "Range")
+        let (sliceData, sliceResp) = try await session.marcoData(for: rangeReq)
+        let sliceHttp = try XCTUnwrap(sliceResp as? HTTPURLResponse)
+        XCTAssertEqual(sliceHttp.statusCode, 206)
+        XCTAssertEqual(String(decoding: sliceData, as: UTF8.self), "HELLO")
+
+        let recorded = transport.snapshotCalls()
+        let methods = recorded.map(\.method)
+        for expected in ["home", "homeVod", "category", "detail", "search", "play", "liveContent", "proxy"] {
+            XCTAssertTrue(methods.contains(expected), "Expected short RPC method '\(expected)' in \(methods)")
+        }
+        let proxyCall = try XCTUnwrap(recorded.first(where: { $0.method == "proxy" }))
+        XCTAssertTrue(proxyCall.argumentsJSON.contains("seg_42"))
+
+        await host.closeAll()
+    }
+
+    func testCatpawSourceHostStageBundledAssetsAndCleanNetdiskConfigSync() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("MarcoCatpawStageTest_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        // 1. Recursive staging of host.cjs, fetch.cjs, drpy-assets.json, and all drpy-*.cjs/.js workers
+        let stageRoot = tempDir.appendingPathComponent("catpaw_root", isDirectory: true)
+        let host = CatpawSourceHost(rootDirectory: stageRoot)
+        try await host.stageBundledAssets()
+
+        XCTAssertTrue(fm.fileExists(atPath: stageRoot.appendingPathComponent("host.cjs").path))
+        XCTAssertTrue(fm.fileExists(atPath: stageRoot.appendingPathComponent("fetch.cjs").path))
+        let manifestUrl = stageRoot.appendingPathComponent("drpy-assets.json")
+        XCTAssertTrue(fm.fileExists(atPath: manifestUrl.path))
+
+        let manifestData = try Data(contentsOf: manifestUrl)
+        let manifestObj = try XCTUnwrap(JSONSerialization.jsonObject(with: manifestData) as? [String: Any])
+        let manifestFiles = try XCTUnwrap(manifestObj["files"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(manifestFiles.count, 10)
+        for entry in manifestFiles {
+            let name = try XCTUnwrap(entry["name"] as? String)
+            XCTAssertTrue(
+                fm.fileExists(atPath: stageRoot.appendingPathComponent(name).path),
+                "Expected staged CatPaw worker/asset \(name)"
+            )
+        }
+        XCTAssertTrue(fm.fileExists(atPath: stageRoot.appendingPathComponent("drpy-worker.cjs").path))
+        XCTAssertTrue(fm.fileExists(atPath: stageRoot.appendingPathComponent("drpy-bootstrap-worker.cjs").path))
+        XCTAssertTrue(fm.fileExists(atPath: stageRoot.appendingPathComponent("drpy-core.js").path))
+
+        // 2. Explicit error thrown when staging target cannot be created (e.g. parent path is a regular file)
+        let blockerFile = tempDir.appendingPathComponent("not_a_directory")
+        try Data("blocker".utf8).write(to: blockerFile)
+        let invalidTargetRoot = blockerFile.appendingPathComponent("missing_catpaw_dir", isDirectory: true)
+        let badHost = CatpawSourceHost(rootDirectory: invalidTargetRoot)
+        do {
+            try await badHost.stageBundledAssets()
+            XCTFail("Expected stageBundledAssets() to throw explicit storageError on invalid target path")
+        } catch let err as MarcoError {
+            if case .storageError = err {
+                // expected
+            } else {
+                XCTFail("Expected MarcoError.storageError, got \(err)")
+            }
+        }
+
+        // 3. `syncNetdiskConfig` extracts clean raw cookies/tokens (NEVER JSON session wrappers!)
+        let storageDir = tempDir.appendingPathComponent("netdisk_storage", isDirectory: true)
+        let storage = IOSStorageManager(storageDirectory: storageDir, keychain: InMemoryKeychainStore())
+        let quarkWrapped = #"{"cookie":"__pus=quark_clean_01; __puus=quark_puus_01","updatedAt":1700000000}"#
+        let ucWrapped = #"{"cookie":"__pus=uc_clean_02; __puus=uc_puus_02"}"#
+        let baiduRaw = "BDUSS=baidu_clean_03_token; STOKEN=stoken_03"
+        let aliRaw = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4"
+        let drive115Wrapped = #"{"cookie":"UID=12345_A1_1700; CID=abcdef123456; SEID=0123456789abcdef"}"#
+
+        try storage.setNetdiskCredential(quarkWrapped, for: "quark")
+        try storage.setNetdiskCredential(ucWrapped, for: "uc")
+        try storage.setNetdiskCredential(baiduRaw, for: "baidu")
+        try storage.setNetdiskCredential(aliRaw, for: "ali")
+        try storage.setNetdiskCredential(drive115Wrapped, for: "115")
+
+        // Create a bundle state directory to verify mirrored config sync
+        let bundleStateDir = stageRoot.appendingPathComponent("bundle_demo/state", isDirectory: true)
+        try fm.createDirectory(at: bundleStateDir, withIntermediateDirectories: true)
+
+        await host.syncNetdiskConfig(from: storage)
+
+        for cfgName in ["wexfnwconfig.json", "config_center.json"] {
+            let rootCfgUrl = stageRoot.appendingPathComponent(cfgName)
+            let stateCfgUrl = bundleStateDir.appendingPathComponent(cfgName)
+            XCTAssertTrue(fm.fileExists(atPath: rootCfgUrl.path))
+            XCTAssertTrue(fm.fileExists(atPath: stateCfgUrl.path))
+
+            let cfgObj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: try Data(contentsOf: rootCfgUrl)) as? [String: Any]
+            )
+            let pan = try XCTUnwrap(cfgObj["pan"] as? [String: Any])
+            let qCookie = (pan["quark"] as? [String: Any])?["cookie"] as? String
+            let uCookie = (pan["uc"] as? [String: Any])?["cookie"] as? String
+            let bCookie = (pan["baidu"] as? [String: Any])?["cookie"] as? String
+            let aToken = (pan["ali"] as? [String: Any])?["token"] as? String
+            let c115 = (pan["115"] as? [String: Any])?["cookie"] as? String
+
+            XCTAssertEqual(qCookie, "__pus=quark_clean_01; __puus=quark_puus_01")
+            XCTAssertEqual(uCookie, "__pus=uc_clean_02; __puus=uc_puus_02")
+            XCTAssertEqual(bCookie, baiduRaw)
+            XCTAssertEqual(aToken, aliRaw)
+            XCTAssertEqual(c115, "UID=12345_A1_1700; CID=abcdef123456; SEID=0123456789abcdef")
+            for val in [qCookie, uCookie, bCookie, aToken, c115].compactMap({ $0 }) {
+                XCTAssertFalse(val.hasPrefix("{"), "Netdisk credential in \(cfgName) must never be a JSON wrapper")
+            }
+        }
+
+        XCTAssertEqual(
+            try String(contentsOf: stageRoot.appendingPathComponent("quark_cookie.txt"), encoding: .utf8),
+            "__pus=quark_clean_01; __puus=quark_puus_01"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: stageRoot.appendingPathComponent("uc_cookie.txt"), encoding: .utf8),
+            "__pus=uc_clean_02; __puus=uc_puus_02"
+        )
+        XCTAssertEqual(
+            try String(contentsOf: stageRoot.appendingPathComponent("baidu_cookie.txt"), encoding: .utf8),
+            baiduRaw
+        )
+        XCTAssertEqual(
+            try String(contentsOf: stageRoot.appendingPathComponent("ali_token.txt"), encoding: .utf8),
+            aliRaw
+        )
     }
 }

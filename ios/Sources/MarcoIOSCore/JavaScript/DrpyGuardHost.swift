@@ -12,28 +12,52 @@ public enum CatPawAssetLoader {
 
     public static func candidateDirectories() -> [URL] {
         var dirs: [URL] = []
+        var seen = Set<String>()
+        func appendIfNew(_ url: URL) {
+            let key = url.standardizedFileURL.path
+            if seen.insert(key).inserted {
+                dirs.append(url)
+            }
+        }
         #if SWIFT_PACKAGE
         if let resURL = Bundle.module.resourceURL {
-            dirs.append(resURL.appendingPathComponent("catpaw"))
-            dirs.append(resURL.appendingPathComponent("js-host"))
+            appendIfNew(resURL.appendingPathComponent("catpaw", isDirectory: true))
+            appendIfNew(resURL.appendingPathComponent("js-host", isDirectory: true))
         }
         #endif
         if let mainRes = Bundle.main.resourceURL {
-            dirs.append(mainRes.appendingPathComponent("catpaw"))
-            dirs.append(mainRes.appendingPathComponent("js-host"))
+            appendIfNew(mainRes.appendingPathComponent("catpaw", isDirectory: true))
+            appendIfNew(mainRes.appendingPathComponent("js-host", isDirectory: true))
         }
-        let coreRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        dirs.append(coreRoot.appendingPathComponent("Resources/catpaw"))
-        dirs.append(coreRoot.appendingPathComponent("Resources/js-host"))
-        let repoShared = coreRoot
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("shared/catpaw")
-        dirs.append(repoShared)
+        if let frameworkRes = Bundle(for: DrpySourceHost.self).resourceURL {
+            appendIfNew(frameworkRes.appendingPathComponent("catpaw", isDirectory: true))
+            appendIfNew(frameworkRes.appendingPathComponent("js-host", isDirectory: true))
+        }
         return dirs
+    }
+
+    /// Returns the first existing bundled `catpaw/` resource directory (`Bundle.module` in SwiftPM or `Bundle.main` in app builds).
+    public static func bundledCatpawDirectory() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        #if SWIFT_PACKAGE
+        if let resURL = Bundle.module.resourceURL {
+            candidates.append(resURL.appendingPathComponent("catpaw", isDirectory: true))
+        }
+        #endif
+        if let mainRes = Bundle.main.resourceURL {
+            candidates.append(mainRes.appendingPathComponent("catpaw", isDirectory: true))
+        }
+        if let frameworkRes = Bundle(for: DrpySourceHost.self).resourceURL {
+            candidates.append(frameworkRes.appendingPathComponent("catpaw", isDirectory: true))
+        }
+        for dir in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
+                return dir
+            }
+        }
+        return nil
     }
 
     public static func loadAsset(named rawName: String) -> String? {
@@ -489,9 +513,22 @@ public final class DrpySourceHost: @unchecked Sendable {
             return JsResolvedPlayStream(url: id)
         }
         let url = (obj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? id
-        let parseFlag = (obj["parse"] as? NSNumber)?.intValue ?? 0
+        let rawParse = (obj["parse"] as? NSNumber)?.intValue
+            ?? (obj["parse"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ?? 0
+        let rawJx = (obj["jx"] as? NSNumber)?.intValue
+            ?? (obj["jx"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ?? 0
+        let parseFlag = rawParse != 0 ? rawParse : (rawJx != 0 ? 1 : 0)
         var hdrs: [String: String] = [:]
         if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
+            for (k, v) in hMap where !(v is NSNull) {
+                hdrs[k] = String(describing: v)
+            }
+        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
+                  let hData = hStr.data(using: .utf8),
+                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
+        {
             for (k, v) in hMap where !(v is NSNull) {
                 hdrs[k] = String(describing: v)
             }

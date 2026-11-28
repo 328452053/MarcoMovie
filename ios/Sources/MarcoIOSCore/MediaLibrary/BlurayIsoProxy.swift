@@ -136,45 +136,293 @@ public actor DataIsoReader: IsoRangeReader {
     public func close() async {}
 }
 
-/// HTTP(S) Range reader for remote WebDAV/AList/Emby `.iso` images using iOS 14+ `URLSession.marcoData`.
+private final class HttpRangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class PendingTask {
+        let requestedLength: Int
+        let maxAllowedBytes: Int
+        var response: HTTPURLResponse?
+        var buffer = Data()
+        var rejectionError: Error?
+        var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+        var cancelledByCaller = false
+
+        init(requestedLength: Int, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+            self.requestedLength = max(1, requestedLength)
+            self.maxAllowedBytes = max(1, requestedLength) + 65_536
+            self.continuation = continuation
+        }
+    }
+
+    static let unsupportedRangeMessage = "服务器不支持 HTTP Range 分段读取，无法流式解析蓝光原盘 ISO"
+
+    private let lock = NSLock()
+    private let allowInvalidCert: Bool
+    private var tasksById: [Int: PendingTask] = [:]
+
+    init(allowInvalidCert: Bool = false) {
+        self.allowInvalidCert = allowInvalidCert
+    }
+
+    func fetch(
+        request: URLRequest,
+        requestedLength: Int,
+        using session: URLSession
+    ) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        final class TaskBox: @unchecked Sendable {
+            private let boxLock = NSLock()
+            private var task: URLSessionDataTask?
+            private var cancelled = false
+
+            func attach(_ t: URLSessionDataTask) -> Bool {
+                boxLock.lock()
+                defer { boxLock.unlock() }
+                task = t
+                return cancelled
+            }
+
+            func cancel() -> URLSessionDataTask? {
+                boxLock.lock()
+                defer { boxLock.unlock() }
+                cancelled = true
+                return task
+            }
+        }
+
+        let box = TaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let dataTask = session.dataTask(with: request)
+                let pending = PendingTask(requestedLength: requestedLength, continuation: continuation)
+                self.lock.lock()
+                self.tasksById[dataTask.taskIdentifier] = pending
+                self.lock.unlock()
+
+                if box.attach(dataTask) {
+                    self.lock.lock()
+                    self.tasksById[dataTask.taskIdentifier]?.cancelledByCaller = true
+                    self.lock.unlock()
+                    dataTask.cancel()
+                } else {
+                    dataTask.resume()
+                }
+            }
+        } onCancel: {
+            if let active = box.cancel() {
+                self.lock.lock()
+                self.tasksById[active.taskIdentifier]?.cancelledByCaller = true
+                self.lock.unlock()
+                active.cancel()
+            }
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if allowInvalidCert,
+           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            lock.lock()
+            tasksById[dataTask.taskIdentifier]?.rejectionError = URLError(.badServerResponse)
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
+        lock.lock()
+        guard let pending = tasksById[dataTask.taskIdentifier] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        pending.response = http
+
+        if http.statusCode == 200 {
+            let contentLength: Int64? = {
+                if http.expectedContentLength >= 0 {
+                    return http.expectedContentLength
+                }
+                if let cl = http.value(forHTTPHeaderField: "Content-Length"),
+                   let parsed = Int64(cl.trimmingCharacters(in: .whitespaces))
+                {
+                    return parsed
+                }
+                return nil
+            }()
+            let maxAllowed = Int64(pending.requestedLength) + 65_536
+            if contentLength == nil || contentLength! > maxAllowed {
+                pending.rejectionError = MarcoError.unsupported(Self.unsupportedRangeMessage)
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+        } else if http.statusCode == 206 {
+            let maxAllowed = Int64(pending.requestedLength) + 65_536
+            if http.expectedContentLength > maxAllowed {
+                pending.rejectionError = MarcoError.unsupported(Self.unsupportedRangeMessage)
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+        }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        var shouldCancel = false
+        lock.lock()
+        if let pending = tasksById[dataTask.taskIdentifier] {
+            let status = pending.response?.statusCode ?? 200
+            if (status == 200 || status == 206),
+               pending.buffer.count + data.count > pending.maxAllowedBytes
+            {
+                pending.rejectionError = MarcoError.unsupported(Self.unsupportedRangeMessage)
+                shouldCancel = true
+            } else {
+                pending.buffer.append(data)
+            }
+        } else {
+            shouldCancel = true
+        }
+        lock.unlock()
+        if shouldCancel {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        guard let pending = tasksById.removeValue(forKey: task.taskIdentifier) else {
+            lock.unlock()
+            return
+        }
+        let continuation = pending.continuation
+        pending.continuation = nil
+        let rejection = pending.rejectionError
+        let cancelledByCaller = pending.cancelledByCaller
+        let response = pending.response ?? (task.response as? HTTPURLResponse)
+        let buffer = pending.buffer
+        lock.unlock()
+
+        guard let cont = continuation else { return }
+        if let rejection = rejection {
+            cont.resume(throwing: rejection)
+            return
+        }
+        if let error = error {
+            let nsErr = error as NSError
+            if cancelledByCaller || (nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled) {
+                cont.resume(throwing: CancellationError())
+            } else {
+                cont.resume(throwing: error)
+            }
+            return
+        }
+        guard let http = response else {
+            cont.resume(throwing: URLError(.badServerResponse))
+            return
+        }
+        cont.resume(returning: (buffer, http))
+    }
+}
+
+/// HTTP(S) Range reader for remote WebDAV/AList/SMB/Netdisk/Emby `.iso` images with strict
+/// `URLSessionDataDelegate` response-header guarding (cancels immediately on full-file HTTP 200
+/// responses so multi-GB ISOs can never be buffered into RAM).
 public actor HttpRangeIsoReader: IsoRangeReader {
     private let url: URL
     private let headers: [String: String]
-    private let session: URLSession
+    private let rangeDelegate: HttpRangeFetchDelegate
+    private let delegateSession: URLSession
     private var cachedLength: Int64?
+    private var closed = false
 
-    public init(url: URL, headers: [String: String] = [:], session: URLSession? = nil) {
+    public init(
+        url: URL,
+        headers: [String: String] = [:],
+        session: URLSession? = nil,
+        allowInvalidCert: Bool = false
+    ) {
         self.url = url
         self.headers = headers
-        if let session = session {
-            self.session = session
+        let cfg: URLSessionConfiguration
+        if let baseSession = session {
+            cfg = baseSession.configuration
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 20
-            cfg.timeoutIntervalForResource = 60
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            let ep = URLSessionConfiguration.ephemeral
+            ep.timeoutIntervalForRequest = 20
+            ep.timeoutIntervalForResource = 60
+            ep.httpShouldSetCookies = false
+            cfg = ep
         }
+        let delegate = HttpRangeFetchDelegate(allowInvalidCert: allowInvalidCert)
+        self.rangeDelegate = delegate
+        self.delegateSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
+    deinit {
+        delegateSession.invalidateAndCancel()
     }
 
     public func totalLength() async throws -> Int64? {
         if let len = cachedLength { return len }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("bytes=0-2047", forHTTPHeaderField: "Range")
-        let (_, resp) = try await session.marcoData(for: req)
-        if let http = resp as? HTTPURLResponse {
-            if http.statusCode == 206, let cr = http.value(forHTTPHeaderField: "Content-Range") {
-                if let slash = cr.lastIndex(of: "/"),
-                   let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
-                {
-                    cachedLength = total
-                }
-            } else if http.statusCode == 200, let cl = http.value(forHTTPHeaderField: "Content-Length"), let total = Int64(cl) {
+
+        let (data, http) = try await rangeDelegate.fetch(
+            request: req,
+            requestedLength: 2048,
+            using: delegateSession
+        )
+        if http.statusCode == 206 || http.statusCode == 416 {
+            if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let slash = cr.lastIndex(of: "/"),
+               let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
+            {
                 cachedLength = total
             }
+        } else if http.statusCode == 200 {
+            if let cl = http.value(forHTTPHeaderField: "Content-Length"),
+               let total = Int64(cl.trimmingCharacters(in: .whitespaces))
+            {
+                cachedLength = total
+            } else if http.expectedContentLength > 0 {
+                cachedLength = http.expectedContentLength
+            } else if !data.isEmpty {
+                cachedLength = Int64(data.count)
+            }
+        } else {
+            throw MarcoError.networkFailure("ISO 探测请求失败 (HTTP \(http.statusCode))")
         }
         return cachedLength
     }
@@ -183,16 +431,31 @@ public actor HttpRangeIsoReader: IsoRangeReader {
         guard offset >= 0, length > 0 else { return Data() }
         if let total = cachedLength, offset >= total { return Data() }
         let end = cachedLength.map { min(offset + Int64(length) - 1, $0 - 1) } ?? (offset + Int64(length) - 1)
+        let requestedCount = Int(max(1, end - offset + 1))
+
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         req.httpMethod = "GET"
+        req.httpShouldHandleCookies = false
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-        let (data, resp) = try await session.marcoData(for: req)
-        guard let http = resp as? HTTPURLResponse else { return Data() }
+
+        let (data, http) = try await rangeDelegate.fetch(
+            request: req,
+            requestedLength: requestedCount,
+            using: delegateSession
+        )
         if http.statusCode == 416 { return Data() }
         guard http.statusCode == 206 || http.statusCode == 200 else {
             throw MarcoError.networkFailure("ISO Range 请求失败 (HTTP \(http.statusCode))")
+        }
+        if http.statusCode == 206,
+           cachedLength == nil,
+           let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let slash = cr.lastIndex(of: "/"),
+           let total = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces))
+        {
+            cachedLength = total
         }
         if http.statusCode == 200 {
             let start = Int(offset)
@@ -203,7 +466,11 @@ public actor HttpRangeIsoReader: IsoRangeReader {
         return data
     }
 
-    public func close() async {}
+    public func close() async {
+        guard !closed else { return }
+        closed = true
+        delegateSession.invalidateAndCancel()
+    }
 }
 
 /// Virtual ISO-9660 (ECMA-119) & UDF 2.50 (ECMA-167) filesystem parser using on-demand 2 KiB sector reads.

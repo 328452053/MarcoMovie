@@ -293,6 +293,18 @@ public struct SiteOverride: Codable, Hashable, Sendable {
     public var playUrl: String?
     public var ext: String?
     public var searchable: Bool?
+    public var jar: String?
+    public var hidden: Bool?
+    public var isPrivate: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case name, group, api, playUrl, ext, searchable, jar, hidden, isPrivate
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case isHidden
+        case legacyPrivate = "private"
+    }
 
     public init(
         name: String? = nil,
@@ -300,7 +312,10 @@ public struct SiteOverride: Codable, Hashable, Sendable {
         api: String? = nil,
         playUrl: String? = nil,
         ext: String? = nil,
-        searchable: Bool? = nil
+        searchable: Bool? = nil,
+        jar: String? = nil,
+        hidden: Bool? = nil,
+        isPrivate: Bool? = nil
     ) {
         self.name = name
         self.group = group
@@ -308,10 +323,78 @@ public struct SiteOverride: Codable, Hashable, Sendable {
         self.playUrl = playUrl
         self.ext = ext
         self.searchable = searchable
+        self.jar = jar
+        self.hidden = hidden
+        self.isPrivate = isPrivate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name)
+        self.group = try c.decodeIfPresent(String.self, forKey: .group)
+        self.api = try c.decodeIfPresent(String.self, forKey: .api)
+        self.playUrl = try c.decodeIfPresent(String.self, forKey: .playUrl)
+        self.ext = try c.decodeIfPresent(String.self, forKey: .ext)
+        self.searchable = try c.decodeIfPresent(Bool.self, forKey: .searchable)
+        self.jar = try c.decodeIfPresent(String.self, forKey: .jar)
+        self.hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
+            ?? (try lc.decodeIfPresent(Bool.self, forKey: .isHidden))
+        self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
+            ?? (try lc.decodeIfPresent(Bool.self, forKey: .legacyPrivate))
+    }
+
+    public static func fromDictionary(_ dict: [String: Any]) -> SiteOverride {
+        func optStr(_ key: String, allowEmpty: Bool = false) -> String? {
+            guard let raw = dict[key], !(raw is NSNull) else { return nil }
+            let str: String
+            if let s = raw as? String {
+                str = s
+            } else if let n = raw as? NSNumber {
+                str = n.stringValue
+            } else {
+                return nil
+            }
+            if allowEmpty { return str }
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        func optBool(_ keys: [String]) -> Bool? {
+            for key in keys {
+                guard let raw = dict[key], !(raw is NSNull) else { continue }
+                if let b = raw as? Bool { return b }
+                if let n = raw as? NSNumber { return n.intValue != 0 }
+                if let s = raw as? String {
+                    let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if ["1", "true", "yes"].contains(lower) { return true }
+                    if ["0", "false", "no"].contains(lower) { return false }
+                }
+            }
+            return nil
+        }
+        return SiteOverride(
+            name: optStr("name"),
+            group: optStr("group"),
+            api: optStr("api"),
+            playUrl: optStr("playUrl", allowEmpty: true),
+            ext: optStr("ext", allowEmpty: true),
+            searchable: optBool(["searchable"]),
+            jar: optStr("jar"),
+            hidden: optBool(["hidden", "isHidden"]),
+            isPrivate: optBool(["isPrivate", "private"])
+        )
     }
 
     public var isEmpty: Bool {
-        name == nil && group == nil && api == nil && playUrl == nil && ext == nil && searchable == nil
+        name == nil
+            && group == nil
+            && api == nil
+            && playUrl == nil
+            && ext == nil
+            && searchable == nil
+            && jar == nil
+            && hidden == nil
+            && isPrivate == nil
     }
 
     public func applyTo(_ site: CmsSite) -> CmsSite {
@@ -342,6 +425,11 @@ public struct SiteOverride: Codable, Hashable, Sendable {
             if let g = group?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty { return g }
             return site.group
         }()
+        let nextJar: String = {
+            if let j = jar?.trimmingCharacters(in: .whitespacesAndNewlines), !j.isEmpty { return j }
+            return site.jar
+        }()
+        let nextPrivate = isPrivate ?? site.isPrivate
         return CmsSite(
             key: site.key,
             rawKey: site.rawKey,
@@ -356,16 +444,23 @@ public struct SiteOverride: Codable, Hashable, Sendable {
             extTooLarge: ext != nil ? (nextExt.utf16.count > CmsSite.maxExtSize) : site.extTooLarge,
             requiresParser: playUrl != nil ? !nextPlayUrl.isEmpty : site.requiresParser,
             rawExtension: ext != nil ? (nextExt.isEmpty ? nil : nextExt) : site.rawExtension,
-            jar: site.jar,
+            jar: nextJar,
             spider: site.spider,
             headers: site.headers,
             ua: site.ua,
             categories: site.categories,
             group: nextGroup,
-            isPrivate: site.isPrivate,
+            isPrivate: nextPrivate,
             subscriptionId: site.subscriptionId
         )
     }
+}
+
+private struct CmsParseLegacyExtObject: Decodable {
+    let flag: [String]?
+    let flags: [String]?
+    let header: [String: String]?
+    let headers: [String: String]?
 }
 
 public struct CmsParse: Codable, Hashable, Identifiable, Sendable {
@@ -374,12 +469,82 @@ public struct CmsParse: Codable, Hashable, Identifiable, Sendable {
     public var url: String
     public var type: Int
     public var headers: [String: String]
+    public var flags: [String]
+    public var ext: String
 
-    public init(name: String, url: String, type: Int = 0, headers: [String: String] = [:]) {
+    private enum CodingKeys: String, CodingKey {
+        case name, url, type, headers, flags, ext
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case header, flag
+    }
+
+    public init(
+        name: String = "",
+        url: String = "",
+        type: Int = 0,
+        headers: [String: String] = [:],
+        flags: [String] = [],
+        ext: String = ""
+    ) {
         self.name = name
         self.url = url
         self.type = type
         self.headers = headers
+        self.flags = flags
+        self.ext = ext
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        self.url = (try? c.decode(String.self, forKey: .url)) ?? ""
+        if let intType = try? c.decode(Int.self, forKey: .type) {
+            self.type = intType
+        } else if let strType = try? c.decode(String.self, forKey: .type),
+                  let parsed = Int(strType.trimmingCharacters(in: .whitespacesAndNewlines))
+        {
+            self.type = parsed
+        } else {
+            self.type = 0
+        }
+
+        var decodedHeaders = (try? c.decode([String: String].self, forKey: .headers))
+            ?? (try? lc.decode([String: String].self, forKey: .header))
+            ?? [:]
+        var decodedFlags = (try? c.decode([String].self, forKey: .flags))
+            ?? (try? lc.decode([String].self, forKey: .flag))
+            ?? []
+        var decodedExt = ""
+        if let extStr = try? c.decode(String.self, forKey: .ext) {
+            decodedExt = extStr
+        } else if let extObj = try? c.decode(CmsParseLegacyExtObject.self, forKey: .ext) {
+            if decodedHeaders.isEmpty {
+                decodedHeaders = extObj.headers ?? extObj.header ?? [:]
+            }
+            if decodedFlags.isEmpty {
+                decodedFlags = extObj.flags ?? extObj.flag ?? []
+            }
+        }
+        self.headers = decodedHeaders
+        self.flags = decodedFlags
+        self.ext = decodedExt
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(url, forKey: .url)
+        try c.encode(type, forKey: .type)
+        try c.encode(headers, forKey: .headers)
+        if !flags.isEmpty {
+            try c.encode(flags, forKey: .flags)
+        }
+        if !ext.isEmpty {
+            try c.encode(ext, forKey: .ext)
+        }
     }
 }
 
@@ -651,16 +816,24 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedKey = try c.decode(String.self, forKey: .key)
+        let decodedKey = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
         self.key = decodedKey
         self.rawKey = try c.decodeIfPresent(String.self, forKey: .rawKey)
             ?? CmsSite.parseScopedKey(decodedKey)?.rawKey
             ?? decodedKey
         self.originalKey = try c.decodeIfPresent(String.self, forKey: .originalKey)
         self.originalApi = try c.decodeIfPresent(String.self, forKey: .originalApi)
-        self.name = try c.decode(String.self, forKey: .name)
-        self.type = try c.decode(Int.self, forKey: .type)
-        self.api = try c.decode(String.self, forKey: .api)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        if let intType = try? c.decode(Int.self, forKey: .type) {
+            self.type = intType
+        } else if let strType = try? c.decode(String.self, forKey: .type),
+                  let parsed = Int(strType.trimmingCharacters(in: .whitespacesAndNewlines))
+        {
+            self.type = parsed
+        } else {
+            self.type = 1
+        }
+        self.api = try c.decodeIfPresent(String.self, forKey: .api) ?? ""
         self.playUrl = try c.decodeIfPresent(String.self, forKey: .playUrl) ?? ""
         self.searchable = try c.decodeIfPresent(Bool.self, forKey: .searchable) ?? true
         self.ext = try c.decodeIfPresent(String.self, forKey: .ext) ?? ""
@@ -669,9 +842,9 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         self.rawExtension = try c.decodeIfPresent(String.self, forKey: .rawExtension)
         self.jar = try c.decodeIfPresent(String.self, forKey: .jar) ?? ""
         self.spider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
-        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.headers = (try? c.decode([String: String].self, forKey: .headers)) ?? [:]
         self.ua = try c.decodeIfPresent(String.self, forKey: .ua) ?? ""
-        self.categories = try c.decodeIfPresent([String].self, forKey: .categories) ?? []
+        self.categories = (try? c.decode([String].self, forKey: .categories)) ?? []
         self.group = try c.decodeIfPresent(String.self, forKey: .group) ?? "默认分组"
         self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
         self.subscriptionId = try c.decodeIfPresent(String.self, forKey: .subscriptionId) ?? ""
@@ -1847,8 +2020,13 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         self.updated = updated
     }
 
+    private enum LegacyCodingKeys: String, CodingKey {
+        case episodeUrl
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
         self.site = try c.decodeIfPresent(String.self, forKey: .site) ?? ""
         self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
@@ -1856,8 +2034,13 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         self.line = try c.decodeIfPresent(String.self, forKey: .line) ?? ""
         self.lineId = try c.decodeIfPresent(String.self, forKey: .lineId) ?? ""
         self.episode = try c.decodeIfPresent(String.self, forKey: .episode) ?? ""
-        let rawMid = try c.decodeIfPresent(String.self, forKey: .episodeMediaId) ?? ""
-        self.episodeMediaId = Self.normalizeMediaId(rawMid)
+        let rawMid = (try c.decodeIfPresent(String.self, forKey: .episodeMediaId) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyEpUrl = (try lc.decodeIfPresent(String.self, forKey: .episodeUrl) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.episodeMediaId = !rawMid.isEmpty
+            ? Self.normalizeMediaId(rawMid)
+            : Self.mediaIdentityForUrl(legacyEpUrl)
         self.audioTrackId = try c.decodeIfPresent(String.self, forKey: .audioTrackId) ?? ""
         self.subtitleTrackId = try c.decodeIfPresent(String.self, forKey: .subtitleTrackId) ?? ""
         self.subtitleOffsetMs = try c.decodeIfPresent(Int.self, forKey: .subtitleOffsetMs) ?? 0
@@ -2057,6 +2240,14 @@ public struct FavoriteItem: Codable, Hashable, Identifiable, Sendable {
     public var remarks: String
     public var updated: Int64
 
+    private enum CodingKeys: String, CodingKey {
+        case id, site, title, poster, remarks, updated
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case addedAt
+    }
+
     public init(
         site: String,
         id: String,
@@ -2071,6 +2262,20 @@ public struct FavoriteItem: Codable, Hashable, Identifiable, Sendable {
         self.poster = poster
         self.remarks = remarks
         self.updated = updated
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        self.site = try c.decodeIfPresent(String.self, forKey: .site) ?? ""
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.poster = try c.decodeIfPresent(String.self, forKey: .poster) ?? ""
+        self.remarks = try c.decodeIfPresent(String.self, forKey: .remarks) ?? ""
+        let upd = (try c.decodeIfPresent(Int64.self, forKey: .updated))
+            ?? (try lc.decodeIfPresent(Int64.self, forKey: .addedAt))
+            ?? 0
+        self.updated = max(0, upd)
     }
 
     public var key: String {
@@ -2124,10 +2329,350 @@ public struct VideoSkipRecord: Codable, Hashable, Sendable {
     public var outro: Int
     public var updated: Int64
 
+    private enum CodingKeys: String, CodingKey {
+        case intro, outro, updated
+    }
+
     public init(intro: Int = 0, outro: Int = 0, updated: Int64 = 0) {
         self.intro = min(max(0, intro), 600)
         self.outro = min(max(0, outro), 600)
         self.updated = max(0, updated)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            intro: try c.decodeIfPresent(Int.self, forKey: .intro) ?? 0,
+            outro: try c.decodeIfPresent(Int.self, forKey: .outro) ?? 0,
+            updated: try c.decodeIfPresent(Int64.self, forKey: .updated) ?? 0
+        )
+    }
+}
+
+// MARK: - Episode & Series Scrape Overrides
+
+public struct EpisodeScrapeOverride: Codable, Hashable, Sendable {
+    public var customTitle: String
+    public var episodeOffset: Int
+    public var sortByEpisodeNumber: Bool
+    public var hideSpecials: Bool
+    public var enabled: Bool
+    public var manualEpisodeMap: [String: Int]
+    public var rawJson: String
+
+    private enum CodingKeys: String, CodingKey {
+        case customTitle, episodeOffset, sortByEpisodeNumber, hideSpecials, enabled, manualEpisodeMap, rawJson
+    }
+
+    public init(
+        customTitle: String = "",
+        episodeOffset: Int = 0,
+        sortByEpisodeNumber: Bool = false,
+        hideSpecials: Bool = false,
+        enabled: Bool = false,
+        manualEpisodeMap: [String: Int] = [:],
+        rawJson: String = ""
+    ) {
+        self.customTitle = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.episodeOffset = min(max(episodeOffset, -500), 500)
+        self.sortByEpisodeNumber = sortByEpisodeNumber
+        self.hideSpecials = hideSpecials
+        self.enabled = enabled
+        self.manualEpisodeMap = manualEpisodeMap
+        self.rawJson = rawJson
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            customTitle: try c.decodeIfPresent(String.self, forKey: .customTitle) ?? "",
+            episodeOffset: try c.decodeIfPresent(Int.self, forKey: .episodeOffset) ?? 0,
+            sortByEpisodeNumber: try c.decodeIfPresent(Bool.self, forKey: .sortByEpisodeNumber) ?? false,
+            hideSpecials: try c.decodeIfPresent(Bool.self, forKey: .hideSpecials) ?? false,
+            enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false,
+            manualEpisodeMap: (try? c.decode([String: Int].self, forKey: .manualEpisodeMap)) ?? [:],
+            rawJson: try c.decodeIfPresent(String.self, forKey: .rawJson) ?? ""
+        )
+    }
+
+    public var isDefault: Bool {
+        customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && episodeOffset == 0
+            && !sortByEpisodeNumber
+            && !hideSpecials
+            && !enabled
+            && manualEpisodeMap.isEmpty
+            && rawJson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func fromDictionary(_ dict: [String: Any], rawJson: String = "") -> EpisodeScrapeOverride {
+        var manual: [String: Int] = [:]
+        if let rawMap = dict["manualEpisodeMap"] as? [String: Any] {
+            for (k, v) in rawMap {
+                let parsedVal: Int? = (v as? NSNumber)?.intValue
+                    ?? (v as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                if let val = parsedVal, val > 0 {
+                    manual[k] = val
+                }
+            }
+        }
+        let offset: Int = (dict["episodeOffset"] as? NSNumber)?.intValue
+            ?? (dict["episodeOffset"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ?? 0
+        let resolvedRaw: String = {
+            if !rawJson.isEmpty { return rawJson }
+            if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) {
+                return String(decoding: data, as: UTF8.self)
+            }
+            return ""
+        }()
+        return EpisodeScrapeOverride(
+            customTitle: (dict["customTitle"] as? String) ?? "",
+            episodeOffset: offset,
+            sortByEpisodeNumber: (dict["sortByEpisodeNumber"] as? Bool) ?? false,
+            hideSpecials: (dict["hideSpecials"] as? Bool) ?? false,
+            enabled: (dict["enabled"] as? Bool) ?? false,
+            manualEpisodeMap: manual,
+            rawJson: resolvedRaw
+        )
+    }
+}
+
+public struct EpisodeManualCalibration: Codable, Hashable, Sendable {
+    public var seasonNumber: Int?
+    public var episodeNumber: Int?
+    public var isSpecial: Bool
+    public var workTitle: String
+    public var danmuBoundEpisodeId: String
+    public var danmuSourceOrigin: String
+    public var danmuAnimeId: String
+    public var danmuAnimeTitle: String
+    public var danmuEpisodeTitle: String
+    public var updatedAtMs: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case seasonNumber, episodeNumber, isSpecial, workTitle
+        case danmuBoundEpisodeId, danmuSourceOrigin, danmuAnimeId, danmuAnimeTitle, danmuEpisodeTitle, updatedAtMs
+    }
+
+    public init(
+        seasonNumber: Int? = nil,
+        episodeNumber: Int? = nil,
+        isSpecial: Bool = false,
+        workTitle: String = "",
+        danmuBoundEpisodeId: String = "",
+        danmuSourceOrigin: String = "",
+        danmuAnimeId: String = "",
+        danmuAnimeTitle: String = "",
+        danmuEpisodeTitle: String = "",
+        updatedAtMs: Int64 = 0
+    ) {
+        self.seasonNumber = (seasonNumber ?? 0) > 0 ? seasonNumber : nil
+        self.episodeNumber = (episodeNumber ?? 0) > 0 ? episodeNumber : nil
+        self.isSpecial = isSpecial
+        self.workTitle = workTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuBoundEpisodeId = danmuBoundEpisodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuSourceOrigin = danmuSourceOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuAnimeId = danmuAnimeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuAnimeTitle = danmuAnimeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuEpisodeTitle = danmuEpisodeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.updatedAtMs = max(0, updatedAtMs)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            seasonNumber: try c.decodeIfPresent(Int.self, forKey: .seasonNumber),
+            episodeNumber: try c.decodeIfPresent(Int.self, forKey: .episodeNumber),
+            isSpecial: try c.decodeIfPresent(Bool.self, forKey: .isSpecial) ?? false,
+            workTitle: try c.decodeIfPresent(String.self, forKey: .workTitle) ?? "",
+            danmuBoundEpisodeId: try c.decodeIfPresent(String.self, forKey: .danmuBoundEpisodeId) ?? "",
+            danmuSourceOrigin: try c.decodeIfPresent(String.self, forKey: .danmuSourceOrigin) ?? "",
+            danmuAnimeId: try c.decodeIfPresent(String.self, forKey: .danmuAnimeId) ?? "",
+            danmuAnimeTitle: try c.decodeIfPresent(String.self, forKey: .danmuAnimeTitle) ?? "",
+            danmuEpisodeTitle: try c.decodeIfPresent(String.self, forKey: .danmuEpisodeTitle) ?? "",
+            updatedAtMs: try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        )
+    }
+
+    public static func fromDictionary(_ dict: [String: Any]) -> EpisodeManualCalibration {
+        let s: Int? = (dict["seasonNumber"] as? NSNumber)?.intValue
+            ?? (dict["seasonNumber"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let e: Int? = (dict["episodeNumber"] as? NSNumber)?.intValue
+            ?? (dict["episodeNumber"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return EpisodeManualCalibration(
+            seasonNumber: s,
+            episodeNumber: e,
+            isSpecial: (dict["isSpecial"] as? Bool) ?? false,
+            workTitle: (dict["workTitle"] as? String) ?? "",
+            danmuBoundEpisodeId: (dict["danmuBoundEpisodeId"] as? String) ?? "",
+            danmuSourceOrigin: (dict["danmuSourceOrigin"] as? String) ?? "",
+            danmuAnimeId: (dict["danmuAnimeId"] as? String) ?? "",
+            danmuAnimeTitle: (dict["danmuAnimeTitle"] as? String) ?? "",
+            danmuEpisodeTitle: (dict["danmuEpisodeTitle"] as? String) ?? "",
+            updatedAtMs: (dict["updatedAtMs"] as? NSNumber)?.int64Value ?? 0
+        )
+    }
+}
+
+public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
+    public var matchedTitle: String
+    public var matchedYear: String
+    public var source: String
+    public var subjectId: String
+    public var isTv: Bool
+    public var isMotionComic: Bool
+    public var posterUrl: String
+    public var backdropUrl: String
+    public var synopsis: String
+    public var doubanScore: Double?
+    public var episodeOffset: Int
+    public var sortByScrapedEpisode: Bool?
+    public var hideSpecials: Bool
+    public var danmuTitleOverride: String
+    public var danmuAnimeId: String
+    public var danmuOrigin: String
+    public var episodeNumberOverrides: [String: Int]
+    public var episodeCalibrations: [String: EpisodeManualCalibration]
+    public var updatedAtMs: Int64
+    public var rawJson: String
+
+    private enum CodingKeys: String, CodingKey {
+        case matchedTitle, matchedYear, source, subjectId, isTv, isMotionComic
+        case posterUrl, backdropUrl, synopsis, doubanScore, episodeOffset, sortByScrapedEpisode
+        case hideSpecials, danmuTitleOverride, danmuAnimeId, danmuOrigin
+        case episodeNumberOverrides, episodeCalibrations, updatedAtMs, rawJson
+    }
+
+    public init(
+        matchedTitle: String = "",
+        matchedYear: String = "",
+        source: String = "",
+        subjectId: String = "",
+        isTv: Bool = true,
+        isMotionComic: Bool = false,
+        posterUrl: String = "",
+        backdropUrl: String = "",
+        synopsis: String = "",
+        doubanScore: Double? = nil,
+        episodeOffset: Int = 0,
+        sortByScrapedEpisode: Bool? = nil,
+        hideSpecials: Bool = false,
+        danmuTitleOverride: String = "",
+        danmuAnimeId: String = "",
+        danmuOrigin: String = "",
+        episodeNumberOverrides: [String: Int] = [:],
+        episodeCalibrations: [String: EpisodeManualCalibration] = [:],
+        updatedAtMs: Int64 = 0,
+        rawJson: String = ""
+    ) {
+        self.matchedTitle = matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.matchedYear = matchedYear.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subjectId = subjectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.isTv = isTv
+        self.isMotionComic = isMotionComic
+        self.posterUrl = posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.backdropUrl = backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.synopsis = synopsis
+        self.doubanScore = doubanScore
+        self.episodeOffset = episodeOffset
+        self.sortByScrapedEpisode = sortByScrapedEpisode
+        self.hideSpecials = hideSpecials
+        self.danmuTitleOverride = danmuTitleOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuAnimeId = danmuAnimeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.danmuOrigin = danmuOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.episodeNumberOverrides = episodeNumberOverrides
+        self.episodeCalibrations = episodeCalibrations
+        self.updatedAtMs = max(0, updatedAtMs)
+        self.rawJson = rawJson
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            matchedTitle: try c.decodeIfPresent(String.self, forKey: .matchedTitle) ?? "",
+            matchedYear: try c.decodeIfPresent(String.self, forKey: .matchedYear) ?? "",
+            source: try c.decodeIfPresent(String.self, forKey: .source) ?? "",
+            subjectId: try c.decodeIfPresent(String.self, forKey: .subjectId) ?? "",
+            isTv: try c.decodeIfPresent(Bool.self, forKey: .isTv) ?? true,
+            isMotionComic: try c.decodeIfPresent(Bool.self, forKey: .isMotionComic) ?? false,
+            posterUrl: try c.decodeIfPresent(String.self, forKey: .posterUrl) ?? "",
+            backdropUrl: try c.decodeIfPresent(String.self, forKey: .backdropUrl) ?? "",
+            synopsis: try c.decodeIfPresent(String.self, forKey: .synopsis) ?? "",
+            doubanScore: try c.decodeIfPresent(Double.self, forKey: .doubanScore),
+            episodeOffset: try c.decodeIfPresent(Int.self, forKey: .episodeOffset) ?? 0,
+            sortByScrapedEpisode: try c.decodeIfPresent(Bool.self, forKey: .sortByScrapedEpisode),
+            hideSpecials: try c.decodeIfPresent(Bool.self, forKey: .hideSpecials) ?? false,
+            danmuTitleOverride: try c.decodeIfPresent(String.self, forKey: .danmuTitleOverride) ?? "",
+            danmuAnimeId: try c.decodeIfPresent(String.self, forKey: .danmuAnimeId) ?? "",
+            danmuOrigin: try c.decodeIfPresent(String.self, forKey: .danmuOrigin) ?? "",
+            episodeNumberOverrides: (try? c.decode([String: Int].self, forKey: .episodeNumberOverrides)) ?? [:],
+            episodeCalibrations: (try? c.decode([String: EpisodeManualCalibration].self, forKey: .episodeCalibrations)) ?? [:],
+            updatedAtMs: try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0,
+            rawJson: try c.decodeIfPresent(String.self, forKey: .rawJson) ?? ""
+        )
+    }
+
+    public var isEmpty: Bool {
+        matchedTitle.isEmpty
+            && subjectId.isEmpty
+            && posterUrl.isEmpty
+            && backdropUrl.isEmpty
+            && episodeOffset == 0
+            && sortByScrapedEpisode == nil
+            && !hideSpecials
+            && episodeNumberOverrides.isEmpty
+            && episodeCalibrations.isEmpty
+            && danmuTitleOverride.isEmpty
+            && danmuAnimeId.isEmpty
+            && rawJson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static func fromDictionary(_ dict: [String: Any], rawJson: String = "") -> SeriesScrapeOverride {
+        var epNums: [String: Int] = [:]
+        if let rawNums = dict["episodeNumberOverrides"] as? [String: Any] {
+            for (k, v) in rawNums {
+                if let n = (v as? NSNumber)?.intValue { epNums[k] = n }
+            }
+        }
+        var calibs: [String: EpisodeManualCalibration] = [:]
+        if let rawCalibs = dict["episodeCalibrations"] as? [String: Any] {
+            for (k, v) in rawCalibs {
+                if let map = v as? [String: Any] {
+                    calibs[k] = EpisodeManualCalibration.fromDictionary(map)
+                }
+            }
+        }
+        let resolvedRaw: String = {
+            if !rawJson.isEmpty { return rawJson }
+            if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) {
+                return String(decoding: data, as: UTF8.self)
+            }
+            return ""
+        }()
+        return SeriesScrapeOverride(
+            matchedTitle: (dict["matchedTitle"] as? String) ?? "",
+            matchedYear: (dict["matchedYear"] as? String) ?? "",
+            source: (dict["source"] as? String) ?? "",
+            subjectId: (dict["subjectId"] as? String) ?? "",
+            isTv: (dict["isTv"] as? Bool) ?? true,
+            isMotionComic: (dict["isMotionComic"] as? Bool) ?? false,
+            posterUrl: (dict["posterUrl"] as? String) ?? "",
+            backdropUrl: (dict["backdropUrl"] as? String) ?? "",
+            synopsis: (dict["synopsis"] as? String) ?? "",
+            doubanScore: (dict["doubanScore"] as? NSNumber)?.doubleValue,
+            episodeOffset: (dict["episodeOffset"] as? NSNumber)?.intValue ?? 0,
+            sortByScrapedEpisode: dict["sortByScrapedEpisode"] as? Bool,
+            hideSpecials: (dict["hideSpecials"] as? Bool) ?? false,
+            danmuTitleOverride: (dict["danmuTitleOverride"] as? String) ?? "",
+            danmuAnimeId: (dict["danmuAnimeId"] as? String) ?? "",
+            danmuOrigin: (dict["danmuOrigin"] as? String) ?? "",
+            episodeNumberOverrides: epNums,
+            episodeCalibrations: calibs,
+            updatedAtMs: (dict["updatedAtMs"] as? NSNumber)?.int64Value ?? 0,
+            rawJson: resolvedRaw
+        )
     }
 }
 
@@ -2291,12 +2836,27 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var selectedSiteKey: String
     public var preferredSiteKey: String
     public var preferredLine: String
-    public var netdiskQuality: String
+    public var netdiskQuality: String {
+        didSet {
+            if Self.normalizeNetdiskQuality(preferredQuality) != netdiskQuality {
+                preferredQuality = netdiskQuality
+            }
+        }
+    }
+    public var preferredQuality: String {
+        didSet {
+            let mapped = Self.normalizeNetdiskQuality(preferredQuality)
+            if netdiskQuality != mapped {
+                netdiskQuality = mapped
+            }
+        }
+    }
     public var playerKernel: String
     public var iosEngineMode: IosPlaybackEngineMode
     public var hdrToneMapping: IosHdrToneMappingMode
     public var vocalLoudness: VocalLoudnessPreset
     public var anime4kLightweight: Bool
+    public var iosMpvLargeBuffer: Bool
     public var appThemeMode: AppThemeMode
     public var ambientGlowEnabled: Bool
     public var ambientTheme: String
@@ -2306,6 +2866,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var diskCacheMaxMb: Int
     public var defaultAspectMode: String
     public var playerAlwaysShowClock: Bool
+    public var gridDensity: String
+    public var cardSubtitleMode: String
     public var showHeroBanner: Bool
     public var showContinueWatching: Bool
     public var showCuratedDiscovery: Bool
@@ -2319,13 +2881,26 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
-        case selectedSiteKey, preferredSiteKey, preferredLine, netdiskQuality, playerKernel
-        case iosEngineMode, hdrToneMapping, vocalLoudness, anime4kLightweight
+        case selectedSiteKey, preferredSiteKey, preferredLine, netdiskQuality, preferredQuality, playerKernel
+        case iosEngineMode, hdrToneMapping, vocalLoudness, anime4kLightweight, iosMpvLargeBuffer
         case appThemeMode, ambientGlowEnabled, ambientTheme, ambientIntensity, ambientPosterSync
         case hlsAdStripEnabled, diskCacheMaxMb, defaultAspectMode, playerAlwaysShowClock
+        case gridDensity, cardSubtitleMode
         case showHeroBanner, showContinueWatching, showCuratedDiscovery
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
+    }
+
+    public static func normalizeNetdiskQuality(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "4k_hdr", "4k_netdisk", "4k", "hdr", "uhd", "2160p", "original":
+            return "4k_hdr"
+        case "1080p", "fhd", "hd":
+            return "1080p"
+        default:
+            return "auto"
+        }
     }
 
     public init(
@@ -2362,7 +2937,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         netdiskDriveOrder: [String] = NetdiskProvider.defaultOrder.map(\.rawValue),
         prioritizeLoggedInDrives: Bool = true,
         liveAutoCategorize: Bool = true,
-        liveHideUnreachable: Bool = false
+        liveHideUnreachable: Bool = false,
+        iosMpvLargeBuffer: Bool = false,
+        gridDensity: String = "standard",
+        cardSubtitleMode: String = "remarks",
+        preferredQuality: String? = nil
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -2373,12 +2952,25 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.selectedSiteKey = selectedSiteKey
         self.preferredSiteKey = preferredSiteKey
         self.preferredLine = preferredLine
-        self.netdiskQuality = ["auto", "4k_hdr", "1080p"].contains(netdiskQuality) ? netdiskQuality : "auto"
-        self.playerKernel = ["avkit", "range_proxy"].contains(playerKernel) ? playerKernel : "range_proxy"
+        let cleanPrefQuality = preferredQuality?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanPrefQuality.isEmpty {
+            self.preferredQuality = cleanPrefQuality
+            let explicitNetdisk = Self.normalizeNetdiskQuality(netdiskQuality)
+            self.netdiskQuality = (netdiskQuality != "auto")
+                ? explicitNetdisk
+                : Self.normalizeNetdiskQuality(cleanPrefQuality)
+        } else {
+            let normNetdisk = Self.normalizeNetdiskQuality(netdiskQuality)
+            self.netdiskQuality = normNetdisk
+            self.preferredQuality = normNetdisk
+        }
+        let cleanKernel = playerKernel.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.playerKernel = cleanKernel.isEmpty ? "range_proxy" : cleanKernel
         self.iosEngineMode = iosEngineMode
         self.hdrToneMapping = hdrToneMapping
         self.vocalLoudness = vocalLoudness
         self.anime4kLightweight = anime4kLightweight
+        self.iosMpvLargeBuffer = iosMpvLargeBuffer
         self.appThemeMode = appThemeMode
         self.ambientGlowEnabled = ambientGlowEnabled
         self.ambientTheme = Self.supportedAmbientThemes.contains(ambientTheme) ? ambientTheme : "aurora"
@@ -2388,6 +2980,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.diskCacheMaxMb = max(0, min(diskCacheMaxMb, 4096))
         self.defaultAspectMode = defaultAspectMode.isEmpty ? "contain" : defaultAspectMode
         self.playerAlwaysShowClock = playerAlwaysShowClock
+        let cleanGrid = gridDensity.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.gridDensity = cleanGrid.isEmpty ? "standard" : cleanGrid
+        let cleanSub = cardSubtitleMode.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.cardSubtitleMode = cleanSub.isEmpty ? "remarks" : cleanSub
         self.showHeroBanner = showHeroBanner
         self.showContinueWatching = showContinueWatching
         self.showCuratedDiscovery = showCuratedDiscovery
@@ -2402,6 +2998,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedNetdisk = try c.decodeIfPresent(String.self, forKey: .netdiskQuality) ?? "auto"
+        let decodedPreferred = try c.decodeIfPresent(String.self, forKey: .preferredQuality)
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -2412,13 +3010,13 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             selectedSiteKey: try c.decodeIfPresent(String.self, forKey: .selectedSiteKey) ?? "",
             preferredSiteKey: try c.decodeIfPresent(String.self, forKey: .preferredSiteKey) ?? "",
             preferredLine: try c.decodeIfPresent(String.self, forKey: .preferredLine) ?? "",
-            netdiskQuality: try c.decodeIfPresent(String.self, forKey: .netdiskQuality) ?? "auto",
+            netdiskQuality: decodedNetdisk,
             playerKernel: try c.decodeIfPresent(String.self, forKey: .playerKernel) ?? "range_proxy",
-            iosEngineMode: try c.decodeIfPresent(IosPlaybackEngineMode.self, forKey: .iosEngineMode) ?? .avplayer,
-            hdrToneMapping: try c.decodeIfPresent(IosHdrToneMappingMode.self, forKey: .hdrToneMapping) ?? .auto,
-            vocalLoudness: try c.decodeIfPresent(VocalLoudnessPreset.self, forKey: .vocalLoudness) ?? .off,
+            iosEngineMode: (try? c.decode(IosPlaybackEngineMode.self, forKey: .iosEngineMode)) ?? .avplayer,
+            hdrToneMapping: (try? c.decode(IosHdrToneMappingMode.self, forKey: .hdrToneMapping)) ?? .auto,
+            vocalLoudness: (try? c.decode(VocalLoudnessPreset.self, forKey: .vocalLoudness)) ?? .off,
             anime4kLightweight: try c.decodeIfPresent(Bool.self, forKey: .anime4kLightweight) ?? false,
-            appThemeMode: try c.decodeIfPresent(AppThemeMode.self, forKey: .appThemeMode) ?? .system,
+            appThemeMode: (try? c.decode(AppThemeMode.self, forKey: .appThemeMode)) ?? .system,
             ambientGlowEnabled: try c.decodeIfPresent(Bool.self, forKey: .ambientGlowEnabled) ?? true,
             ambientTheme: try c.decodeIfPresent(String.self, forKey: .ambientTheme) ?? "aurora",
             ambientIntensity: try c.decodeIfPresent(String.self, forKey: .ambientIntensity) ?? "standard",
@@ -2436,7 +3034,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             netdiskDriveOrder: try c.decodeIfPresent([String].self, forKey: .netdiskDriveOrder) ?? NetdiskProvider.defaultOrder.map(\.rawValue),
             prioritizeLoggedInDrives: try c.decodeIfPresent(Bool.self, forKey: .prioritizeLoggedInDrives) ?? true,
             liveAutoCategorize: try c.decodeIfPresent(Bool.self, forKey: .liveAutoCategorize) ?? true,
-            liveHideUnreachable: try c.decodeIfPresent(Bool.self, forKey: .liveHideUnreachable) ?? false
+            liveHideUnreachable: try c.decodeIfPresent(Bool.self, forKey: .liveHideUnreachable) ?? false,
+            iosMpvLargeBuffer: try c.decodeIfPresent(Bool.self, forKey: .iosMpvLargeBuffer) ?? false,
+            gridDensity: try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "standard",
+            cardSubtitleMode: try c.decodeIfPresent(String.self, forKey: .cardSubtitleMode) ?? "remarks",
+            preferredQuality: decodedPreferred
         )
     }
 }
@@ -2523,7 +3125,19 @@ public struct PersonalCloudAccount: Codable, Hashable, Identifiable, Sendable {
     public var rootFolderName: String
     public var driveId: String
     public var accountId: String
+    public var cookieAccountId: String
+    public var legacyAccountId: String
+    public var verifiedCookieAccountIds: [String]
     public var updatedAt: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case id, provider, label, rootFolderId, rootFolderName, driveId, accountId
+        case cookieAccountId, legacyAccountId, verifiedCookieAccountIds, updatedAt
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case folderId, folderName
+    }
 
     public init(
         id: String,
@@ -2533,16 +3147,88 @@ public struct PersonalCloudAccount: Codable, Hashable, Identifiable, Sendable {
         rootFolderName: String = "",
         driveId: String = "",
         accountId: String = "",
-        updatedAt: Int64 = 0
+        updatedAt: Int64 = 0,
+        cookieAccountId: String = "",
+        legacyAccountId: String = "",
+        verifiedCookieAccountIds: [String] = []
     ) {
         self.id = id
         self.provider = provider
         self.label = label
-        self.rootFolderId = rootFolderId ?? provider.rootFolderId
+        let cleanFolder = rootFolderId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.rootFolderId = cleanFolder.isEmpty ? provider.rootFolderId : cleanFolder
         self.rootFolderName = rootFolderName
         self.driveId = driveId
         self.accountId = accountId
-        self.updatedAt = updatedAt
+        self.cookieAccountId = cookieAccountId
+        self.legacyAccountId = legacyAccountId
+        self.verifiedCookieAccountIds = verifiedCookieAccountIds
+        self.updatedAt = max(0, updatedAt)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        let rawProviderStr = (try? c.decode(String.self, forKey: .provider)) ?? "quark"
+        let resolvedProvider = NetdiskProvider.fromKey(rawProviderStr) ?? .quark
+        let folderId = (try? c.decode(String.self, forKey: .rootFolderId))
+            ?? (try? lc.decode(String.self, forKey: .folderId))
+            ?? resolvedProvider.rootFolderId
+        let folderName = (try? c.decode(String.self, forKey: .rootFolderName))
+            ?? (try? lc.decode(String.self, forKey: .folderName))
+            ?? ""
+        let decodedLabel = (try? c.decode(String.self, forKey: .label)) ?? ""
+        self.init(
+            id: (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString,
+            provider: resolvedProvider,
+            label: decodedLabel.isEmpty ? (folderName.isEmpty ? resolvedProvider.displayName : "\(resolvedProvider.displayName) · \(folderName)") : decodedLabel,
+            rootFolderId: folderId,
+            rootFolderName: folderName,
+            driveId: (try? c.decode(String.self, forKey: .driveId)) ?? "",
+            accountId: (try? c.decode(String.self, forKey: .accountId)) ?? "",
+            updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0,
+            cookieAccountId: (try? c.decode(String.self, forKey: .cookieAccountId)) ?? "",
+            legacyAccountId: (try? c.decode(String.self, forKey: .legacyAccountId)) ?? "",
+            verifiedCookieAccountIds: (try? c.decode([String].self, forKey: .verifiedCookieAccountIds)) ?? []
+        )
+    }
+
+    public static func fromDictionary(_ dict: [String: Any], key fallbackKey: String = "") -> PersonalCloudAccount? {
+        func str(_ v: Any?) -> String {
+            guard let v = v, !(v is NSNull) else { return "" }
+            if let s = v as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let n = v as? NSNumber { return n.stringValue }
+            return ""
+        }
+        let rawProvider = str(dict["provider"])
+        guard let provider = NetdiskProvider.fromKey(rawProvider) else { return nil }
+        let idCandidates = [str(dict["id"]), str(dict["key"]), fallbackKey.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let resolvedId = idCandidates.first(where: { !$0.isEmpty }) ?? ""
+        guard !resolvedId.isEmpty else { return nil }
+        let folderId = [str(dict["folderId"]), str(dict["rootFolderId"])].first(where: { !$0.isEmpty })
+        let folderName = [str(dict["folderName"]), str(dict["rootFolderName"])].first(where: { !$0.isEmpty }) ?? ""
+        let rawLabel = [str(dict["label"]), str(dict["name"])].first(where: { !$0.isEmpty }) ?? ""
+        let resolvedLabel = !rawLabel.isEmpty
+            ? rawLabel
+            : (folderName.isEmpty ? provider.displayName : "\(provider.displayName) · \(folderName)")
+        let verifiedList: [String] = (dict["verifiedCookieAccountIds"] as? [Any])?.compactMap { item in
+            let s = str(item)
+            return s.isEmpty ? nil : s
+        } ?? []
+        let updatedAt: Int64 = (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0
+        return PersonalCloudAccount(
+            id: resolvedId,
+            provider: provider,
+            label: resolvedLabel,
+            rootFolderId: folderId,
+            rootFolderName: folderName,
+            driveId: str(dict["driveId"]),
+            accountId: str(dict["accountId"]),
+            updatedAt: updatedAt,
+            cookieAccountId: str(dict["cookieAccountId"]),
+            legacyAccountId: str(dict["legacyAccountId"]),
+            verifiedCookieAccountIds: verifiedList
+        )
     }
 }
 
@@ -2588,6 +3274,7 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
     public var key: String
     public var label: String
     public var baseUrl: String
+    public var rawRoot: String
     public var username: String
     public var userId: String
     public var accessToken: String
@@ -2595,6 +3282,15 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
     public var allowCloudSync: Bool
     public var allowInvalidCert: Bool
     public var updatedAt: Int64
+
+    private enum CodingKeys: String, CodingKey {
+        case key, label, baseUrl, rawRoot, username, userId, accessToken, deviceId
+        case allowCloudSync, allowInvalidCert, updatedAt
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case name, base, serverUrl, url, user, token, device
+    }
 
     public init(
         key: String,
@@ -2606,18 +3302,63 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
         deviceId: String = "",
         allowCloudSync: Bool = true,
         allowInvalidCert: Bool = false,
-        updatedAt: Int64 = 0
+        updatedAt: Int64 = 0,
+        rawRoot: String = ""
     ) {
         self.key = key
         self.label = label
         self.baseUrl = baseUrl
+        self.rawRoot = rawRoot
         self.username = username
         self.userId = userId
         self.accessToken = accessToken
         self.deviceId = deviceId
         self.allowCloudSync = allowCloudSync
         self.allowInvalidCert = allowInvalidCert
-        self.updatedAt = updatedAt
+        self.updatedAt = max(0, updatedAt)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        let decodedKey = (try? c.decode(String.self, forKey: .key)) ?? ""
+        let decodedRawRoot = (try? c.decode(String.self, forKey: .rawRoot)) ?? ""
+        let decodedBase = [
+            try? c.decode(String.self, forKey: .baseUrl),
+            try? lc.decode(String.self, forKey: .base),
+            try? lc.decode(String.self, forKey: .serverUrl),
+            try? lc.decode(String.self, forKey: .url),
+            decodedRawRoot.isEmpty ? nil : decodedRawRoot,
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? ""
+        let decodedLabel = [
+            try? c.decode(String.self, forKey: .label),
+            try? lc.decode(String.self, forKey: .name),
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? decodedKey
+        let decodedUserId = [
+            try? c.decode(String.self, forKey: .userId),
+            try? lc.decode(String.self, forKey: .user),
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? ""
+        let decodedToken = [
+            try? c.decode(String.self, forKey: .accessToken),
+            try? lc.decode(String.self, forKey: .token),
+        ].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
+        let decodedDevice = [
+            try? c.decode(String.self, forKey: .deviceId),
+            try? lc.decode(String.self, forKey: .device),
+        ].compactMap { $0 }.first(where: { !$0.isEmpty }) ?? ""
+        self.init(
+            key: decodedKey,
+            label: decodedLabel,
+            baseUrl: decodedBase,
+            username: (try? c.decode(String.self, forKey: .username)) ?? "",
+            userId: decodedUserId,
+            accessToken: decodedToken,
+            deviceId: decodedDevice,
+            allowCloudSync: (try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? true,
+            allowInvalidCert: (try? c.decode(Bool.self, forKey: .allowInvalidCert)) ?? false,
+            updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0,
+            rawRoot: decodedRawRoot
+        )
     }
 
     public func toCloudSyncDictionary() -> [String: Any] {
@@ -2635,21 +3376,59 @@ public struct EmbyAccount: Codable, Hashable, Identifiable, Sendable {
     }
 
     public static func fromDictionary(_ dict: [String: Any]) -> EmbyAccount? {
-        let key = (dict["key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let base = ((dict["baseUrl"] ?? dict["serverUrl"] ?? dict["url"]) as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        func cleanStr(_ any: Any?) -> String {
+            guard let any = any, !(any is NSNull) else { return "" }
+            if let s = any as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let n = any as? NSNumber { return n.stringValue }
+            return ""
+        }
+        func cleanBool(_ any: Any?, fallback: Bool) -> Bool {
+            guard let any = any, !(any is NSNull) else { return fallback }
+            if let b = any as? Bool { return b }
+            if let n = any as? NSNumber { return n.intValue != 0 }
+            if let s = any as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["1", "true", "yes"].contains(lower) { return true }
+                if ["0", "false", "no"].contains(lower) { return false }
+            }
+            return fallback
+        }
+        func cleanInt64(_ any: Any?, fallback: Int64) -> Int64 {
+            guard let any = any, !(any is NSNull) else { return fallback }
+            if let n = any as? NSNumber { return n.int64Value }
+            if let s = any as? String, let v = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                return v
+            }
+            return fallback
+        }
+
+        let key = cleanStr(dict["key"])
+        let rawRoot = cleanStr(dict["rawRoot"])
+        let base = [
+            dict["baseUrl"],
+            dict["serverUrl"],
+            dict["url"],
+            dict["base"],
+            dict["rawRoot"],
+        ].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
         guard !key.isEmpty, !base.isEmpty else { return nil }
+        let label = [dict["label"], dict["name"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? key
+        let userId = [dict["userId"], dict["user"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
+        let username = cleanStr(dict["username"])
+        let accessToken = [dict["accessToken"], dict["token"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
+        let deviceId = [dict["deviceId"], dict["device"]].lazy.map(cleanStr).first(where: { !$0.isEmpty }) ?? ""
         return EmbyAccount(
             key: key,
-            label: ((dict["label"] ?? dict["name"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? key,
+            label: label,
             baseUrl: base,
-            username: (dict["username"] as? String) ?? "",
-            userId: (dict["userId"] as? String) ?? "",
-            accessToken: (dict["accessToken"] ?? dict["token"]) as? String ?? "",
-            deviceId: (dict["deviceId"] as? String) ?? "",
-            allowCloudSync: (dict["allowCloudSync"] as? Bool) ?? true,
-            allowInvalidCert: (dict["allowInvalidCert"] as? Bool) ?? false,
-            updatedAt: (dict["updatedAt"] as? NSNumber)?.int64Value ?? 0
+            username: username,
+            userId: userId,
+            accessToken: accessToken,
+            deviceId: deviceId,
+            allowCloudSync: cleanBool(dict["allowCloudSync"], fallback: true),
+            allowInvalidCert: cleanBool(dict["allowInvalidCert"], fallback: false),
+            updatedAt: cleanInt64(dict["updatedAt"], fallback: 0),
+            rawRoot: rawRoot
         )
     }
 }
@@ -2663,6 +3442,9 @@ public enum MediaLibraryKind: String, Codable, CaseIterable, Hashable, Sendable 
     case smb2
     case local
     case personalCloud = "cloudlib"
+
+    /// Convenience alias for `.smb2` so callers referencing `.smb` compile cleanly.
+    public static let smb: MediaLibraryKind = .smb2
 
     public var displayName: String {
         switch self {
@@ -2697,6 +3479,11 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
     public var extra: [String: String]
     public var updatedAt: Int64
 
+    private enum CodingKeys: String, CodingKey {
+        case kind, key, label, baseUrl, host, port, path, shareName
+        case username, domain, userId, deviceId, allowInvalidCert, allowCloudSync, extra, updatedAt
+    }
+
     public init(
         kind: MediaLibraryKind,
         key: String,
@@ -2730,7 +3517,41 @@ public struct MediaLibraryAccount: Codable, Hashable, Identifiable, Sendable {
         self.allowInvalidCert = allowInvalidCert
         self.allowCloudSync = allowCloudSync
         self.extra = extra
-        self.updatedAt = updatedAt
+        self.updatedAt = max(0, updatedAt)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let resolvedKind: MediaLibraryKind = {
+            if let k = try? c.decode(MediaLibraryKind.self, forKey: .kind) {
+                return k
+            }
+            if let raw = (try? c.decode(String.self, forKey: .kind))?.lowercased() {
+                if raw == "smb" || raw == "smbnas" { return .smb2 }
+                if let k = MediaLibraryKind(rawValue: raw) { return k }
+            }
+            return .local
+        }()
+        let decodedKey = (try? c.decode(String.self, forKey: .key)) ?? ""
+        let decodedLabel = (try? c.decode(String.self, forKey: .label)) ?? decodedKey
+        self.init(
+            kind: resolvedKind,
+            key: decodedKey,
+            label: decodedLabel,
+            baseUrl: (try? c.decode(String.self, forKey: .baseUrl)) ?? "",
+            host: (try? c.decode(String.self, forKey: .host)) ?? "",
+            port: try? c.decode(Int.self, forKey: .port),
+            path: (try? c.decode(String.self, forKey: .path)) ?? "",
+            shareName: (try? c.decode(String.self, forKey: .shareName)) ?? "",
+            username: (try? c.decode(String.self, forKey: .username)) ?? "",
+            domain: (try? c.decode(String.self, forKey: .domain)) ?? "",
+            userId: (try? c.decode(String.self, forKey: .userId)) ?? "",
+            deviceId: (try? c.decode(String.self, forKey: .deviceId)) ?? "",
+            allowInvalidCert: (try? c.decode(Bool.self, forKey: .allowInvalidCert)) ?? false,
+            allowCloudSync: (try? c.decode(Bool.self, forKey: .allowCloudSync)) ?? false,
+            extra: (try? c.decode([String: String].self, forKey: .extra)) ?? [:],
+            updatedAt: (try? c.decode(Int64.self, forKey: .updatedAt)) ?? 0
+        )
     }
 
     public var secretKeychainKey: String {
@@ -2839,38 +3660,45 @@ public struct DownloadTask: Codable, Hashable, Identifiable, Sendable {
         self.sourceApi = sourceApi.isEmpty ? (sourceSite?.sourceApi ?? siteApi) : sourceApi
     }
 
+    private enum LegacyCodingKeys: String, CodingKey {
+        case localPath
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let siteKey = try c.decodeIfPresent(String.self, forKey: .siteKey) ?? ""
-        let siteApi = try c.decodeIfPresent(String.self, forKey: .siteApi) ?? ""
-        let sourceSite = try c.decodeIfPresent(CmsSite.self, forKey: .sourceSite)
-        let decodedPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate) ?? false
-        let decodedSubId = try c.decodeIfPresent(String.self, forKey: .subscriptionId) ?? ""
-        let decodedSrcKey = try c.decodeIfPresent(String.self, forKey: .sourceKey) ?? ""
-        let decodedSrcApi = try c.decodeIfPresent(String.self, forKey: .sourceApi) ?? ""
+        let lc = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        let siteKey = (try? c.decode(String.self, forKey: .siteKey)) ?? ""
+        let siteApi = (try? c.decode(String.self, forKey: .siteApi)) ?? ""
+        let sourceSite = try? c.decode(CmsSite.self, forKey: .sourceSite)
+        let decodedPrivate = (try? c.decode(Bool.self, forKey: .isPrivate)) ?? false
+        let decodedSubId = (try? c.decode(String.self, forKey: .subscriptionId)) ?? ""
+        let decodedSrcKey = (try? c.decode(String.self, forKey: .sourceKey)) ?? ""
+        let decodedSrcApi = (try? c.decode(String.self, forKey: .sourceApi)) ?? ""
 
-        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
         self.siteKey = siteKey
-        self.siteName = try c.decodeIfPresent(String.self, forKey: .siteName) ?? ""
+        self.siteName = (try? c.decode(String.self, forKey: .siteName)) ?? ""
         self.siteApi = siteApi
-        self.siteType = try c.decodeIfPresent(Int.self, forKey: .siteType) ?? 1
-        self.videoId = try c.decodeIfPresent(String.self, forKey: .videoId) ?? ""
-        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-        self.poster = try c.decodeIfPresent(String.self, forKey: .poster) ?? ""
-        self.lineName = try c.decodeIfPresent(String.self, forKey: .lineName) ?? ""
-        self.episodeName = try c.decodeIfPresent(String.self, forKey: .episodeName) ?? ""
-        self.episodeIndex = try c.decodeIfPresent(Int.self, forKey: .episodeIndex) ?? 0
-        self.sourceUrl = try c.decodeIfPresent(String.self, forKey: .sourceUrl) ?? ""
-        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.siteType = (try? c.decode(Int.self, forKey: .siteType)) ?? 1
+        self.videoId = (try? c.decode(String.self, forKey: .videoId)) ?? ""
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.poster = (try? c.decode(String.self, forKey: .poster)) ?? ""
+        self.lineName = (try? c.decode(String.self, forKey: .lineName)) ?? ""
+        self.episodeName = (try? c.decode(String.self, forKey: .episodeName)) ?? ""
+        self.episodeIndex = (try? c.decode(Int.self, forKey: .episodeIndex)) ?? 0
+        self.sourceUrl = (try? c.decode(String.self, forKey: .sourceUrl)) ?? ""
+        self.headers = (try? c.decode([String: String].self, forKey: .headers)) ?? [:]
         self.sourceSite = sourceSite
-        self.sourceParses = try c.decodeIfPresent([CmsParse].self, forKey: .sourceParses) ?? []
-        self.createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
-        self.status = try c.decodeIfPresent(DownloadTaskStatus.self, forKey: .status) ?? .paused
-        self.progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
-        self.receivedBytes = try c.decodeIfPresent(Int64.self, forKey: .receivedBytes) ?? 0
-        self.totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
-        self.filePath = try c.decodeIfPresent(String.self, forKey: .filePath) ?? ""
-        self.error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+        self.sourceParses = (try? c.decode([CmsParse].self, forKey: .sourceParses)) ?? []
+        self.createdAt = (try? c.decode(Int64.self, forKey: .createdAt)) ?? 0
+        self.status = (try? c.decode(DownloadTaskStatus.self, forKey: .status)) ?? .paused
+        self.progress = (try? c.decode(Double.self, forKey: .progress)) ?? 0
+        self.receivedBytes = (try? c.decode(Int64.self, forKey: .receivedBytes)) ?? 0
+        self.totalBytes = (try? c.decode(Int64.self, forKey: .totalBytes)) ?? 0
+        let decodedFilePath = (try? c.decode(String.self, forKey: .filePath)) ?? ""
+        let decodedLocalPath = (try? lc.decode(String.self, forKey: .localPath)) ?? ""
+        self.filePath = decodedFilePath.isEmpty ? decodedLocalPath : decodedFilePath
+        self.error = (try? c.decode(String.self, forKey: .error)) ?? ""
         self.isPrivate = decodedPrivate || (sourceSite?.isEffectivelyPrivate ?? false)
         self.subscriptionId = decodedSubId.isEmpty ? (sourceSite?.subscriptionId ?? "") : decodedSubId
         self.sourceKey = decodedSrcKey.isEmpty ? (sourceSite?.sourceKey ?? siteKey) : decodedSrcKey
@@ -2931,6 +3759,12 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
     public var pendingAuthOrigins: [String]
     public var dismissedAuthOrigins: [String]
 
+    private enum CodingKeys: String, CodingKey {
+        case enabled, serverUrls, appId, appSecret, opacity, displayArea, fontSize
+        case speedMultiplier, timeOffsetMs, showScroll, showTop, showBottom, maxRows
+        case blockRules, authorizedCredentialOrigins, pendingAuthOrigins, dismissedAuthOrigins
+    }
+
     public init(
         enabled: Bool = false,
         serverUrls: String = "",
@@ -2968,15 +3802,55 @@ public struct DanmuSettings: Codable, Hashable, Sendable {
         self.pendingAuthOrigins = pendingAuthOrigins
         self.dismissedAuthOrigins = dismissedAuthOrigins
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false,
+            serverUrls: try c.decodeIfPresent(String.self, forKey: .serverUrls) ?? "",
+            appId: try c.decodeIfPresent(String.self, forKey: .appId) ?? "",
+            appSecret: try c.decodeIfPresent(String.self, forKey: .appSecret) ?? "",
+            opacity: try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.85,
+            displayArea: try c.decodeIfPresent(Double.self, forKey: .displayArea) ?? 0.50,
+            fontSize: try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 20.0,
+            speedMultiplier: try c.decodeIfPresent(Double.self, forKey: .speedMultiplier) ?? 1.0,
+            timeOffsetMs: try c.decodeIfPresent(Int.self, forKey: .timeOffsetMs) ?? 0,
+            showScroll: try c.decodeIfPresent(Bool.self, forKey: .showScroll) ?? true,
+            showTop: try c.decodeIfPresent(Bool.self, forKey: .showTop) ?? true,
+            showBottom: try c.decodeIfPresent(Bool.self, forKey: .showBottom) ?? true,
+            maxRows: try c.decodeIfPresent(Int.self, forKey: .maxRows) ?? 14,
+            blockRules: (try? c.decode([String].self, forKey: .blockRules)) ?? [],
+            authorizedCredentialOrigins: (try? c.decode([String].self, forKey: .authorizedCredentialOrigins)) ?? [],
+            pendingAuthOrigins: (try? c.decode([String].self, forKey: .pendingAuthOrigins)) ?? [],
+            dismissedAuthOrigins: (try? c.decode([String].self, forKey: .dismissedAuthOrigins)) ?? []
+        )
+    }
 }
 
 public struct DanmuSourceEntry: Codable, Hashable, Sendable {
     public var url: String
     public var requiresAuth: Bool
 
+    private enum CodingKeys: String, CodingKey {
+        case url, requiresAuth
+    }
+
     public init(url: String, requiresAuth: Bool = false) {
         self.url = url
         self.requiresAuth = requiresAuth
+    }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let rawUrl = try? single.decode(String.self)
+        {
+            self.url = rawUrl
+            self.requiresAuth = false
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        self.requiresAuth = try c.decodeIfPresent(Bool.self, forKey: .requiresAuth) ?? false
     }
 }
 
@@ -3236,6 +4110,10 @@ public struct AiUsageSummary: Codable, Hashable, Sendable {
     public var requestCount: Int
     public var updatedAtMs: Int64
 
+    private enum CodingKeys: String, CodingKey {
+        case monthKey, promptTokens, completionTokens, requestCount, updatedAtMs
+    }
+
     public init(
         monthKey: String = "",
         promptTokens: Int = 0,
@@ -3248,6 +4126,17 @@ public struct AiUsageSummary: Codable, Hashable, Sendable {
         self.completionTokens = max(0, completionTokens)
         self.requestCount = max(0, requestCount)
         self.updatedAtMs = max(0, updatedAtMs)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            monthKey: try c.decodeIfPresent(String.self, forKey: .monthKey) ?? "",
+            promptTokens: try c.decodeIfPresent(Int.self, forKey: .promptTokens) ?? 0,
+            completionTokens: try c.decodeIfPresent(Int.self, forKey: .completionTokens) ?? 0,
+            requestCount: try c.decodeIfPresent(Int.self, forKey: .requestCount) ?? 0,
+            updatedAtMs: try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        )
     }
 
     public var totalTokens: Int {

@@ -12,11 +12,28 @@ public struct SiteHomePayload: Sendable {
     }
 }
 
+public typealias WebSnifferCallback = @Sendable (
+    _ url: String,
+    _ headers: [String: String],
+    _ rules: [CmsSniffRule],
+    _ ads: [String],
+    _ timeoutMs: Int
+) async -> (url: String, headers: [String: String])?
+
 /// Unified async HTTP & script-runtime CMS client for iOS 14+ and macOS 13+.
 /// Dispatches standard MacCMS JSON/XML/Type-4/M3U_VOD, QuickJS, DRPY2/Guard,
 /// CspRuleEngines, WoggNetdiskSource, CPython (`PythonSourceHost`), CatPaw (`CatpawSourceHost`),
-/// BYO Spider Gateway (`SpiderGatewayClient`), External Media Libraries, and all 5 Netdisks.
+/// BYO Spider Gateway (`SpiderGatewayClient`), External Media Libraries, Blu-ray ISO proxies,
+/// Headless Web Sniffer callbacks, and all 5 Netdisks.
 public final class CmsClient: @unchecked Sendable {
+    public typealias WebSnifferCallback = @Sendable (
+        _ url: String,
+        _ headers: [String: String],
+        _ rules: [CmsSniffRule],
+        _ ads: [String],
+        _ timeoutMs: Int
+    ) async -> (url: String, headers: [String: String])?
+
     public static let defaultSafariUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     public static let fallbackOkHttpUserAgent = "okhttp/4.12.0"
@@ -27,6 +44,10 @@ public final class CmsClient: @unchecked Sendable {
     private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
     private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
     private var pythonSourceBySiteKey: [String: String] = [:]
+    private let snifferLock = NSLock()
+    private var webSniffer: WebSnifferCallback?
+    private let isoLeaseLock = NSLock()
+    private var activeIsoLeases: [String: BlurayIsoLease] = [:]
     private let netdiskResolver: NetdiskShareResolver
     private let pythonHost: PythonSourceHost
     private let catpawHost: CatpawSourceHost
@@ -53,6 +74,50 @@ public final class CmsClient: @unchecked Sendable {
         self.pythonHost = pythonHost
         self.catpawHost = catpawHost
         self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: self.session)
+    }
+
+    deinit {
+        revokeAllBlurayIsoLeases()
+    }
+
+    /// Registers or clears the thread-safe headless web sniffer callback invoked for
+    /// `parse == 1` / `jx == 1` or web-wrapped episodes after JSON & static HTML extraction fail.
+    public func setWebSniffer(_ sniffer: WebSnifferCallback?) {
+        snifferLock.lock()
+        self.webSniffer = sniffer
+        snifferLock.unlock()
+    }
+
+    private func currentWebSniffer() -> WebSnifferCallback? {
+        snifferLock.lock()
+        defer { snifferLock.unlock() }
+        return webSniffer
+    }
+
+    /// Revokes a specific active Blu-ray ISO loopback lease by its proxy URL string.
+    public func revokeBlurayIsoLease(forUrl urlString: String) {
+        isoLeaseLock.lock()
+        let lease = activeIsoLeases.removeValue(forKey: urlString)
+        isoLeaseLock.unlock()
+        lease?.close()
+    }
+
+    /// Closes and revokes all currently retained Blu-ray ISO loopback leases (e.g., on playback switch/teardown).
+    public func revokeAllBlurayIsoLeases() {
+        isoLeaseLock.lock()
+        let all = Array(activeIsoLeases.values)
+        activeIsoLeases.removeAll()
+        isoLeaseLock.unlock()
+        for lease in all {
+            lease.close()
+        }
+    }
+
+    /// Returns the number of currently retained Blu-ray ISO loopback leases.
+    public func activeBlurayIsoLeaseCount() -> Int {
+        isoLeaseLock.lock()
+        defer { isoLeaseLock.unlock() }
+        return activeIsoLeases.count
     }
 
     // MARK: - Generic Fetch Helpers
@@ -552,18 +617,22 @@ public final class CmsClient: @unchecked Sendable {
                 storage: storage,
                 session: session
             )
+            let allowInvalidCert = Self.resolveExternalAllowInvalidCert(site: site, episodeUrl: episode.url, storage: storage)
             return try await finalizePlayableUrl(
                 urlStr: resolvedEp.url,
                 headers: resolvedEp.headers,
                 lineName: lineName,
+                episodeName: episode.name,
                 storage: storage,
                 headerProxy: headerProxy,
-                rangeProxy: rangeProxy
+                rangeProxy: rangeProxy,
+                allowInvalidCert: allowInvalidCert
             )
         }
 
         var urlStr = episode.url.trimmingCharacters(in: .whitespacesAndNewlines)
         var mergedHeaders = LiveCatalogParser.mergeHeaders([site.headers, episode.headers])
+        var forceParseOrSniff = false
 
         if site.isCatPaw {
             let raw = try await catpawHost.callEndpoint(
@@ -572,13 +641,16 @@ public final class CmsClient: @unchecked Sendable {
                 storage: storage
             )
             if let data = raw.data(using: .utf8),
-               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               let resolved = obj["url"] as? String, !resolved.isEmpty
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             {
-                urlStr = resolved
-                if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-                    var extra: [String: String] = [:]
-                    for (k, v) in hMap where !(v is NSNull) { extra[k] = String(describing: v) }
+                if let resolved = obj["url"] as? String, !resolved.isEmpty {
+                    urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if Self.indicatesParseOrJx(obj) {
+                    forceParseOrSniff = true
+                }
+                let extra = Self.extractHeaderMap(from: obj)
+                if !extra.isEmpty {
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
                 }
             }
@@ -586,6 +658,7 @@ public final class CmsClient: @unchecked Sendable {
             let src = try await loadPythonSource(for: site)
             let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: lineName, id: urlStr)
             if !resolved.url.isEmpty { urlStr = resolved.url }
+            if resolved.parse != 0 { forceParseOrSniff = true }
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
         } else if site.isCspRuleEngine && !episode.isDirectPlayable {
             let resolved = try await CspRuleEngines.resolvePlayUrl(site: site, episodeUrl: urlStr, fetchText: makeTextFetcher())
@@ -598,6 +671,7 @@ public final class CmsClient: @unchecked Sendable {
             case .drpy(let host): resolved = try await host.playerContent(flag: lineName, id: urlStr)
             }
             if !resolved.url.isEmpty { urlStr = resolved.url }
+            if resolved.parse != 0 { forceParseOrSniff = true }
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
         } else if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
             let raw = try await gatewayClient.invoke(
@@ -607,10 +681,18 @@ public final class CmsClient: @unchecked Sendable {
                 params: ["flag": lineName, "id": urlStr]
             )
             if let data = raw.data(using: .utf8),
-               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               let resolved = obj["url"] as? String, !resolved.isEmpty
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             {
-                urlStr = resolved
+                if let resolved = obj["url"] as? String, !resolved.isEmpty {
+                    urlStr = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if Self.indicatesParseOrJx(obj) {
+                    forceParseOrSniff = true
+                }
+                let extra = Self.extractHeaderMap(from: obj)
+                if !extra.isEmpty {
+                    mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extra])
+                }
             }
         }
 
@@ -618,7 +700,7 @@ public final class CmsClient: @unchecked Sendable {
            NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil
         {
             let prefs = storage.preferences()
-            return try await netdiskResolver.resolvePlayback(
+            let resolvedNetdisk = try await netdiskResolver.resolvePlayback(
                 rawUrl: urlStr,
                 lineName: lineName,
                 extraHeaders: mergedHeaders,
@@ -628,17 +710,46 @@ public final class CmsClient: @unchecked Sendable {
                 rangeProxy: rangeProxy,
                 headerProxy: headerProxy
             )
+            if BlurayIsoLease.isIsoTarget(resolvedNetdisk.originalUrl)
+                || BlurayIsoLease.isIsoTarget(resolvedNetdisk.playableUrl.absoluteString)
+                || BlurayIsoLease.isIsoTarget(episode.name)
+            {
+                let isoHeaders = resolvedNetdisk.isProxied ? [:] : resolvedNetdisk.headers
+                let reader = HttpRangeIsoReader(url: resolvedNetdisk.playableUrl, headers: isoHeaders, session: session)
+                let lease = try await openAndRetainIsoLease(reader: reader)
+                return ResolvedPlayback(
+                    originalUrl: resolvedNetdisk.originalUrl,
+                    playableUrl: lease.url,
+                    headers: [:],
+                    isProxied: true,
+                    kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
+                    resolutionBadge: resolvedNetdisk.resolutionBadge.isEmpty ? "ISO 原盘" : resolvedNetdisk.resolutionBadge,
+                    rangeProxyResourceId: resolvedNetdisk.rangeProxyResourceId,
+                    headerProxySessionId: resolvedNetdisk.headerProxySessionId
+                )
+            }
+            return resolvedNetdisk
         }
 
-        if !CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable {
-            var parseCandidates: [(url: String, headers: [String: String])] = []
+        let isIsoTarget = BlurayIsoLease.isIsoTarget(urlStr) || BlurayIsoLease.isIsoTarget(episode.name)
+        let needsParseOrSniff = !isIsoTarget && (forceParseOrSniff || !CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable)
+
+        if needsParseOrSniff {
+            let mergedCfg = storage?.mergedConfig()
+            let effectiveParses = parses.isEmpty ? (mergedCfg?.parses ?? []) : parses
+            let activeRules = mergedCfg?.rules ?? []
+            let activeAds = mergedCfg?.ads ?? []
+            var resolvedDirect = false
+
+            // Stage 1: JSON parse endpoints
+            var jsonParseCandidates: [(url: String, headers: [String: String])] = []
             if !site.playUrl.isEmpty {
-                parseCandidates.append((site.playUrl, site.headers))
+                jsonParseCandidates.append((site.playUrl, site.headers))
             }
-            for p in parses where p.type == 1 || p.type == 2 || p.type == 3 {
-                parseCandidates.append((p.url, p.headers))
+            for p in effectiveParses where p.type == 1 || p.type == 2 || p.type == 3 {
+                jsonParseCandidates.append((p.url, p.headers))
             }
-            for candidate in parseCandidates {
+            for candidate in jsonParseCandidates {
                 if let parsedUrl = await tryJsonParseEndpoint(
                     parseBase: candidate.url,
                     rawEpisodeUrl: urlStr,
@@ -646,7 +757,63 @@ public final class CmsClient: @unchecked Sendable {
                 ) {
                     urlStr = parsedUrl.url
                     mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, parsedUrl.headers])
+                    if !parsedUrl.needsSniff && CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable {
+                        resolvedDirect = true
+                    }
                     break
+                }
+            }
+
+            // Stage 2: Static HTML stream extraction
+            if !resolvedDirect,
+               urlStr.lowercased().hasPrefix("http://") || urlStr.lowercased().hasPrefix("https://")
+            {
+                if let extracted = await tryStaticHtmlExtraction(
+                    pageUrl: urlStr,
+                    headers: mergedHeaders,
+                    ads: activeAds
+                ) {
+                    urlStr = extracted.url
+                    mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, extracted.headers])
+                    resolvedDirect = true
+                }
+            }
+
+            // Stage 3: Wired headless web sniffer callback
+            if !resolvedDirect, let sniffer = currentWebSniffer() {
+                var sniffTargets: [(url: String, headers: [String: String])] = []
+                var seenTargets = Set<String>()
+                func appendSniffTarget(_ targetUrl: String, _ targetHeaders: [String: String]) {
+                    let clean = targetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = clean.lowercased()
+                    guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                          seenTargets.insert(clean).inserted
+                    else { return }
+                    sniffTargets.append((clean, targetHeaders))
+                }
+
+                if !site.playUrl.isEmpty {
+                    let wrapped = Self.buildParseTargetUrl(parseBase: site.playUrl, rawEpisodeUrl: urlStr)
+                    appendSniffTarget(wrapped, LiveCatalogParser.mergeHeaders([mergedHeaders, site.headers]))
+                }
+                appendSniffTarget(urlStr, mergedHeaders)
+                var addedWebParses = 0
+                for p in effectiveParses where p.type == 0 || p.type == 2 || p.type == 3 {
+                    let wrapped = Self.buildParseTargetUrl(parseBase: p.url, rawEpisodeUrl: urlStr)
+                    appendSniffTarget(wrapped, LiveCatalogParser.mergeHeaders([mergedHeaders, p.headers]))
+                    addedWebParses += 1
+                    if addedWebParses >= 2 { break }
+                }
+
+                for target in sniffTargets {
+                    if let sniffed = await sniffer(target.url, target.headers, activeRules, activeAds, 12_000) {
+                        let cleanSniffed = sniffed.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleanSniffed.isEmpty {
+                            urlStr = cleanSniffed
+                            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, sniffed.headers])
+                            break
+                        }
+                    }
                 }
             }
         }
@@ -655,9 +822,11 @@ public final class CmsClient: @unchecked Sendable {
             urlStr: urlStr,
             headers: mergedHeaders,
             lineName: lineName,
+            episodeName: episode.name,
             storage: storage,
             headerProxy: headerProxy,
-            rangeProxy: rangeProxy
+            rangeProxy: rangeProxy,
+            allowInvalidCert: false
         )
     }
 
@@ -665,15 +834,31 @@ public final class CmsClient: @unchecked Sendable {
         urlStr: String,
         headers: [String: String],
         lineName: String,
+        episodeName: String = "",
         storage: IOSStorageManager?,
         headerProxy: LocalHeaderProxyServer?,
-        rangeProxy: NetdiskRangeProxyServer?
+        rangeProxy: NetdiskRangeProxyServer?,
+        allowInvalidCert: Bool = false
     ) async throws -> ResolvedPlayback {
         let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isIso = BlurayIsoLease.isIsoTarget(trimmed) || BlurayIsoLease.isIsoTarget(episodeName)
+
         if trimmed.hasPrefix("/") || trimmed.lowercased().hasPrefix("file://") {
             let localUrl = trimmed.lowercased().hasPrefix("file://")
                 ? (URL(string: trimmed) ?? URL(fileURLWithPath: trimmed))
                 : URL(fileURLWithPath: trimmed)
+            if isIso {
+                let reader = LocalFileIsoReader(fileUrl: localUrl)
+                let lease = try await openAndRetainIsoLease(reader: reader)
+                return ResolvedPlayback(
+                    originalUrl: trimmed,
+                    playableUrl: lease.url,
+                    headers: [:],
+                    isProxied: true,
+                    kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
+                    resolutionBadge: "ISO 原盘"
+                )
+            }
             return ResolvedPlayback(
                 originalUrl: trimmed,
                 playableUrl: localUrl,
@@ -689,6 +874,24 @@ public final class CmsClient: @unchecked Sendable {
               ["http", "https", "rtmp", "rtsp"].contains(scheme)
         else {
             throw MarcoError.invalidFormat("无法解析出可播放的视频流地址")
+        }
+
+        if isIso && (scheme == "http" || scheme == "https") {
+            let reader = HttpRangeIsoReader(
+                url: finalUrl,
+                headers: headers,
+                session: session,
+                allowInvalidCert: allowInvalidCert
+            )
+            let lease = try await openAndRetainIsoLease(reader: reader)
+            return ResolvedPlayback(
+                originalUrl: finalUrl.absoluteString,
+                playableUrl: lease.url,
+                headers: [:],
+                isProxied: true,
+                kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
+                resolutionBadge: "ISO 原盘"
+            )
         }
 
         let prefs = storage?.preferences() ?? PlaybackPreferences()
@@ -720,6 +923,78 @@ public final class CmsClient: @unchecked Sendable {
             kernelLabel: "AVPlayer 硬解",
             resolutionBadge: NetdiskShareResolver.inferResolutionBadge(from: finalUrl.absoluteString, fallbackQuality: "auto")
         )
+    }
+
+    private func openAndRetainIsoLease(reader: IsoRangeReader) async throws -> BlurayIsoLease {
+        let lease = try await BlurayIsoLease.open(reader: reader)
+        isoLeaseLock.lock()
+        let previous = Array(activeIsoLeases.values)
+        activeIsoLeases.removeAll()
+        activeIsoLeases[lease.url.absoluteString] = lease
+        isoLeaseLock.unlock()
+        for old in previous {
+            old.close()
+        }
+        return lease
+    }
+
+    private static func resolveExternalAllowInvalidCert(
+        site: CmsSite,
+        episodeUrl: String,
+        storage: IOSStorageManager
+    ) -> Bool {
+        if site.api.hasPrefix(ExternalMediaLibraryDispatcher.embyPrefix) {
+            let key = String(site.api.dropFirst(ExternalMediaLibraryDispatcher.embyPrefix.count))
+            return storage.embyAccounts().first(where: { $0.key == key })?.allowInvalidCert ?? false
+        }
+        let mediaPrefixes: [(String, MediaLibraryKind)] = [
+            (ExternalMediaLibraryDispatcher.jellyfinPrefix, .jellyfin),
+            (ExternalMediaLibraryDispatcher.plexPrefix, .plex),
+            (ExternalMediaLibraryDispatcher.webdavPrefix, .webdav),
+            (ExternalMediaLibraryDispatcher.alistPrefix, .alist),
+        ]
+        for (prefix, kind) in mediaPrefixes where site.api.hasPrefix(prefix) {
+            let key = String(site.api.dropFirst(prefix.count))
+            return storage.mediaLibraryAccounts().first(where: { $0.kind == kind && $0.key == key })?.allowInvalidCert ?? false
+        }
+        let lowerEp = episodeUrl.lowercased()
+        if lowerEp.hasPrefix("mmemby://play?"),
+           let comps = URLComponents(string: episodeUrl),
+           let key = comps.queryItems?.first(where: { $0.name == "key" })?.value
+        {
+            return storage.embyAccounts().first(where: { $0.key == key })?.allowInvalidCert ?? false
+        }
+        if (lowerEp.hasPrefix("mmjellyfin://play?") || lowerEp.hasPrefix("mmalist://play?")),
+           let comps = URLComponents(string: episodeUrl),
+           let key = comps.queryItems?.first(where: { $0.name == "key" })?.value
+        {
+            let kind: MediaLibraryKind = lowerEp.hasPrefix("mmjellyfin://") ? .jellyfin : .alist
+            return storage.mediaLibraryAccounts().first(where: { $0.kind == kind && $0.key == key })?.allowInvalidCert ?? false
+        }
+        return false
+    }
+
+    private static func indicatesParseOrJx(_ obj: [String: Any]) -> Bool {
+        let rawParse = (obj["parse"] as? NSNumber)?.intValue
+            ?? (obj["parse"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ?? 0
+        let rawJx = (obj["jx"] as? NSNumber)?.intValue
+            ?? (obj["jx"] as? String).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            ?? 0
+        return rawParse != 0 || rawJx != 0
+    }
+
+    private static func extractHeaderMap(from obj: [String: Any]) -> [String: String] {
+        var extra: [String: String] = [:]
+        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
+            for (k, v) in hMap where !(v is NSNull) { extra[k] = String(describing: v) }
+        } else if let hStr = (obj["header"] ?? obj["headers"]) as? String,
+                  let hData = hStr.data(using: .utf8),
+                  let hMap = (try? JSONSerialization.jsonObject(with: hData)) as? [String: Any]
+        {
+            for (k, v) in hMap where !(v is NSNull) { extra[k] = String(describing: v) }
+        }
+        return extra
     }
 
     // MARK: - Private Script Host & Parse Helpers
@@ -870,22 +1145,25 @@ public final class CmsClient: @unchecked Sendable {
         return site.api
     }
 
+    private static func buildParseTargetUrl(parseBase: String, rawEpisodeUrl: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        let encoded = rawEpisodeUrl.addingPercentEncoding(withAllowedCharacters: allowed) ?? rawEpisodeUrl
+        if parseBase.contains("=") && (parseBase.hasSuffix("=") || parseBase.hasSuffix("&")) {
+            return parseBase + encoded
+        }
+        if parseBase.contains("?") {
+            return "\(parseBase)&url=\(encoded)"
+        }
+        return "\(parseBase)?url=\(encoded)"
+    }
+
     private func tryJsonParseEndpoint(
         parseBase: String,
         rawEpisodeUrl: String,
         headers: [String: String]
-    ) async -> (url: String, headers: [String: String])? {
-        var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&+=?#/")
-        let encoded = rawEpisodeUrl.addingPercentEncoding(withAllowedCharacters: allowed) ?? rawEpisodeUrl
-        let target: String
-        if parseBase.contains("=") && (parseBase.hasSuffix("=") || parseBase.hasSuffix("&")) {
-            target = parseBase + encoded
-        } else if parseBase.contains("?") {
-            target = "\(parseBase)&url=\(encoded)"
-        } else {
-            target = "\(parseBase)?url=\(encoded)"
-        }
+    ) async -> (url: String, headers: [String: String], needsSniff: Bool)? {
+        let target = Self.buildParseTargetUrl(parseBase: parseBase, rawEpisodeUrl: rawEpisodeUrl)
         guard let body = try? await fetchText(from: target, headers: headers),
               let data = ConfigDecoder.stripJsonComments(body).data(using: .utf8),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -897,11 +1175,74 @@ public final class CmsClient: @unchecked Sendable {
         guard resolvedUrl.lowercased().hasPrefix("http://") || resolvedUrl.lowercased().hasPrefix("https://") else {
             return nil
         }
-        var extraHeaders: [String: String] = [:]
-        if let hMap = (obj["header"] ?? obj["headers"]) as? [String: Any] {
-            for (k, v) in hMap where !(v is NSNull) { extraHeaders[k] = String(describing: v) }
+        let extraHeaders = Self.extractHeaderMap(from: obj)
+        let needsSniff = Self.indicatesParseOrJx(obj)
+        return (resolvedUrl, extraHeaders, needsSniff)
+    }
+
+    private func tryStaticHtmlExtraction(
+        pageUrl: String,
+        headers: [String: String],
+        ads: [String]
+    ) async -> (url: String, headers: [String: String])? {
+        guard let fetched = try? await fetchRawData(
+            from: pageUrl,
+            headers: headers,
+            maxBytes: 2 * 1024 * 1024
+        ) else {
+            return nil
         }
-        return (resolvedUrl, extraHeaders)
+        let mime = (fetched.response?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if mime.contains("mpegurl") || mime.hasPrefix("video/") || mime.contains("dash+xml") {
+            return (pageUrl, [:])
+        }
+        guard let html = try? ConfigDecoder.decodeTextDocument(fetched.data), !html.isEmpty else {
+            return nil
+        }
+        let normalizedAds = ads.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+        func isAdUrl(_ candidate: String) -> Bool {
+            let lower = candidate.lowercased()
+            let host = URL(string: candidate)?.host?.lowercased() ?? ""
+            for ad in normalizedAds {
+                if !host.isEmpty && (host == ad || host.hasSuffix("." + ad)) { return true }
+                if lower.contains(ad) { return true }
+            }
+            return false
+        }
+        func cleanCandidate(_ raw: String) -> String? {
+            let unescaped = raw
+                .replacingOccurrences(of: "\\/", with: "/")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolved = CmsParser.resolveUrl(base: pageUrl, relative: unescaped)
+            let lower = resolved.lowercased()
+            guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                  !isAdUrl(resolved),
+                  CmsEpisode(name: "", url: resolved).isDirectPlayable
+            else { return nil }
+            let pathOnly = (lower.components(separatedBy: "#").first ?? lower).components(separatedBy: "?").first ?? lower
+            let mediaExts = [".m3u8", ".m3u", ".mp4", ".flv", ".mpd", ".mkv", ".webm", ".mov"]
+            guard mediaExts.contains(where: { pathOnly.hasSuffix($0) }) else { return nil }
+            return resolved
+        }
+
+        let patterns = [
+            #"player_aaaa\s*=\s*\{[\s\S]{0,4000}?"url"\s*:\s*"([^"]+)""#,
+            #"<(?:video|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#,
+            #"(https?:\\?/\\?/[^\s"'<>\\]+\.(?:m3u8|mp4|flv|mpd|mkv|webm)(?:\?[^\s"'<>\\]*)?)"#,
+        ]
+        let nsRange = NSRange(html.startIndex..., in: html)
+        for pattern in patterns {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in re.matches(in: html, range: nsRange) {
+                let capIdx = match.numberOfRanges > 1 ? 1 : 0
+                guard let r = Range(match.range(at: capIdx), in: html) else { continue }
+                if let candidate = cleanCandidate(String(html[r])) {
+                    return (candidate, ["Referer": pageUrl])
+                }
+            }
+        }
+        return nil
     }
 
     private func mergeVideoFallback(primary: CmsVideo, fallback: CmsVideo) -> CmsVideo {

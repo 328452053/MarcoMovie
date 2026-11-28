@@ -384,9 +384,12 @@ public final class MarcoThemeManager {
     }
 
     /// Applies the selected theme mode across every connected `UIWindowScene`.
-    public func apply(_ newMode: MarcoThemeMode, animated: Bool = true) {
+    /// Pass `persist: false` for transient simulator verification overrides without mutating user settings.
+    public func apply(_ newMode: MarcoThemeMode, animated: Bool = true, persist: Bool = true) {
         mode = newMode
-        UserDefaults.standard.set(newMode.rawValue, forKey: defaultsKey)
+        if persist {
+            UserDefaults.standard.set(newMode.rawValue, forKey: defaultsKey)
+        }
 
         let style = newMode.userInterfaceStyle
         let updateWindows = {
@@ -482,9 +485,10 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         adjustsImageWhenHighlighted = false
         layer.cornerCurve = .continuous
         titleLabel?.numberOfLines = 1
-        titleLabel?.lineBreakMode = .byTruncatingTail
+        titleLabel?.lineBreakMode = .byClipping
         titleLabel?.adjustsFontSizeToFitWidth = true
-        titleLabel?.minimumScaleFactor = 0.82
+        titleLabel?.minimumScaleFactor = 0.85
+        titleLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         addInteraction(UIPointerInteraction(delegate: self))
@@ -504,7 +508,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
 
     public override var intrinsicContentSize: CGSize {
         let base = super.intrinsicContentSize
-        return CGSize(width: max(base.width, 88), height: max(base.height, 46))
+        return CGSize(width: max(base.width, 96), height: max(base.height, 46))
     }
 
     public override func layoutSubviews() {
@@ -578,7 +582,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
             if #available(iOS 26.0, *), appearanceStyle == .prominentGlass {
                 var cfg = UIButton.Configuration.prominentGlass()
                 cfg.attributedTitle = attrTitle
-                cfg.titleLineBreakMode = .byTruncatingTail
+                cfg.titleLineBreakMode = .byClipping
                 cfg.image = symbol
                 cfg.imagePadding = 6
                 cfg.baseForegroundColor = colors.foreground
@@ -595,7 +599,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
 
             var cfg = UIButton.Configuration.filled()
             cfg.attributedTitle = attrTitle
-            cfg.titleLineBreakMode = .byTruncatingTail
+            cfg.titleLineBreakMode = .byClipping
             cfg.image = symbol
             cfg.imagePadding = 6
             cfg.baseBackgroundColor = colors.fill
@@ -610,7 +614,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
             setTitle(currentTitleText, for: .normal)
             titleLabel?.font = MarcoTypography.bodySemibold
             titleLabel?.numberOfLines = 1
-            titleLabel?.lineBreakMode = .byTruncatingTail
+            titleLabel?.lineBreakMode = .byClipping
             setImage(symbol, for: .normal)
             contentEdgeInsets = UIEdgeInsets(top: 11, left: 16, bottom: 11, right: 16)
             if symbol != nil {
@@ -673,9 +677,10 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
         adjustsImageWhenHighlighted = false
         layer.cornerCurve = .continuous
         titleLabel?.numberOfLines = 1
-        titleLabel?.lineBreakMode = .byTruncatingTail
+        titleLabel?.lineBreakMode = .byClipping
         titleLabel?.adjustsFontSizeToFitWidth = true
-        titleLabel?.minimumScaleFactor = 0.82
+        titleLabel?.minimumScaleFactor = 0.85
+        titleLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         addInteraction(UIPointerInteraction(delegate: self))
@@ -727,7 +732,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
 
     public override var intrinsicContentSize: CGSize {
         let base = super.intrinsicContentSize
-        let minWidth: CGFloat = currentTitleText.isEmpty ? 46 : 84
+        let minWidth: CGFloat = currentTitleText.isEmpty ? 46 : 88
         return CGSize(width: max(base.width, minWidth), height: max(base.height, 46))
     }
 
@@ -798,7 +803,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
                 var cfg = UIButton.Configuration.glass()
                 cfg.attributedTitle = attrTitle
-                cfg.titleLineBreakMode = .byTruncatingTail
+                cfg.titleLineBreakMode = .byClipping
                 cfg.image = symbol
                 cfg.imagePadding = isIconOnly ? 0 : 6
                 cfg.baseForegroundColor = foreground
@@ -820,7 +825,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
 
             var cfg = UIButton.Configuration.plain()
             cfg.attributedTitle = attrTitle
-            cfg.titleLineBreakMode = .byTruncatingTail
+            cfg.titleLineBreakMode = .byClipping
             cfg.image = symbol
             cfg.imagePadding = isIconOnly ? 0 : 6
             cfg.baseForegroundColor = foreground
@@ -838,7 +843,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             setTitle(isIconOnly ? nil : currentTitleText, for: .normal)
             titleLabel?.font = MarcoTypography.bodySemibold
             titleLabel?.numberOfLines = 1
-            titleLabel?.lineBreakMode = .byTruncatingTail
+            titleLabel?.lineBreakMode = .byClipping
             setImage(symbol, for: .normal)
             contentEdgeInsets = isIconOnly
                 ? UIEdgeInsets(top: 11, left: 11, bottom: 11, right: 11)

@@ -158,7 +158,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         _ window: UIWindow,
         filename: String,
         settleSeconds: Double = 0.75
-    ) async throws -> UIImage {
+    ) async throws -> (image: UIImage, pngData: Data) {
         window.setNeedsLayout()
         window.layoutIfNeeded()
         await settle(seconds: settleSeconds)
@@ -199,7 +199,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         attachment.name = filename
         attachment.lifetime = .keepAlways
         add(attachment)
-        return image
+        return (image, pngData)
     }
 
     private func popAllNavigationStacks(under root: UIViewController) {
@@ -296,18 +296,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let window = activeSimulatorWindow(in: scene)
 
         let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
         let prevRoot = window.rootViewController
         let prevFrame = window.frame
         defer {
             AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
             AppStateStore.shared.reloadConfig()
             window.rootViewController = prevRoot
             window.frame = prevFrame
         }
 
-        // Enable deterministic offline studio demo fixtures
+        // Enable deterministic offline studio demo fixtures without mutating persisted theme preferences
         AppStateStore.shared.isSimulatorDemoMode = true
-        AppStateStore.shared.applyThemeMode(.dark, animated: false)
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
         AppStateStore.shared.reloadConfig()
 
         let screenBounds = window.screen.bounds
@@ -384,37 +386,52 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "iPhone must not mount regular UISplitViewController"
             )
         }
-        try await captureWindow(window, filename: "\(prefix)_01_home.png", settleSeconds: 0.45)
+        let homeShot = try await captureWindow(window, filename: "\(prefix)_01_home.png", settleSeconds: 0.45)
 
-        // 2. 02_sidebar_or_discover.png — iPad collapsible sidebar expanded / iPhone Curated Discovery
+        // 2. 02_sidebar_or_discover.png — Curated Discovery on BOTH iPhone and iPad (must strictly differ from 01_home.png)
+        coordinator.navigate(to: .discover)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.85)
+        XCTAssertEqual(coordinator.activeSection, .discover, "Coordinator activeSection must update to .discover")
+        XCTAssertNotNil(
+            findDescendant(ofType: CuratedDiscoveryViewController.self, in: coordinator),
+            "Expected CuratedDiscoveryViewController after navigating to .discover"
+        )
         if isPad {
             let split = try XCTUnwrap(
                 findDescendant(ofType: UISplitViewController.self, in: coordinator),
                 "Expected UISplitViewController on iPad"
             )
-            split.show(.primary)
-            await settle(seconds: 0.6)
-            let primaryView = split.viewController(for: .primary)?.view
-            XCTAssertNotNil(primaryView, "iPad primary sidebar controller view missing")
-            if let pv = primaryView {
-                XCTAssertGreaterThanOrEqual(
-                    pv.bounds.width,
-                    200,
-                    "Expanded iPad sidebar width unexpectedly narrow (\(pv.bounds.width))"
-                )
+            if wantLandscape {
+                let primaryView = split.viewController(for: .primary)?.view
+                XCTAssertNotNil(primaryView, "iPad landscape primary sidebar controller view missing")
+                if let pv = primaryView {
+                    XCTAssertGreaterThanOrEqual(
+                        pv.bounds.width,
+                        200,
+                        "iPad landscape sidebar width unexpectedly narrow (\(pv.bounds.width))"
+                    )
+                }
             }
-            try await captureWindow(window, filename: "\(prefix)_02_sidebar_or_discover.png", settleSeconds: 0.35)
-        } else {
-            coordinator.presentDemoScreen("discover")
-            await settle(seconds: 0.8)
-            XCTAssertNotNil(
-                findDescendant(ofType: CuratedDiscoveryViewController.self, in: coordinator),
-                "Expected CuratedDiscoveryViewController on iPhone discover tab"
+        } else if let tabBar = findDescendant(ofType: UITabBarController.self, in: coordinator),
+                  let items = tabBar.tabBar.items,
+                  items.count > 1
+        {
+            XCTAssertEqual(
+                items[1].title,
+                "精选",
+                "Bottom tab bar title must remain '精选' after opening CuratedDiscoveryViewController"
             )
-            try await captureWindow(window, filename: "\(prefix)_02_sidebar_or_discover.png", settleSeconds: 0.45)
         }
+        let discoverShot = try await captureWindow(window, filename: "\(prefix)_02_sidebar_or_discover.png", settleSeconds: 0.45)
+        XCTAssertNotEqual(
+            discoverShot.pngData,
+            homeShot.pngData,
+            "02_sidebar_or_discover.png must strictly differ from 01_home.png (no duplicate/ghost screenshots)"
+        )
 
-        // 3. 03_search.png — Search screen (assert iPad width-bounded search bar <= 480pt)
+        // 3. 03_search.png — Search screen (assert iPad width-bounded <= 480pt and left-axis aligned)
         coordinator.presentDemoScreen("search")
         await settle(seconds: 0.75)
         let searchVC = try XCTUnwrap(
@@ -432,6 +449,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 searchBar.bounds.width,
                 480,
                 "iPad search bar must stay width-bounded <= 480pt (got \(searchBar.bounds.width)pt)"
+            )
+            let searchBarFrame = searchBar.convert(searchBar.bounds, to: searchVC.view)
+            XCTAssertLessThanOrEqual(
+                searchBarFrame.minX,
+                64,
+                "iPad search bar must align to the leading axis (got minX=\(searchBarFrame.minX)pt)"
             )
         }
         try await captureWindow(window, filename: "\(prefix)_03_search.png", settleSeconds: 0.4)

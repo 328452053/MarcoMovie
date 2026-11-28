@@ -3,6 +3,7 @@
 import CryptoKit
 import Foundation
 import Network
+import Security
 
 public struct Smb2Entry: Equatable, Hashable, Sendable {
     public let name: String
@@ -677,5 +678,472 @@ public actor Smb2Client {
     private static func writeU64LE(_ d: inout Data, at o: Int, _ v: UInt64) {
         writeU32LE(&d, at: o, UInt32(v & 0xFFFF_FFFF))
         writeU32LE(&d, at: o + 4, UInt32((v >> 32) & 0xFFFF_FFFF))
+    }
+}
+
+// MARK: - Loopback HTTP 206 Range Proxy for SMB2 Media Playback
+
+/// Loopback-only (`127.0.0.1:0`) `NWListener` streaming proxy that exposes SMB2 share files
+/// to `AVPlayer`, `libmpv`, and `HttpRangeIsoReader` with `Accept-Ranges: bytes` + `206 Partial Content`
+/// by streaming 64 KiB chunks from `Smb2Client.readFileChunk` directly over `NWConnection` with backpressure.
+public final class SmbMediaStreamProxy: @unchecked Sendable {
+    public static let shared = SmbMediaStreamProxy()
+
+    public struct Target: Sendable {
+        public let host: String
+        public let port: UInt16
+        public let share: String
+        public let username: String
+        public let password: String
+        public let domain: String
+        public let relativePath: String
+        public let fileSize: Int64
+
+        public init(
+            host: String,
+            port: UInt16,
+            share: String,
+            username: String,
+            password: String,
+            domain: String,
+            relativePath: String,
+            fileSize: Int64
+        ) {
+            self.host = host
+            self.port = port
+            self.share = share
+            self.username = username
+            self.password = password
+            self.domain = domain
+            self.relativePath = relativePath
+            self.fileSize = fileSize
+        }
+    }
+
+    private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.smb-stream-proxy")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private var targetsByToken: [String: Target] = [:]
+    private var tokenOrder: [String] = []
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private let maxRetainedSessions = 16
+
+    public init() {}
+
+    deinit {
+        stop()
+    }
+
+    public var listeningPort: UInt16 {
+        lock.lock()
+        defer { lock.unlock() }
+        return port
+    }
+
+    /// Probes the SMB2 file size via `Smb2Client`, ensures the loopback `NWListener` is running,
+    /// and returns a random-token seekable HTTP URL preserving the original file extension.
+    public func registerFile(
+        host: String,
+        port smbPort: UInt16 = 445,
+        share: String,
+        username: String = "",
+        password: String = "",
+        domain: String = "",
+        relativePath: String
+    ) async throws -> (sessionId: String, proxyUrl: URL) {
+        let probeClient = try await Smb2Client.connect(
+            host: host,
+            port: smbPort,
+            share: share,
+            username: username,
+            password: password,
+            domain: domain
+        )
+        let probedSize: Int64
+        do {
+            let handle = try await probeClient.openFile(relativePath)
+            probedSize = handle.size
+            await probeClient.closeFile(handle)
+            await probeClient.close()
+        } catch {
+            await probeClient.close()
+            throw error
+        }
+
+        let boundPort = try await startIfNeeded()
+        let token = Self.generateRandomHex(byteCount: 16)
+        let target = Target(
+            host: host,
+            port: smbPort,
+            share: share,
+            username: username,
+            password: password,
+            domain: domain,
+            relativePath: relativePath,
+            fileSize: probedSize
+        )
+
+        lock.lock()
+        targetsByToken[token] = target
+        tokenOrder.append(token)
+        while tokenOrder.count > maxRetainedSessions {
+            let oldest = tokenOrder.removeFirst()
+            targetsByToken.removeValue(forKey: oldest)
+        }
+        lock.unlock()
+
+        let normalizedPath = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let rawLeaf = (normalizedPath as NSString).lastPathComponent
+        let cleanLeaf = rawLeaf.isEmpty ? "media.mp4" : rawLeaf
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        let encodedLeaf = cleanLeaf.addingPercentEncoding(withAllowedCharacters: allowed) ?? "media.mp4"
+        guard let url = URL(string: "http://127.0.0.1:\(boundPort)/smb/\(token)/\(encodedLeaf)") else {
+            revokeSession(token)
+            throw MarcoError.networkFailure("无法构造 SMB 本地代理播放地址")
+        }
+        return (token, url)
+    }
+
+    public func revokeSession(_ sessionId: String) {
+        lock.lock()
+        targetsByToken.removeValue(forKey: sessionId)
+        tokenOrder.removeAll { $0 == sessionId }
+        lock.unlock()
+    }
+
+    public func stop() {
+        lock.lock()
+        let activeListener = listener
+        listener = nil
+        port = 0
+        targetsByToken.removeAll()
+        tokenOrder.removeAll()
+        let running = Array(activeTasks.values)
+        activeTasks.removeAll()
+        lock.unlock()
+
+        for task in running {
+            task.cancel()
+        }
+        activeListener?.cancel()
+    }
+
+    private func startIfNeeded() async throws -> UInt16 {
+        lock.lock()
+        let existing = (listener != nil && port > 0) ? port : nil
+        lock.unlock()
+        if let existing = existing {
+            return existing
+        }
+
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+
+        let nwListener = try NWListener(using: params)
+        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = MarcoOnceFlag()
+            nwListener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    guard once.tryClaim() else { return }
+                    if let p = nwListener.port?.rawValue, p > 0 {
+                        cont.resume(returning: p)
+                    } else {
+                        cont.resume(throwing: MarcoError.networkFailure("SMB 代理端口分配失败"))
+                    }
+                case .failed(let err):
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: MarcoError.networkFailure("SMB 代理启动失败：\(err)"))
+                case .cancelled:
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: MarcoError.cancelled)
+                default:
+                    break
+                }
+            }
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
+            }
+            nwListener.start(queue: queue)
+        }
+
+        lock.lock()
+        if let prev = listener, prev !== nwListener {
+            prev.cancel()
+        }
+        listener = nwListener
+        port = boundPort
+        lock.unlock()
+        return boundPort
+    }
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receiveHeaders(connection: connection, buffer: Data())
+    }
+
+    private func receiveHeaders(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+            guard let self = self else {
+                connection.cancel()
+                return
+            }
+            if error != nil {
+                connection.cancel()
+                return
+            }
+            var next = buffer
+            if let data = data, !data.isEmpty {
+                next.append(data)
+            }
+            let delimiter = Data("\r\n\r\n".utf8)
+            if let range = next.range(of: delimiter) {
+                let headerText = String(decoding: next.subdata(in: 0..<range.lowerBound), as: UTF8.self)
+                let taskId = UUID()
+                let streamTask = Task { [weak self] in
+                    guard let self = self else {
+                        connection.cancel()
+                        return
+                    }
+                    await self.processRequest(headerText: headerText, connection: connection)
+                    self.removeActiveTask(taskId)
+                }
+                self.storeActiveTask(taskId, task: streamTask)
+                connection.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .failed, .cancelled:
+                        streamTask.cancel()
+                        self?.removeActiveTask(taskId)
+                    default:
+                        break
+                    }
+                }
+                return
+            }
+            if isComplete || next.count > 65_536 {
+                connection.cancel()
+                return
+            }
+            self.receiveHeaders(connection: connection, buffer: next)
+        }
+    }
+
+    private func processRequest(headerText: String, connection: NWConnection) async {
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let firstLine = lines.first else {
+            sendSimpleError(connection: connection, status: "400 Bad Request")
+            return
+        }
+        let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else {
+            sendSimpleError(connection: connection, status: "400 Bad Request")
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        guard method == "GET" || method == "HEAD" else {
+            sendSimpleError(connection: connection, status: "405 Method Not Allowed")
+            return
+        }
+
+        let pathOnly = rawTarget.components(separatedBy: "?").first ?? rawTarget
+        let segments = pathOnly.split(separator: "/").map(String.init)
+        guard segments.count >= 2, segments[0] == "smb" else {
+            sendSimpleError(connection: connection, status: "404 Not Found")
+            return
+        }
+        let token = segments[1]
+
+        lock.lock()
+        let target = targetsByToken[token]
+        lock.unlock()
+        guard let target = target else {
+            sendSimpleError(connection: connection, status: "404 Not Found")
+            return
+        }
+
+        var rangeHeader: String?
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            if line[..<colon].trimmingCharacters(in: .whitespaces).lowercased() == "range" {
+                rangeHeader = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+
+        let total = max(Int64(0), target.fileSize)
+        var reqStart: Int64 = 0
+        var reqEnd: Int64 = max(Int64(0), total - 1)
+        var isRange = false
+
+        if let rawRange = rangeHeader, rawRange.lowercased().hasPrefix("bytes="), total > 0 {
+            let spec = String(rawRange.dropFirst(6)).components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? ""
+            let bounds = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard bounds.count == 2 else {
+                sendRangeNotSatisfiable(connection: connection, total: total)
+                return
+            }
+            if !bounds[0].isEmpty {
+                guard let s = Int64(bounds[0]), s >= 0, s < total else {
+                    sendRangeNotSatisfiable(connection: connection, total: total)
+                    return
+                }
+                let e: Int64
+                if bounds[1].isEmpty {
+                    e = total - 1
+                } else if let parsedEnd = Int64(bounds[1]) {
+                    e = min(parsedEnd, total - 1)
+                } else {
+                    sendRangeNotSatisfiable(connection: connection, total: total)
+                    return
+                }
+                guard e >= s else {
+                    sendRangeNotSatisfiable(connection: connection, total: total)
+                    return
+                }
+                reqStart = s
+                reqEnd = e
+                isRange = true
+            } else if !bounds[1].isEmpty, let suffix = Int64(bounds[1]), suffix > 0 {
+                reqStart = max(Int64(0), total - suffix)
+                reqEnd = total - 1
+                isRange = true
+            } else {
+                sendRangeNotSatisfiable(connection: connection, total: total)
+                return
+            }
+        }
+
+        let contentLen = total > 0 ? (reqEnd - reqStart + 1) : 0
+        let mimeType = Self.inferMimeType(for: target.relativePath)
+
+        var hdrLines = [
+            "HTTP/1.1 \(isRange ? "206 Partial Content" : "200 OK")",
+            "Accept-Ranges: bytes",
+            "Content-Type: \(mimeType)",
+            "Content-Length: \(contentLen)",
+            "Cache-Control: no-store",
+            "Connection: close",
+        ]
+        if isRange {
+            hdrLines.append("Content-Range: bytes \(reqStart)-\(reqEnd)/\(total)")
+        }
+        let headerData = Data((hdrLines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+
+        if method == "HEAD" || contentLen == 0 {
+            _ = await sendData(headerData, on: connection)
+            connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+
+        let client: Smb2Client
+        let handle: Smb2FileHandle
+        do {
+            client = try await Smb2Client.connect(
+                host: target.host,
+                port: target.port,
+                share: target.share,
+                username: target.username,
+                password: target.password,
+                domain: target.domain
+            )
+            do {
+                handle = try await client.openFile(target.relativePath)
+            } catch {
+                await client.close()
+                throw error
+            }
+        } catch {
+            sendSimpleError(connection: connection, status: "502 Bad Gateway")
+            return
+        }
+
+        let sentHeaders = await sendData(headerData, on: connection)
+        if sentHeaders {
+            let chunkSize = 65_536
+            var offset = reqStart
+            var remaining = contentLen
+            while remaining > 0 && !Task.isCancelled {
+                let toRead = Int(min(remaining, Int64(chunkSize)))
+                guard let chunk = try? await client.readFileChunk(
+                    handle: handle,
+                    offset: UInt64(offset),
+                    length: toRead
+                ), !chunk.isEmpty else {
+                    break
+                }
+                let ok = await sendData(chunk, on: connection)
+                if !ok { break }
+                offset += Int64(chunk.count)
+                remaining -= Int64(chunk.count)
+            }
+        }
+
+        await client.closeFile(handle)
+        await client.close()
+        connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func sendData(_ data: Data, on connection: NWConnection) async -> Bool {
+        await withCheckedContinuation { cont in
+            connection.send(content: data, completion: .contentProcessed { err in
+                cont.resume(returning: err == nil)
+            })
+        }
+    }
+
+    private func sendSimpleError(connection: NWConnection, status: String) {
+        let raw = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(raw.utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func sendRangeNotSatisfiable(connection: NWConnection, total: Int64) {
+        let raw = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(total)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(raw.utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func storeActiveTask(_ id: UUID, task: Task<Void, Never>) {
+        lock.lock()
+        activeTasks[id] = task
+        lock.unlock()
+    }
+
+    private func removeActiveTask(_ id: UUID) {
+        lock.lock()
+        activeTasks.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    private static func inferMimeType(for path: String) -> String {
+        let ext = (path.replacingOccurrences(of: "\\", with: "/") as NSString).pathExtension.lowercased()
+        switch ext {
+        case "mp4", "m4v": return "video/mp4"
+        case "mkv": return "video/x-matroska"
+        case "mov": return "video/quicktime"
+        case "ts", "m2ts": return "video/mp2t"
+        case "webm": return "video/webm"
+        case "flv": return "video/x-flv"
+        case "avi": return "video/x-msvideo"
+        case "m3u8": return "application/vnd.apple.mpegurl"
+        case "iso": return "application/octet-stream"
+        default: return "application/octet-stream"
+        }
+    }
+
+    private static func generateRandomHex(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

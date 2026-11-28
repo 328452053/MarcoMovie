@@ -550,8 +550,12 @@ public final class MarcoMpvMetalView: UIView {
 
     private func applyHdrToneMappingToBridge(_ mode: IosHdrToneMappingMode) {
         guard let target = bridge else { return }
+        let info = ProcessInfo.processInfo
+        let constrained = info.isLowPowerModeEnabled
+            || info.thermalState == .serious
+            || info.thermalState == .critical
         target.setPropertyString("tone-mapping", value: mode.mpvToneMapping)
-        target.setPropertyString("tone-mapping-compute-peak", value: mode.computePeak)
+        target.setPropertyString("hdr-compute-peak", value: constrained ? "no" : mode.computePeak)
     }
 
     private func applyVocalLoudnessToBridge(_ preset: VocalLoudnessPreset) {
@@ -570,6 +574,7 @@ public final class MarcoMpvMetalView: UIView {
             || info.thermalState == .critical
         target.setPropertyString("scale", value: constrained ? "bilinear" : "spline36")
         target.setPropertyString("dscale", value: constrained ? "bilinear" : "mitchell")
+        target.setPropertyString("hdr-compute-peak", value: constrained ? "no" : hdrToneMapping.computePeak)
         if constrained && anime4kEnabled {
             target.setPropertyString("glsl-shaders", value: "")
         }
@@ -616,10 +621,10 @@ public final class MarcoMpvMetalView: UIView {
         cachedTracksSnapshot = MarcoMpvTracksSnapshot()
         delegate?.mpvMetalView(self, onBufferingChanged: true)
 
-        var headerPairs: [String] = []
+        var headerList: [String] = []
         var customUA: String?
         var customReferer: String?
-        for (rawKey, rawVal) in headers {
+        for (rawKey, rawVal) in headers.sorted(by: { $0.key.lowercased() < $1.key.lowercased() }) {
             let k = rawKey
                 .replacingOccurrences(of: "\r", with: "")
                 .replacingOccurrences(of: "\n", with: "")
@@ -635,12 +640,14 @@ public final class MarcoMpvMetalView: UIView {
             } else if lower == "referer" || lower == "referrer" {
                 customReferer = v
             } else {
-                headerPairs.append("\(k): \(v)")
+                headerList.append("\(k): \(v)")
             }
         }
         target.setPropertyString("user-agent", value: customUA ?? CmsClient.defaultSafariUserAgent)
         target.setPropertyString("referrer", value: customReferer ?? "")
-        target.setPropertyString("http-header-fields", value: headerPairs.joined(separator: ","))
+        // Pass comma-safe header array directly via MPV_FORMAT_NODE_ARRAY so User-Agent, Accept,
+        // Accept-Language, and Cookie values containing commas remain 100% intact.
+        target.setHttpHeaderFields(headerList)
 
         target.setPropertyString("cache", value: "yes")
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")

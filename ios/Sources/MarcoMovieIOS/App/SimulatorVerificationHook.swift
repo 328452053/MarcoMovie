@@ -5,8 +5,11 @@ import Foundation
 import MarcoIOSCore
 import UIKit
 
+#if DEBUG || targetEnvironment(simulator)
+
 /// Synthetic, 100% offline, zero-external-URL cinema fixtures for deterministic CI Simulator UI
 /// verification across iPhone, iPad Portrait, and iPad Landscape.
+/// Strictly compiled out in Release device builds.
 public enum SimulatorDemoFixtures {
     public static let demoSite = CmsSite(
         key: "sim_studio_cinema",
@@ -413,6 +416,10 @@ public enum SimulatorVerificationHook {
         ProcessInfo.processInfo.arguments.contains("-MarcoSimVerifyMode")
     }
 
+    public static var isDemoModeEnabled: Bool {
+        isVerifyModeEnabled
+    }
+
     public static var requestedScreen: String? {
         let args = ProcessInfo.processInfo.arguments
         guard let idx = args.firstIndex(of: "-MarcoSimScreen"), idx + 1 < args.count else {
@@ -434,7 +441,14 @@ public enum SimulatorVerificationHook {
 
         AppStateStore.shared.isSimulatorDemoMode = true
         if let theme = requestedTheme {
-            AppStateStore.shared.applyThemeMode(theme, animated: false)
+            // Apply transient theme directly via MarcoThemeManager without mutating persisted preferences.
+            let uiMode: MarcoThemeMode
+            switch theme {
+            case .system: uiMode = .system
+            case .light: uiMode = .light
+            case .dark: uiMode = .dark
+            }
+            MarcoThemeManager.shared.apply(uiMode, animated: false, persist: false)
         }
         AppStateStore.shared.reloadConfig()
 
@@ -445,3 +459,18 @@ public enum SimulatorVerificationHook {
         }
     }
 }
+
+#else
+
+/// Release device build no-op stub: zero synthetic demo fixtures are compiled or reachable in Release IPAs.
+@MainActor
+public enum SimulatorVerificationHook {
+    public static let isVerifyModeEnabled: Bool = false
+    public static let isDemoModeEnabled: Bool = false
+    public static let requestedScreen: String? = nil
+    public static let requestedTheme: AppThemeMode? = nil
+
+    public static func applyIfNeeded(to coordinator: RootNavigationCoordinator) {}
+}
+
+#endif

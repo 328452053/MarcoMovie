@@ -72,12 +72,23 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         alert.addAction(UIAlertAction(title: "好的", style: .default))
         present(alert, animated: true)
     }
+
+    /// Anchors an `.actionSheet` alert cleanly to the tapped cell on iPadOS instead of screen center.
+    func anchorActionSheet(_ sheet: UIAlertController, to sourceView: UIView?) {
+        guard let popover = sheet.popoverPresentationController else { return }
+        let anchor = sourceView ?? view
+        popover.sourceView = anchor
+        popover.sourceRect = anchor?.bounds ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        popover.permittedArrowDirections = [.up, .down]
+    }
 }
 
 // MARK: - 1. 片源与订阅管理
 
 public final class SourcesSettingsViewController: MarcoBaseSettingsTableController {
     private var subscriptions: [SubscriptionEntry] = []
+    private var gatewayHealthNote: String = "点击检测与自建蜘蛛网关的连通性及延迟"
+    private var isCheckingGateway = false
 
     public init() { super.init(pageTitle: "片源与订阅管理") }
 
@@ -110,7 +121,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         switch section {
         case 0: return 2
         case 1: return max(subscriptions.count, 1)
-        case 2: return 2
+        case 2: return 3
         case 3: return 4
         default: return 0
         }
@@ -151,9 +162,16 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
                     self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
                 }
             }
-            return makeValueCell(
-                title: "网关地址与密钥",
-                detail: gw.baseUrl.isEmpty ? "未配置" : gw.baseUrl,
+            if indexPath.row == 1 {
+                return makeValueCell(
+                    title: "网关地址与密钥",
+                    detail: gw.baseUrl.isEmpty ? "未配置" : gw.baseUrl,
+                    accessory: .disclosureIndicator
+                )
+            }
+            return makeSubtitleCell(
+                title: isCheckingGateway ? "正在检测网关连通性…" : "连通性检测",
+                subtitle: gatewayHealthNote,
                 accessory: .disclosureIndicator
             )
 
@@ -174,14 +192,17 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        let tappedCell = tableView.cellForRow(at: indexPath)
         switch indexPath.section {
         case 0:
             indexPath.row == 0 ? promptAddUrlSubscription() : promptAddJsonSubscription()
         case 1:
             guard indexPath.row < subscriptions.count else { return }
-            presentSubscriptionActions(subscriptions[indexPath.row])
+            presentSubscriptionActions(subscriptions[indexPath.row], sourceView: tappedCell)
         case 2 where indexPath.row == 1:
             promptConfigureGateway()
+        case 2 where indexPath.row == 2:
+            checkSpiderGatewayHealth()
         default:
             break
         }
@@ -196,6 +217,9 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         let target = subscriptions[indexPath.row]
         AppStateStore.shared.storage.removeSubscription(id: target.id)
         AppStateStore.shared.reloadConfig()
+        if !target.isEffectivelyPrivate {
+            AppStateStore.shared.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
         reloadList()
     }
 
@@ -250,10 +274,28 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         present(alert, animated: true)
     }
 
-    private func presentSubscriptionActions(_ sub: SubscriptionEntry) {
+    private func presentSubscriptionActions(_ sub: SubscriptionEntry, sourceView: UIView?) {
         let sheet = UIAlertController(title: sub.name, message: sub.url.isEmpty ? "本地 JSON 配置" : sub.url, preferredStyle: .actionSheet)
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        anchorActionSheet(sheet, to: sourceView)
+
+        if !sub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            sheet.addAction(UIAlertAction(title: "刷新更新", style: .default) { [weak self] _ in
+                Task { [weak self] in
+                    do {
+                        let updated = try await AppStateStore.shared.refreshSubscription(sub)
+                        self?.reloadList()
+                        self?.showMessage(
+                            title: "订阅已刷新",
+                            message: "「\(updated.name)」已更新（\(updated.siteCount) 站点 / \(updated.liveCount) 直播）。"
+                        )
+                    } catch {
+                        self?.showMessage(title: "刷新失败", message: error.localizedDescription)
+                    }
+                }
+            })
+        }
 
         if !sub.depots.isEmpty {
             for depot in sub.depots.prefix(8) {
@@ -276,12 +318,18 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
                 all[idx].enabled.toggle()
                 AppStateStore.shared.storage.saveSubscriptions(all)
                 AppStateStore.shared.reloadConfig()
+                if !sub.isEffectivelyPrivate {
+                    AppStateStore.shared.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+                }
                 self?.reloadList()
             }
         })
         sheet.addAction(UIAlertAction(title: "删除订阅", style: .destructive) { [weak self] _ in
             AppStateStore.shared.storage.removeSubscription(id: sub.id)
             AppStateStore.shared.reloadConfig()
+            if !sub.isEffectivelyPrivate {
+                AppStateStore.shared.scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+            }
             self?.reloadList()
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -312,6 +360,27 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         })
         present(alert, animated: true)
     }
+
+    private func checkSpiderGatewayHealth() {
+        guard !isCheckingGateway else { return }
+        let gw = AppStateStore.shared.storage.spiderGatewayConfig()
+        isCheckingGateway = true
+        gatewayHealthNote = "正在连接 \(gw.normalizedBaseUrl.isEmpty ? "蜘蛛网关" : gw.normalizedBaseUrl)…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            let client = SpiderGatewayClient()
+            let health = await client.checkHealth(config: gw)
+            self.isCheckingGateway = false
+            self.gatewayHealthNote = health.message
+            self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+            self.showMessage(
+                title: health.ok ? "蜘蛛网关连接正常" : "蜘蛛网关不可用",
+                message: health.message
+            )
+        }
+    }
 }
 
 // MARK: - 2. 网盘账号（五大网盘：夸克 / UC / 百度 / 阿里 / 115）
@@ -340,14 +409,24 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
         tableView.reloadData()
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "五大网盘授权状态（凭证安全存储于 Apple Keychain）" : "选线策略与优先级"
+        switch section {
+        case 0: return "五大网盘授权状态（凭证安全存储于 Apple Keychain）"
+        case 1: return "选线策略"
+        case 2: return "网盘线路优先级排序（上移 / 下移）"
+        default: return nil
+        }
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? orderedDrives.count : 2
+        switch section {
+        case 0: return orderedDrives.count
+        case 1: return 1
+        case 2: return orderedDrives.count + 1
+        default: return 0
+        }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -356,14 +435,14 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             let provider = orderedDrives[indexPath.row]
             let loggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
             let cell = makeValueCell(
-                title: "\(indexPath.row + 1). \(provider.displayName)",
+                title: provider.displayName,
                 detail: loggedIn ? "已登录" : "未登录",
                 accessory: .disclosureIndicator
             )
             cell.detailTextLabel?.textColor = loggedIn ? MarcoColors.success : MarcoColors.secondaryText
             return cell
         }
-        if indexPath.row == 0 {
+        if indexPath.section == 1 {
             let prefs = store.storage.preferences()
             return makeToggleCell(
                 title: "优先选择已登录网盘线路",
@@ -371,29 +450,79 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
                 isOn: prefs.prioritizeLoggedInDrives
             ) { on in
                 store.storage.updatePreferences { $0.prioritizeLoggedInDrives = on }
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
             }
         }
-        return makeValueCell(title: "调整网盘优先级顺序", detail: orderedDrives.map(\.displayName).joined(separator: " > "), accessory: .disclosureIndicator)
+        if indexPath.row == orderedDrives.count {
+            let resetCell = makeValueCell(title: "恢复默认网盘顺序", detail: "夸克 > UC > 百度 > 阿里 > 115")
+            resetCell.textLabel?.textColor = MarcoColors.accentTint
+            return resetCell
+        }
+
+        let row = indexPath.row
+        let provider = orderedDrives[row]
+        let cell = makeValueCell(title: "\(row + 1). \(provider.displayName)")
+        cell.selectionStyle = .none
+
+        let upBtn = UIButton(type: .system)
+        upBtn.setImage(MarcoSymbols.image("chevron.up", pointSize: 13, weight: .semibold), for: .normal)
+        upBtn.tintColor = row > 0 ? MarcoColors.accentTint : MarcoColors.tertiaryText
+        upBtn.isEnabled = row > 0
+        upBtn.accessibilityLabel = "上移 \(provider.displayName)"
+        upBtn.addAction(UIAction { [weak self] _ in
+            self?.moveDrive(at: row, offset: -1)
+        }, for: .touchUpInside)
+
+        let downBtn = UIButton(type: .system)
+        downBtn.setImage(MarcoSymbols.image("chevron.down", pointSize: 13, weight: .semibold), for: .normal)
+        downBtn.tintColor = row < orderedDrives.count - 1 ? MarcoColors.accentTint : MarcoColors.tertiaryText
+        downBtn.isEnabled = row < orderedDrives.count - 1
+        downBtn.accessibilityLabel = "下移 \(provider.displayName)"
+        downBtn.addAction(UIAction { [weak self] _ in
+            self?.moveDrive(at: row, offset: 1)
+        }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [upBtn, downBtn])
+        stack.axis = .horizontal
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.frame = CGRect(x: 0, y: 0, width: 68, height: 30)
+        upBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        upBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        downBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        downBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        cell.accessoryView = stack
+        return cell
+    }
+
+    private func moveDrive(at index: Int, offset: Int) {
+        let dest = index + offset
+        guard index >= 0, index < orderedDrives.count, dest >= 0, dest < orderedDrives.count else { return }
+        MarcoHaptics.selection()
+        orderedDrives.swapAt(index, dest)
+        AppStateStore.shared.storage.updatePreferences {
+            $0.netdiskDriveOrder = orderedDrives.map(\.rawValue)
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        tableView.reloadData()
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
-            presentDriveActionSheet(for: orderedDrives[indexPath.row])
-        } else if indexPath.row == 1 {
-            // Rotate first drive to end as quick priority adjustment
-            if let first = orderedDrives.first {
-                orderedDrives.removeFirst()
-                orderedDrives.append(first)
-                AppStateStore.shared.storage.updatePreferences {
-                    $0.netdiskDriveOrder = orderedDrives.map(\.rawValue)
-                }
-                tableView.reloadData()
+            presentDriveActionSheet(for: orderedDrives[indexPath.row], sourceView: tableView.cellForRow(at: indexPath))
+        } else if indexPath.section == 2 && indexPath.row == orderedDrives.count {
+            MarcoHaptics.selection()
+            orderedDrives = NetdiskProvider.defaultOrder
+            AppStateStore.shared.storage.updatePreferences {
+                $0.netdiskDriveOrder = orderedDrives.map(\.rawValue)
             }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+            tableView.reloadData()
         }
     }
 
-    private func presentDriveActionSheet(for provider: NetdiskProvider) {
+    private func presentDriveActionSheet(for provider: NetdiskProvider, sourceView: UIView?) {
         let store = AppStateStore.shared
         let loggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
         let sheet = UIAlertController(
@@ -401,8 +530,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             message: loggedIn ? "当前已授权登录，可重新授权或退出。" : "选择授权方式以启用原画直出与个人云盘浏览。",
             preferredStyle: .actionSheet
         )
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        anchorActionSheet(sheet, to: sourceView)
 
         sheet.addAction(UIAlertAction(title: "原生网页登录授权", style: .default) { [weak self] _ in
             self?.launchWebAuth(for: provider)
@@ -509,9 +637,13 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !raw.isEmpty else { return }
             let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: provider.rawValue, rawCredential: raw)
-            try? AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-            self?.tableView.reloadData()
+            do {
+                try AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+                self?.tableView.reloadData()
+            } catch {
+                self?.showMessage(title: "凭据无效", message: error.localizedDescription)
+            }
         })
         present(alert, animated: true)
     }
@@ -588,7 +720,7 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 {
-            presentAddKindPicker()
+            presentAddKindPicker(sourceView: tableView.cellForRow(at: indexPath))
         } else if indexPath.section == 1, indexPath.row < embyAccounts.count {
             let acc = embyAccounts[indexPath.row]
             testConnection(site: CmsSite(key: "emby_\(acc.key)", name: acc.label, type: 3, api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(acc.key)"))
@@ -625,11 +757,10 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
         reloadAccounts()
     }
 
-    private func presentAddKindPicker() {
+    private func presentAddKindPicker(sourceView: UIView?) {
         let kinds: [MediaLibraryKind] = [.emby, .jellyfin, .plex, .webdav, .alist, .smb2]
         let sheet = UIAlertController(title: "选择协议类型", message: nil, preferredStyle: .actionSheet)
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        anchorActionSheet(sheet, to: sourceView)
         for kind in kinds {
             sheet.addAction(UIAlertAction(title: kind.displayName, style: .default) { [weak self] _ in
                 self?.promptAddAccount(kind: kind)
@@ -736,8 +867,8 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 4
-        case 1: return 4
+        case 0: return 5
+        case 1: return 5
         case 2: return 2
         default: return 0
         }
@@ -759,6 +890,14 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 return makeToggleCell(title: "Anime4K 轻量化超分", subtitle: "在 libmpv 模式下启用低功耗动漫锐化着色器", isOn: prefs.anime4kLightweight) { on in
                     store.storage.updatePreferences { $0.anime4kLightweight = on }
                 }
+            case 3:
+                return makeToggleCell(
+                    title: "libmpv 高内存大缓冲 (256 MiB)",
+                    subtitle: "在 6 GB 及以上内存设备的 libmpv 模式下增大预读缓存，减少 4K 高码率卡顿",
+                    isOn: prefs.iosMpvLargeBuffer
+                ) { on in
+                    store.storage.updatePreferences { $0.iosMpvLargeBuffer = on }
+                }
             default:
                 return makeValueCell(title: "人声增强预设", detail: prefs.vocalLoudness.labelZh, accessory: .disclosureIndicator)
             }
@@ -776,10 +915,18 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     store.storage.updatePreferences { $0.skipIntroSec = sec }
                     self?.tableView.reloadData()
                 }
-            default:
+            case 3:
                 return makeStepperCell(title: "默认跳过片尾", valueSec: prefs.skipOutroSec) { [weak self] sec in
                     store.storage.updatePreferences { $0.skipOutroSec = sec }
                     self?.tableView.reloadData()
+                }
+            default:
+                return makeToggleCell(
+                    title: "常驻显示系统时间",
+                    subtitle: "全屏播放时在顶栏持续显示当前系统时钟",
+                    isOn: prefs.playerAlwaysShowClock
+                ) { on in
+                    store.storage.updatePreferences { $0.playerAlwaysShowClock = on }
                 }
             }
 
@@ -790,7 +937,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     subtitle: "启用本地 Range Proxy 以提升高码率网盘拖动与起播速度",
                     isOn: prefs.playerKernel == "range_proxy"
                 ) { on in
-                    store.storage.updatePreferences { $0.playerKernel = on ? "range_proxy" : "direct" }
+                    store.storage.updatePreferences { $0.playerKernel = on ? "range_proxy" : "avkit" }
                 }
             }
             return makeToggleCell(
@@ -823,10 +970,10 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let store = AppStateStore.shared
+        let tappedCell = tableView.cellForRow(at: indexPath)
         if indexPath.section == 0 && indexPath.row == 0 {
             let sheet = UIAlertController(title: "选择默认播放内核", message: nil, preferredStyle: .actionSheet)
-            sheet.popoverPresentationController?.sourceView = view
-            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            anchorActionSheet(sheet, to: tappedCell)
             for mode in IosPlaybackEngineMode.allCases {
                 sheet.addAction(UIAlertAction(title: mode.labelZh, style: .default) { [weak self] _ in
                     store.storage.updatePreferences { $0.iosEngineMode = mode }
@@ -837,8 +984,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             present(sheet, animated: true)
         } else if indexPath.section == 0 && indexPath.row == 1 {
             let sheet = UIAlertController(title: "HDR 色调映射算法", message: nil, preferredStyle: .actionSheet)
-            sheet.popoverPresentationController?.sourceView = view
-            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            anchorActionSheet(sheet, to: tappedCell)
             for mode in IosHdrToneMappingMode.allCases {
                 sheet.addAction(UIAlertAction(title: mode.labelZh, style: .default) { [weak self] _ in
                     store.storage.updatePreferences { $0.hdrToneMapping = mode }
@@ -847,10 +993,9 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
-        } else if indexPath.section == 0 && indexPath.row == 3 {
+        } else if indexPath.section == 0 && indexPath.row == 4 {
             let sheet = UIAlertController(title: "人声增强预设", message: nil, preferredStyle: .actionSheet)
-            sheet.popoverPresentationController?.sourceView = view
-            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            anchorActionSheet(sheet, to: tappedCell)
             for preset in VocalLoudnessPreset.allCases {
                 sheet.addAction(UIAlertAction(title: preset.labelZh, style: .default) { [weak self] _ in
                     store.storage.updatePreferences { $0.vocalLoudness = preset }
@@ -862,8 +1007,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         } else if indexPath.section == 1 && indexPath.row == 1 {
             let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
             let sheet = UIAlertController(title: "默认播放倍速", message: nil, preferredStyle: .actionSheet)
-            sheet.popoverPresentationController?.sourceView = view
-            sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            anchorActionSheet(sheet, to: tappedCell)
             for sp in speeds {
                 sheet.addAction(UIAlertAction(title: String(format: "%.2gx", sp), style: .default) { [weak self] _ in
                     store.storage.updatePreferences { $0.playSpeed = sp }
@@ -1125,10 +1269,13 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             case 0:
                 return makeValueCell(title: "WebDAV 地址与账号", detail: cfg.isConfigured ? cfg.url : "未配置", accessory: .disclosureIndicator)
             case 1:
-                return makeToggleCell(title: "自动同步", isOn: cfg.autoSync) { on in
+                return makeToggleCell(title: "自动同步", subtitle: "启动及收藏、观看记录、订阅变动时自动与 WebDAV 双向同步", isOn: cfg.autoSync) { on in
                     var next = store.storage.loadWebDavConfig()
                     next.autoSync = on
                     try? store.storage.saveWebDavConfig(next)
+                    if on {
+                        store.scheduleAutoSyncIfEnabled(delaySeconds: 0.5)
+                    }
                 }
             case 2:
                 return makeToggleCell(title: "同步弹幕源清单（.danmu.json）", isOn: cfg.syncDanmu) { on in
@@ -1290,14 +1437,44 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             title: "扫码绑定 WebDAV",
             subtitle: "对准电视或电脑端接收码二维码自动绑定"
         ) { [weak self] raw in
-            guard let self = self, let raw = raw, !raw.isEmpty else { return }
-            if let parsed = WebdavBindCrypto.parseBindQrInput(raw) {
-                self.showMessage(title: "已识别加密绑定目标", message: "对端接收地址：\(parsed.baseEndpointUrl)")
-            } else if let url = URL(string: raw), let msg = AppStateStore.shared.handleDeepLink(url) {
-                self.showMessage(title: "绑定完成", message: msg)
+            guard let self = self,
+                  let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !cleaned.isEmpty
+            else { return }
+
+            if let parsed = WebdavBindCrypto.parseBindQrInput(cleaned) {
+                self.syncStatusNote = "正在与对端执行加密绑定同步…"
                 self.tableView.reloadData()
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        let msg = try await AppStateStore.shared.executeBindTarget(parsed)
+                        self.syncStatusNote = msg
+                        self.tableView.reloadData()
+                        self.showMessage(title: "扫码绑定完成", message: msg)
+                    } catch {
+                        self.syncStatusNote = "绑定失败：\(error.localizedDescription)"
+                        self.tableView.reloadData()
+                        self.showMessage(title: "扫码绑定失败", message: error.localizedDescription)
+                    }
+                }
+            } else if let url = URL(string: cleaned), url.scheme?.lowercased() == "marcomovie" {
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        if let msg = try await AppStateStore.shared.handleDeepLink(url) {
+                            self.syncStatusNote = msg
+                            self.tableView.reloadData()
+                            self.showMessage(title: "绑定完成", message: msg)
+                        } else {
+                            self.showMessage(title: "已读取二维码", message: cleaned)
+                        }
+                    } catch {
+                        self.showMessage(title: "绑定失败", message: error.localizedDescription)
+                    }
+                }
             } else {
-                self.showMessage(title: "已读取二维码", message: raw)
+                self.showMessage(title: "已读取二维码", message: cleaned)
             }
         }
     }
@@ -1371,30 +1548,59 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             }
 
         case 2:
+            let unlocked = store.isAiLabUnlocked
             switch indexPath.row {
             case 0:
-                return makeToggleCell(title: "启用 AI 观影能力", isOn: cfg.enabled) { on in
+                return makeToggleCell(
+                    title: "启用 AI 观影能力",
+                    subtitle: unlocked ? nil : "需先输入 Ed25519 口令解锁实验室",
+                    isOn: unlocked && cfg.enabled
+                ) { [weak self] on in
+                    guard store.isAiLabUnlocked else {
+                        self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                        self?.promptPasscodeUnlock()
+                        return
+                    }
                     var next = store.storage.aiConfig()
                     next.enabled = on
                     store.storage.saveAiConfig(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
                 }
             case 1:
-                return makeToggleCell(title: "AI 自然语言语义找片", isOn: cfg.nlSearchEnabled) { on in
+                return makeToggleCell(title: "AI 自然语言语义找片", isOn: unlocked && cfg.nlSearchEnabled) { [weak self] on in
+                    guard store.isAiLabUnlocked else {
+                        self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                        self?.promptPasscodeUnlock()
+                        return
+                    }
                     var next = store.storage.aiConfig()
                     next.nlSearchEnabled = on
                     store.storage.saveAiConfig(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
                 }
             case 2:
-                return makeToggleCell(title: "智能弹幕剧集匹配", isOn: cfg.danmuMatchEnabled) { on in
+                return makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
+                    guard store.isAiLabUnlocked else {
+                        self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                        self?.promptPasscodeUnlock()
+                        return
+                    }
                     var next = store.storage.aiConfig()
                     next.danmuMatchEnabled = on
                     store.storage.saveAiConfig(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
                 }
             default:
-                return makeToggleCell(title: "无剧透观影导览", isOn: cfg.spoilerFreeRecapEnabled) { on in
+                return makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
+                    guard store.isAiLabUnlocked else {
+                        self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                        self?.promptPasscodeUnlock()
+                        return
+                    }
                     var next = store.storage.aiConfig()
                     next.spoilerFreeRecapEnabled = on
                     store.storage.saveAiConfig(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
                 }
             }
 
@@ -1415,7 +1621,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         if indexPath.section == 0 && indexPath.row == 0 {
             promptPasscodeUnlock()
         } else if indexPath.section == 1 && indexPath.row == 0 {
-            presentPresetPicker()
+            presentPresetPicker(sourceView: tableView.cellForRow(at: indexPath))
         } else if indexPath.section == 1 && indexPath.row == 1 {
             promptApiKey()
         } else if indexPath.section == 1 && (indexPath.row == 2 || indexPath.row == 3) {
@@ -1451,10 +1657,9 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         present(alert, animated: true)
     }
 
-    private func presentPresetPicker() {
+    private func presentPresetPicker(sourceView: UIView?) {
         let sheet = UIAlertController(title: "选择 AI 模型预设", message: nil, preferredStyle: .actionSheet)
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        anchorActionSheet(sheet, to: sourceView)
         for preset in AiService.presets {
             sheet.addAction(UIAlertAction(title: preset.name, style: .default) { [weak self] _ in
                 var cfg = AppStateStore.shared.storage.aiConfig()

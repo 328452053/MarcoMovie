@@ -261,7 +261,7 @@ private final class HomeDisclaimerCardCell: UICollectionViewCell {
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
     private let importButton = MarcoPrimaryButton(title: "导入订阅源", symbolName: "plus.circle.fill")
-    private let qrButton = MarcoSecondaryGlassButton(title: "局域网扫码配置", symbolName: "qrcode.viewfinder")
+    private let qrButton = MarcoSecondaryGlassButton(title: "扫码配置", symbolName: "qrcode.viewfinder")
 
     var onImportTapped: (() -> Void)?
     var onQrTapped: (() -> Void)?
@@ -284,6 +284,11 @@ private final class HomeDisclaimerCardCell: UICollectionViewCell {
         contentView.addSubview(card)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        iconView.setContentHuggingPriority(.required, for: .vertical)
+        iconView.setContentCompressionResistancePriority(.required, for: .vertical)
         iconView.image = MarcoSymbols.image(
             "film.stack.fill",
             pointSize: 28,
@@ -296,6 +301,8 @@ private final class HomeDisclaimerCardCell: UICollectionViewCell {
         titleLabel.text = "欢迎使用 Marco Movie"
         titleLabel.font = MarcoTypography.sectionHeader
         titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 0
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         card.addSubview(titleLabel)
 
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -321,21 +328,24 @@ private final class HomeDisclaimerCardCell: UICollectionViewCell {
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 22),
-            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
+            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            iconView.widthAnchor.constraint(equalToConstant: 32),
+            iconView.heightAnchor.constraint(equalToConstant: 32),
 
             titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
             titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
 
-            bodyLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 14),
-            bodyLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            bodyLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -22),
+            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: iconView.bottomAnchor, constant: 14),
+            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 12),
+            bodyLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            bodyLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
 
             btnStack.topAnchor.constraint(equalTo: bodyLabel.bottomAnchor, constant: 18),
-            btnStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 22),
-            btnStack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -22),
-            btnStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -22),
+            btnStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
+            btnStack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -20),
+            btnStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
         ])
     }
 
@@ -445,16 +455,27 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     private var loadTask: Task<Void, Never>?
 
     private let sitePickerButton = UIButton(type: .system)
+    private let brandTitleLabel = UILabel()
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
-        title = "首页"
+        navigationItem.title = "首页"
         setupNavigationBar()
         setupAmbientAndCollectionView()
         configureDataSource()
         observeStore()
         loadInitialData()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateBrandTitleVisibility()
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateBrandTitleVisibility()
     }
 
     deinit {
@@ -468,6 +489,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             collectionView.collectionViewLayout.invalidateLayout()
             applySnapshot()
         }
+        updateBrandTitleVisibility()
     }
 
     // MARK: - Navigation Bar & 5-Tap Logo Privacy Gesture
@@ -494,14 +516,12 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             mark.heightAnchor.constraint(equalToConstant: 24),
         ])
 
-        let brandLabel = UILabel()
-        brandLabel.font = MarcoTypography.bodySemibold
-        brandLabel.textColor = MarcoColors.primaryText
-        brandLabel.tag = 9001
-        brandLabel.text = AppStateStore.shared.isPrivacySpaceUnlocked ? "私密影院" : "Marco Movie"
+        brandTitleLabel.font = MarcoTypography.bodySemibold
+        brandTitleLabel.textColor = MarcoColors.primaryText
+        brandTitleLabel.text = AppStateStore.shared.isPrivacySpaceUnlocked ? "私密影院" : "Marco Movie"
 
         logoStack.addArrangedSubview(mark)
-        logoStack.addArrangedSubview(brandLabel)
+        logoStack.addArrangedSubview(brandTitleLabel)
         logoButton.addSubview(logoStack)
         NSLayoutConstraint.activate([
             logoStack.topAnchor.constraint(equalTo: logoButton.topAnchor, constant: 4),
@@ -518,6 +538,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         sitePickerButton.applyContinuousCorners(14)
         sitePickerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         rebuildSitePickerMenu()
+        updateBrandTitleVisibility()
 
         let searchItem = UIBarButtonItem(
             image: MarcoSymbols.image("magnifyingglass", pointSize: 16, weight: .medium),
@@ -538,6 +559,23 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         ]
     }
 
+    /// Hides the duplicate "Marco Movie" title text when the iPad left sidebar is visibly tiled beside secondary,
+    /// keeping only the compact 5-tap Brand Logo icon so there is never a duplicated brand header.
+    public func updateBrandTitleVisibility(sidebarVisibleBesideSecondary: Bool? = nil) {
+        let store = AppStateStore.shared
+        let isSidebarBeside: Bool
+        if let explicit = sidebarVisibleBesideSecondary {
+            isSidebarBeside = explicit
+        } else if let split = splitViewController, !split.isCollapsed {
+            isSidebarBeside = (split.displayMode == .oneBesideSecondary || split.displayMode == .twoBesideSecondary)
+        } else {
+            isSidebarBeside = false
+        }
+        brandTitleLabel.text = store.isPrivacySpaceUnlocked ? "私密影院" : "Marco Movie"
+        brandTitleLabel.textColor = store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.primaryText
+        brandTitleLabel.isHidden = isSidebarBeside && !store.isPrivacySpaceUnlocked
+    }
+
     private func rebuildSitePickerMenu() {
         let store = AppStateStore.shared
         let sites = store.visibleAvailableSites()
@@ -546,7 +584,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         let title = current?.name ?? (sites.isEmpty ? "未配置片源" : "选择片源")
         sitePickerButton.setTitle("\(title) ▾", for: .normal)
 
-        var actions: [UIAction] = sites.prefix(25).map { site in
+        var actions: [UIAction] = sites.map { site in
             let label = site.group.isEmpty ? site.name : "\(site.name) · \(site.group)"
             return UIAction(
                 title: label,
@@ -563,11 +601,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             self?.handleImportSourceTapped()
         })
         sitePickerButton.menu = UIMenu(title: "切换片源", children: actions)
-
-        if let brandLabel = navigationItem.leftBarButtonItem?.customView?.viewWithTag(9001) as? UILabel {
-            brandLabel.text = store.isPrivacySpaceUnlocked ? "私密影院" : "Marco Movie"
-            brandLabel.textColor = store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.primaryText
-        }
+        updateBrandTitleVisibility()
     }
 
     @objc private func handleBrandLogoTap() {
@@ -888,15 +922,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     }
 
     private func refreshHistoryOnly() {
-        let store = AppStateStore.shared
-        if store.isSimulatorDemoMode {
-            watchHistory = SimulatorDemoFixtures.watchHistory
-        } else {
-            let all = store.storage.watchHistory()
-            watchHistory = all.filter { item in
-                store.isPrivacySpaceUnlocked || !store.config.isPrivateSiteKey(item.site)
-            }
-        }
+        watchHistory = AppStateStore.shared.visibleWatchHistory()
     }
 
     private func loadInitialData() {
@@ -904,6 +930,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         let store = AppStateStore.shared
         refreshHistoryOnly()
 
+        #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             categories = SimulatorDemoFixtures.categories
             if selectedCategoryId.isEmpty { selectedCategoryId = "all" }
@@ -916,6 +943,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             applySnapshot()
             return
         }
+        #endif
 
         guard let site = store.activeSite else {
             categories = []
@@ -955,6 +983,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         let store = AppStateStore.shared
         selectedCategoryId = categoryId
 
+        #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             if categoryId == "all" || categoryId.isEmpty {
                 catalogVideos = SimulatorDemoFixtures.videos
@@ -972,6 +1001,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             applySnapshot()
             return
         }
+        #endif
 
         guard let site = store.activeSite else { return }
         if page == 1 {
@@ -1100,9 +1130,21 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
 
     // MARK: - Navigation Actions
 
-    private func openDetail(for video: CmsVideo, sourceView: UIView?) {
+    private func resolveActiveSite() -> CmsSite? {
         let store = AppStateStore.shared
-        let site = store.activeSite ?? SimulatorDemoFixtures.demoSite
+        if let active = store.activeSite {
+            return active
+        }
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode {
+            return SimulatorDemoFixtures.demoSite
+        }
+        #endif
+        return nil
+    }
+
+    private func openDetail(for video: CmsVideo, sourceView: UIView?) {
+        guard let site = resolveActiveSite() else { return }
         let detail = VideoDetailViewController(video: video, site: site)
         MarcoZoomTransitionHelper.push(
             detail,
@@ -1112,10 +1154,9 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     }
 
     private func quickPlay(video: CmsVideo) {
-        let store = AppStateStore.shared
-        let site = store.activeSite ?? SimulatorDemoFixtures.demoSite
+        guard let site = resolveActiveSite() else { return }
         if !video.lines.isEmpty {
-            store.presentPlayer(from: self, video: video, site: site, lines: video.lines)
+            AppStateStore.shared.presentPlayer(from: self, video: video, site: site, lines: video.lines)
             return
         }
         openDetail(for: video, sourceView: nil)
@@ -1123,11 +1164,17 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
 
     private func resumeHistory(_ item: WatchHistoryItem) {
         let store = AppStateStore.shared
-        let site = store.visibleAvailableSites().first(where: { $0.key == item.site })
+        let site = store.storage.resolveSite(matching: item.site, in: store.visibleAvailableSites())
             ?? store.activeSite
             ?? AppStateStore.makeSyntheticPlaybackSite(key: item.site, name: "续播片源")
-        let video = SimulatorDemoFixtures.videos.first(where: { $0.id == item.id })
-            ?? CmsVideo(id: item.id, title: item.title, poster: item.poster)
+        var video = CmsVideo(id: item.id, title: item.title, poster: item.poster)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode,
+           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == item.id })
+        {
+            video = demoVideo
+        }
+        #endif
         let detail = VideoDetailViewController(video: video, site: site, autoResumeHistory: item)
         navigationController?.pushViewController(detail, animated: true)
     }
@@ -1172,9 +1219,33 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             title: "扫码导入配置",
             subtitle: "扫描电视或电脑端接收码 / 订阅二维码"
         ) { [weak self] scanned in
-            guard let self = self, let raw = scanned, !raw.isEmpty else { return }
-            if let url = URL(string: raw), let msg = AppStateStore.shared.handleDeepLink(url) {
-                self.showToastAlert(title: "扫码绑定成功", message: msg)
+            guard let self = self, let raw = scanned?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return }
+            // Check encrypted LAN / WebDAV QR bind format FIRST before treating as a normal subscription URL.
+            if let parsed = WebdavBindCrypto.parseBindQrInput(raw) {
+                Task { [weak self] in
+                    do {
+                        let msg = try await AppStateStore.shared.executeBindTarget(parsed)
+                        self?.loadInitialData()
+                        self?.showToastAlert(title: "扫码绑定成功", message: msg)
+                    } catch {
+                        self?.showToastAlert(title: "扫码绑定失败", message: error.localizedDescription)
+                    }
+                }
+                return
+            }
+            if let url = URL(string: raw), url.scheme?.lowercased() == "marcomovie" {
+                Task { [weak self] in
+                    do {
+                        if let msg = try await AppStateStore.shared.handleDeepLink(url) {
+                            self?.loadInitialData()
+                            self?.showToastAlert(title: "扫码绑定成功", message: msg)
+                        } else {
+                            self?.showToastAlert(title: "未识别的链接", message: raw)
+                        }
+                    } catch {
+                        self?.showToastAlert(title: "扫码绑定失败", message: error.localizedDescription)
+                    }
+                }
                 return
             }
             Task { [weak self] in
