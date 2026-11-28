@@ -577,7 +577,7 @@ final class ParityAndShareExpansionTests: XCTestCase {
 
         let syntax = JsSourceSyntax.inspect(spiderCode)
         XCTAssertTrue(syntax.isModule)
-        XCTAssertTrue(syntax.isCatSpider)
+        XCTAssertTrue(syntax.hasCatSpider)
         XCTAssertTrue(syntax.references.contains("assets://js/lib/cat.js"))
 
         let site = CmsSite(
@@ -598,7 +598,8 @@ final class ParityAndShareExpansionTests: XCTestCase {
         let cat = try await host.categoryContent(tid: "2", page: 1)
         XCTAssertEqual(cat.videos.first?.id, "esm-cat-2")
 
-        let detail = try XCTUnwrap(try await host.detailContent(ids: ["esm-101"]))
+        let fetchedDetail = try await host.detailContent(ids: ["esm-101"])
+        let detail = try XCTUnwrap(fetchedDetail)
         XCTAssertEqual(detail.lines.count, 2, "CatVod ESM spider must emit both play lines")
         XCTAssertEqual(detail.lines[0].name, "4K 蓝光")
         XCTAssertEqual(detail.lines[0].episodes.count, 2)
@@ -746,16 +747,16 @@ final class ParityAndShareExpansionTests: XCTestCase {
         XCTAssertEqual(match.episodeIndex, 1, "S01E05 on line1 must deterministically match 第05集 on line2")
 
         // 5D. LiveChannelOrganizer canonical grouping, dedup & station emblem
-        let hunanChannel = LiveChannel(name: "湖南卫视 HD", group: "未分组", logo: "", urls: ["https://live.example/hunan.m3u8"])
+        let hunanChannel = LiveChannel(name: "湖南卫视 HD", group: "未分组", urls: ["https://live.example/hunan.m3u8"], logo: "")
         let rawGroups = [
             LiveGroup(name: "未分组", channels: [
-                LiveChannel(name: "CCTV-1 综合", group: "未分组", logo: "https://logo.example/cctv1.png", urls: ["https://live.example/cctv1_a.m3u8"]),
-                LiveChannel(name: "CCTV1高清", group: "未分组", logo: "", urls: ["https://live.example/cctv1_b.m3u8"]),
+                LiveChannel(name: "CCTV-1 综合", group: "未分组", urls: ["https://live.example/cctv1_a.m3u8"], logo: "https://logo.example/cctv1.png"),
+                LiveChannel(name: "CCTV1高清", group: "未分组", urls: ["https://live.example/cctv1_b.m3u8"], logo: ""),
                 hunanChannel,
-                LiveChannel(name: "CCTV-4K 超高清", group: "未分组", logo: "", urls: ["https://live.example/4k.m3u8"]),
+                LiveChannel(name: "CCTV-4K 超高清", group: "未分组", urls: ["https://live.example/4k.m3u8"], logo: ""),
             ]),
         ]
-        let organized = LiveChannelOrganizer.organize(rawGroups)
+        let organized: [LiveGroup] = LiveChannelOrganizer.organize(rawGroups)
         let groupNames = Set(organized.map(\.name))
         XCTAssertTrue(groupNames.contains("央视"), "CCTV-1 must route into canonical 央视 group")
         XCTAssertTrue(groupNames.contains("卫视"), "湖南卫视 must route into canonical 卫视 group")
