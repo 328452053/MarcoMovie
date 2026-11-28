@@ -801,10 +801,12 @@ final class EcosystemAndPrivacyTests: XCTestCase {
         )
         XCTAssertEqual(AiLabPasscodeVerifier.verify(winOnlyToken, publicKeyHex: pubHex, targetPlatform: "ios", now: now).status, .wrongPlatform)
 
-        // Tampered signature must fail
-        var tampered = validToken
-        let lastCh = tampered.removeLast()
-        tampered.append(lastCh == "A" ? "B" : "A")
+        // Tampered signature must fail (mutate first char of signature segment, never trailing Base64 padding bits)
+        var parts = validToken.split(separator: ".").map(String.init)
+        XCTAssertEqual(parts.count, 3)
+        let firstSigCh = parts[2].removeFirst()
+        parts[2].insert(firstSigCh == "A" ? "B" : "A", at: parts[2].startIndex)
+        let tampered = parts.joined(separator: ".")
         XCTAssertEqual(AiLabPasscodeVerifier.verify(tampered, publicKeyHex: pubHex, targetPlatform: "ios", now: now).status, .invalidSignature)
 
         // 2. Zero-URL filter & diagnostic desensitization

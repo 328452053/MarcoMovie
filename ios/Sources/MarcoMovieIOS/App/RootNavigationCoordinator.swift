@@ -77,8 +77,8 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
         case privacyStatus(unlocked: Bool)
     }
 
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<SectionKind, SidebarItem>!
+    private var collectionView: UICollectionView?
+    private var dataSource: UICollectionViewDiffableDataSource<SectionKind, SidebarItem>?
 
     var selectedSection: AppSection = .home
     var onSelectSection: ((AppSection) -> Void)?
@@ -98,17 +98,18 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
         listConfig.backgroundColor = .clear
         let layout = UICollectionViewCompositionalLayout.list(using: listConfig)
 
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.delegate = self
-        collectionView.backgroundColor = .clear
-        view.addSubview(collectionView)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.translatesAutoresizingMaskIntoConstraints = false
+        cv.delegate = self
+        cv.backgroundColor = .clear
+        view.addSubview(cv)
+        collectionView = cv
 
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            cv.topAnchor.constraint(equalTo: view.topAnchor),
+            cv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            cv.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
         configureDataSource()
@@ -133,6 +134,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
     }
 
     private func configureDataSource() {
+        guard let collectionView = collectionView else { return }
         let navReg = UICollectionView.CellRegistration<UICollectionViewListCell, SidebarItem> { cell, _, item in
             var content = cell.defaultContentConfiguration()
             switch item {
@@ -186,6 +188,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
     }
 
     func reloadSidebar() {
+        guard isViewLoaded, let dataSource = dataSource else { return }
         let store = AppStateStore.shared
         sitesSnapshot = Array(store.visibleAvailableSites().prefix(6))
         let activeKey = store.activeSite?.key
@@ -225,12 +228,16 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
     }
 
     private func highlightSelectedSection() {
-        guard let indexPath = dataSource.indexPath(for: .nav(selectedSection)) else { return }
+        guard isViewLoaded,
+              let dataSource = dataSource,
+              let collectionView = collectionView,
+              let indexPath = dataSource.indexPath(for: .nav(selectedSection))
+        else { return }
         collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
+        guard let item = dataSource?.itemIdentifier(for: indexPath) else { return }
         MarcoHaptics.selection()
         switch item {
         case .nav(let section):
