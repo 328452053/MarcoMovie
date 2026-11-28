@@ -620,15 +620,17 @@ final class ParityAndShareExpansionTests: XCTestCase {
     func testCspBridgeSiteSelectionAndCmsParserMultiDepotRelativePaths() async throws {
         let noticeSite = CmsSite(key: "notice", rawKey: "notice", name: "防失联公告", type: 3, api: "csp_Notice")
         let doubanSite = CmsSite(key: "douban", rawKey: "douban", name: "豆瓣热播", type: 3, api: "csp_Douban")
+        let doubanSearchSite = CmsSite(key: "db_search", rawKey: "db_search", name: "群┃豆瓣搜索", type: 3, api: "csp_DoubanSearch")
         let pushSite = CmsSite(key: "push_agent", rawKey: "push_agent", name: "推送", type: 3, api: "csp_Push")
         let vodSite = CmsSite(key: "main_vod", rawKey: "main_vod", name: "高清电影库", type: 1, api: "https://vod.example/api.php/provide/vod")
 
         XCTAssertTrue(CspBridge.isBannerNoticeSite(noticeSite))
-        XCTAssertTrue(CspBridge.isDoubanSearchUtilitySite(doubanSite))
+        XCTAssertTrue(CspBridge.isDoubanSite(doubanSite))
+        XCTAssertTrue(CspBridge.isDoubanSearchUtilitySite(doubanSearchSite))
         XCTAssertTrue(CspBridge.isPickerHiddenUtilitySite(pushSite))
         XCTAssertTrue(CspBridge.isPrimaryPlayableVodSite(vodSite))
 
-        let chosen = CspBridge.selectDefaultSite(from: [noticeSite, pushSite, doubanSite, vodSite])
+        let chosen = CspBridge.selectDefaultSite(from: [noticeSite, pushSite, doubanSearchSite, doubanSite, vodSite])
         XCTAssertEqual(chosen?.key, "main_vod", "Default site selection must skip notice/push/douban utility entries")
 
         // Relative path resolution & GitHub blob -> raw + pipe-delimited ext

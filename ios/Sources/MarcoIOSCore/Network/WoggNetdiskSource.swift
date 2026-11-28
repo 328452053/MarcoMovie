@@ -164,7 +164,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                     guard let uri = normalizeCandidate(tok) else { continue }
                     let matchesKind = configsOnly
                         ? (inConfigField || isConfigFileUrl(uri))
-                        : !inConfigField
+                        : (!isConfigFileUrl(uri))
                     if matchesKind && seen.insert(uri.absoluteString).inserted {
                         results.append(uri)
                         if results.count >= maxDomains { break }
@@ -503,8 +503,11 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                     ref.absoluteString,
                     Self.headers(for: site, target: ref, credentialOrigin: credentialOrigin)
                 )
-                if ambiguous.contains(ref) && text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") {
                     state.prefetched[ref] = text
+                    if !Self.isConfigFileUrl(ref) && !domains.contains(ref) {
+                        domains.append(ref)
+                    }
                     continue
                 }
                 reachedConfig = true
@@ -514,6 +517,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                     found.append(d)
                 }
                 let nested = Self.parseConfigUrls(from: text, siteKey: site.api)
+                    .filter { Self.isConfigFileUrl($0) || !found.contains($0) }
                 if ambiguous.contains(ref) {
                     if found.isEmpty && nested.isEmpty {
                         state.prefetched[ref] = text
