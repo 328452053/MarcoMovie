@@ -66,12 +66,30 @@ public enum CmsParser {
             }
             host = idnToAscii(host)
         }
-        let candidate = "\(scheme)://\(userInfo)\(host)\(port)\(rest)"
+        var finalScheme = scheme
+        var finalHost = host
+        var finalRest = rest
+        if userInfo.isEmpty && port.isEmpty {
+            let lowerHost = host.lowercased()
+            if lowerHost == "github.com", let blobRange = rest.range(of: "/blob/") {
+                let prefix = rest[..<blobRange.lowerBound]
+                let suffix = rest[blobRange.upperBound...]
+                let parts = prefix.split(separator: "/")
+                if parts.count == 2 && !suffix.isEmpty {
+                    finalScheme = "https"
+                    finalHost = "raw.githubusercontent.com"
+                    finalRest = "/\(parts[0])/\(parts[1])/\(suffix)"
+                }
+            } else if lowerHost == "gitee.com", let blobRange = rest.range(of: "/blob/") {
+                finalRest = rest.replacingCharacters(in: blobRange, with: "/raw/")
+            }
+        }
+        let candidate = "\(finalScheme)://\(userInfo)\(finalHost)\(port)\(finalRest)"
         if URL(string: candidate) != nil {
             return candidate
         }
-        let encodedRest = percentEncodeUrlTail(rest)
-        return "\(scheme)://\(userInfo)\(host)\(port)\(encodedRest)"
+        let encodedRest = percentEncodeUrlTail(finalRest)
+        return "\(finalScheme)://\(userInfo)\(finalHost)\(port)\(encodedRest)"
     }
 
     private static func percentEncodeUrlTail(_ tail: String) -> String {
@@ -752,12 +770,14 @@ public enum CmsParser {
         if let rawSites = decoded["sites"] as? [Any] {
             for (i, entry) in rawSites.enumerated() {
                 guard let item = entry as? [String: Any] else { continue }
+                let itemOriginRaw = nonNullString(item["_marco_origin"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let siteOrigin = itemOriginRaw.isEmpty ? effectiveOrigin : itemOriginRaw
                 var key = firstNonEmpty(item["key"], item["name"])
                 if key.isEmpty { key = "site-\(i)" }
                 let rawName = nonNullString(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = rawName.isEmpty ? key : rawName
                 var type = asInt(item["type"], fallback: -1)
-                let api = resolveUrl(base: effectiveOrigin, relative: nonNullString(item["api"]))
+                let api = resolveUrl(base: siteOrigin, relative: nonNullString(item["api"]))
                 if key.isEmpty || api.isEmpty { continue }
 
                 let lowerApi = api.lowercased()
@@ -772,18 +792,9 @@ public enum CmsParser {
 
                 var rawItemExt = item["ext"]
                 if let extMap = rawItemExt as? [String: Any],
-                   !effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                   !siteOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
-                    var normalizedMap = extMap
-                    for field in ["json", "url", "rule"] {
-                        if let val = normalizedMap[field] as? String {
-                            let trimmedVal = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if trimmedVal.hasPrefix("./") || trimmedVal.hasPrefix("../") {
-                                normalizedMap[field] = resolveUrl(base: effectiveOrigin, relative: trimmedVal)
-                            }
-                        }
-                    }
-                    rawItemExt = normalizedMap
+                    rawItemExt = resolveRelativeExtMap(extMap, origin: siteOrigin)
                 }
 
                 var extStr = stringifyExt(rawItemExt)
@@ -792,16 +803,15 @@ public enum CmsParser {
                    !ConfigDecoder.looksLikeScript(extStr),
                    !extStr.drop(while: { $0.isWhitespace }).hasPrefix("{")
                 {
-                    extStr = resolveUrl(base: effectiveOrigin, relative: extStr)
-                } else if (extStr.hasPrefix("./") || extStr.hasPrefix("../"))
-                    && !effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                {
-                    extStr = resolveUrl(base: effectiveOrigin, relative: extStr)
+                    extStr = resolveUrl(base: siteOrigin, relative: extStr)
+                } else if !siteOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    extStr = resolveRelativeExtString(extStr, origin: siteOrigin)
                 }
 
                 let itemGroup = nonNullString(item["group"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let itemPrivate = parentPrivate || isPrivateChildConfigItem(item, defaultGroup: groupLabel)
-                let itemPlayUrl = nonNullString(item["playUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawItemPlayUrl = nonNullString(item["playUrl"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let itemPlayUrl = rawItemPlayUrl.isEmpty ? "" : resolveUrl(base: siteOrigin, relative: rawItemPlayUrl)
                 let itemParse = asInt(item["parse"], fallback: 0)
                 let itemJx = asInt(item["jx"], fallback: 0)
                 let requiresParser = !itemPlayUrl.isEmpty || itemParse == 1 || itemJx == 1
@@ -813,6 +823,12 @@ public enum CmsParser {
                         return arr.map { nonNullString($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                     }
                     return []
+                }()
+                let itemRawExt: String? = {
+                    if let s = item["ext"] as? String {
+                        return !siteOrigin.isEmpty ? resolveRelativeExtString(s, origin: siteOrigin) : s
+                    }
+                    return nil
                 }()
 
                 sites.append(
@@ -826,8 +842,8 @@ public enum CmsParser {
                         ext: extStr,
                         extTooLarge: extTooLarge,
                         requiresParser: requiresParser,
-                        rawExtension: item["ext"] as? String,
-                        jar: normalizeJarDeclaration(origin: effectiveOrigin, declaration: nonNullString(item["jar"])),
+                        rawExtension: itemRawExt,
+                        jar: normalizeJarDeclaration(origin: siteOrigin, declaration: nonNullString(item["jar"])),
                         spider: spider,
                         headers: itemHeaders,
                         ua: itemUa,
@@ -855,6 +871,8 @@ public enum CmsParser {
             } else {
                 continue
             }
+            let liveOriginRaw = nonNullString(item["_marco_origin"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let liveOrigin = liveOriginRaw.isEmpty ? effectiveOrigin : liveOriginRaw
             let rawLiveName = nonNullString(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
             let name = rawLiveName.isEmpty ? "直播源 \(index + 1)" : rawLiveName
             let itemGroup = nonNullString(item["group"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -868,17 +886,17 @@ public enum CmsParser {
             if !api.isEmpty {
                 let rawExtVal = item["ext"]
                 var extResolved = stringifyExt(rawExtVal)
-                if (extResolved.hasPrefix("./") || extResolved.hasPrefix("../")) && !effectiveOrigin.isEmpty {
-                    extResolved = resolveUrl(base: effectiveOrigin, relative: extResolved)
+                if !liveOrigin.isEmpty {
+                    extResolved = resolveRelativeExtString(extResolved, origin: liveOrigin)
                 }
                 plugin = CmsSite(
-                    key: "live-plugin:\(shortHash("\(effectiveOrigin)|\(index)|\(api)"))",
+                    key: "live-plugin:\(shortHash("\(liveOrigin)|\(index)|\(api)"))",
                     name: name,
                     type: 3,
-                    api: resolveUrl(base: effectiveOrigin, relative: api),
+                    api: resolveUrl(base: liveOrigin, relative: api),
                     ext: extResolved,
                     rawExtension: rawExtVal as? String,
-                    jar: normalizeJarDeclaration(origin: effectiveOrigin, declaration: nonNullString(item["jar"])),
+                    jar: normalizeJarDeclaration(origin: liveOrigin, declaration: nonNullString(item["jar"])),
                     spider: spider,
                     headers: headers,
                     group: group,
@@ -901,10 +919,10 @@ public enum CmsParser {
             let resolvedUrl: String
             if plugin != nil {
                 resolvedUrl = rawUrl
-            } else if let dirUrl = LiveCatalogParser.directoryUrl(rawUrl, origin: effectiveOrigin) {
+            } else if let dirUrl = LiveCatalogParser.directoryUrl(rawUrl, origin: liveOrigin) {
                 resolvedUrl = dirUrl
             } else {
-                resolvedUrl = resolveUrl(base: effectiveOrigin, relative: rawUrl)
+                resolvedUrl = resolveUrl(base: liveOrigin, relative: rawUrl)
             }
 
             let lowerResolved = resolvedUrl.lowercased()
@@ -923,7 +941,7 @@ public enum CmsParser {
                         group: group,
                         isPrivate: hidden,
                         subscriptionId: subscriptionId,
-                        origin: effectiveOrigin,
+                        origin: liveOrigin,
                         inlineContent: inlineContent,
                         plugin: plugin
                     )
@@ -957,6 +975,28 @@ public enum CmsParser {
     }
 
     // MARK: - Categories, Filters & Listings (JSON + XML)
+
+    public static func validateCmsJsonEnvelope(_ rawText: String) throws {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") else { return }
+        let cleaned = ConfigDecoder.stripJsonComments(trimmed)
+        guard let decoded = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
+            return
+        }
+        let hasList = (decoded["list"] as? [Any])?.isEmpty == false
+            || ((decoded["data"] as? [Any])?.isEmpty == false)
+            || (((decoded["data"] as? [String: Any])?["list"] as? [Any])?.isEmpty == false)
+        if hasList { return }
+        if let errMsg = decoded["error"] as? String, !errMsg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw MarcoError.networkFailure("片源接口返回错误：\(errMsg)")
+        }
+        if let codeNum = decoded["code"] as? NSNumber, codeNum.intValue == 0 {
+            let msg = nonNullString(decoded["msg"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !msg.isEmpty {
+                throw MarcoError.networkFailure("片源接口拒绝请求：\(msg)")
+            }
+        }
+    }
 
     public static func parseCategories(_ rawText: String) -> [CmsCategory] {
         let trimmed = String(rawText.drop(while: { $0.isWhitespace }))
@@ -1067,6 +1107,7 @@ public enum CmsParser {
 
             var playFrom = nonNullString(item["vod_play_from"])
             var playUrl = nonNullString(item["vod_play_url"])
+            var explicitLineIds: [String] = []
 
             if playUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let withPlayer = item["vod_url_with_player"] as? [Any]
@@ -1077,8 +1118,10 @@ public enum CmsParser {
                     guard let p = pAny as? [String: Any] else { continue }
                     let u = nonNullString(p["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !u.isEmpty else { continue }
+                    let code = firstNonEmpty(p["code"], p["from"], p["flag"])
                     let fromName = firstNonEmpty(p["name"], p["code"])
                     froms.append(fromName.isEmpty ? "默认线路" : fromName)
+                    explicitLineIds.append(code.isEmpty ? fromName : code)
                     urls.append(u)
                 }
                 playFrom = froms.joined(separator: "$$$")
@@ -1120,10 +1163,12 @@ public enum CmsParser {
                     let pInfo = p["player_info"] as? [String: Any]
                     let showName = firstNonEmpty(pInfo?["show"], pInfo?["from"])
                     let fallbackFrom = firstNonEmpty(p["from"], p["name"])
+                    let codeId = firstNonEmpty(p["from"], pInfo?["from"], p["code"], fallbackFrom)
                     let finalFrom = !showName.isEmpty
                         ? showName
                         : (!fallbackFrom.isEmpty ? fallbackFrom : "默认线路")
                     froms.append(finalFrom)
+                    explicitLineIds.append(codeId.isEmpty ? finalFrom : codeId)
                     urls.append(u)
                 }
                 playFrom = froms.joined(separator: "$$$")
@@ -1133,12 +1178,32 @@ public enum CmsParser {
             let remarks = nonNullString(item["vod_remarks"]).trimmingCharacters(in: .whitespacesAndNewlines)
             let desc = cleanHtml(nonNullString(item["vod_content"]))
             let douban = parseDoubanField(item["vod_douban_score"])
+                ?? MediaBadges.extractDoubanScore(from: "\(remarks) \(desc)")
+            let rtScore: Int? = {
+                if let rawRt = item["vod_rt_score"] ?? item["rt_score"] {
+                    let s = nonNullString(rawRt).replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let v = Int(s), v >= 1, v <= 100 { return v }
+                }
+                return MediaBadges.extractRtScore(from: "\(remarks) \(desc)")
+            }()
+            var warnings: [String] = []
+            if let rawWarn = item["wogg_share_errors"] as? [Any] ?? item["sourceWarnings"] as? [Any] {
+                for w in rawWarn {
+                    let s = nonNullString(w).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty { warnings.append(s) }
+                }
+            }
 
-            let parsedLines: [CmsLine]
+            var parsedLines: [CmsLine]
             if let structured = item["lines"] as? [Any] {
                 parsedLines = parseStructuredLines(structured)
             } else {
                 parsedLines = parseLines(playFrom: playFrom, playUrl: playUrl)
+                if explicitLineIds.count == parsedLines.count {
+                    for idx in parsedLines.indices where !explicitLineIds[idx].isEmpty {
+                        parsedLines[idx].id = explicitLineIds[idx]
+                    }
+                }
             }
 
             videos.append(
@@ -1154,7 +1219,9 @@ public enum CmsParser {
                     description: desc,
                     tag: nonNullString(item["vod_tag"]).trimmingCharacters(in: .whitespacesAndNewlines),
                     doubanScore: douban,
-                    lines: parsedLines
+                    rtScore: rtScore,
+                    lines: parsedLines,
+                    sourceWarnings: warnings
                 )
             )
         }
@@ -1171,6 +1238,22 @@ public enum CmsParser {
             ? ConfigDecoder.unpackConfigText(content)
             : content
         return try LiveCatalogParser.parse(
+            unpacked,
+            origin: origin,
+            sourceHeaders: headers,
+            resolve: { base, rel in resolveUrl(base: base, relative: rel) }
+        )
+    }
+
+    public static func parseLivePlaylistWithMetadata(
+        _ content: String,
+        origin: String = "",
+        headers: [String: String] = [:]
+    ) throws -> ParsedLivePlaylist {
+        let unpacked = content.utf8.count <= LiveCatalogParser.maxBytes
+            ? ConfigDecoder.unpackConfigText(content)
+            : content
+        return try LiveCatalogParser.parsePlaylistWithMetadata(
             unpacked,
             origin: origin,
             sourceHeaders: headers,
@@ -1220,42 +1303,56 @@ public enum CmsParser {
     // MARK: - Line & Episode Helpers
 
     public static func parseLines(playFrom: String, playUrl: String) -> [CmsLine] {
-        guard !playUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        let fromParts = playFrom.components(separatedBy: "$$$")
-        let urlParts = playUrl.components(separatedBy: "$$$")
+        let trimmedPlayUrl = playUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPlayUrl.isEmpty else { return [] }
+        let rawFromParts = playFrom.components(separatedBy: "$$$").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let rawUrlParts = trimmedPlayUrl.components(separatedBy: "$$$").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Tolerate leading/trailing empty $$$ segments when counts mismatch
+        let nonEmptyFroms = rawFromParts.filter { !$0.isEmpty }
+        let nonEmptyUrls = rawUrlParts.filter { !$0.isEmpty }
+        let useCompacted = rawFromParts.count != rawUrlParts.count && nonEmptyFroms.count == nonEmptyUrls.count
+        let fromParts = useCompacted ? nonEmptyFroms : rawFromParts
+        let urlParts = useCompacted ? nonEmptyUrls : rawUrlParts
         var lines: [CmsLine] = []
 
-        for (i, rawGroupPart) in urlParts.enumerated() {
-            let rawGroup = rawGroupPart.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (i, rawGroup) in urlParts.enumerated() {
             guard !rawGroup.isEmpty else { continue }
-            let rawFrom = i < fromParts.count ? fromParts[i].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let lineName = !rawFrom.isEmpty ? friendlyLineName(rawFrom) : "线路 \(i + 1)"
+            let rawFrom = i < fromParts.count ? fromParts[i] : ""
+            let lineName = !rawFrom.isEmpty ? friendlyLineName(rawFrom) : "线路 \(lines.count + 1)"
+            let lineId = !rawFrom.isEmpty ? rawFrom : lineName
             var episodes: [CmsEpisode] = []
 
-            for segment in rawGroup.components(separatedBy: "#") {
+            let rawSegments: [String] = rawGroup.contains("#")
+                ? rawGroup.components(separatedBy: "#")
+                : (rawGroup.contains("\n") ? rawGroup.components(separatedBy: .newlines) : [rawGroup])
+
+            for segment in rawSegments {
                 let s = segment.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !s.isEmpty else { continue }
                 let epName: String
                 let rawEpUrl: String
+                var generated = false
                 if let dollarIdx = s.firstIndex(of: "$") {
                     epName = String(s[..<dollarIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
                     rawEpUrl = String(s[s.index(after: dollarIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 } else {
-                    epName = "正片"
+                    epName = rawSegments.count == 1 ? "正片" : "第 \(episodes.count + 1) 集"
                     rawEpUrl = s
+                    generated = true
                 }
                 let epUrl = cleanStreamUrl(rawEpUrl)
                 if !epUrl.isEmpty {
                     episodes.append(
                         CmsEpisode(
                             name: epName.isEmpty ? "第 \(episodes.count + 1) 集" : epName,
-                            url: epUrl
+                            url: epUrl,
+                            nameIsGenerated: generated || epName.isEmpty
                         )
                     )
                 }
             }
             if !episodes.isEmpty {
-                lines.append(CmsLine(name: lineName, episodes: episodes))
+                lines.append(CmsLine(id: lineId, name: lineName, episodes: episodes))
             }
         }
 
@@ -1280,6 +1377,10 @@ public enum CmsParser {
             }
         }
         return lines
+    }
+
+    public static func extractInLineSeasons(from episodes: [CmsEpisode]) -> [InLineSeason] {
+        WorkAggregationService.extractInLineSeasons(from: episodes)
     }
 
     public static func friendlyLineName(_ rawFlag: String) -> String {
@@ -1327,9 +1428,101 @@ public enum CmsParser {
         return result
     }
 
+    // MARK: - Relative Ext & Poster Helpers
+
+    private static let relativeExtKeys: Set<String> = [
+        "json", "url", "urls", "rule", "config", "configurl", "domainconfig", "domainurl",
+        "site", "siteurl", "siteurls", "domain", "domains", "host", "hosts", "home",
+        "api", "server", "servers", "token", "baseurl", "base_url",
+    ]
+
+    public static func resolveRelativeExtMap(_ map: [String: Any], origin: String, depth: Int = 0) -> [String: Any] {
+        guard depth < 4, !origin.isEmpty else { return map }
+        var out = map
+        for (k, v) in map {
+            let lowerKey = k.lowercased()
+            if let s = v as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.hasPrefix("./") || t.hasPrefix("../") || (relativeExtKeys.contains(lowerKey) && t.contains("./")) {
+                    out[k] = resolveRelativeExtString(t, origin: origin)
+                }
+            } else if let arr = v as? [Any], relativeExtKeys.contains(lowerKey) {
+                out[k] = arr.map { elem -> Any in
+                    if let s = elem as? String {
+                        return resolveRelativeExtString(s, origin: origin)
+                    }
+                    return elem
+                }
+            } else if let nested = v as? [String: Any] {
+                out[k] = resolveRelativeExtMap(nested, origin: origin, depth: depth + 1)
+            }
+        }
+        return out
+    }
+
+    public static func resolveRelativeExtString(_ raw: String, origin: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !origin.isEmpty else { return raw }
+        if trimmed.hasPrefix("./") || trimmed.hasPrefix("../") {
+            // May still be pipe-delimited like `./lib/tokenm.json|https://host.example/config`
+            if trimmed.contains("|") {
+                return trimmed
+                    .components(separatedBy: "|")
+                    .map { seg -> String in
+                        let t = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return (t.hasPrefix("./") || t.hasPrefix("../")) ? resolveUrl(base: origin, relative: t) : seg
+                    }
+                    .joined(separator: "|")
+            }
+            return resolveUrl(base: origin, relative: trimmed)
+        }
+        if trimmed.contains("|") && (trimmed.contains("./") || trimmed.contains("../")) {
+            return trimmed
+                .components(separatedBy: "|")
+                .map { seg -> String in
+                    let t = seg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (t.hasPrefix("./") || t.hasPrefix("../")) ? resolveUrl(base: origin, relative: t) : seg
+                }
+                .joined(separator: "|")
+        }
+        return raw
+    }
+
+    public static func isBrokenPosterUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.isEmpty { return true }
+        let brokenPatterns = [
+            "mdzypic.com", "macci.cc", "loading.gif", "lazyload", "nopic", "no_pic",
+            "default.jpg", "default.png", "placeholder", "error.jpg", "404.jpg",
+        ]
+        return brokenPatterns.contains { trimmed.contains($0) }
+    }
+
+    public static func upgradePosterUrlToHd(_ raw: String) -> String {
+        let cleaned = cleanPosterUrl(raw)
+        guard !cleaned.isEmpty else { return "" }
+        var upgraded = SeriesScraperService.upgradeCoverUrl(cleaned)
+        if upgraded.contains("doubanio.com") {
+            upgraded = upgraded
+                .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l/")
+                .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l/")
+        }
+        return upgraded
+    }
+
     // MARK: - Private XML & JSON Helpers
 
-    private static func parseXmlCategories(_ xml: String) -> [CmsCategory] {
+    private static func stripXmlComments(_ xml: String) -> String {
+        guard xml.contains("<!--"),
+              let regex = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#)
+        else {
+            return xml
+        }
+        return regex.stringByReplacingMatches(in: xml, range: NSRange(xml.startIndex..., in: xml), withTemplate: "")
+    }
+
+    private static func parseXmlCategories(_ rawXml: String) -> [CmsCategory] {
+        let xml = stripXmlComments(rawXml)
         guard let regex = try? NSRegularExpression(
             pattern: #"<ty\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</ty>"#,
             options: [.caseInsensitive]
@@ -1351,7 +1544,8 @@ public enum CmsParser {
         return out
     }
 
-    private static func parseXmlListing(_ xml: String) -> CmsListing {
+    private static func parseXmlListing(_ rawXml: String) -> CmsListing {
+        let xml = stripXmlComments(rawXml)
         var page = 1
         var pageCount = 1
         if let listRegex = try? NSRegularExpression(pattern: #"<list\b([^>]*)>"#, options: [.caseInsensitive]),
@@ -1400,6 +1594,9 @@ public enum CmsParser {
 
             let remarks = extractXmlTag(block, tag: "note")
             let desc = cleanHtml(extractXmlTag(block, tag: "des"))
+            let douban = parseDoubanField(extractXmlTag(block, tag: "douban"))
+                ?? MediaBadges.extractDoubanScore(from: "\(remarks) \(desc)")
+            let rt = MediaBadges.extractRtScore(from: "\(remarks) \(desc)")
             videos.append(
                 CmsVideo(
                     id: id,
@@ -1411,7 +1608,8 @@ public enum CmsParser {
                     actor: extractXmlTag(block, tag: "actor"),
                     director: extractXmlTag(block, tag: "director"),
                     description: desc,
-                    doubanScore: parseDoubanField(extractXmlTag(block, tag: "douban")),
+                    doubanScore: douban,
+                    rtScore: rt,
                     lines: parseLines(playFrom: fromParts.joined(separator: "$$$"), playUrl: urlParts.joined(separator: "$$$"))
                 )
             )

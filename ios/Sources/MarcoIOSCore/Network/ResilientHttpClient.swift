@@ -1,0 +1,601 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+
+import Foundation
+
+/// Normalizes and classifies cloud share links across Quark, UC, Baidu, AliyunDrive, and 115.
+public enum CloudShareUrlNormalizer {
+    private static let maxInputBytes = 16 * 1024
+
+    private static let aliHosts: Set<String> = [
+        "www.alipan.com",
+        "alipan.com",
+        "www.aliyundrive.com",
+        "aliyundrive.com",
+    ]
+
+    private static let drive115Hosts: Set<String> = [
+        "115.com",
+        "www.115.com",
+        "115cdn.com",
+        "www.115cdn.com",
+        "anxia.com",
+        "www.anxia.com",
+    ]
+
+    public static func cloudProviderForHost(_ host: String) -> String? {
+        let normalized = DohResolver.stripHostBrackets(host)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized == "pan.quark.cn" { return "quark" }
+        if normalized == "drive.uc.cn" || normalized == "fast.uc.cn" { return "uc" }
+        if normalized == "pan.baidu.com" { return "baidu" }
+        if aliHosts.contains(normalized) { return "ali" }
+        if drive115Hosts.contains(normalized) { return "115" }
+        return nil
+    }
+
+    public static func cloudProviderForUrl(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("mmquark://") || lower.hasPrefix("mmwogg://quark") || lower.hasPrefix("mmcloud://quark") {
+            return "quark"
+        }
+        if lower.hasPrefix("mmwogg://uc") || lower.hasPrefix("mmcloud://uc") {
+            return "uc"
+        }
+        if lower.hasPrefix("mmwogg://baidu") || lower.hasPrefix("mmcloud://baidu") {
+            return "baidu"
+        }
+        if lower.hasPrefix("mmwogg://ali") || lower.hasPrefix("mmcloud://ali") {
+            return "ali"
+        }
+        if lower.hasPrefix("mm115://") || lower.hasPrefix("mmwogg://115") || lower.hasPrefix("mmcloud://115") {
+            return "115"
+        }
+        if let normalized = try? normalizeCloudShareUrl(trimmed),
+           let url = URL(string: normalized),
+           let host = url.host
+        {
+            return cloudProviderForHost(host)
+        }
+        if let url = URL(string: trimmed), let host = url.host {
+            return cloudProviderForHost(host)
+        }
+        return nil
+    }
+
+    /// Strict share-only provider check matching Flutter's `ResilientHttpClient.cloudProviderForShare`.
+    public static func cloudProviderForShare(_ raw: String) -> String? {
+        guard let normalized = try? normalizeCloudShareUrl(raw),
+              let url = URL(string: normalized),
+              let host = url.host
+        else {
+            return nil
+        }
+        return cloudProviderForHost(host)
+    }
+
+    /// Extracts and normalizes a supported netdisk share URL (including optional 4-char passcode
+    /// such as `提取码: xxxx`, `pwd=xxxx`, `#pwd=xxxx`, Baidu `/share/init?surl=...` -> `/s/1...`,
+    /// and Quark/UC `#/list/share/<dir>` fragments).
+    public static func normalizeCloudShareUrl(
+        _ raw: String,
+        strictClipboard: Bool = false
+    ) throws -> String? {
+        if raw.utf8.count > maxInputBytes {
+            if strictClipboard { throw MarcoError.invalidFormat("分享信息过长") }
+            return nil
+        }
+
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+
+        if !strictClipboard {
+            if text.lowercased().hasPrefix("mmshare://") {
+                text = String(text.dropFirst("mmshare://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if text.lowercased().hasPrefix("push://") {
+                text = String(text.dropFirst("push://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerText = text.lowercased()
+                if lowerText.hasPrefix("http%3a") || lowerText.hasPrefix("https%3a") {
+                    if let decoded = text.removingPercentEncoding {
+                        text = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+        }
+
+        let schemeRegex = try NSRegularExpression(pattern: #"https?://"#, options: [.caseInsensitive])
+        let fullRange = NSRange(text.startIndex..., in: text)
+        let schemeMatches = schemeRegex.matches(in: text, range: fullRange)
+        if schemeMatches.isEmpty { return nil }
+        if strictClipboard && schemeMatches.count != 1 {
+            throw MarcoError.invalidFormat("分享链接不明确")
+        }
+
+        let urlRegex = try NSRegularExpression(
+            pattern: #"https?://[^\s<>"'\u4e00-\u9fff，。；！？（）【】]+"#,
+            options: [.caseInsensitive]
+        )
+        guard let urlMatch = urlRegex.firstMatch(in: text, range: fullRange),
+              let urlRange = Range(urlMatch.range, in: text)
+        else {
+            if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+            return nil
+        }
+
+        var candidateLink = String(text[urlRange])
+        while let last = candidateLink.last, ",;.|".contains(last) {
+            candidateLink.removeLast()
+        }
+        guard !candidateLink.isEmpty,
+              let comps = URLComponents(string: candidateLink),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host, !host.isEmpty,
+              (comps.user ?? "").isEmpty,
+              (comps.password ?? "").isEmpty,
+              (comps.port == nil || comps.port == 80 || comps.port == 443)
+        else {
+            if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+            return nil
+        }
+
+        guard let provider = cloudProviderForHost(host) else {
+            return strictClipboard ? raw : nil
+        }
+
+        let tailAfterUrl = String(text[urlRange.upperBound...])
+        let labelRegex = try NSRegularExpression(
+            pattern: #"(?:^|[\s,;|])(?:pwd|passcode|password)\s*[:：=]"#,
+            options: [.caseInsensitive]
+        )
+        let hasCodeLabel = text.contains("提取码")
+            || labelRegex.firstMatch(in: tailAfterUrl, range: NSRange(tailAfterUrl.startIndex..., in: tailAfterUrl)) != nil
+
+        let codeRegex = try NSRegularExpression(
+            pattern: #"(?:提取码|(?:^|[\s,;|])(?:pwd|passcode|password))\s*[:：=]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])"#,
+            options: [.caseInsensitive]
+        )
+        let codeMatches = codeRegex.matches(in: text, range: fullRange)
+
+        if strictClipboard && text.contains("提取码") && codeMatches.count != 1 {
+            throw MarcoError.invalidFormat("分享地址或提取码不明确")
+        }
+        let pwdQueryItems = (comps.queryItems ?? []).filter { $0.name.lowercased() == "pwd" }
+        if strictClipboard && pwdQueryItems.count > 1 {
+            throw MarcoError.invalidFormat("分享地址或提取码不明确")
+        }
+
+        var extraPwd: String?
+        if codeMatches.count == 1, let r = Range(codeMatches[0].range(at: 1), in: text) {
+            extraPwd = String(text[r])
+        }
+        if extraPwd == nil, let fragment = comps.fragment, !fragment.isEmpty {
+            let fragPwdRe = try NSRegularExpression(
+                pattern: #"(?:^|[?&#])(?:pwd|passcode|password)=([A-Za-z0-9]{4})(?:&|$)"#,
+                options: [.caseInsensitive]
+            )
+            if let fm = fragPwdRe.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
+               let fr = Range(fm.range(at: 1), in: fragment)
+            {
+                extraPwd = String(fragment[fr])
+            }
+        }
+
+        var normalized = comps
+        let originalPath = comps.path
+
+        if provider == "baidu" && originalPath == "/share/init" {
+            let surl = (comps.queryItems ?? [])
+                .first(where: { $0.name == "surl" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard Self.matchesFull(surl, pattern: #"^[A-Za-z0-9_-]{3,80}$"#) else {
+                if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+                return nil
+            }
+            let fullId = surl.hasPrefix("1") ? surl : "1\(surl)"
+            normalized.path = "/s/\(fullId)"
+            let remaining = (comps.queryItems ?? []).filter { $0.name != "surl" }
+            normalized.queryItems = remaining.isEmpty ? nil : remaining
+        } else if provider == "ali" {
+            let segs = originalPath.split(separator: "/").map(String.init)
+            let validAliPath = segs.count >= 2
+                && segs[0] == "s"
+                && Self.matchesFull(segs[1], pattern: #"^[A-Za-z0-9_-]{1,160}$"#)
+                && (segs.count == 2
+                    || (segs.count == 4
+                        && segs[2] == "folder"
+                        && Self.matchesFull(segs[3], pattern: #"^[A-Za-z0-9_-]{1,160}$"#)))
+            if !validAliPath {
+                if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+                return nil
+            }
+        } else if provider == "115" {
+            guard Self.matchesFull(originalPath, pattern: #"^/s/[A-Za-z0-9_-]{1,128}/?$"#) else {
+                if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+                return nil
+            }
+        } else {
+            guard Self.matchesFull(
+                originalPath,
+                pattern: #"^/s/[A-Za-z0-9_-]{1,128}(?:/folder/[A-Za-z0-9_-]{1,128})?/?$"#
+            ) else {
+                if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+                return nil
+            }
+        }
+
+        let currentItems = normalized.queryItems ?? []
+        let existingPwd = currentItems.first(where: { $0.name == "pwd" })?.value
+            ?? currentItems.first(where: { $0.name == "passcode" })?.value
+            ?? currentItems.first(where: { $0.name == "password" })?.value
+
+        if let extraPwd = extraPwd, !extraPwd.isEmpty {
+            if let existing = existingPwd, !existing.isEmpty, existing != extraPwd {
+                if strictClipboard { throw MarcoError.invalidFormat("分享提取码不一致") }
+                return nil
+            }
+            if existingPwd == nil || existingPwd?.isEmpty == true {
+                var items = currentItems
+                items.append(URLQueryItem(name: "pwd", value: extraPwd))
+                normalized.queryItems = items
+            }
+        } else if hasCodeLabel && strictClipboard && (existingPwd ?? "").isEmpty {
+            throw MarcoError.invalidFormat("分享地址或提取码不明确")
+        }
+
+        let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidateLink == trimmedRaw && extraPwd == nil && normalized.path == originalPath {
+            return candidateLink
+        }
+
+        if let fragment = comps.fragment, !fragment.isEmpty, (provider == "quark" || provider == "uc") {
+            let subFragRe = try NSRegularExpression(
+                pattern: #"^(/list/share/[A-Za-z0-9_-]{1,128})(?:-[^?&#]*)?$"#,
+                options: []
+            )
+            if let m = subFragRe.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
+               let r = Range(m.range(at: 1), in: fragment)
+            {
+                normalized.fragment = String(fragment[r])
+                return normalized.url?.absoluteString
+            }
+        }
+
+        normalized.fragment = nil
+        return normalized.url?.absoluteString
+    }
+
+    private static func matchesFull(_ value: String, pattern: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return false }
+        return re.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+}
+
+private final class ResilientNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+/// Resilient HTTP client with manual cross-origin credential-stripping redirect loops,
+/// dead loopback system proxy direct fallback, DoH direct-IP fallback on DNS failure,
+/// and optional User-Agent retry fallback.
+public final class ResilientHttpClient: @unchecked Sendable {
+    public static let shared = ResilientHttpClient()
+
+    private static let sensitiveCrossOriginHeaders: Set<String> = [
+        "authorization",
+        "cookie",
+        "cookie2",
+        "proxy-authorization",
+    ]
+
+    private static let fallbackUserAgents: [String] = [
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "okhttp/4.12.0",
+    ]
+
+    private let primarySession: URLSession
+    private let customSessionInjected: Bool
+    private let redirectDelegate = ResilientNoRedirectDelegate()
+    private let dohResolver: DohResolver
+
+    private let stateLock = NSLock()
+    private var directSessionStorage: URLSession?
+    private var preferDirect = false
+
+    public init(
+        session: URLSession? = nil,
+        dohResolver: DohResolver = .shared,
+        requestTimeout: TimeInterval = 15,
+        resourceTimeout: TimeInterval = 35
+    ) {
+        self.dohResolver = dohResolver
+        if let session = session {
+            if session.delegate == nil {
+                self.primarySession = URLSession(
+                    configuration: session.configuration,
+                    delegate: redirectDelegate,
+                    delegateQueue: nil
+                )
+            } else {
+                self.primarySession = session
+            }
+            self.customSessionInjected = true
+        } else {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = requestTimeout
+            cfg.timeoutIntervalForResource = resourceTimeout
+            cfg.httpShouldSetCookies = false
+            cfg.httpCookieAcceptPolicy = .never
+            self.primarySession = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
+            self.customSessionInjected = false
+        }
+    }
+
+    // MARK: - Classification Helpers
+
+    public static func isLoopbackHost(_ host: String) -> Bool {
+        let clean = DohResolver.stripHostBrackets(host)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !clean.isEmpty else { return false }
+        if clean == "localhost" || clean.hasSuffix(".localhost") || clean == "::1" || clean == "127.0.0.1" {
+            return true
+        }
+        if clean.hasPrefix("127.") {
+            return DohResolver.isIPv4Literal(clean)
+        }
+        return false
+    }
+
+    public static func isSameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+        guard let ls = lhs.scheme?.lowercased(),
+              let rs = rhs.scheme?.lowercased(),
+              ls == rs,
+              let lh = lhs.host?.lowercased(),
+              let rh = rhs.host?.lowercased(),
+              lh == rh
+        else {
+            return false
+        }
+        let lp = lhs.port ?? (ls == "https" ? 443 : 80)
+        let rp = rhs.port ?? (rs == "https" ? 443 : 80)
+        return lp == rp
+    }
+
+    public static func isDeadLocalSystemProxyError(targetUrl: URL, error: Error) -> Bool {
+        if let host = targetUrl.host, isLoopbackHost(host) {
+            return false
+        }
+        let nsError = error as NSError
+        let msg = "\(nsError.localizedDescription) \(nsError.userInfo)"
+        let hitsLoopback = msg.contains("127.0.0.1") || msg.contains("::1") || msg.lowercased().contains("localhost")
+        let refused = nsError.code == NSURLErrorCannotConnectToHost
+            || msg.contains("Connection refused")
+            || msg.contains("errno = 61")
+            || msg.contains("errno = 111")
+            || msg.contains("ECONNREFUSED")
+        return hitsLoopback && refused
+    }
+
+    public static func isDnsResolutionError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            if nsError.code == NSURLErrorCannotFindHost
+                || nsError.code == NSURLErrorDNSLookupFailed
+                || nsError.code == NSURLErrorCannotConnectToHost
+            {
+                return true
+            }
+        }
+        let desc = nsError.localizedDescription.lowercased()
+        return desc.contains("cannot find host")
+            || desc.contains("could not be found")
+            || desc.contains("dns")
+            || desc.contains("nodename nor servname")
+    }
+
+    // MARK: - Main Send Loop
+
+    public func send(
+        _ request: URLRequest,
+        maxRedirects: Int = 5,
+        followRedirects: Bool = true,
+        retryWithDoh: Bool = true,
+        retryUaFallback: Bool = false
+    ) async throws -> (Data, HTTPURLResponse, URL) {
+        try Task.checkCancellation()
+        guard let initialUrl = request.url else {
+            throw MarcoError.invalidFormat("请求缺少 URL")
+        }
+
+        var currentRequest = request
+        currentRequest.httpShouldHandleCookies = false
+        var currentUrl = initialUrl
+        var redirects = 0
+
+        while true {
+            try Task.checkCancellation()
+            var (data, http) = try await performSingleAttempt(currentRequest, retryWithDoh: retryWithDoh)
+
+            if retryUaFallback && Self.shouldRetryWithFallbackUa(statusCode: http.statusCode, data: data) {
+                let existingUa = currentRequest.value(forHTTPHeaderField: "User-Agent") ?? ""
+                for candidateUa in Self.fallbackUserAgents where candidateUa != existingUa {
+                    try Task.checkCancellation()
+                    var retryReq = currentRequest
+                    retryReq.setValue(candidateUa, forHTTPHeaderField: "User-Agent")
+                    if let (retryData, retryHttp) = try? await performSingleAttempt(retryReq, retryWithDoh: retryWithDoh) {
+                        data = retryData
+                        http = retryHttp
+                        if (200...399).contains(retryHttp.statusCode) {
+                            break
+                        }
+                    }
+                }
+            }
+
+            let isRedirect = [301, 302, 303, 307, 308].contains(http.statusCode)
+            if followRedirects && isRedirect && redirects < maxRedirects {
+                let location = Self.headerValue(in: http, named: "location")
+                if let location = location,
+                   !location.isEmpty,
+                   let nextUrl = URL(string: location, relativeTo: currentUrl)?.absoluteURL,
+                   let nextScheme = nextUrl.scheme?.lowercased(),
+                   (nextScheme == "http" || nextScheme == "https")
+                {
+                    let sameOrigin = Self.isSameOrigin(currentUrl, nextUrl)
+                    var nextRequest = URLRequest(
+                        url: nextUrl,
+                        cachePolicy: currentRequest.cachePolicy,
+                        timeoutInterval: currentRequest.timeoutInterval
+                    )
+                    nextRequest.httpShouldHandleCookies = false
+
+                    let oldMethod = (currentRequest.httpMethod ?? "GET").uppercased()
+                    if http.statusCode == 303 || ((http.statusCode == 301 || http.statusCode == 302) && oldMethod == "POST") {
+                        nextRequest.httpMethod = "GET"
+                        nextRequest.httpBody = nil
+                    } else {
+                        nextRequest.httpMethod = oldMethod
+                        nextRequest.httpBody = currentRequest.httpBody
+                    }
+
+                    let downgradingScheme = (currentUrl.scheme?.lowercased() == "https" && nextScheme == "http")
+                    if let fields = currentRequest.allHTTPHeaderFields {
+                        for (k, v) in fields {
+                            let lk = k.lowercased()
+                            if !sameOrigin && Self.sensitiveCrossOriginHeaders.contains(lk) {
+                                continue
+                            }
+                            if downgradingScheme && lk == "referer" {
+                                continue
+                            }
+                            if nextRequest.httpMethod == "GET" && (lk == "content-length" || lk == "content-type") {
+                                continue
+                            }
+                            nextRequest.setValue(v, forHTTPHeaderField: k)
+                        }
+                    }
+
+                    currentRequest = nextRequest
+                    currentUrl = nextUrl
+                    redirects += 1
+                    continue
+                }
+            }
+
+            return (data, http, currentUrl)
+        }
+    }
+
+    // MARK: - Internal Execution
+
+    private func performSingleAttempt(
+        _ request: URLRequest,
+        retryWithDoh: Bool
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url else {
+            throw MarcoError.invalidFormat("请求缺少 URL")
+        }
+        let host = url.host ?? ""
+        let isLoopback = Self.isLoopbackHost(host)
+
+        let useDirectFirst: Bool = {
+            if customSessionInjected || isLoopback { return false }
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return preferDirect
+        }()
+
+        let activeSession = useDirectFirst ? getOrCreateDirectSession() : primarySession
+
+        do {
+            let (data, resp) = try await activeSession.marcoData(for: request)
+            guard let http = resp as? HTTPURLResponse else {
+                throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
+            }
+            return (data, http)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            var lastError: Error = error
+
+            // 1. Dead local system proxy -> switch to direct session (`DIRECT`)
+            if !customSessionInjected && !useDirectFirst && !isLoopback
+                && Self.isDeadLocalSystemProxyError(targetUrl: url, error: error)
+            {
+                stateLock.lock()
+                preferDirect = true
+                stateLock.unlock()
+                let direct = getOrCreateDirectSession()
+                do {
+                    let (data, resp) = try await direct.marcoData(for: request)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
+                    }
+                    return (data, http)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                }
+            }
+
+            // 2. DoH fallback on DNS failure for public hosts
+            if retryWithDoh && !isLoopback && !host.isEmpty && Self.isDnsResolutionError(lastError) {
+                let dohIps = await dohResolver.resolveViaDohOnly(host: host)
+                if !dohIps.isEmpty {
+                    let timeout = request.timeoutInterval > 0 ? request.timeoutInterval : 12
+                    return try await dohResolver.fetchOverResolvedIp(
+                        request: request,
+                        ips: dohIps,
+                        timeoutSeconds: timeout
+                    )
+                }
+            }
+
+            throw lastError
+        }
+    }
+
+    private func getOrCreateDirectSession() -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = directSessionStorage {
+            return existing
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 15
+        cfg.timeoutIntervalForResource = 35
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.connectionProxyDictionary = [:]
+        let created = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
+        directSessionStorage = created
+        return created
+    }
+
+    private static func shouldRetryWithFallbackUa(statusCode: Int, data: Data) -> Bool {
+        statusCode == 403 || statusCode == 406 || statusCode == 418 || (statusCode == 503 && data.count < 4096)
+    }
+
+    private static func headerValue(in response: HTTPURLResponse, named target: String) -> String? {
+        let lower = target.lowercased()
+        for (k, v) in response.allHeaderFields {
+            if String(describing: k).lowercased() == lower {
+                return String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return nil
+    }
+}

@@ -1,19 +1,292 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Personal Netdisk (Quark/UC/Baidu/Ali/115) & Media Library (Emby/Jellyfin/Plex/WebDAV/AList/SMB2/ISO) Browser
+// Marco Movie iOS — Personal Netdisk & External Media Library Browser (Breadcrumbs, Live Search Filter & Grid/List Toggle)
 
 import MarcoIOSCore
 import UIKit
 
-public final class NetdiskAndMediaBrowserViewController: UITableViewController {
+// MARK: - List & Grid Browser Cells
+
+private final class MediaBrowserListCell: UICollectionViewCell {
+    static let reuseIdentifier = "MediaBrowserListCell"
+
+    private let card = UIView()
+    private let thumbContainer = UIView()
+    private let thumbImageView = UIImageView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let chevronView = UIImageView()
+    private var imageToken: PosterImageLoadToken?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(12)
+        card.applyHairlineBorder()
+        contentView.addSubview(card)
+
+        thumbContainer.translatesAutoresizingMaskIntoConstraints = false
+        thumbContainer.backgroundColor = MarcoColors.subtleFill
+        thumbContainer.applyContinuousCorners(9)
+        thumbContainer.clipsToBounds = true
+        card.addSubview(thumbContainer)
+
+        thumbImageView.translatesAutoresizingMaskIntoConstraints = false
+        thumbImageView.contentMode = .scaleAspectFill
+        thumbImageView.clipsToBounds = true
+        thumbContainer.addSubview(thumbImageView)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        thumbContainer.addSubview(iconView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        card.addSubview(titleLabel)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+        card.addSubview(subtitleLabel)
+
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.image = MarcoSymbols.image("chevron.right", pointSize: 12, weight: .semibold, hierarchicalColor: MarcoColors.tertiaryText)
+        chevronView.contentMode = .scaleAspectFit
+        card.addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            thumbContainer.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            thumbContainer.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            thumbContainer.widthAnchor.constraint(equalToConstant: 42),
+            thumbContainer.heightAnchor.constraint(equalToConstant: 42),
+
+            thumbImageView.topAnchor.constraint(equalTo: thumbContainer.topAnchor),
+            thumbImageView.leadingAnchor.constraint(equalTo: thumbContainer.leadingAnchor),
+            thumbImageView.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor),
+            thumbImageView.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor),
+
+            iconView.centerXAnchor.constraint(equalTo: thumbContainer.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: thumbContainer.centerYAnchor),
+
+            chevronView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            chevronView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            chevronView.widthAnchor.constraint(equalToConstant: 12),
+            chevronView.heightAnchor.constraint(equalToConstant: 12),
+
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: thumbContainer.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -8),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -8),
+        ])
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageToken?.cancel()
+        imageToken = nil
+        thumbImageView.image = nil
+        iconView.isHidden = false
+    }
+
+    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?) {
+        titleLabel.text = title
+        subtitleLabel.text = subtitle
+        chevronView.isHidden = !isFolder
+        iconView.image = MarcoSymbols.image(
+            symbol,
+            pointSize: 18,
+            weight: .semibold,
+            hierarchicalColor: isFolder ? MarcoColors.accentTint : MarcoColors.secondaryText
+        )
+
+        imageToken?.cancel()
+        imageToken = nil
+        thumbImageView.image = nil
+        iconView.isHidden = false
+
+        if let url = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+            imageToken = PosterImageLoader.shared.loadImage(urlString: url) { [weak self] img in
+                guard let self = self, let img = img else { return }
+                self.thumbImageView.image = img
+                self.iconView.isHidden = true
+            }
+        }
+    }
+}
+
+private final class MediaBrowserGridCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "MediaBrowserGridCell"
+
+    private let card = UIView()
+    private let mediaArea = UIView()
+    private let thumbImageView = UIImageView()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private var imageToken: PosterImageLoadToken?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(MarcoRadii.poster)
+        card.applyHairlineBorder()
+        contentView.addSubview(card)
+
+        mediaArea.translatesAutoresizingMaskIntoConstraints = false
+        mediaArea.backgroundColor = MarcoColors.subtleFill
+        mediaArea.clipsToBounds = true
+        card.addSubview(mediaArea)
+
+        thumbImageView.translatesAutoresizingMaskIntoConstraints = false
+        thumbImageView.contentMode = .scaleAspectFill
+        thumbImageView.clipsToBounds = true
+        mediaArea.addSubview(thumbImageView)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        mediaArea.addSubview(iconView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        card.addSubview(titleLabel)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+        card.addSubview(subtitleLabel)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            mediaArea.topAnchor.constraint(equalTo: card.topAnchor),
+            mediaArea.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            mediaArea.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            mediaArea.heightAnchor.constraint(equalTo: mediaArea.widthAnchor, multiplier: 0.72),
+
+            thumbImageView.topAnchor.constraint(equalTo: mediaArea.topAnchor),
+            thumbImageView.leadingAnchor.constraint(equalTo: mediaArea.leadingAnchor),
+            thumbImageView.trailingAnchor.constraint(equalTo: mediaArea.trailingAnchor),
+            thumbImageView.bottomAnchor.constraint(equalTo: mediaArea.bottomAnchor),
+
+            iconView.centerXAnchor.constraint(equalTo: mediaArea.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: mediaArea.centerYAnchor),
+
+            titleLabel.topAnchor.constraint(equalTo: mediaArea.bottomAnchor, constant: 8),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -8),
+        ])
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageToken?.cancel()
+        imageToken = nil
+        thumbImageView.image = nil
+        iconView.isHidden = false
+    }
+
+    func configure(title: String, subtitle: String, symbol: String, isFolder: Bool, thumbUrl: String?) {
+        titleLabel.text = title
+        subtitleLabel.text = subtitle
+        iconView.image = MarcoSymbols.image(
+            symbol,
+            pointSize: 28,
+            weight: .medium,
+            hierarchicalColor: isFolder ? MarcoColors.accentTint : MarcoColors.secondaryText
+        )
+
+        imageToken?.cancel()
+        imageToken = nil
+        thumbImageView.image = nil
+        iconView.isHidden = false
+
+        if let url = thumbUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+            imageToken = PosterImageLoader.shared.loadImage(urlString: url) { [weak self] img in
+                guard let self = self, let img = img else { return }
+                self.thumbImageView.image = img
+                self.iconView.isHidden = true
+            }
+        }
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: card)))
+    }
+}
+
+// MARK: - Upgraded Netdisk & Media Library Browser View Controller
+
+public final class NetdiskAndMediaBrowserViewController: UIViewController,
+    UICollectionViewDataSource,
+    UICollectionViewDelegate,
+    UISearchBarDelegate {
+
     public enum Mode {
         case personalNetdisk(provider: NetdiskProvider, folderId: String, driveId: String, title: String)
         case mediaLibrary(site: CmsSite, categoryId: String?, title: String)
     }
 
+    private enum DisplayEntry {
+        case cloudFile(PersonalCloudFile)
+        case mediaCategory(CmsCategory)
+        case mediaVideo(CmsVideo)
+    }
+
+    private static let gridLayoutDefaultsKey = "marco_ios_media_browser_grid_mode"
+
     private let mode: Mode
+    private let browserTitle: String
+
     private var cloudFiles: [PersonalCloudFile] = []
     private var libraryCategories: [CmsCategory] = []
     private var libraryVideos: [CmsVideo] = []
+    private var filterQuery: String = ""
+    private var isGridLayout: Bool = false
+
     private var currentPage: Int = 1
     private var hasMore: Bool = false
     private var isLoadingMore: Bool = false
@@ -21,20 +294,28 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
     private var activeDriveId: String = ""
     private var activePaginationCategoryId: String?
     private var loadTask: Task<Void, Never>?
+
+    private let breadcrumbScroll = UIScrollView()
+    private let breadcrumbStack = UIStackView()
+    private let searchBar = UISearchBar()
+    private var collectionView: UICollectionView!
+    private let refreshControl = UIRefreshControl()
     private let spinner = UIActivityIndicatorView(style: .medium)
-    private let loadMoreFooterButton = UIButton(type: .system)
+    private let loadMoreBar = UIButton(type: .system)
+    private var loadMoreHeightConstraint: NSLayoutConstraint?
 
     public init(mode: Mode) {
         self.mode = mode
-        super.init(style: .insetGrouped)
         switch mode {
         case .personalNetdisk(_, _, let driveId, let title):
             self.activeDriveId = driveId
-            self.navigationItem.title = title
+            self.browserTitle = title
         case .mediaLibrary(_, let categoryId, let title):
             self.activePaginationCategoryId = categoryId
-            self.navigationItem.title = title
+            self.browserTitle = title
         }
+        super.init(nibName: nil, bundle: nil)
+        self.navigationItem.title = browserTitle
     }
 
     @available(*, unavailable)
@@ -46,22 +327,247 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
         loadTask?.cancel()
     }
 
+    // MARK: - Lifecycle
+
     public override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.backgroundColor = MarcoColors.canvasBackground
+        view.backgroundColor = MarcoColors.canvasBackground
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        isGridLayout = UserDefaults.standard.bool(forKey: Self.gridLayoutDefaultsKey)
 
-        loadMoreFooterButton.frame = CGRect(x: 0, y: 0, width: 320, height: 52)
-        loadMoreFooterButton.titleLabel?.font = MarcoTypography.cardTitle
-        loadMoreFooterButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-        loadMoreFooterButton.addTarget(self, action: #selector(loadMoreTapped), for: .touchUpInside)
-
-        let refresh = UIRefreshControl()
-        refresh.addTarget(self, action: #selector(loadContents), for: .valueChanged)
-        refreshControl = refresh
-
+        rebuildNavBarItems()
+        setupBreadcrumbBar()
+        setupSearchBar()
+        setupCollectionView()
+        setupLoadMoreFooterBar()
         loadContents()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        rebuildBreadcrumbs()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
+    }
+
+    // MARK: - Nav Bar & Chrome
+
+    private func rebuildNavBarItems() {
+        let layoutIcon = isGridLayout ? "list.bullet" : "square.grid.2x2"
+        let toggleItem = UIBarButtonItem(
+            image: MarcoSymbols.image(layoutIcon, pointSize: 16, weight: .medium),
+            style: .plain,
+            target: self,
+            action: #selector(toggleLayoutTapped)
+        )
+        toggleItem.accessibilityLabel = isGridLayout ? "切换为列表视图" : "切换为网格视图"
+        let spinnerItem = UIBarButtonItem(customView: spinner)
+        navigationItem.rightBarButtonItems = [toggleItem, spinnerItem]
+    }
+
+    @objc private func toggleLayoutTapped() {
+        MarcoHaptics.selection()
+        isGridLayout.toggle()
+        UserDefaults.standard.set(isGridLayout, forKey: Self.gridLayoutDefaultsKey)
+        rebuildNavBarItems()
+        collectionView.collectionViewLayout.invalidateLayout()
+        collectionView.reloadData()
+    }
+
+    private func setupBreadcrumbBar() {
+        breadcrumbScroll.translatesAutoresizingMaskIntoConstraints = false
+        breadcrumbScroll.showsHorizontalScrollIndicator = false
+        view.addSubview(breadcrumbScroll)
+
+        breadcrumbStack.translatesAutoresizingMaskIntoConstraints = false
+        breadcrumbStack.axis = .horizontal
+        breadcrumbStack.alignment = .center
+        breadcrumbStack.spacing = 4
+        breadcrumbScroll.addSubview(breadcrumbStack)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            breadcrumbScroll.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            breadcrumbScroll.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            breadcrumbScroll.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            breadcrumbScroll.heightAnchor.constraint(equalToConstant: 34),
+
+            breadcrumbStack.topAnchor.constraint(equalTo: breadcrumbScroll.topAnchor),
+            breadcrumbStack.bottomAnchor.constraint(equalTo: breadcrumbScroll.bottomAnchor),
+            breadcrumbStack.leadingAnchor.constraint(equalTo: breadcrumbScroll.leadingAnchor, constant: 14),
+            breadcrumbStack.trailingAnchor.constraint(equalTo: breadcrumbScroll.trailingAnchor, constant: -14),
+            breadcrumbStack.heightAnchor.constraint(equalTo: breadcrumbScroll.heightAnchor),
+        ])
+    }
+
+    private func rebuildBreadcrumbs() {
+        for v in breadcrumbStack.arrangedSubviews {
+            breadcrumbStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+
+        let chain: [NetdiskAndMediaBrowserViewController] = {
+            if let stack = navigationController?.viewControllers {
+                let browsers = stack.compactMap { $0 as? NetdiskAndMediaBrowserViewController }
+                if !browsers.isEmpty { return browsers }
+            }
+            return [self]
+        }()
+
+        for (idx, targetVC) in chain.enumerated() {
+            if idx > 0 {
+                let sep = UIImageView(image: MarcoSymbols.image(
+                    "chevron.right",
+                    pointSize: 10,
+                    weight: .semibold,
+                    hierarchicalColor: MarcoColors.tertiaryText
+                ))
+                sep.contentMode = .scaleAspectFit
+                breadcrumbStack.addArrangedSubview(sep)
+            }
+            let isCurrent = targetVC === self
+            let pill = UIButton(type: .system)
+            pill.setTitle(targetVC.browserTitle, for: .normal)
+            pill.titleLabel?.font = MarcoTypography.caption
+            pill.setTitleColor(isCurrent ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
+            pill.backgroundColor = isCurrent ? MarcoColors.accentTint : MarcoColors.subtleFill
+            pill.applyContinuousCorners(12)
+            pill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+            pill.isEnabled = !isCurrent
+            if !isCurrent {
+                pill.addAction(UIAction { [weak self, weak targetVC] _ in
+                    guard let self = self, let target = targetVC else { return }
+                    MarcoHaptics.selection()
+                    self.navigationController?.popToViewController(target, animated: true)
+                }, for: .touchUpInside)
+            }
+            breadcrumbStack.addArrangedSubview(pill)
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let maxX = max(0, self.breadcrumbScroll.contentSize.width - self.breadcrumbScroll.bounds.width)
+            if maxX > 0 {
+                self.breadcrumbScroll.setContentOffset(CGPoint(x: maxX, y: 0), animated: false)
+            }
+        }
+    }
+
+    private func setupSearchBar() {
+        searchBar.translatesAutoresizingMaskIntoConstraints = false
+        searchBar.searchBarStyle = .minimal
+        searchBar.placeholder = "筛选当前目录文件夹或视频名称"
+        searchBar.delegate = self
+        view.addSubview(searchBar)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            searchBar.topAnchor.constraint(equalTo: breadcrumbScroll.bottomAnchor, constant: 2),
+            searchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
+            searchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+        ])
+    }
+
+    private func setupCollectionView() {
+        let layout = UICollectionViewCompositionalLayout { [weak self] _, env in
+            guard let self = self else { return nil }
+            let isRegular = env.traitCollection.horizontalSizeClass == .regular
+            let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
+            let availW = max(env.container.effectiveContentSize.width - margin * 2, 280)
+
+            if self.isGridLayout {
+                let cols = isRegular ? max(3, min(5, Int(availW / 172))) : 2
+                let spacing: CGFloat = 12
+                let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
+                let itemH = itemW * 0.72 + 62
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemH)),
+                    subitem: item,
+                    count: cols
+                )
+                group.interItemSpacing = .fixed(spacing)
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.interGroupSpacing = 12
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 24, trailing: margin)
+                return sec
+            } else {
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(62))
+                )
+                let group = NSCollectionLayoutGroup.vertical(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(62)),
+                    subitems: [item]
+                )
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.interGroupSpacing = 8
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 24, trailing: margin)
+                return sec
+            }
+        }
+
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.backgroundColor = .clear
+        collectionView.keyboardDismissMode = .onDrag
+        collectionView.dataSource = self
+        collectionView.delegate = self
+        collectionView.register(MediaBrowserListCell.self, forCellWithReuseIdentifier: MediaBrowserListCell.reuseIdentifier)
+        collectionView.register(MediaBrowserGridCell.self, forCellWithReuseIdentifier: MediaBrowserGridCell.reuseIdentifier)
+
+        refreshControl.addTarget(self, action: #selector(loadContents), for: .valueChanged)
+        collectionView.refreshControl = refreshControl
+        view.addSubview(collectionView)
+
+        NSLayoutConstraint.activate([
+            collectionView.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
+            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    private func setupLoadMoreFooterBar() {
+        loadMoreBar.translatesAutoresizingMaskIntoConstraints = false
+        loadMoreBar.titleLabel?.font = MarcoTypography.cardTitle
+        loadMoreBar.setTitleColor(MarcoColors.accentTint, for: .normal)
+        loadMoreBar.backgroundColor = MarcoColors.cardSurface
+        loadMoreBar.addTarget(self, action: #selector(loadMoreTapped), for: .touchUpInside)
+        view.addSubview(loadMoreBar)
+
+        let hConstraint = loadMoreBar.heightAnchor.constraint(equalToConstant: 0)
+        loadMoreHeightConstraint = hConstraint
+
+        NSLayoutConstraint.activate([
+            loadMoreBar.topAnchor.constraint(equalTo: collectionView.bottomAnchor),
+            loadMoreBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            loadMoreBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            loadMoreBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            hConstraint,
+        ])
+    }
+
+    // MARK: - Filtering & Data Loading
+
+    private var filteredEntries: [DisplayEntry] {
+        let q = filterQuery.lowercased()
+        switch mode {
+        case .personalNetdisk:
+            let base = q.isEmpty ? cloudFiles : cloudFiles.filter { $0.name.lowercased().contains(q) }
+            return base.map { .cloudFile($0) }
+        case .mediaLibrary:
+            let cats = q.isEmpty ? libraryCategories : libraryCategories.filter { $0.name.lowercased().contains(q) }
+            let vids = q.isEmpty ? libraryVideos : libraryVideos.filter {
+                $0.title.lowercased().contains(q) || $0.remarks.lowercased().contains(q)
+            }
+            return cats.map { .mediaCategory($0) } + vids.map { .mediaVideo($0) }
+        }
     }
 
     @objc private func loadContents() {
@@ -71,7 +577,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
         hasMore = false
         nextMarker = ""
         spinner.startAnimating()
-        tableView.backgroundView = nil
+        collectionView.backgroundView = nil
         updateLoadMoreFooter()
         let store = AppStateStore.shared
 
@@ -79,7 +585,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
             guard let self = self else { return }
             defer {
                 self.spinner.stopAnimating()
-                self.refreshControl?.endRefreshing()
+                self.refreshControl.endRefreshing()
             }
             do {
                 switch self.mode {
@@ -97,9 +603,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                     self.hasMore = page.hasMore
                     self.nextMarker = page.nextMarker
                     if !page.driveId.isEmpty { self.activeDriveId = page.driveId }
-                    self.updateEmptyBackgroundIfNeeded()
-                    self.updateLoadMoreFooter()
-                    self.tableView.reloadData()
+                    self.reloadUI()
 
                 case .mediaLibrary(let site, let categoryId, _):
                     if let catId = categoryId {
@@ -124,9 +628,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                         self.activePaginationCategoryId = home.categories.first?.id
                         self.hasMore = home.listing.pageCount > self.currentPage && !home.listing.videos.isEmpty && self.activePaginationCategoryId != nil
                     }
-                    self.updateEmptyBackgroundIfNeeded()
-                    self.updateLoadMoreFooter()
-                    self.tableView.reloadData()
+                    self.reloadUI()
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -136,7 +638,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                 label.textColor = MarcoColors.secondaryText
                 label.textAlignment = .center
                 label.numberOfLines = 0
-                self.tableView.backgroundView = label
+                self.collectionView.backgroundView = label
                 self.hasMore = false
                 self.updateLoadMoreFooter()
             }
@@ -179,7 +681,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                     self.nextMarker = page.nextMarker
                     if !page.driveId.isEmpty { self.activeDriveId = page.driveId }
                     self.hasMore = page.hasMore && !appended.isEmpty
-                    self.tableView.reloadData()
+                    self.reloadUI()
 
                 case .mediaLibrary(let site, _, _):
                     guard let catId = self.activePaginationCategoryId else {
@@ -198,7 +700,7 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                     self.libraryVideos.append(contentsOf: appended)
                     self.currentPage = max(nextPage, listing.page)
                     self.hasMore = listing.pageCount > self.currentPage && !appended.isEmpty
-                    self.tableView.reloadData()
+                    self.reloadUI()
                 }
             } catch {
                 // Keep previously loaded items visible; user can tap "加载更多" to retry.
@@ -206,136 +708,117 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
         }
     }
 
+    private func reloadUI() {
+        updateEmptyBackgroundIfNeeded()
+        updateLoadMoreFooter()
+        collectionView.reloadData()
+    }
+
     private func updateLoadMoreFooter() {
-        if hasMore {
-            loadMoreFooterButton.setTitle(isLoadingMore ? "正在加载更多…" : "加载更多", for: .normal)
-            loadMoreFooterButton.isEnabled = !isLoadingMore
-            tableView.tableFooterView = loadMoreFooterButton
+        if hasMore && filterQuery.isEmpty {
+            loadMoreBar.setTitle(isLoadingMore ? "正在加载更多…" : "加载更多", for: .normal)
+            loadMoreBar.isEnabled = !isLoadingMore
+            loadMoreBar.isHidden = false
+            loadMoreHeightConstraint?.constant = 46
         } else {
-            tableView.tableFooterView = nil
+            loadMoreBar.isHidden = true
+            loadMoreHeightConstraint?.constant = 0
         }
     }
 
     private func updateEmptyBackgroundIfNeeded() {
-        let isEmpty: Bool
-        switch mode {
-        case .personalNetdisk:
-            isEmpty = cloudFiles.isEmpty
-        case .mediaLibrary:
-            isEmpty = libraryCategories.isEmpty && libraryVideos.isEmpty
-        }
-        if isEmpty {
+        if filteredEntries.isEmpty {
             let label = UILabel()
-            label.text = "当前目录暂无可显示的媒体文件"
+            label.text = filterQuery.isEmpty ? "当前目录暂无可显示的媒体文件" : "未找到匹配「\(filterQuery)」的目录或文件"
             label.font = MarcoTypography.body
             label.textColor = MarcoColors.secondaryText
             label.textAlignment = .center
-            tableView.backgroundView = label
+            label.numberOfLines = 0
+            collectionView.backgroundView = label
         } else {
-            tableView.backgroundView = nil
+            collectionView.backgroundView = nil
         }
     }
 
-    // MARK: - TableView DataSource
+    // MARK: - UISearchBarDelegate
 
-    public override func numberOfSections(in tableView: UITableView) -> Int {
-        switch mode {
-        case .personalNetdisk:
-            return 1
-        case .mediaLibrary:
-            return libraryCategories.isEmpty ? 1 : 2
+    public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        filterQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        reloadUI()
+    }
+
+    public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.resignFirstResponder()
+    }
+
+    // MARK: - UICollectionViewDataSource & Delegate
+
+    public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        filteredEntries.count
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let entry = filteredEntries[indexPath.item]
+        let title: String
+        let subtitle: String
+        let symbol: String
+        let isFolder: Bool
+        let thumbUrl: String?
+
+        switch entry {
+        case .cloudFile(let file):
+            title = file.name
+            subtitle = file.isDir ? "文件夹" : formatBytes(file.size)
+            symbol = file.isDir ? "folder.fill" : "film.fill"
+            isFolder = file.isDir
+            thumbUrl = file.thumbnail
+        case .mediaCategory(let cat):
+            title = cat.name
+            subtitle = "媒体库目录"
+            symbol = "folder.fill"
+            isFolder = true
+            thumbUrl = nil
+        case .mediaVideo(let vid):
+            let folderFlag = vid.tag == ExternalMediaLibraryDispatcher.folderTag
+            title = vid.title
+            subtitle = folderFlag ? "目录" : (vid.remarks.isEmpty ? vid.year : vid.remarks)
+            symbol = folderFlag ? "folder.fill" : (vid.title.lowercased().hasSuffix(".iso") ? "opticaldisc.fill" : "play.rectangle.fill")
+            isFolder = folderFlag
+            thumbUrl = vid.poster
+        }
+
+        if isGridLayout {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: MediaBrowserGridCell.reuseIdentifier,
+                for: indexPath
+            ) as! MediaBrowserGridCell
+            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl)
+            return cell
+        } else {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: MediaBrowserListCell.reuseIdentifier,
+                for: indexPath
+            ) as! MediaBrowserListCell
+            cell.configure(title: title, subtitle: subtitle, symbol: symbol, isFolder: isFolder, thumbUrl: thumbUrl)
+            return cell
         }
     }
 
-    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch mode {
-        case .personalNetdisk:
-            return cloudFiles.isEmpty ? nil : "目录与视频文件"
-        case .mediaLibrary:
-            if !libraryCategories.isEmpty && section == 0 {
-                return "媒体库分区 / 目录"
-            }
-            return libraryVideos.isEmpty ? nil : "影片与文件"
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch mode {
-        case .personalNetdisk:
-            return cloudFiles.count
-        case .mediaLibrary:
-            if !libraryCategories.isEmpty && section == 0 {
-                return libraryCategories.count
-            }
-            return libraryVideos.count
-        }
-    }
-
-    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "browserRow")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "browserRow")
-        cell.backgroundColor = MarcoColors.cardSurface
-        cell.textLabel?.font = MarcoTypography.cardTitle
-        cell.textLabel?.textColor = MarcoColors.primaryText
-        cell.detailTextLabel?.font = MarcoTypography.caption
-        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
-
-        switch mode {
-        case .personalNetdisk:
-            let file = cloudFiles[indexPath.row]
-            cell.textLabel?.text = file.name
-            cell.detailTextLabel?.text = file.isDir ? "文件夹" : formatBytes(file.size)
-            cell.imageView?.image = MarcoSymbols.image(
-                file.isDir ? "folder.fill" : "film.fill",
-                pointSize: 18,
-                weight: .medium,
-                hierarchicalColor: file.isDir ? MarcoColors.accentTint : MarcoColors.secondaryText
-            )
-            cell.accessoryType = file.isDir ? .disclosureIndicator : .none
-
-        case .mediaLibrary:
-            if !libraryCategories.isEmpty && indexPath.section == 0 {
-                let cat = libraryCategories[indexPath.row]
-                cell.textLabel?.text = cat.name
-                cell.detailTextLabel?.text = "目录"
-                cell.imageView?.image = MarcoSymbols.image(
-                    "folder.fill",
-                    pointSize: 18,
-                    weight: .medium,
-                    hierarchicalColor: MarcoColors.accentTint
-                )
-                cell.accessoryType = .disclosureIndicator
-            } else {
-                let vid = libraryVideos[indexPath.row]
-                let isFolder = vid.tag == ExternalMediaLibraryDispatcher.folderTag
-                cell.textLabel?.text = vid.title
-                cell.detailTextLabel?.text = isFolder ? "目录" : (vid.remarks.isEmpty ? vid.year : vid.remarks)
-                cell.imageView?.image = MarcoSymbols.image(
-                    isFolder ? "folder.fill" : (vid.title.lowercased().hasSuffix(".iso") ? "opticaldisc.fill" : "play.rectangle.fill"),
-                    pointSize: 18,
-                    weight: .medium,
-                    hierarchicalColor: isFolder ? MarcoColors.accentTint : MarcoColors.secondaryText
-                )
-                cell.accessoryType = .disclosureIndicator
-            }
-        }
-        return cell
-    }
-
-    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
+    public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard indexPath.item < filteredEntries.count else { return }
         MarcoHaptics.selection()
         let store = AppStateStore.shared
+        let entry = filteredEntries[indexPath.item]
 
-        switch mode {
-        case .personalNetdisk(let provider, _, _, _):
-            let file = cloudFiles[indexPath.row]
+        switch entry {
+        case .cloudFile(let file):
+            guard case .personalNetdisk(let provider, _, _, _) = mode else { return }
             if file.isDir {
                 let next = NetdiskAndMediaBrowserViewController(
                     mode: .personalNetdisk(
                         provider: provider,
                         folderId: file.id,
-                        driveId: file.driveId,
+                        driveId: file.driveId.isEmpty ? activeDriveId : file.driveId,
                         title: file.name
                     )
                 )
@@ -353,7 +836,12 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                         )
                         let ep = CmsEpisode(name: file.name, url: resolved.playableUrl.absoluteString, headers: resolved.headers)
                         let line = CmsLine(name: "\(provider.displayName) · \(resolved.resolutionBadge)", episodes: [ep])
-                        let video = CmsVideo(id: file.id, title: ExternalMediaLibraryDispatcher.cleanMediaTitle(file.name), poster: file.thumbnail, lines: [line])
+                        let video = CmsVideo(
+                            id: file.id,
+                            title: ExternalMediaLibraryDispatcher.cleanMediaTitle(file.name),
+                            poster: file.thumbnail,
+                            lines: [line]
+                        )
                         let site = AppStateStore.makeSyntheticPlaybackSite(key: "cloud_\(provider.rawValue)", name: provider.displayName)
                         store.presentPlayer(from: self, video: video, site: site, lines: [line])
                     } catch {
@@ -364,44 +852,35 @@ public final class NetdiskAndMediaBrowserViewController: UITableViewController {
                 }
             }
 
-        case .mediaLibrary(let site, _, _):
-            if !libraryCategories.isEmpty && indexPath.section == 0 {
-                let cat = libraryCategories[indexPath.row]
+        case .mediaCategory(let cat):
+            guard case .mediaLibrary(let site, _, _) = mode else { return }
+            let next = NetdiskAndMediaBrowserViewController(
+                mode: .mediaLibrary(site: site, categoryId: cat.id, title: cat.name)
+            )
+            navigationController?.pushViewController(next, animated: true)
+
+        case .mediaVideo(let vid):
+            guard case .mediaLibrary(let site, _, _) = mode else { return }
+            if vid.tag == ExternalMediaLibraryDispatcher.folderTag {
                 let next = NetdiskAndMediaBrowserViewController(
-                    mode: .mediaLibrary(site: site, categoryId: cat.id, title: cat.name)
+                    mode: .mediaLibrary(site: site, categoryId: vid.id, title: vid.title)
                 )
                 navigationController?.pushViewController(next, animated: true)
             } else {
-                let vid = libraryVideos[indexPath.row]
-                if vid.tag == ExternalMediaLibraryDispatcher.folderTag {
-                    let next = NetdiskAndMediaBrowserViewController(
-                        mode: .mediaLibrary(site: site, categoryId: vid.id, title: vid.title)
-                    )
-                    navigationController?.pushViewController(next, animated: true)
-                } else {
-                    let detail = VideoDetailViewController(video: vid, site: site)
-                    navigationController?.pushViewController(detail, animated: true)
-                }
+                let detail = VideoDetailViewController(store: store, site: site, video: vid, autoResumeHistory: nil)
+                navigationController?.pushViewController(detail, animated: true)
             }
         }
     }
 
-    public override func tableView(
-        _ tableView: UITableView,
-        willDisplay cell: UITableViewCell,
-        forRowAt indexPath: IndexPath
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        willDisplay cell: UICollectionViewCell,
+        forItemAt indexPath: IndexPath
     ) {
-        guard hasMore, !isLoadingMore else { return }
-        switch mode {
-        case .personalNetdisk:
-            if indexPath.row >= max(0, cloudFiles.count - 3) {
-                loadNextPage()
-            }
-        case .mediaLibrary:
-            let videoSection = libraryCategories.isEmpty ? 0 : 1
-            if indexPath.section == videoSection && indexPath.row >= max(0, libraryVideos.count - 3) {
-                loadNextPage()
-            }
+        guard hasMore, !isLoadingMore, filterQuery.isEmpty else { return }
+        if indexPath.item >= max(0, filteredEntries.count - 4) {
+            loadNextPage()
         }
     }
 

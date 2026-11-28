@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
+import CoreFoundation
 import Foundation
 
 public enum ConfigDecoder {
@@ -70,14 +71,102 @@ public enum ConfigDecoder {
         try? (data as NSData).decompressed(using: .zlib) as Data
     }
 
-    /// Decodes UTF-8 (with optional BOM) or UTF-16LE/BE text documents.
-    public static func decodeTextDocument(_ rawData: Data) throws -> String {
-        let data = gunzipIfNeeded(rawData)
-        let bytes = [UInt8](data)
-        if bytes.count >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
-            if bytes.count % 2 != 0 {
-                throw MarcoError.invalidFormat("UTF-16 文本长度无效")
+    /// Resolves a charset label (e.g. `utf-8`, `gbk`, `gb2312`, `gb18030`, `big5`, `latin1`, `utf-16le`)
+    /// into a `String.Encoding`.
+    public static func stringEncoding(forLabel rawLabel: String) -> String.Encoding? {
+        let label = rawLabel
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        guard !label.isEmpty else { return nil }
+
+        if label == "utf8" || label == "unicode11utf8" {
+            return .utf8
+        }
+        let gbkLabels: Set<String> = [
+            "gbk", "gb2312", "gb231280", "csgb2312", "csiso58gb231280",
+            "chinese", "isoir58", "xgbk", "cp936", "ms936", "windows936", "gb18030",
+        ]
+        if gbkLabels.contains(label) {
+            let cfEnc = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
+        }
+        let big5Labels: Set<String> = [
+            "big5", "big5hkscs", "cnbig5", "csbig5", "xxbig5", "cp950", "windows950",
+        ]
+        if big5Labels.contains(label) {
+            let cfEnc = CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)
+            return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
+        }
+        if label == "latin1" || label == "iso88591" || label == "windows1252" || label == "ascii" {
+            return .isoLatin1
+        }
+        if label == "utf16le" || label == "ucs2" {
+            return .utf16LittleEndian
+        }
+        if label == "utf16be" {
+            return .utf16BigEndian
+        }
+        if label == "utf16" {
+            return .utf16
+        }
+        return nil
+    }
+
+    /// Extracts `charset=...` from an HTTP `Content-Type` header.
+    public static func extractCharset(fromContentType contentType: String?) -> String? {
+        guard let contentType = contentType, !contentType.isEmpty else { return nil }
+        guard let re = try? NSRegularExpression(
+            pattern: #"charset\s*=\s*["']?([^;\s"']+)"#,
+            options: [.caseInsensitive]
+        ),
+              let match = re.firstMatch(in: contentType, range: NSRange(contentType.startIndex..., in: contentType)),
+              let r1 = Range(match.range(at: 1), in: contentType)
+        else {
+            return nil
+        }
+        let found = String(contentType[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return found.isEmpty ? nil : found
+    }
+
+    /// Sniffs `<meta charset="...">` or `<meta http-equiv="Content-Type" content="...; charset=...">`
+    /// from the leading ASCII bytes of an HTML document.
+    private static func sniffHtmlMetaCharset(_ data: Data) -> String? {
+        let headData = data.prefix(4096)
+        guard let head = String(data: headData, encoding: .isoLatin1), !head.isEmpty else {
+            return nil
+        }
+        let patterns = [
+            #"<meta\b[^>]*\bcharset\s*=\s*["']?\s*([A-Za-z0-9._-]+)"#,
+            #"<meta\b[^>]*http-equiv\s*=\s*["']?content-type["']?[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([A-Za-z0-9._-]+)"#,
+            #"<meta\b[^>]*content\s*=\s*["'][^"']*charset\s*=\s*([A-Za-z0-9._-]+)[^>]*http-equiv\s*=\s*["']?content-type["']?"#,
+        ]
+        for pattern in patterns {
+            if let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+               let match = re.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)),
+               let r1 = Range(match.range(at: 1), in: head)
+            {
+                let label = String(head[r1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !label.isEmpty { return label }
             }
+        }
+        return nil
+    }
+
+    /// Decodes raw text bytes supporting UTF-16 BOM, explicit `preferredEncoding`,
+    /// HTTP `Content-Type` `charset=`, HTML `<meta charset=...>`, UTF-8, and
+    /// automatic fallback from invalid UTF-8 to GB18030 / Big5.
+    public static func decodeText(
+        _ data: Data,
+        preferredEncoding: String? = nil,
+        contentType: String? = nil
+    ) -> String {
+        guard !data.isEmpty else { return "" }
+        let bytes = [UInt8](data)
+
+        // 1. UTF-16LE / UTF-16BE BOM
+        if bytes.count >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
             let littleEndian = bytes[0] == 0xFF
             var units: [UInt16] = []
             units.reserveCapacity((bytes.count - 2) / 2)
@@ -91,11 +180,77 @@ public enum ConfigDecoder {
             }
             return String(utf16CodeUnits: units, count: units.count)
         }
-        var text = String(decoding: bytes, as: UTF8.self)
+
+        // 2. UTF-8 BOM (`EF BB BF`)
+        if bytes.count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+            let slice = Data(bytes[3...])
+            return String(decoding: slice, as: UTF8.self)
+        }
+
+        // 3. Explicit encoding -> Content-Type charset -> HTML meta charset
+        let declaredCandidates: [String] = [
+            preferredEncoding?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            extractCharset(fromContentType: contentType) ?? "",
+            sniffHtmlMetaCharset(data) ?? "",
+        ].filter { !$0.isEmpty }
+
+        for candidate in declaredCandidates {
+            guard let encoding = stringEncoding(forLabel: candidate) else { continue }
+            if encoding == .utf8 {
+                if let strict = String(data: data, encoding: .utf8), !strict.contains("\u{FFFD}") {
+                    return stripBom(strict)
+                }
+                continue
+            }
+            if let decoded = String(data: data, encoding: encoding) {
+                return stripBom(decoded)
+            }
+        }
+
+        // 4. Prefer strict UTF-8 without replacement characters
+        if let strictUtf8 = String(data: data, encoding: .utf8), !strictUtf8.contains("\u{FFFD}") {
+            return stripBom(strictUtf8)
+        }
+
+        // 5. Fallback to GB18030 -> Big5 -> lossy UTF-8
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+        )
+        if let decodedGb = String(data: data, encoding: gb18030), !decodedGb.contains("\u{FFFD}") {
+            return stripBom(decodedGb)
+        }
+
+        let big5Hkscs = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)
+            )
+        )
+        if let decodedBig5 = String(data: data, encoding: big5Hkscs), !decodedBig5.contains("\u{FFFD}") {
+            return stripBom(decodedBig5)
+        }
+
+        return stripBom(String(decoding: bytes, as: UTF8.self))
+    }
+
+    private static func stripBom(_ text: String) -> String {
         if text.hasPrefix("\u{FEFF}") {
-            text.removeFirst()
+            return String(text.dropFirst())
         }
         return text
+    }
+
+    /// Decodes UTF-8 (with optional BOM), UTF-16LE/BE, or GBK/GB18030/Big5 text documents.
+    public static func decodeTextDocument(_ rawData: Data) throws -> String {
+        let data = gunzipIfNeeded(rawData)
+        let bytes = [UInt8](data)
+        if bytes.count >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
+            if bytes.count % 2 != 0 {
+                throw MarcoError.invalidFormat("UTF-16 文本长度无效")
+            }
+        }
+        return decodeText(data)
     }
 
     /// Decodes binary/steganographic/gzipped/zlib/encrypted/base64 TVBox config bytes into clean text.
@@ -302,22 +457,28 @@ public enum ConfigDecoder {
     }
 
     public static func looksLikeScript(_ raw: String) -> Bool {
-        let trimmed = raw.drop(while: { $0.isWhitespace })
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
             return false
         }
-        let s = String(trimmed)
-        if s.contains("export default")
-            || s.contains("module.exports")
-            || s.contains("__jsEvalReturn")
-            || s.contains("var rule")
-            || s.contains("let rule")
-            || s.contains("const rule")
-            || s.contains("class Spider")
-        {
-            return true
+        let syntax = JsSourceSyntax.inspect(trimmed)
+        return syntax.hasSpiderExports || syntax.hasDrpyRule || syntax.hasPythonSpider
+    }
+
+    public static func looksLikePythonScript(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            return false
         }
-        return false
+        return JsSourceSyntax.inspect(trimmed).hasPythonSpider
+    }
+
+    public static func looksLikeDrpyRule(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            return false
+        }
+        return JsSourceSyntax.inspect(trimmed).hasDrpyRule
     }
 
     public static func tryDecodeBase64Json(_ input: String) -> String? {

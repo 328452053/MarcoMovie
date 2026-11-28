@@ -2,6 +2,17 @@
 
 import Foundation
 
+/// Parsed live TV playlist containing channel groups and extracted EPG URLs (`url-tvg` / `x-tvg-url` / `tvg-url`).
+public struct ParsedLivePlaylist: Hashable, Sendable {
+    public var groups: [LiveGroup]
+    public var epgUrls: [String]
+
+    public init(groups: [LiveGroup] = [], epgUrls: [String] = []) {
+        self.groups = groups
+        self.epgUrls = epgUrls
+    }
+}
+
 public enum LiveCatalogParser {
     public static let maxBytes = 6 * 1024 * 1024
 
@@ -172,7 +183,7 @@ public enum LiveCatalogParser {
             return decoded
         }
         if let regex = try? NSRegularExpression(
-            pattern: #"(?:^|\n)[^\r\n,]+,\s*(?:https?|rtmps?|rtsp)://"#,
+            pattern: #"(?:^|\n)[^\r\n,]+,\s*(?:https?|rtmps?|rtsps?|rtp|udp|mmsh?|mmst)://"#,
             options: [.caseInsensitive]
         ), regex.firstMatch(in: decoded, range: NSRange(decoded.startIndex..., in: decoded)) != nil {
             return decoded
@@ -186,7 +197,24 @@ public enum LiveCatalogParser {
         sourceHeaders: [String: String] = [:],
         resolve: (String, String) -> String = { base, rel in CmsParser.resolveUrl(base: base, relative: rel) }
     ) throws -> [LiveGroup] {
-        if content.utf8.count > maxBytes {
+        try parsePlaylistWithMetadata(
+            content,
+            origin: origin,
+            sourceHeaders: sourceHeaders,
+            resolve: resolve
+        ).groups
+    }
+
+    /// Parses M3U / TXT / JSON / Base64 live playlists and returns both channel groups
+    /// (with `tvgId`, `tvgName`, `catchupSource`, `qualityBadge`) and `#EXTM3U` EPG URLs
+    /// (`url-tvg` / `x-tvg-url` / `tvg-url`).
+    public static func parsePlaylistWithMetadata(
+        _ raw: String,
+        origin: String = "",
+        sourceHeaders: [String: String] = [:],
+        resolve: (String, String) -> String = { base, rel in CmsParser.resolveUrl(base: base, relative: rel) }
+    ) throws -> ParsedLivePlaylist {
+        if raw.utf8.count > maxBytes {
             throw MarcoError.invalidFormat("直播列表超过 6 MB")
         }
 
@@ -194,6 +222,11 @@ public enum LiveCatalogParser {
         var channelOrderByGroup: [String: [String]] = [:]
         var streamsByGroupAndChannel: [String: [String: [CmsEpisode]]] = [:]
         var logosByKey: [String: String] = [:]
+        var tvgIdByKey: [String: String] = [:]
+        var tvgNameByKey: [String: String] = [:]
+        var catchupByKey: [String: String] = [:]
+        var epgUrls: [String] = []
+        var seenEpgUrls = Set<String>()
         var totalStreamCount = 0
 
         func absolute(_ value: String) -> String {
@@ -207,12 +240,45 @@ public enum LiveCatalogParser {
             return resolve(origin, value)
         }
 
+        func recordEpgUrlCandidates(_ rawAttr: String) {
+            for part in rawAttr.components(separatedBy: ",") {
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let resolved = absolute(trimmed)
+                if let u = URL(string: resolved),
+                   let scheme = u.scheme?.lowercased(),
+                   (scheme == "http" || scheme == "https"),
+                   let host = u.host, !host.isEmpty,
+                   seenEpgUrls.insert(resolved).inserted
+                {
+                    epgUrls.append(resolved)
+                }
+            }
+        }
+
+        func parseQueryHeaders(_ queryStr: String) -> [String: String] {
+            var parsed: [String: String] = [:]
+            for pair in queryStr.components(separatedBy: "&") where !pair.isEmpty {
+                if let eq = pair.firstIndex(of: "=") {
+                    let rawK = String(pair[..<eq]).replacingOccurrences(of: "+", with: " ")
+                    let rawV = String(pair[pair.index(after: eq)...]).replacingOccurrences(of: "+", with: " ")
+                    let k = rawK.removingPercentEncoding ?? rawK
+                    let v = rawV.removingPercentEncoding ?? rawV
+                    if !k.isEmpty { parsed[k] = v }
+                }
+            }
+            return parsed
+        }
+
         func addStream(
             group rawGroup: String,
             name rawName: String,
             rawUrl: String,
             explicitHeaders: [String: String],
             logo: String = "",
+            tvgId: String = "",
+            tvgName: String = "",
+            catchupSource: String = "",
             marked: Bool = false,
             label: String = ""
         ) throws {
@@ -237,7 +303,7 @@ public enum LiveCatalogParser {
             if !marked {
                 let hasScheme = value.contains("://")
                 let isRel = value.hasPrefix("/") || value.hasPrefix("./") || value.hasPrefix("../")
-                let hasMediaExt = [".m3u8", ".m3u", ".mp4", ".mkv", ".ts", ".flv", ".mp3", ".aac"].contains { ext in
+                let hasMediaExt = [".m3u8", ".m3u", ".mp4", ".mkv", ".ts", ".flv", ".smil", ".mp3", ".aac"].contains { ext in
                     let clean = value.components(separatedBy: "?").first?.components(separatedBy: "#").first?.lowercased() ?? ""
                     return clean.hasSuffix(ext)
                 }
@@ -247,9 +313,12 @@ public enum LiveCatalogParser {
             }
 
             let url = absolute(value)
+            let allowedSchemes: Set<String> = [
+                "http", "https", "rtmp", "rtmps", "rtsp", "rtsps", "rtp", "udp", "mms", "mmsh", "mmst",
+            ]
             guard let parsed = URL(string: url),
                   let scheme = parsed.scheme?.lowercased(),
-                  ["http", "https", "rtmp", "rtsp"].contains(scheme),
+                  allowedSchemes.contains(scheme),
                   let host = parsed.host, !host.isEmpty
             else {
                 return
@@ -286,23 +355,35 @@ public enum LiveCatalogParser {
                 streamsByGroupAndChannel[g]?[c] = currentStreams
             }
 
+            let ck = "\(g)\n\(c)"
             if !logo.isEmpty {
                 let resolvedLogo = absolute(logo)
                 if let lu = URL(string: resolvedLogo),
                    let ls = lu.scheme?.lowercased(),
                    ls == "http" || ls == "https"
                 {
-                    let ck = "\(g)\n\(c)"
                     if logosByKey[ck] == nil {
                         logosByKey[ck] = resolvedLogo
                     }
                 }
             }
+            let cleanTvgId = tvgId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTvgId.isEmpty && tvgIdByKey[ck] == nil {
+                tvgIdByKey[ck] = cleanTvgId
+            }
+            let cleanTvgName = tvgName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTvgName.isEmpty && tvgNameByKey[ck] == nil {
+                tvgNameByKey[ck] = cleanTvgName
+            }
+            let cleanCatchup = catchupSource.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanCatchup.isEmpty && catchupByKey[ck] == nil {
+                catchupByKey[ck] = cleanCatchup
+            }
         }
 
         func splitMultiUrls(_ value: String) -> [String] {
             guard let regex = try? NSRegularExpression(
-                pattern: #"#(?=(?:https?|rtmps?|rtsp)://)"#,
+                pattern: #"#(?=(?:https?|rtmps?|rtsps?|rtp|udp|mmsh?|mmst)://)"#,
                 options: [.caseInsensitive]
             ) else {
                 return [value]
@@ -331,6 +412,15 @@ public enum LiveCatalogParser {
                 return
             }
             guard let dict = item as? [String: Any] else { return }
+
+            for epgKey in ["epg", "epgUrl", "url-tvg", "x-tvg-url", "tvg-url"] {
+                if let s = dict[epgKey] as? String {
+                    recordEpgUrlCandidates(s)
+                } else if let arr = dict[epgKey] as? [String] {
+                    for s in arr { recordEpgUrlCandidates(s) }
+                }
+            }
+
             let h = mergeHeaders([inherited, headers(from: dict)])
             for field in ["lives", "groups", "channels"] {
                 if let nested = dict[field], nested is [Any] || nested is [String: Any] {
@@ -347,6 +437,9 @@ public enum LiveCatalogParser {
             let g = (dict["group"] as? String) ?? (dict["group-title"] as? String) ?? group
             let name = (dict["name"] as? String) ?? (dict["title"] as? String) ?? "频道"
             let logo = (dict["logo"] as? String) ?? (dict["tvg-logo"] as? String) ?? ""
+            let tvgId = (dict["tvg-id"] as? String) ?? (dict["tvgId"] as? String) ?? (dict["epgId"] as? String) ?? ""
+            let tvgName = (dict["tvg-name"] as? String) ?? (dict["tvgName"] as? String) ?? ""
+            let catchup = (dict["catchup-source"] as? String) ?? (dict["catchupSource"] as? String) ?? ""
             let rawStreams: [Any] = {
                 if let arr = dict["urls"] as? [Any] { return arr }
                 if let single = dict["urls"] ?? dict["url"] { return [single] }
@@ -373,6 +466,9 @@ public enum LiveCatalogParser {
                         rawUrl: part,
                         explicitHeaders: extraHeaders,
                         logo: logo,
+                        tvgId: tvgId,
+                        tvgName: tvgName,
+                        catchupSource: catchup,
                         marked: true,
                         label: label
                     )
@@ -380,7 +476,7 @@ public enum LiveCatalogParser {
             }
         }
 
-        var text = content
+        var text = raw
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -424,13 +520,60 @@ public enum LiveCatalogParser {
             var pendingTitle = ""
             var m3uGroup = ""
             var pendingLogo = ""
+            var pendingTvgId = ""
+            var pendingTvgName = ""
+            var pendingCatchup = ""
             var pendingHeaders: [String: String] = [:]
 
-            let attrRegex = try? NSRegularExpression(pattern: #"([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+            let attrRegex = try? NSRegularExpression(pattern: #"([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))"#)
+            let attrHeaderMap: [String: String] = [
+                "http-user-agent": "User-Agent",
+                "user-agent": "User-Agent",
+                "ua": "User-Agent",
+                "http-referrer": "Referer",
+                "http-referer": "Referer",
+                "referrer": "Referer",
+                "referer": "Referer",
+                "http-origin": "Origin",
+                "origin": "Origin",
+                "http-cookie": "Cookie",
+                "cookie": "Cookie",
+            ]
+
+            func extractAttributes(from headerPart: String) -> [String: String] {
+                var attrs: [String: String] = [:]
+                guard let regex = attrRegex else { return attrs }
+                for m in regex.matches(in: headerPart, range: NSRange(headerPart.startIndex..., in: headerPart)) {
+                    guard let kRange = Range(m.range(at: 1), in: headerPart) else { continue }
+                    let k = String(headerPart[kRange]).lowercased()
+                    let v: String
+                    if m.range(at: 2).location != NSNotFound, let r2 = Range(m.range(at: 2), in: headerPart) {
+                        v = String(headerPart[r2])
+                    } else if m.range(at: 3).location != NSNotFound, let r3 = Range(m.range(at: 3), in: headerPart) {
+                        v = String(headerPart[r3])
+                    } else if m.range(at: 4).location != NSNotFound, let r4 = Range(m.range(at: 4), in: headerPart) {
+                        v = String(headerPart[r4])
+                    } else {
+                        v = ""
+                    }
+                    attrs[k] = v
+                }
+                return attrs
+            }
 
             for rawLine in lines {
                 let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 if line.isEmpty { continue }
+
+                if line.uppercased().hasPrefix("#EXTM3U") {
+                    let attrs = extractAttributes(from: line)
+                    for key in ["url-tvg", "x-tvg-url", "tvg-url", "epg-url"] {
+                        if let val = attrs[key], !val.isEmpty {
+                            recordEpgUrlCandidates(val)
+                        }
+                    }
+                    continue
+                }
 
                 if line.hasPrefix("#EXTINF:") {
                     let chars = Array(line)
@@ -447,22 +590,7 @@ public enum LiveCatalogParser {
                         }
                     }
                     let headerPart = commaPos >= 0 ? String(chars[0..<commaPos]) : line
-                    var attrs: [String: String] = [:]
-                    if let regex = attrRegex {
-                        for m in regex.matches(in: headerPart, range: NSRange(headerPart.startIndex..., in: headerPart)) {
-                            guard let kRange = Range(m.range(at: 1), in: headerPart) else { continue }
-                            let k = String(headerPart[kRange]).lowercased()
-                            let v: String
-                            if let r2 = Range(m.range(at: 2), in: headerPart) {
-                                v = String(headerPart[r2])
-                            } else if let r3 = Range(m.range(at: 3), in: headerPart) {
-                                v = String(headerPart[r3])
-                            } else {
-                                v = ""
-                            }
-                            attrs[k] = v
-                        }
-                    }
+                    let attrs = extractAttributes(from: headerPart)
                     let rawTitle = commaPos >= 0
                         ? String(chars[(commaPos + 1)...]).trimmingCharacters(in: .whitespacesAndNewlines)
                         : (attrs["tvg-name"] ?? "频道")
@@ -471,28 +599,50 @@ public enum LiveCatalogParser {
                     let grp = (attrs["group-title"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     m3uGroup = grp.isEmpty ? "直播频道" : grp
                     pendingLogo = attrs["tvg-logo"] ?? ""
+                    pendingTvgId = attrs["tvg-id"] ?? ""
+                    pendingTvgName = attrs["tvg-name"] ?? ""
+                    pendingCatchup = attrs["catchup-source"] ?? ""
                     pendingHeaders = [:]
+                    for (attrKey, headerName) in attrHeaderMap {
+                        if let rawVal = attrs[attrKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !rawVal.isEmpty,
+                           !rawVal.contains("\r"), !rawVal.contains("\n"),
+                           pendingHeaders[headerName] == nil
+                        {
+                            pendingHeaders[headerName] = rawVal
+                        }
+                    }
                     continue
                 }
 
                 if line.hasPrefix("#EXTVLCOPT:") && !pendingTitle.isEmpty {
                     let option = String(line.dropFirst("#EXTVLCOPT:".count))
                     if let eqIdx = option.firstIndex(of: "="), eqIdx > option.startIndex {
-                        let optKey = String(option[..<eqIdx]).lowercased()
-                        let optVal = String(option[option.index(after: eqIdx)...])
+                        let optKey = String(option[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let optVal = String(option[option.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
                         let mappedKey: String?
                         switch optKey {
-                        case "http-user-agent":
-                            mappedKey = "User-Agent"
-                        case "http-referrer", "http-referer":
-                            mappedKey = "Referer"
-                        case "http-origin":
-                            mappedKey = "Origin"
-                        default:
-                            mappedKey = nil
+                        case "http-user-agent": mappedKey = "User-Agent"
+                        case "http-referrer", "http-referer": mappedKey = "Referer"
+                        case "http-origin": mappedKey = "Origin"
+                        case "http-cookie": mappedKey = "Cookie"
+                        default: mappedKey = nil
                         }
-                        if let mk = mappedKey {
+                        if let mk = mappedKey, !optVal.isEmpty, !optVal.contains("\r"), !optVal.contains("\n") {
                             pendingHeaders[mk] = optVal
+                        }
+                    }
+                    continue
+                }
+
+                if line.hasPrefix("#KODIPROP:") && !pendingTitle.isEmpty {
+                    let prop = String(line.dropFirst("#KODIPROP:".count))
+                    if let eqIdx = prop.firstIndex(of: "="), eqIdx > prop.startIndex {
+                        let propName = String(prop[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let propVal = String(prop[prop.index(after: eqIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if propName == "inputstream.adaptive.stream_headers", !propVal.isEmpty {
+                            let parsedHeaders = parseQueryHeaders(propVal)
+                            pendingHeaders = mergeHeaders([pendingHeaders, parsedHeaders])
                         }
                     }
                     continue
@@ -512,10 +662,16 @@ public enum LiveCatalogParser {
                         rawUrl: line,
                         explicitHeaders: pendingHeaders,
                         logo: pendingLogo,
+                        tvgId: pendingTvgId,
+                        tvgName: pendingTvgName,
+                        catchupSource: pendingCatchup,
                         marked: true
                     )
                     pendingTitle = ""
                     pendingLogo = ""
+                    pendingTvgId = ""
+                    pendingTvgName = ""
+                    pendingCatchup = ""
                     pendingHeaders = [:]
                     continue
                 }
@@ -540,19 +696,25 @@ public enum LiveCatalogParser {
             }
         }
 
-        return groupOrder.map { gName in
+        let groups: [LiveGroup] = groupOrder.map { gName in
             let chNames = channelOrderByGroup[gName] ?? []
             let channels: [LiveChannel] = chNames.map { cName in
+                let ck = "\(gName)\n\(cName)"
                 let streams = streamsByGroupAndChannel[gName]?[cName] ?? []
                 return LiveChannel(
                     name: cName,
                     group: gName,
                     urls: streams.map(\.url),
-                    logo: logosByKey["\(gName)\n\(cName)"] ?? "",
-                    streams: streams
+                    logo: logosByKey[ck] ?? "",
+                    streams: streams,
+                    tvgId: tvgIdByKey[ck] ?? "",
+                    tvgName: tvgNameByKey[ck] ?? "",
+                    qualityBadge: LiveChannelOrganizer.extractQualityBadge(from: cName),
+                    catchupSource: catchupByKey[ck] ?? ""
                 )
             }
             return LiveGroup(name: gName, channels: channels)
         }
+        return ParsedLivePlaylist(groups: groups, epgUrls: epgUrls)
     }
 }

@@ -127,6 +127,54 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return nil
     }
 
+    private func findView(accessibilityIdentifier id: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == id {
+            return root
+        }
+        for subview in root.subviews {
+            if let found = findView(accessibilityIdentifier: id, in: subview) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func hasAncestor<T: UIView>(ofType type: T.Type, from view: UIView) -> Bool {
+        var cursor = view.superview
+        while let current = cursor {
+            if current is T { return true }
+            cursor = current.superview
+        }
+        return false
+    }
+
+    private func assertBrandHeaderIsStaticNonButton(_ header: MarcoBrandHeaderView, context: String) {
+        XCTAssertFalse(header is UIButton, "\(context): MarcoBrandHeaderView must NEVER be a UIButton")
+        XCTAssertFalse(
+            hasAncestor(ofType: UINavigationBar.self, from: header),
+            "\(context): MarcoBrandHeaderView must NEVER be embedded inside a UINavigationBar / UIBarButtonItem"
+        )
+        XCTAssertNil(
+            findSubview(ofType: UIButton.self, in: header),
+            "\(context): MarcoBrandHeaderView must contain ZERO UIButton descendants"
+        )
+        XCTAssertFalse(
+            header.accessibilityTraits.contains(.button),
+            "\(context): MarcoBrandHeaderView accessibilityTraits must NOT include .button"
+        )
+        if let logoBox = findView(accessibilityIdentifier: "marco.brand.logo", in: header) {
+            XCTAssertFalse(
+                logoBox.accessibilityTraits.contains(.button),
+                "\(context): marco.brand.logo accessibilityTraits must NOT include .button"
+            )
+            XCTAssertEqual(logoBox.layer.borderWidth, 0, accuracy: 0.001, "\(context): logo must have zero border")
+            XCTAssertTrue(
+                logoBox.backgroundColor == nil || logoBox.backgroundColor == .clear,
+                "\(context): logo must have zero capsule/backdrop fill"
+            )
+        }
+    }
+
     private func countNonBlackPixels(_ image: UIImage) -> Int {
         guard let cg = image.cgImage else { return 0 }
         let width = 128
@@ -226,12 +274,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "crypto.LICENSE",
             "drpy-core.js",
             "module-interop.js",
+            "cat-lib.mjs",
+            "utils-lib.mjs",
+            "lodash-shim.mjs",
+            "cheerio-bridge.mjs",
+            "jsonpath.mjs",
+            "jsonpath.LICENSE",
+            "http-shim.mjs",
         ] {
             XCTAssertTrue(
                 FileManager.default.fileExists(atPath: jsHostDir.appendingPathComponent(required).path),
                 "Missing bundled js-host/\(required) inside MarcoMovieIOS.app on iOS Simulator"
             )
         }
+
+        let badgeRulesFile = resourceRoot
+            .appendingPathComponent("ui-spec", isDirectory: true)
+            .appendingPathComponent("badge-rules.json")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: badgeRulesFile.path),
+            "Missing bundled ui-spec/badge-rules.json inside MarcoMovieIOS.app on iOS Simulator"
+        )
 
         let catpawDir = resourceRoot.appendingPathComponent("catpaw", isDirectory: true)
         for required in ["drpy-assets.json", "host.cjs", "fetch.cjs"] {
@@ -368,35 +431,75 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
-        // 1. 01_home.png — Home hero + shelves & shell verification
+        // 1. 01_home.png — Home hero + shelves, static non-button BrandHeader & shell verification
         coordinator.presentDemoScreen("home")
         await settle(seconds: 0.85)
+        XCTAssertEqual(
+            AppSection.compactTabs,
+            [.home, .live, .library, .settings],
+            "iPhone Dock must strictly contain 4 tabs (Home/Live/Library/Settings) with NO 5th Curated tab"
+        )
+        XCTAssertEqual(
+            AppSection.regularSidebarItems,
+            [.home, .search, .live, .library, .settings],
+            "iPad Sidebar must strictly contain 5 main items (Home/Search/Live/Library/Settings)"
+        )
+        let brandHeader = try XCTUnwrap(
+            findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view),
+            "Static MarcoBrandHeaderView missing on Home screen"
+        )
+        assertBrandHeaderIsStaticNonButton(brandHeader, context: isPad ? "iPad Home" : "iPhone Home")
+
         if isPad {
             let split = findDescendant(ofType: UISplitViewController.self, in: coordinator)
             XCTAssertNotNil(split, "iPad must mount UISplitViewController sidebar shell")
             XCTAssertNil(
-                findDescendant(ofType: UITabBarController.self, in: coordinator),
-                "iPad must not fall back to compact UITabBarController"
+                findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
+                "iPad must not mount iPhone floating Dock"
             )
+            if let primaryView = split?.viewController(for: .primary)?.view,
+               let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView)
+            {
+                assertBrandHeaderIsStaticNonButton(sidebarBrand, context: "iPad Sidebar")
+            }
         } else {
-            let tabBar = findDescendant(ofType: UITabBarController.self, in: coordinator)
-            XCTAssertNotNil(tabBar, "iPhone must mount UITabBarController shell")
+            let dock = try XCTUnwrap(
+                findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
+                "iPhone must mount floating Liquid Glass MarcoFloatingDockView"
+            )
+            XCTAssertNil(
+                findDescendant(ofType: UITabBarController.self, in: coordinator),
+                "iPhone must use floating MarcoFloatingDockView instead of legacy UITabBarController"
+            )
             XCTAssertNil(
                 findDescendant(ofType: UISplitViewController.self, in: coordinator),
                 "iPhone must not mount regular UISplitViewController"
             )
+            for dockId in [
+                "marco.dock.container",
+                "marco.dock.tab.home",
+                "marco.dock.tab.live",
+                "marco.dock.tab.library",
+                "marco.dock.tab.settings",
+                "marco.dock.search",
+            ] {
+                let item = try XCTUnwrap(
+                    findView(accessibilityIdentifier: dockId, in: dock),
+                    "Missing floating dock element: \(dockId)"
+                )
+                XCTAssertGreaterThan(item.bounds.width, 20, "Dock element \(dockId) collapsed width")
+            }
         }
         let homeShot = try await captureWindow(window, filename: "\(prefix)_01_home.png", settleSeconds: 0.45)
 
-        // 2. 02_sidebar_or_discover.png — Curated Discovery on BOTH iPhone and iPad (must strictly differ from 01_home.png)
-        coordinator.navigate(to: .discover)
+        // 2. 02_sidebar_or_discover.png — Pushed CuratedPosterWallViewController on BOTH iPhone and iPad
+        coordinator.presentDemoScreen("curated")
         window.setNeedsLayout()
         window.layoutIfNeeded()
         await settle(seconds: 0.85)
-        XCTAssertEqual(coordinator.activeSection, .discover, "Coordinator activeSection must update to .discover")
         XCTAssertNotNil(
-            findDescendant(ofType: CuratedDiscoveryViewController.self, in: coordinator),
-            "Expected CuratedDiscoveryViewController after navigating to .discover"
+            findDescendant(ofType: CuratedPosterWallViewController.self, in: coordinator),
+            "Expected CuratedPosterWallViewController after opening curated discovery wall"
         )
         if isPad {
             let split = try XCTUnwrap(
@@ -414,15 +517,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                     )
                 }
             }
-        } else if let tabBar = findDescendant(ofType: UITabBarController.self, in: coordinator),
-                  let items = tabBar.tabBar.items,
-                  items.count > 1
-        {
-            XCTAssertEqual(
-                items[1].title,
-                "精选",
-                "Bottom tab bar title must remain '精选' after opening CuratedDiscoveryViewController"
-            )
         }
         let discoverShot = try await captureWindow(window, filename: "\(prefix)_02_sidebar_or_discover.png", settleSeconds: 0.45)
         XCTAssertNotEqual(

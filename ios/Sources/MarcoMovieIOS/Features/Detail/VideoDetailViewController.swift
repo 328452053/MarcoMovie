@@ -1,44 +1,18 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Video Detail (iPhone Vertical Backdrop & iPad Two-Column Header + Multi-Column 16:9 Episode Stills)
+// Marco Movie iOS — Full-Bleed Cinema Detail, Cross-Site Aggregation, Two-Tier Source/Line Switcher,
+// Multi-Season Bar, Dual-Row Linked Episode Selector & Cast Strip
 
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Detail Header Cell
+// MARK: - Compact Episode Index Pill Cell (Row 1)
 
-private final class VideoDetailHeaderCell: UICollectionViewCell {
-    static let reuseIdentifier = "VideoDetailHeaderCell"
+private final class EpisodeIndexPillCell: UICollectionViewCell {
+    static let reuseIdentifier = "EpisodeIndexPillCell"
 
-    private let posterContainer = UIView()
-    private let posterImageView = UIImageView()
-    private let infoStack = UIStackView()
-    private let titleLabel = UILabel()
-    private let metaLabel = UILabel()
-    private let castLabel = UILabel()
-    private let synopsisLabel = UILabel()
-
-    private let primaryPlayButton = MarcoPrimaryButton(title: "立即播放", symbolName: "play.fill")
-    private let favoriteButton = MarcoSecondaryGlassButton(title: "收藏", symbolName: "heart")
-    private let downloadButton = MarcoSecondaryGlassButton(title: "离线", symbolName: "arrow.down.circle")
-    private let aiBriefButton = MarcoSecondaryGlassButton(title: "AI 导览", symbolName: "sparkles")
-
-    private let lineSelectorButton = UIButton(type: .system)
-    private let sortButton = UIButton(type: .system)
-
-    private var compactConstraints: [NSLayoutConstraint] = []
-    private var regularConstraints: [NSLayoutConstraint] = []
-    private var regularPosterWidthConstraint: NSLayoutConstraint?
-    private var regularPosterHeightConstraint: NSLayoutConstraint?
-    private var currentIsRegular: Bool?
-    private var imageToken: PosterImageLoadToken?
-
-    var onPlayTapped: (() -> Void)?
-    var onFavoriteTapped: (() -> Void)?
-    var onDownloadTapped: (() -> Void)?
-    var onAiBriefTapped: (() -> Void)?
-    var onSelectLine: ((Int) -> Void)?
-    var onToggleSort: (() -> Void)?
-    var onArtworkLoaded: ((UIImage) -> Void)?
+    private let pillView = UIView()
+    private let label = UILabel()
+    private let watchedDot = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -51,247 +25,67 @@ private final class VideoDetailHeaderCell: UICollectionViewCell {
     }
 
     private func setup() {
-        contentView.backgroundColor = .clear
+        pillView.translatesAutoresizingMaskIntoConstraints = false
+        pillView.applyContinuousCorners(12)
+        contentView.addSubview(pillView)
 
-        posterContainer.translatesAutoresizingMaskIntoConstraints = false
-        posterContainer.backgroundColor = MarcoColors.posterPlaceholderBase
-        posterContainer.applyContinuousCorners(MarcoRadii.hero)
-        posterContainer.applyHairlineBorder()
-        contentView.addSubview(posterContainer)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold, textStyle: .footnote)
+        label.textAlignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        pillView.addSubview(label)
 
-        posterImageView.translatesAutoresizingMaskIntoConstraints = false
-        posterImageView.contentMode = .scaleAspectFill
-        posterImageView.clipsToBounds = true
-        posterContainer.addSubview(posterImageView)
-
-        infoStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.axis = .vertical
-        infoStack.spacing = 10
-        infoStack.alignment = .fill
-        contentView.addSubview(infoStack)
-
-        titleLabel.font = MarcoTypography.heroTitle
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 2
-
-        metaLabel.font = MarcoTypography.cardSubtitle
-        metaLabel.textColor = MarcoColors.secondaryText
-        metaLabel.numberOfLines = 2
-
-        castLabel.font = MarcoTypography.caption
-        castLabel.textColor = MarcoColors.tertiaryText
-        castLabel.numberOfLines = 2
-
-        synopsisLabel.font = MarcoTypography.body
-        synopsisLabel.textColor = MarcoColors.secondaryText
-        synopsisLabel.numberOfLines = 4
-
-        primaryPlayButton.addTarget(self, action: #selector(handlePlay), for: .touchUpInside)
-        favoriteButton.addTarget(self, action: #selector(handleFavorite), for: .touchUpInside)
-        downloadButton.addTarget(self, action: #selector(handleDownload), for: .touchUpInside)
-        aiBriefButton.addTarget(self, action: #selector(handleAiBrief), for: .touchUpInside)
-
-        let primaryRowSpacer = UIView()
-        let primaryActionRow = UIStackView(arrangedSubviews: [primaryPlayButton, favoriteButton, primaryRowSpacer])
-        primaryActionRow.axis = .horizontal
-        primaryActionRow.spacing = 10
-        primaryActionRow.alignment = .center
-        primaryActionRow.distribution = .fill
-
-        let secondaryRowSpacer = UIView()
-        let secondaryActionRow = UIStackView(arrangedSubviews: [downloadButton, aiBriefButton, secondaryRowSpacer])
-        secondaryActionRow.axis = .horizontal
-        secondaryActionRow.spacing = 10
-        secondaryActionRow.alignment = .center
-        secondaryActionRow.distribution = .fill
-
-        let toolbarRow = UIStackView()
-        toolbarRow.axis = .horizontal
-        toolbarRow.spacing = 10
-        toolbarRow.alignment = .center
-
-        lineSelectorButton.showsMenuAsPrimaryAction = true
-        lineSelectorButton.titleLabel?.font = MarcoTypography.cardTitle
-        lineSelectorButton.setTitleColor(MarcoColors.primaryText, for: .normal)
-        lineSelectorButton.backgroundColor = MarcoColors.subtleFill
-        lineSelectorButton.applyContinuousCorners(12)
-        lineSelectorButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-
-        sortButton.titleLabel?.font = MarcoTypography.caption
-        sortButton.setTitleColor(MarcoColors.secondaryText, for: .normal)
-        sortButton.backgroundColor = MarcoColors.subtleFill
-        sortButton.applyContinuousCorners(12)
-        sortButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-        sortButton.addTarget(self, action: #selector(handleSort), for: .touchUpInside)
-
-        let spacer = UIView()
-        toolbarRow.addArrangedSubview(lineSelectorButton)
-        toolbarRow.addArrangedSubview(spacer)
-        toolbarRow.addArrangedSubview(sortButton)
-
-        infoStack.addArrangedSubview(titleLabel)
-        infoStack.addArrangedSubview(metaLabel)
-        infoStack.addArrangedSubview(castLabel)
-        infoStack.addArrangedSubview(synopsisLabel)
-        infoStack.addArrangedSubview(primaryActionRow)
-        infoStack.addArrangedSubview(secondaryActionRow)
-        infoStack.addArrangedSubview(toolbarRow)
+        watchedDot.translatesAutoresizingMaskIntoConstraints = false
+        watchedDot.layer.cornerRadius = 2.5
+        watchedDot.backgroundColor = MarcoColors.ratingGold
+        watchedDot.isHidden = true
+        pillView.addSubview(watchedDot)
 
         NSLayoutConstraint.activate([
-            posterImageView.topAnchor.constraint(equalTo: posterContainer.topAnchor),
-            posterImageView.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor),
-            posterImageView.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor),
-            posterImageView.bottomAnchor.constraint(equalTo: posterContainer.bottomAnchor),
+            pillView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            pillView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            pillView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            pillView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            label.centerYAnchor.constraint(equalTo: pillView.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: pillView.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: pillView.trailingAnchor, constant: -10),
+
+            watchedDot.topAnchor.constraint(equalTo: pillView.topAnchor, constant: 5),
+            watchedDot.trailingAnchor.constraint(equalTo: pillView.trailingAnchor, constant: -5),
+            watchedDot.widthAnchor.constraint(equalToConstant: 5),
+            watchedDot.heightAnchor.constraint(equalToConstant: 5),
         ])
-
-        compactConstraints = [
-            posterContainer.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            posterContainer.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            posterContainer.widthAnchor.constraint(equalToConstant: 210),
-            posterContainer.heightAnchor.constraint(equalToConstant: 315),
-
-            infoStack.topAnchor.constraint(equalTo: posterContainer.bottomAnchor, constant: 18),
-            infoStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            infoStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            infoStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
-        ]
-
-        let regPosterW = posterContainer.widthAnchor.constraint(equalToConstant: 204)
-        let regPosterH = posterContainer.heightAnchor.constraint(equalToConstant: 306)
-        regularPosterWidthConstraint = regPosterW
-        regularPosterHeightConstraint = regPosterH
-
-        regularConstraints = [
-            posterContainer.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-            posterContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            regPosterW,
-            regPosterH,
-            posterContainer.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
-
-            infoStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
-            infoStack.leadingAnchor.constraint(equalTo: posterContainer.trailingAnchor, constant: 22),
-            infoStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            infoStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
-        ]
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if currentIsRegular == true {
-            let w = contentView.bounds.width
-            if w > 0 {
-                let targetPosterW: CGFloat = w >= 720 ? 216 : 168
-                let targetPosterH: CGFloat = targetPosterW * 1.5
-                if regularPosterWidthConstraint?.constant != targetPosterW {
-                    regularPosterWidthConstraint?.constant = targetPosterW
-                    regularPosterHeightConstraint?.constant = targetPosterH
-                }
-            }
+    func configure(text: String, isFocused: Bool, isWatched: Bool) {
+        label.text = text
+        watchedDot.isHidden = !isWatched
+        if isFocused {
+            pillView.backgroundColor = MarcoColors.accentTint
+            label.textColor = .white
+            pillView.layer.borderWidth = 0
+        } else {
+            pillView.backgroundColor = MarcoColors.cardSurface
+            label.textColor = isWatched ? MarcoColors.accentTint : MarcoColors.primaryText
+            pillView.applyHairlineBorder(color: isWatched ? MarcoColors.accentTint.withAlphaComponent(0.42) : MarcoColors.hairlineBorder)
         }
     }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-    }
-
-    func configure(
-        video: CmsVideo,
-        lines: [CmsLine],
-        selectedLineIndex: Int,
-        isFavorite: Bool,
-        isDescending: Bool,
-        isRegularWidth: Bool,
-        isPrivate: Bool,
-        resumeLabel: String?
-    ) {
-        if currentIsRegular != isRegularWidth {
-            currentIsRegular = isRegularWidth
-            NSLayoutConstraint.deactivate(isRegularWidth ? compactConstraints : regularConstraints)
-            NSLayoutConstraint.activate(isRegularWidth ? regularConstraints : compactConstraints)
-            titleLabel.textAlignment = isRegularWidth ? .left : .center
-            metaLabel.textAlignment = isRegularWidth ? .left : .center
-            castLabel.textAlignment = isRegularWidth ? .left : .center
-        }
-
-        titleLabel.text = video.title
-        var meta: [String] = []
-        if let score = video.doubanScore, score > 0 { meta.append(String(format: "★ %.1f", score)) }
-        if !video.year.isEmpty { meta.append(video.year) }
-        if !video.area.isEmpty { meta.append(video.area) }
-        if !video.remarks.isEmpty { meta.append(video.remarks) }
-        metaLabel.text = meta.joined(separator: " · ")
-
-        var credits: [String] = []
-        if !video.director.isEmpty { credits.append("导演：\(video.director)") }
-        if !video.actor.isEmpty { credits.append("主演：\(video.actor)") }
-        castLabel.text = credits.joined(separator: "  ")
-        castLabel.isHidden = credits.isEmpty
-
-        synopsisLabel.text = video.description.isEmpty ? "暂无剧情简介" : video.description
-        primaryPlayButton.setContent(title: resumeLabel ?? "立即播放", symbolName: "play.fill")
-        favoriteButton.setContent(
-            title: isFavorite ? "已收藏" : "收藏",
-            symbolName: isFavorite ? "heart.fill" : "heart"
-        )
-        aiBriefButton.isHidden = isPrivate
-
-        let activeLineName = (selectedLineIndex < lines.count) ? lines[selectedLineIndex].name : "暂无线路"
-        lineSelectorButton.setTitle("线路：\(activeLineName) ▾", for: .normal)
-        lineSelectorButton.menu = UIMenu(
-            title: "选择播放线路",
-            children: lines.enumerated().map { idx, line in
-                UIAction(
-                    title: "\(line.name)（\(line.episodes.count)集）",
-                    state: idx == selectedLineIndex ? .on : .off
-                ) { [weak self] _ in
-                    self?.onSelectLine?(idx)
-                }
-            }
-        )
-        sortButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
-
-        let placeholder = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: 2.0 / 3.0,
-            includeText: false
-        )
-        posterImageView.image = placeholder
-        onArtworkLoaded?(placeholder)
-
-        imageToken?.cancel()
-        imageToken = PosterImageLoader.shared.loadImage(urlString: video.poster, isPrivate: isPrivate) { [weak self] img in
-            guard let self = self, let img = img else { return }
-            self.posterImageView.image = img
-            self.onArtworkLoaded?(img)
-        }
-    }
-
-    func bounceFavoriteIcon() {
-        if let iv = favoriteButton.imageView {
-            MarcoSymbols.bounce(iv)
-        }
-    }
-
-    @objc private func handlePlay() { MarcoHaptics.medium(); onPlayTapped?() }
-    @objc private func handleFavorite() { MarcoHaptics.light(); bounceFavoriteIcon(); onFavoriteTapped?() }
-    @objc private func handleDownload() { MarcoHaptics.selection(); onDownloadTapped?() }
-    @objc private func handleAiBrief() { MarcoHaptics.selection(); onAiBriefTapped?() }
-    @objc private func handleSort() { MarcoHaptics.selection(); onToggleSort?() }
 }
 
-// MARK: - 16:9 Episode Still & Plot Card Cell
+// MARK: - Rich 16:9 Episode Still Card Cell (Row 2, 220pt wide)
 
 private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "EpisodeStillCardCell"
 
     private let card = UIView()
     private let stillView = UIImageView()
-    private let badgePill = UILabel()
-    private let numberTitleLabel = UILabel()
+    private let techBadgeLabel = UILabel()
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var progressWidthConstraint: NSLayoutConstraint?
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
     private let overviewLabel = UILabel()
     private var imageToken: PosterImageLoadToken?
 
@@ -319,28 +113,48 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
         stillView.backgroundColor = MarcoColors.posterPlaceholderBase
         card.addSubview(stillView)
 
-        badgePill.translatesAutoresizingMaskIntoConstraints = false
-        badgePill.font = MarcoTypography.badge
-        badgePill.textColor = .white
-        badgePill.backgroundColor = UIColor.black.withAlphaComponent(0.62)
-        badgePill.applyContinuousCorners(6)
-        badgePill.isHidden = true
-        stillView.addSubview(badgePill)
+        techBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        techBadgeLabel.font = MarcoTypography.badge
+        techBadgeLabel.textColor = .white
+        techBadgeLabel.backgroundColor = UIColor.black.withAlphaComponent(0.64)
+        techBadgeLabel.applyContinuousCorners(6)
+        techBadgeLabel.isHidden = true
+        stillView.addSubview(techBadgeLabel)
 
-        numberTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        numberTitleLabel.font = MarcoTypography.cardTitle
-        numberTitleLabel.textColor = MarcoColors.primaryText
-        numberTitleLabel.numberOfLines = 1
-        card.addSubview(numberTitleLabel)
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+        progressTrack.applyContinuousCorners(1.5)
+        progressTrack.isHidden = true
+        stillView.addSubview(progressTrack)
+
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.backgroundColor = MarcoColors.accentTint
+        progressFill.applyContinuousCorners(1.5)
+        progressTrack.addSubview(progressFill)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        card.addSubview(titleLabel)
+
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+        metaLabel.font = MarcoTypography.caption
+        metaLabel.textColor = MarcoColors.tertiaryText
+        metaLabel.numberOfLines = 1
+        metaLabel.lineBreakMode = .byTruncatingTail
+        card.addSubview(metaLabel)
 
         overviewLabel.translatesAutoresizingMaskIntoConstraints = false
         overviewLabel.font = MarcoTypography.cardSubtitle
         overviewLabel.textColor = MarcoColors.secondaryText
         overviewLabel.numberOfLines = 2
+        overviewLabel.lineBreakMode = .byTruncatingTail
         card.addSubview(overviewLabel)
 
-        let aspect = stillView.heightAnchor.constraint(equalTo: stillView.widthAnchor, multiplier: 9.0 / 16.0)
-        aspect.priority = .defaultHigh
+        let pw = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.01)
+        progressWidthConstraint = pw
 
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -351,20 +165,34 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
             stillView.topAnchor.constraint(equalTo: card.topAnchor),
             stillView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
             stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            aspect,
+            stillView.heightAnchor.constraint(equalToConstant: 124),
 
-            badgePill.topAnchor.constraint(equalTo: stillView.topAnchor, constant: 8),
-            badgePill.trailingAnchor.constraint(equalTo: stillView.trailingAnchor, constant: -8),
-            badgePill.heightAnchor.constraint(equalToConstant: 20),
+            techBadgeLabel.topAnchor.constraint(equalTo: stillView.topAnchor, constant: 8),
+            techBadgeLabel.trailingAnchor.constraint(equalTo: stillView.trailingAnchor, constant: -8),
+            techBadgeLabel.heightAnchor.constraint(equalToConstant: 20),
 
-            numberTitleLabel.topAnchor.constraint(equalTo: stillView.bottomAnchor, constant: 10),
-            numberTitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            numberTitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            progressTrack.leadingAnchor.constraint(equalTo: stillView.leadingAnchor, constant: 8),
+            progressTrack.trailingAnchor.constraint(equalTo: stillView.trailingAnchor, constant: -8),
+            progressTrack.bottomAnchor.constraint(equalTo: stillView.bottomAnchor, constant: -7),
+            progressTrack.heightAnchor.constraint(equalToConstant: 3),
 
-            overviewLabel.topAnchor.constraint(equalTo: numberTitleLabel.bottomAnchor, constant: 4),
-            overviewLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            overviewLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            overviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10),
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            pw,
+
+            titleLabel.topAnchor.constraint(equalTo: stillView.bottomAnchor, constant: 9),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
+
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            metaLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+
+            overviewLabel.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 4),
+            overviewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            overviewLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            overviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -9),
         ])
     }
 
@@ -373,14 +201,17 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
         imageToken?.cancel()
         imageToken = nil
         stillView.image = nil
+        progressTrack.isHidden = true
     }
 
     func configure(
         episode: CmsEpisode,
         lineName: String,
         meta: EpisodeRichMetadata?,
+        fallbackStillUrl: String?,
         videoTitle: String,
-        isActive: Bool,
+        isFocused: Bool,
+        watchProgress: Double?,
         isPrivate: Bool
     ) {
         let parsed = EpisodeScraperService.parseEpisodeBadges(
@@ -388,24 +219,49 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
             url: episode.url,
             lineName: lineName
         )
-        let epTitle = (meta?.title.isEmpty == false) ? "\(episode.name) · \(meta!.title)" : episode.name
-        numberTitleLabel.text = epTitle
-        numberTitleLabel.textColor = isActive ? MarcoColors.accentTint : MarcoColors.primaryText
 
-        if let overview = meta?.overview, !overview.isEmpty {
-            overviewLabel.text = overview
-        } else if let mins = meta?.runtimeMinutes {
-            overviewLabel.text = "约 \(mins) 分钟 · \(lineName)"
+        let richTitle = meta?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !richTitle.isEmpty && richTitle != episode.name {
+            titleLabel.text = "\(episode.name) · \(richTitle)"
         } else {
-            overviewLabel.text = "点击立即播放 · \(lineName)"
+            titleLabel.text = episode.name
+        }
+        titleLabel.textColor = isFocused ? MarcoColors.accentTint : MarcoColors.primaryText
+
+        card.applyHairlineBorder(
+            color: isFocused ? MarcoColors.accentTint.withAlphaComponent(0.78) : MarcoColors.hairlineBorder,
+            width: isFocused ? 1.35 : nil
+        )
+
+        var metaBits: [String] = []
+        if let mins = meta?.runtimeMinutes, mins > 0 { metaBits.append("\(mins) 分钟") }
+        if let air = meta?.airDate, !air.isEmpty { metaBits.append(air) }
+        if metaBits.isEmpty { metaBits.append(lineName) }
+        metaLabel.text = metaBits.joined(separator: " · ")
+
+        if let ov = meta?.overview.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+            overviewLabel.text = ov
+        } else {
+            overviewLabel.text = "点击立即播放本集 · \(lineName)"
         }
 
         let techTags = [parsed.resolution, parsed.hdrBadge, parsed.audioBadge].filter { !$0.isEmpty }
         if !techTags.isEmpty {
-            badgePill.text = "  \(techTags.joined(separator: " · "))  "
-            badgePill.isHidden = false
+            techBadgeLabel.text = "  \(techTags.joined(separator: " · "))  "
+            techBadgeLabel.isHidden = false
         } else {
-            badgePill.isHidden = true
+            techBadgeLabel.isHidden = true
+        }
+
+        if let prog = watchProgress, prog > 0.01 {
+            let clamped = CGFloat(min(max(prog, 0.03), 1.0))
+            progressTrack.isHidden = false
+            progressWidthConstraint?.isActive = false
+            let next = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: clamped)
+            next.isActive = true
+            progressWidthConstraint = next
+        } else {
+            progressTrack.isHidden = true
         }
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
@@ -417,8 +273,14 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
         )
         stillView.image = placeholder
 
-        if let stillUrl = meta?.stillUrl, !stillUrl.isEmpty {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: stillUrl, isPrivate: isPrivate) { [weak self] img in
+        let chosenUrl: String? = {
+            if let s = meta?.stillUrl.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let fb = fallbackStillUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !fb.isEmpty { return fb }
+            return nil
+        }()
+
+        if let urlStr = chosenUrl {
+            imageToken = PosterImageLoader.shared.loadImage(urlString: urlStr, isPrivate: isPrivate) { [weak self] img in
                 if let img = img { self?.stillView.image = img }
             }
         }
@@ -429,7 +291,7 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
     }
 }
 
-// MARK: - Offline Episode Picker Sheet
+// MARK: - Offline Episode Download Picker Sheet
 
 private final class EpisodeDownloadPickerViewController: UITableViewController {
     private let videoTitle: String
@@ -495,25 +357,19 @@ private final class EpisodeDownloadPickerViewController: UITableViewController {
         }
     }
 
-    @objc private func cancelTapped() {
-        dismiss(animated: true)
-    }
+    @objc private func cancelTapped() { dismiss(animated: true) }
 
     @objc private func downloadAllTapped() {
         MarcoHaptics.medium()
         let allIndices = Array(episodes.indices)
-        dismiss(animated: true) { [onConfirm] in
-            onConfirm(allIndices)
-        }
+        dismiss(animated: true) { [onConfirm] in onConfirm(allIndices) }
     }
 
     @objc private func confirmSelectedTapped() {
         let sorted = selectedIndices.sorted()
         guard !sorted.isEmpty else { return }
         MarcoHaptics.medium()
-        dismiss(animated: true) { [onConfirm] in
-            onConfirm(sorted)
-        }
+        dismiss(animated: true) { [onConfirm] in onConfirm(sorted) }
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -556,39 +412,184 @@ private final class EpisodeDownloadPickerViewController: UITableViewController {
 
 // MARK: - Video Detail View Controller
 
-public final class VideoDetailViewController: UIViewController, UICollectionViewDelegate {
-    private enum Section: Int {
-        case header
-        case episodes
+/// Full-featured native iOS / iPadOS cinema detail screen featuring:
+/// - Curated / Douban direct-fetch bypass (`fetchPlayableDetailAcrossSites`)
+/// - Zero-redundant-search cross-site aggregation (`initialSources` + background discovery)
+/// - Full-bleed hero backdrop + `AmbientGlowView` + `MediaBadgeRowView` + expandable synopsis
+/// - Two-tier source & netdisk-sorted line switchers + `IOSDrivePrioritySheetViewController`
+/// - In-line & sibling multi-season switcher bar
+/// - Dual-row linked episode selector (compact index pills synced with 220pt 16:9 stills cards)
+/// - Manual metadata/episode calibration (`SeriesScrapeSheetViewController`)
+/// - Collectible 4-style `FavoritePostcardFlightOverlay`
+/// - `CastAvatarSectionView` with Privacy Space hard fuse and actor search routing
+public final class VideoDetailViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private struct SiblingSeasonItem: Hashable, Sendable {
+        let seasonNumber: Int
+        let label: String
+        let site: CmsSite
+        let video: CmsVideo
     }
 
-    private enum DetailItem: Hashable {
-        case header(videoId: String, lineIdx: Int, fav: Bool, desc: Bool, epCount: Int)
-        case episode(lineIdx: Int, originalEpIdx: Int, episode: CmsEpisode)
-    }
+    // MARK: - Dependencies & State
 
+    private let store: AppStateStore
+    private var activeSite: CmsSite
     private var video: CmsVideo
-    private let site: CmsSite
+    private var aggregatedSources: [WorkSourceRef]
+    private var activeSourceId: String
     private let autoResumeHistory: WatchHistoryItem?
+    private let onActorSearch: ((String) -> Void)?
+
+    private var sourceDetailCache: [String: CmsVideo] = [:]
+    private var selectedLineIndex: Int = 0
+    private var isDescending: Bool = false
+    private var isSynopsisExpanded: Bool = false
+    private var selectedInLineSeasonNumber: Int?
+    private var inLineSeasons: [InLineSeason] = []
+    private var siblingSeasons: [SiblingSeasonItem] = []
+
+    private var scrapedLineResult = LineEpisodeScrapeResult()
+    private var orderedEpisodeIndices: [Int] = []
+    private var selectedPage: Int = 0
+    private var focusedVisibleIndex: Int = 0
+
+    private var episodeMetaByNumber: [Int: EpisodeRichMetadata] = [:]
+    private var fallbackStillUrls: [String] = []
+    private var currentPosterImage: UIImage?
+    private var activeSeriesOverride: SeriesScrapeOverride?
+    private var activeEpisodeOverride: EpisodeScrapeOverride?
+
+    private var isDiscoveringSources = false
+    private var isResolvingCurated = false
+    private var curatedResolutionFailed = false
+
+    private var detailTask: Task<Void, Never>?
+    private var aggregationTask: Task<Void, Never>?
+    private var metadataScrapeTask: Task<Void, Never>?
+    private var posterToken: PosterImageLoadToken?
+    private var backdropToken: PosterImageLoadToken?
+
+    // MARK: - View Hierarchy
 
     private let ambientGlowView = AmbientGlowView()
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Section, DetailItem>!
+    private let scrollView = UIScrollView()
+    private let mainStack = UIStackView()
 
-    private var selectedLineIndex = 0
-    private var isDescending = false
-    private var episodeMeta: [EpisodeRichMetadata] = []
-    private var loadTask: Task<Void, Never>?
+    // Hero Section
+    private let heroContainer = UIView()
+    private let heroBackdropView = UIImageView()
+    private let heroScrimLayer = CAGradientLayer()
+    private let heroPosterContainer = UIView()
+    private let heroPosterImageView = UIImageView()
+    private let heroInfoStack = UIStackView()
+    private let heroTitleLabel = UILabel()
+    private let mediaBadgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
+    private let heroMetaLabel = UILabel()
+    private let resumeBannerLabel = UILabel()
+    private let synopsisLabel = UILabel()
+    private let synopsisToggleButton = UIButton(type: .system)
+    private let primaryPlayButton = MarcoPrimaryButton(title: "立即播放", symbolName: "play.fill")
+    private let favoriteButton = MarcoSecondaryGlassButton(title: "收藏", symbolName: "heart")
+    private let secondaryActionsScroll = UIScrollView()
+    private let secondaryActionsStack = UIStackView()
+    private let downloadButton = MarcoSecondaryGlassButton(title: "缓存下载", symbolName: "arrow.down.circle")
+    private let drivePriorityButton = MarcoSecondaryGlassButton(title: "网盘优先级", symbolName: "externaldrive.badge.checkmark")
+    private let manualScrapeButton = MarcoSecondaryGlassButton(title: "手动刮削", symbolName: "sparkles")
+    private let aiBriefButton = MarcoSecondaryGlassButton(title: "AI 导览", symbolName: "wand.and.stars")
+
+    private var compactHeroConstraints: [NSLayoutConstraint] = []
+    private var regularHeroConstraints: [NSLayoutConstraint] = []
+    private var currentIsRegularHero: Bool?
+
+    // Curated / Resolution Status Banner
+    private var statusBannerWrapper: UIView?
+    private let statusBannerCard = UIView()
+    private let statusSpinner = UIActivityIndicatorView(style: .medium)
+    private let statusLabel = UILabel()
+    private let statusActionStack = UIStackView()
+
+    // Tier 1: Cross-Site Source Switcher
+    private let tier1Section = UIView()
+    private let tier1TitleLabel = UILabel()
+    private let tier1Spinner = UIActivityIndicatorView(style: .medium)
+    private let tier1Scroll = UIScrollView()
+    private let tier1Stack = UIStackView()
+
+    // Tier 2: Active Site Playback Lines Switcher
+    private let tier2Section = UIView()
+    private let tier2TitleLabel = UILabel()
+    private let tier2DriveSortButton = UIButton(type: .system)
+    private let tier2Scroll = UIScrollView()
+    private let tier2Stack = UIStackView()
+
+    // Warnings / Netdisk Login Notice Banner
+    private var noticeBannerWrapper: UIView?
+    private let noticeBannerCard = UIView()
+    private let noticeLabel = UILabel()
+    private let noticeActionButton = UIButton(type: .system)
+
+    // Multi-Season Bar
+    private let seasonSection = UIView()
+    private let seasonScroll = UIScrollView()
+    private let seasonStack = UIStackView()
+
+    // Dual-Row Linked Episode Selector Section
+    private let episodesSection = UIView()
+    private let episodesHeaderLabel = UILabel()
+    private let episodesCountLabel = UILabel()
+    private let sortOrderButton = UIButton(type: .system)
+    private let scrapeTriggerButton = UIButton(type: .system)
+    private let paginationScroll = UIScrollView()
+    private let paginationStack = UIStackView()
+    private var pillsCollectionView: UICollectionView!
+    private var stillsCollectionView: UICollectionView!
+
+    // Cast & Crew Section
+    private let castSectionView = CastAvatarSectionView()
+
+    // MARK: - Locked Public Init + Backward-Compatible Convenience Init
 
     public init(
+        store: AppStateStore = .shared,
+        site: CmsSite,
+        video: CmsVideo,
+        initialSources: [WorkSourceRef] = [],
+        autoResumeHistory: WatchHistoryItem? = nil,
+        onActorSearch: ((String) -> Void)? = nil
+    ) {
+        self.store = store
+        self.activeSite = site
+        self.video = video
+        self.autoResumeHistory = autoResumeHistory
+        self.onActorSearch = onActorSearch
+
+        let currentIdentity = WorkAggregationService.extractIdentity(from: video)
+        let currentRef = WorkSourceRef(site: site, video: video, identity: currentIdentity)
+        var mergedSources = initialSources
+        if !CuratedDiscoveryService.isCuratedSite(site) && site.key != "curated" && !site.isDoubanSearchUtilitySite {
+            if !mergedSources.contains(where: { $0.id == currentRef.id }) {
+                mergedSources.insert(currentRef, at: 0)
+            }
+        }
+        self.aggregatedSources = mergedSources
+        self.activeSourceId = currentRef.id
+
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    public convenience init(
         video: CmsVideo,
         site: CmsSite,
         autoResumeHistory: WatchHistoryItem? = nil
     ) {
-        self.video = video
-        self.site = site
-        self.autoResumeHistory = autoResumeHistory
-        super.init(nibName: nil, bundle: nil)
+        self.init(
+            store: .shared,
+            site: site,
+            video: video,
+            initialSources: [],
+            autoResumeHistory: autoResumeHistory,
+            onActorSearch: nil
+        )
     }
 
     @available(*, unavailable)
@@ -597,231 +598,919 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     }
 
     deinit {
-        loadTask?.cancel()
+        detailTask?.cancel()
+        aggregationTask?.cancel()
+        metadataScrapeTask?.cancel()
+        posterToken?.cancel()
+        backdropToken?.cancel()
     }
+
+    // MARK: - Lifecycle
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         navigationItem.largeTitleDisplayMode = .never
-        isDescending = AppStateStore.shared.storage.preferences().episodesDescending
+        isDescending = store.storage.preferences().episodesDescending
 
-        ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
-        ambientGlowView.isHidden = !AppStateStore.shared.storage.preferences().ambientGlowEnabled
-        view.addSubview(ambientGlowView)
+        setupScrollAndBackground()
+        setupHeroSection()
+        setupStatusBanner()
+        setupTier1SourceSwitcher()
+        setupTier2LineSwitcher()
+        setupNoticeBanner()
+        setupMultiSeasonBar()
+        setupDualRowEpisodesSection()
+        setupCastSection()
+        updateScrollInsetsForCurrentTraits()
 
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.backgroundColor = .clear
-        collectionView.delegate = self
-        collectionView.register(VideoDetailHeaderCell.self, forCellWithReuseIdentifier: VideoDetailHeaderCell.reuseIdentifier)
-        collectionView.register(EpisodeStillCardCell.self, forCellWithReuseIdentifier: EpisodeStillCardCell.reuseIdentifier)
-        collectionView.register(
-            ShelfHeaderReusableView.self,
-            forSupplementaryViewOfKind: ShelfHeaderReusableView.elementKind,
-            withReuseIdentifier: ShelfHeaderReusableView.reuseIdentifier
-        )
-        view.addSubview(collectionView)
+        loadScrapeOverrides()
+        renderAllSections()
+        startHydrationPipeline()
+    }
 
-        NSLayoutConstraint.activate([
-            ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
-            ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            ambientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            ambientGlowView.heightAnchor.constraint(equalToConstant: 460),
-
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-
-        configureDataSource()
-        hydrateDetail()
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        heroScrimLayer.frame = heroBackdropView.bounds
+        CATransaction.commit()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
-            collectionView.collectionViewLayout.invalidateLayout()
-            applySnapshot()
+            updateHeroLayoutMode()
+            updateScrollInsetsForCurrentTraits()
+        }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateHeroScrimColors()
         }
     }
 
-    private func makeLayout() -> UICollectionViewCompositionalLayout {
-        UICollectionViewCompositionalLayout { sectionIndex, env in
-            let isRegular = env.traitCollection.horizontalSizeClass == .regular
-            let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
-
-            if sectionIndex == 0 {
-                let estH: CGFloat = isRegular ? 370 : 590
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(estH))
-                )
-                let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(estH)),
-                    subitems: [item]
-                )
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: margin, bottom: 18, trailing: margin)
-                return sec
-            }
-
-            // Multi-column 16:9 episode still & plot cards (3 cols on wide iPad, 2 on compact iPad, 1 on iPhone).
-            let availW = max(env.container.effectiveContentSize.width - margin * 2, 300)
-            let cols: Int = isRegular ? (availW >= 820 ? 3 : 2) : 1
-            let spacing: CGFloat = 14
-            let cardW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-            let cardH = cardW * (9.0 / 16.0) + 78
-
-            let item = NSCollectionLayoutItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(cardH))
-            )
-            let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(cardH)),
-                subitem: item,
-                count: cols
-            )
-            group.interItemSpacing = .fixed(spacing)
-
-            let sec = NSCollectionLayoutSection(group: group)
-            sec.interGroupSpacing = 14
-            sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 32, trailing: margin)
-            sec.boundarySupplementaryItems = [
-                NSCollectionLayoutBoundarySupplementaryItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(42)),
-                    elementKind: ShelfHeaderReusableView.elementKind,
-                    alignment: .top
-                ),
-            ]
-            return sec
-        }
+    private func updateScrollInsetsForCurrentTraits() {
+        let isRegular = traitCollection.horizontalSizeClass == .regular
+        let margin = MarcoSpacing.horizontalMargin(for: traitCollection)
+        let bottomPad: CGFloat = isRegular ? 44 : 112
+        scrollView.contentInset.bottom = bottomPad
+        scrollView.verticalScrollIndicatorInsets.bottom = bottomPad
+        castSectionView.updateHorizontalInset(margin)
     }
 
-    private func configureDataSource() {
-        dataSource = UICollectionViewDiffableDataSource<Section, DetailItem>(
-            collectionView: collectionView
-        ) { [weak self] collectionView, indexPath, item in
-            guard let self = self else { return nil }
-            let store = AppStateStore.shared
-            let isPrivate = self.site.isEffectivelyPrivate
+    // MARK: - Hierarchy Construction
 
-            switch item {
-            case .header:
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: VideoDetailHeaderCell.reuseIdentifier,
-                    for: indexPath
-                ) as! VideoDetailHeaderCell
-                let hist = self.matchingWatchHistory()
-                let resumeTitle: String? = hist.map { h in
-                    h.episode.isEmpty ? "继续播放" : "续播 \(h.episode)"
-                }
-                cell.configure(
-                    video: self.video,
-                    lines: self.video.lines,
-                    selectedLineIndex: self.selectedLineIndex,
-                    isFavorite: store.storage.isFavorite(site: self.site.key, id: self.video.id),
-                    isDescending: self.isDescending,
-                    isRegularWidth: self.traitCollection.horizontalSizeClass == .regular,
-                    isPrivate: isPrivate,
-                    resumeLabel: resumeTitle
-                )
-                cell.onArtworkLoaded = { [weak self] img in
-                    guard AppStateStore.shared.storage.preferences().ambientGlowEnabled else { return }
-                    self?.ambientGlowView.updateFromImage(img, animated: true)
-                }
-                cell.onPlayTapped = { [weak self] in self?.playPrimaryAction() }
-                cell.onFavoriteTapped = { [weak self] in self?.toggleFavorite() }
-                cell.onDownloadTapped = { [weak self] in self?.enqueueCurrentLineDownload() }
-                cell.onAiBriefTapped = { [weak self] in self?.presentAiWatchBrief() }
-                cell.onSelectLine = { [weak self] idx in
-                    self?.selectedLineIndex = idx
-                    self?.rebuildEpisodeMetadata()
-                    self?.applySnapshot()
-                }
-                cell.onToggleSort = { [weak self] in
-                    self?.isDescending.toggle()
-                    self?.applySnapshot()
-                }
-                return cell
+    private func setupScrollAndBackground() {
+        ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
+        ambientGlowView.isHidden = !store.storage.preferences().ambientGlowEnabled
+        view.addSubview(ambientGlowView)
 
-            case .episode(let lineIdx, let originalEpIdx, let ep):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: EpisodeStillCardCell.reuseIdentifier,
-                    for: indexPath
-                ) as! EpisodeStillCardCell
-                let lineName = lineIdx < self.video.lines.count ? self.video.lines[lineIdx].name : ""
-                let meta = originalEpIdx < self.episodeMeta.count ? self.episodeMeta[originalEpIdx] : nil
-                let isActive = self.matchingWatchHistory()?.index == originalEpIdx
-                cell.configure(
-                    episode: ep,
-                    lineName: lineName,
-                    meta: meta,
-                    videoTitle: self.video.title,
-                    isActive: isActive,
-                    isPrivate: isPrivate
-                )
-                return cell
-            }
-        }
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.backgroundColor = .clear
+        view.addSubview(scrollView)
 
-        dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
-            guard kind == ShelfHeaderReusableView.elementKind,
-                  let self = self,
-                  let header = collectionView.dequeueReusableSupplementaryView(
-                      ofKind: kind,
-                      withReuseIdentifier: ShelfHeaderReusableView.reuseIdentifier,
-                      for: indexPath
-                  ) as? ShelfHeaderReusableView
-            else { return nil }
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.axis = .vertical
+        mainStack.spacing = 18
+        mainStack.alignment = .fill
+        scrollView.addSubview(mainStack)
 
-            let count = (self.selectedLineIndex < self.video.lines.count)
-                ? self.video.lines[self.selectedLineIndex].episodes.count
-                : 0
-            header.configure(title: "选集与分集剧情", subtitle: "共 \(count) 集")
-            return header
-        }
+        NSLayoutConstraint.activate([
+            ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
+            ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            ambientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ambientGlowView.heightAnchor.constraint(equalToConstant: 480),
+
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            mainStack.topAnchor.constraint(equalTo: scrollView.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -24),
+            mainStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+        ])
     }
 
-    // MARK: - Hydration & Snapshot
+    private func setupHeroSection() {
+        heroContainer.translatesAutoresizingMaskIntoConstraints = false
+        heroContainer.backgroundColor = .clear
+        mainStack.addArrangedSubview(heroContainer)
 
-    private func hydrateDetail() {
-        let store = AppStateStore.shared
-        video.lines = sortLinesByNetdiskPreference(video.lines)
-        selectPreferredLineIndex()
-        rebuildEpisodeMetadata()
-        applySnapshot()
+        heroBackdropView.translatesAutoresizingMaskIntoConstraints = false
+        heroBackdropView.contentMode = .scaleAspectFill
+        heroBackdropView.clipsToBounds = true
+        heroBackdropView.alpha = 0.24
+        heroContainer.addSubview(heroBackdropView)
 
+        heroScrimLayer.locations = [0.0, 0.45, 1.0]
+        heroBackdropView.layer.addSublayer(heroScrimLayer)
+        updateHeroScrimColors()
+
+        heroPosterContainer.translatesAutoresizingMaskIntoConstraints = false
+        heroPosterContainer.backgroundColor = MarcoColors.posterPlaceholderBase
+        heroPosterContainer.applyContinuousCorners(MarcoRadii.hero, clipsToBounds: false)
+        heroPosterContainer.applyHairlineBorder()
+        heroPosterContainer.layer.shadowColor = UIColor.black.cgColor
+        heroPosterContainer.layer.shadowOpacity = 0.28
+        heroPosterContainer.layer.shadowRadius = 18
+        heroPosterContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
+        heroContainer.addSubview(heroPosterContainer)
+
+        heroPosterImageView.translatesAutoresizingMaskIntoConstraints = false
+        heroPosterImageView.contentMode = .scaleAspectFill
+        heroPosterImageView.clipsToBounds = true
+        heroPosterImageView.applyContinuousCorners(MarcoRadii.hero)
+        heroPosterContainer.addSubview(heroPosterImageView)
+
+        heroInfoStack.translatesAutoresizingMaskIntoConstraints = false
+        heroInfoStack.axis = .vertical
+        heroInfoStack.spacing = 10
+        heroInfoStack.alignment = .fill
+        heroContainer.addSubview(heroInfoStack)
+
+        heroTitleLabel.font = MarcoTypography.heroTitle
+        heroTitleLabel.textColor = MarcoColors.primaryText
+        heroTitleLabel.numberOfLines = 2
+
+        mediaBadgeRow.translatesAutoresizingMaskIntoConstraints = false
+
+        heroMetaLabel.font = MarcoTypography.cardSubtitle
+        heroMetaLabel.textColor = MarcoColors.secondaryText
+        heroMetaLabel.numberOfLines = 2
+
+        resumeBannerLabel.font = MarcoTypography.caption
+        resumeBannerLabel.textColor = MarcoColors.accentTint
+        resumeBannerLabel.numberOfLines = 1
+        resumeBannerLabel.isHidden = true
+
+        synopsisLabel.font = MarcoTypography.body
+        synopsisLabel.textColor = MarcoColors.secondaryText
+        synopsisLabel.numberOfLines = 2
+
+        synopsisToggleButton.setTitle("展开全部", for: .normal)
+        synopsisToggleButton.titleLabel?.font = MarcoTypography.caption
+        synopsisToggleButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        synopsisToggleButton.contentHorizontalAlignment = .left
+        synopsisToggleButton.addTarget(self, action: #selector(toggleSynopsisExpansion), for: .touchUpInside)
+
+        primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
+        favoriteButton.addTarget(self, action: #selector(handleToggleFavorite), for: .touchUpInside)
+        downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
+        drivePriorityButton.addTarget(self, action: #selector(handleOpenDrivePrioritySheet), for: .touchUpInside)
+        manualScrapeButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
+        aiBriefButton.addTarget(self, action: #selector(handleOpenAiWatchBrief), for: .touchUpInside)
+
+        let primaryRow = UIStackView(arrangedSubviews: [primaryPlayButton, favoriteButton, UIView()])
+        primaryRow.axis = .horizontal
+        primaryRow.spacing = 10
+        primaryRow.alignment = .center
+
+        secondaryActionsScroll.translatesAutoresizingMaskIntoConstraints = false
+        secondaryActionsScroll.showsHorizontalScrollIndicator = false
+        secondaryActionsScroll.heightAnchor.constraint(equalToConstant: 48).isActive = true
+
+        secondaryActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        secondaryActionsStack.axis = .horizontal
+        secondaryActionsStack.spacing = 8
+        secondaryActionsStack.alignment = .center
+        secondaryActionsStack.addArrangedSubview(downloadButton)
+        secondaryActionsStack.addArrangedSubview(drivePriorityButton)
+        secondaryActionsStack.addArrangedSubview(manualScrapeButton)
+        secondaryActionsStack.addArrangedSubview(aiBriefButton)
+        secondaryActionsScroll.addSubview(secondaryActionsStack)
+
+        NSLayoutConstraint.activate([
+            secondaryActionsStack.topAnchor.constraint(equalTo: secondaryActionsScroll.topAnchor),
+            secondaryActionsStack.bottomAnchor.constraint(equalTo: secondaryActionsScroll.bottomAnchor),
+            secondaryActionsStack.leadingAnchor.constraint(equalTo: secondaryActionsScroll.leadingAnchor),
+            secondaryActionsStack.trailingAnchor.constraint(equalTo: secondaryActionsScroll.trailingAnchor),
+            secondaryActionsStack.heightAnchor.constraint(equalTo: secondaryActionsScroll.heightAnchor),
+        ])
+
+        heroInfoStack.addArrangedSubview(heroTitleLabel)
+        heroInfoStack.addArrangedSubview(mediaBadgeRow)
+        heroInfoStack.addArrangedSubview(heroMetaLabel)
+        heroInfoStack.addArrangedSubview(resumeBannerLabel)
+        heroInfoStack.addArrangedSubview(synopsisLabel)
+        heroInfoStack.addArrangedSubview(synopsisToggleButton)
+        heroInfoStack.addArrangedSubview(primaryRow)
+        heroInfoStack.addArrangedSubview(secondaryActionsScroll)
+
+        NSLayoutConstraint.activate([
+            heroBackdropView.topAnchor.constraint(equalTo: heroContainer.topAnchor),
+            heroBackdropView.leadingAnchor.constraint(equalTo: heroContainer.leadingAnchor),
+            heroBackdropView.trailingAnchor.constraint(equalTo: heroContainer.trailingAnchor),
+            heroBackdropView.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor),
+
+            heroPosterImageView.topAnchor.constraint(equalTo: heroPosterContainer.topAnchor),
+            heroPosterImageView.leadingAnchor.constraint(equalTo: heroPosterContainer.leadingAnchor),
+            heroPosterImageView.trailingAnchor.constraint(equalTo: heroPosterContainer.trailingAnchor),
+            heroPosterImageView.bottomAnchor.constraint(equalTo: heroPosterContainer.bottomAnchor),
+        ])
+
+        compactHeroConstraints = [
+            heroPosterContainer.topAnchor.constraint(equalTo: heroContainer.topAnchor, constant: 12),
+            heroPosterContainer.centerXAnchor.constraint(equalTo: heroContainer.centerXAnchor),
+            heroPosterContainer.widthAnchor.constraint(equalToConstant: 196),
+            heroPosterContainer.heightAnchor.constraint(equalToConstant: 294),
+
+            heroInfoStack.topAnchor.constraint(equalTo: heroPosterContainer.bottomAnchor, constant: 16),
+            heroInfoStack.leadingAnchor.constraint(equalTo: heroContainer.leadingAnchor, constant: 16),
+            heroInfoStack.trailingAnchor.constraint(equalTo: heroContainer.trailingAnchor, constant: -16),
+            heroInfoStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -6),
+        ]
+
+        regularHeroConstraints = [
+            heroPosterContainer.topAnchor.constraint(equalTo: heroContainer.topAnchor, constant: 18),
+            heroPosterContainer.leadingAnchor.constraint(equalTo: heroContainer.leadingAnchor, constant: 28),
+            heroPosterContainer.widthAnchor.constraint(equalToConstant: 214),
+            heroPosterContainer.heightAnchor.constraint(equalToConstant: 321),
+            heroPosterContainer.bottomAnchor.constraint(lessThanOrEqualTo: heroContainer.bottomAnchor, constant: -10),
+
+            heroInfoStack.topAnchor.constraint(equalTo: heroContainer.topAnchor, constant: 20),
+            heroInfoStack.leadingAnchor.constraint(equalTo: heroPosterContainer.trailingAnchor, constant: 24),
+            heroInfoStack.trailingAnchor.constraint(equalTo: heroContainer.trailingAnchor, constant: -28),
+            heroInfoStack.bottomAnchor.constraint(lessThanOrEqualTo: heroContainer.bottomAnchor, constant: -10),
+        ]
+
+        updateHeroLayoutMode()
+    }
+
+    private func updateHeroLayoutMode() {
+        let isRegular = traitCollection.horizontalSizeClass == .regular
+        guard currentIsRegularHero != isRegular else { return }
+        currentIsRegularHero = isRegular
+        NSLayoutConstraint.deactivate(isRegular ? compactHeroConstraints : regularHeroConstraints)
+        NSLayoutConstraint.activate(isRegular ? regularHeroConstraints : compactHeroConstraints)
+        heroTitleLabel.textAlignment = isRegular ? .left : .center
+        heroMetaLabel.textAlignment = isRegular ? .left : .center
+        mediaBadgeRow.alignment = isRegular ? .left : .center
+    }
+
+    private func updateHeroScrimColors() {
+        let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        heroScrimLayer.colors = [
+            canvas.withAlphaComponent(0.18).cgColor,
+            canvas.withAlphaComponent(0.68).cgColor,
+            canvas.withAlphaComponent(1.0).cgColor,
+        ]
+    }
+
+    private func setupStatusBanner() {
+        statusBannerCard.backgroundColor = MarcoColors.cardSurface
+        statusBannerCard.applyContinuousCorners(MarcoRadii.card)
+        statusBannerCard.applyHairlineBorder()
+
+        let wrapper = wrapWithMargins(statusBannerCard)
+        wrapper.isHidden = true
+        statusBannerWrapper = wrapper
+        mainStack.addArrangedSubview(wrapper)
+
+        let vStack = UIStackView()
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 10
+
+        let topRow = UIStackView(arrangedSubviews: [statusSpinner, statusLabel])
+        topRow.axis = .horizontal
+        topRow.spacing = 8
+        topRow.alignment = .center
+
+        statusSpinner.hidesWhenStopped = true
+        statusLabel.font = MarcoTypography.cardSubtitle
+        statusLabel.textColor = MarcoColors.primaryText
+        statusLabel.numberOfLines = 0
+
+        statusActionStack.axis = .horizontal
+        statusActionStack.spacing = 10
+        statusActionStack.isHidden = true
+
+        let searchBtn = UIButton(type: .system)
+        searchBtn.setTitle("去搜索页查找", for: .normal)
+        searchBtn.titleLabel?.font = MarcoTypography.caption
+        searchBtn.backgroundColor = MarcoColors.accentTint
+        searchBtn.setTitleColor(.white, for: .normal)
+        searchBtn.applyContinuousCorners(10)
+        searchBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        searchBtn.addTarget(self, action: #selector(handleJumpToSearchForTitle), for: .touchUpInside)
+
+        let configBtn = UIButton(type: .system)
+        configBtn.setTitle("配置中心", for: .normal)
+        configBtn.titleLabel?.font = MarcoTypography.caption
+        configBtn.backgroundColor = MarcoColors.subtleFill
+        configBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
+        configBtn.applyContinuousCorners(10)
+        configBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        configBtn.addTarget(self, action: #selector(handleOpenConfigCenter), for: .touchUpInside)
+
+        statusActionStack.addArrangedSubview(searchBtn)
+        statusActionStack.addArrangedSubview(configBtn)
+        statusActionStack.addArrangedSubview(UIView())
+
+        vStack.addArrangedSubview(topRow)
+        vStack.addArrangedSubview(statusActionStack)
+        statusBannerCard.addSubview(vStack)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: statusBannerCard.topAnchor, constant: 12),
+            vStack.leadingAnchor.constraint(equalTo: statusBannerCard.leadingAnchor, constant: 14),
+            vStack.trailingAnchor.constraint(equalTo: statusBannerCard.trailingAnchor, constant: -14),
+            vStack.bottomAnchor.constraint(equalTo: statusBannerCard.bottomAnchor, constant: -12),
+        ])
+    }
+
+    private func setupTier1SourceSwitcher() {
+        tier1Section.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.addArrangedSubview(tier1Section)
+
+        tier1TitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        tier1TitleLabel.text = "片源站点"
+        tier1TitleLabel.font = MarcoTypography.cardTitle
+        tier1TitleLabel.textColor = MarcoColors.secondaryText
+        tier1Section.addSubview(tier1TitleLabel)
+
+        tier1Spinner.translatesAutoresizingMaskIntoConstraints = false
+        tier1Spinner.hidesWhenStopped = true
+        tier1Spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        tier1Section.addSubview(tier1Spinner)
+
+        tier1Scroll.translatesAutoresizingMaskIntoConstraints = false
+        tier1Scroll.showsHorizontalScrollIndicator = false
+        tier1Section.addSubview(tier1Scroll)
+
+        tier1Stack.translatesAutoresizingMaskIntoConstraints = false
+        tier1Stack.axis = .horizontal
+        tier1Stack.spacing = 8
+        tier1Stack.alignment = .center
+        tier1Scroll.addSubview(tier1Stack)
+
+        NSLayoutConstraint.activate([
+            tier1TitleLabel.topAnchor.constraint(equalTo: tier1Section.topAnchor),
+            tier1TitleLabel.leadingAnchor.constraint(equalTo: tier1Section.leadingAnchor, constant: 16),
+
+            tier1Spinner.centerYAnchor.constraint(equalTo: tier1TitleLabel.centerYAnchor),
+            tier1Spinner.leadingAnchor.constraint(equalTo: tier1TitleLabel.trailingAnchor, constant: 6),
+
+            tier1Scroll.topAnchor.constraint(equalTo: tier1TitleLabel.bottomAnchor, constant: 8),
+            tier1Scroll.leadingAnchor.constraint(equalTo: tier1Section.leadingAnchor),
+            tier1Scroll.trailingAnchor.constraint(equalTo: tier1Section.trailingAnchor),
+            tier1Scroll.heightAnchor.constraint(equalToConstant: 36),
+            tier1Scroll.bottomAnchor.constraint(equalTo: tier1Section.bottomAnchor),
+
+            tier1Stack.topAnchor.constraint(equalTo: tier1Scroll.topAnchor),
+            tier1Stack.bottomAnchor.constraint(equalTo: tier1Scroll.bottomAnchor),
+            tier1Stack.leadingAnchor.constraint(equalTo: tier1Scroll.leadingAnchor, constant: 16),
+            tier1Stack.trailingAnchor.constraint(equalTo: tier1Scroll.trailingAnchor, constant: -16),
+            tier1Stack.heightAnchor.constraint(equalTo: tier1Scroll.heightAnchor),
+        ])
+    }
+
+    private func setupTier2LineSwitcher() {
+        tier2Section.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.addArrangedSubview(tier2Section)
+
+        tier2TitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        tier2TitleLabel.text = "播放线路"
+        tier2TitleLabel.font = MarcoTypography.cardTitle
+        tier2TitleLabel.textColor = MarcoColors.secondaryText
+        tier2Section.addSubview(tier2TitleLabel)
+
+        tier2DriveSortButton.translatesAutoresizingMaskIntoConstraints = false
+        tier2DriveSortButton.setTitle("网盘排序", for: .normal)
+        tier2DriveSortButton.setImage(MarcoSymbols.image("arrow.up.arrow.down", pointSize: 11, weight: .semibold), for: .normal)
+        tier2DriveSortButton.titleLabel?.font = MarcoTypography.caption
+        tier2DriveSortButton.tintColor = MarcoColors.accentTint
+        tier2DriveSortButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        tier2DriveSortButton.applyContinuousCorners(11)
+        tier2DriveSortButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
+        tier2DriveSortButton.addTarget(self, action: #selector(handleOpenDrivePrioritySheet), for: .touchUpInside)
+        tier2Section.addSubview(tier2DriveSortButton)
+
+        tier2Scroll.translatesAutoresizingMaskIntoConstraints = false
+        tier2Scroll.showsHorizontalScrollIndicator = false
+        tier2Section.addSubview(tier2Scroll)
+
+        tier2Stack.translatesAutoresizingMaskIntoConstraints = false
+        tier2Stack.axis = .horizontal
+        tier2Stack.spacing = 8
+        tier2Stack.alignment = .center
+        tier2Scroll.addSubview(tier2Stack)
+
+        NSLayoutConstraint.activate([
+            tier2TitleLabel.topAnchor.constraint(equalTo: tier2Section.topAnchor),
+            tier2TitleLabel.leadingAnchor.constraint(equalTo: tier2Section.leadingAnchor, constant: 16),
+
+            tier2DriveSortButton.centerYAnchor.constraint(equalTo: tier2TitleLabel.centerYAnchor),
+            tier2DriveSortButton.trailingAnchor.constraint(equalTo: tier2Section.trailingAnchor, constant: -16),
+
+            tier2Scroll.topAnchor.constraint(equalTo: tier2TitleLabel.bottomAnchor, constant: 8),
+            tier2Scroll.leadingAnchor.constraint(equalTo: tier2Section.leadingAnchor),
+            tier2Scroll.trailingAnchor.constraint(equalTo: tier2Section.trailingAnchor),
+            tier2Scroll.heightAnchor.constraint(equalToConstant: 36),
+            tier2Scroll.bottomAnchor.constraint(equalTo: tier2Section.bottomAnchor),
+
+            tier2Stack.topAnchor.constraint(equalTo: tier2Scroll.topAnchor),
+            tier2Stack.bottomAnchor.constraint(equalTo: tier2Scroll.bottomAnchor),
+            tier2Stack.leadingAnchor.constraint(equalTo: tier2Scroll.leadingAnchor, constant: 16),
+            tier2Stack.trailingAnchor.constraint(equalTo: tier2Scroll.trailingAnchor, constant: -16),
+            tier2Stack.heightAnchor.constraint(equalTo: tier2Scroll.heightAnchor),
+        ])
+    }
+
+    private func setupNoticeBanner() {
+        noticeBannerCard.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.14)
+        noticeBannerCard.applyContinuousCorners(14)
+        noticeBannerCard.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.38))
+
+        let row = UIStackView(arrangedSubviews: [noticeLabel, noticeActionButton])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.spacing = 10
+        row.alignment = .center
+
+        noticeLabel.font = MarcoTypography.caption
+        noticeLabel.textColor = MarcoColors.primaryText
+        noticeLabel.numberOfLines = 0
+
+        noticeActionButton.setTitle("管理网盘", for: .normal)
+        noticeActionButton.titleLabel?.font = MarcoTypography.caption
+        noticeActionButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        noticeActionButton.setContentHuggingPriority(.required, for: .horizontal)
+        noticeActionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        noticeActionButton.addTarget(self, action: #selector(handleOpenConfigCenter), for: .touchUpInside)
+
+        noticeBannerCard.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: noticeBannerCard.topAnchor, constant: 10),
+            row.leadingAnchor.constraint(equalTo: noticeBannerCard.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: noticeBannerCard.trailingAnchor, constant: -12),
+            row.bottomAnchor.constraint(equalTo: noticeBannerCard.bottomAnchor, constant: -10),
+        ])
+        let wrapper = wrapWithMargins(noticeBannerCard)
+        wrapper.isHidden = true
+        noticeBannerWrapper = wrapper
+        mainStack.addArrangedSubview(wrapper)
+    }
+
+    private func setupMultiSeasonBar() {
+        seasonSection.translatesAutoresizingMaskIntoConstraints = false
+        seasonSection.isHidden = true
+        mainStack.addArrangedSubview(seasonSection)
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "多季切换"
+        label.font = MarcoTypography.cardTitle
+        label.textColor = MarcoColors.secondaryText
+        seasonSection.addSubview(label)
+
+        seasonScroll.translatesAutoresizingMaskIntoConstraints = false
+        seasonScroll.showsHorizontalScrollIndicator = false
+        seasonSection.addSubview(seasonScroll)
+
+        seasonStack.translatesAutoresizingMaskIntoConstraints = false
+        seasonStack.axis = .horizontal
+        seasonStack.spacing = 8
+        seasonStack.alignment = .center
+        seasonScroll.addSubview(seasonStack)
+
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: seasonSection.topAnchor),
+            label.leadingAnchor.constraint(equalTo: seasonSection.leadingAnchor, constant: 16),
+
+            seasonScroll.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 8),
+            seasonScroll.leadingAnchor.constraint(equalTo: seasonSection.leadingAnchor),
+            seasonScroll.trailingAnchor.constraint(equalTo: seasonSection.trailingAnchor),
+            seasonScroll.heightAnchor.constraint(equalToConstant: 34),
+            seasonScroll.bottomAnchor.constraint(equalTo: seasonSection.bottomAnchor),
+
+            seasonStack.topAnchor.constraint(equalTo: seasonScroll.topAnchor),
+            seasonStack.bottomAnchor.constraint(equalTo: seasonScroll.bottomAnchor),
+            seasonStack.leadingAnchor.constraint(equalTo: seasonScroll.leadingAnchor, constant: 16),
+            seasonStack.trailingAnchor.constraint(equalTo: seasonScroll.trailingAnchor, constant: -16),
+            seasonStack.heightAnchor.constraint(equalTo: seasonScroll.heightAnchor),
+        ])
+    }
+
+    private func setupDualRowEpisodesSection() {
+        episodesSection.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.addArrangedSubview(episodesSection)
+
+        // Header + Row 3 controls
+        episodesHeaderLabel.font = MarcoTypography.sectionHeader
+        episodesHeaderLabel.textColor = MarcoColors.primaryText
+        episodesHeaderLabel.text = "选集与分集剧情"
+
+        episodesCountLabel.font = MarcoTypography.caption
+        episodesCountLabel.textColor = MarcoColors.tertiaryText
+
+        sortOrderButton.titleLabel?.font = MarcoTypography.caption
+        sortOrderButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        sortOrderButton.backgroundColor = MarcoColors.subtleFill
+        sortOrderButton.applyContinuousCorners(11)
+        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        sortOrderButton.addTarget(self, action: #selector(handleToggleEpisodeSort), for: .touchUpInside)
+
+        scrapeTriggerButton.setTitle("手动匹配刮削", for: .normal)
+        scrapeTriggerButton.setImage(MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold), for: .normal)
+        scrapeTriggerButton.titleLabel?.font = MarcoTypography.caption
+        scrapeTriggerButton.tintColor = MarcoColors.accentTint
+        scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        scrapeTriggerButton.applyContinuousCorners(11)
+        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
+
+        let titleGroup = UIStackView(arrangedSubviews: [episodesHeaderLabel, episodesCountLabel])
+        titleGroup.axis = .horizontal
+        titleGroup.spacing = 6
+        titleGroup.alignment = .firstBaseline
+
+        let controlsRow = UIStackView(arrangedSubviews: [titleGroup, UIView(), scrapeTriggerButton, sortOrderButton])
+        controlsRow.axis = .horizontal
+        controlsRow.spacing = 8
+        controlsRow.alignment = .center
+
+        // Pagination strip (`1·50`, `51·100` when > 30 episodes)
+        paginationScroll.translatesAutoresizingMaskIntoConstraints = false
+        paginationScroll.showsHorizontalScrollIndicator = false
+        paginationScroll.isHidden = true
+
+        paginationStack.translatesAutoresizingMaskIntoConstraints = false
+        paginationStack.axis = .horizontal
+        paginationStack.spacing = 8
+        paginationStack.alignment = .center
+        paginationScroll.addSubview(paginationStack)
+
+        // Row 1: Compact Horizontal Episode Index Pills
+        let pillsFlow = UICollectionViewFlowLayout()
+        pillsFlow.scrollDirection = .horizontal
+        pillsFlow.minimumInteritemSpacing = 8
+        pillsFlow.minimumLineSpacing = 8
+        pillsFlow.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+
+        pillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: pillsFlow)
+        pillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
+        pillsCollectionView.backgroundColor = .clear
+        pillsCollectionView.showsHorizontalScrollIndicator = false
+        pillsCollectionView.dataSource = self
+        pillsCollectionView.delegate = self
+        pillsCollectionView.register(EpisodeIndexPillCell.self, forCellWithReuseIdentifier: EpisodeIndexPillCell.reuseIdentifier)
+
+        // Row 2: Rich 16:9 Horizontal Stills Cards (220pt wide)
+        let stillsFlow = UICollectionViewFlowLayout()
+        stillsFlow.scrollDirection = .horizontal
+        stillsFlow.itemSize = CGSize(width: 220, height: 212)
+        stillsFlow.minimumLineSpacing = 12
+        stillsFlow.sectionInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+
+        stillsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: stillsFlow)
+        stillsCollectionView.translatesAutoresizingMaskIntoConstraints = false
+        stillsCollectionView.backgroundColor = .clear
+        stillsCollectionView.showsHorizontalScrollIndicator = false
+        stillsCollectionView.dataSource = self
+        stillsCollectionView.delegate = self
+        stillsCollectionView.register(EpisodeStillCardCell.self, forCellWithReuseIdentifier: EpisodeStillCardCell.reuseIdentifier)
+
+        let stack = UIStackView(arrangedSubviews: [
+            wrapWithMargins(controlsRow),
+            paginationScroll,
+            pillsCollectionView,
+            stillsCollectionView,
+        ])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 10
+        episodesSection.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            paginationScroll.heightAnchor.constraint(equalToConstant: 30),
+            paginationStack.topAnchor.constraint(equalTo: paginationScroll.topAnchor),
+            paginationStack.bottomAnchor.constraint(equalTo: paginationScroll.bottomAnchor),
+            paginationStack.leadingAnchor.constraint(equalTo: paginationScroll.leadingAnchor, constant: 16),
+            paginationStack.trailingAnchor.constraint(equalTo: paginationScroll.trailingAnchor, constant: -16),
+            paginationStack.heightAnchor.constraint(equalTo: paginationScroll.heightAnchor),
+
+            pillsCollectionView.heightAnchor.constraint(equalToConstant: 38),
+            stillsCollectionView.heightAnchor.constraint(equalToConstant: 216),
+
+            stack.topAnchor.constraint(equalTo: episodesSection.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: episodesSection.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: episodesSection.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: episodesSection.bottomAnchor),
+        ])
+    }
+
+    private func setupCastSection() {
+        castSectionView.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.addArrangedSubview(castSectionView)
+    }
+
+    private func wrapWithMargins(_ child: UIView) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        child.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(child)
+        NSLayoutConstraint.activate([
+            child.topAnchor.constraint(equalTo: container.topAnchor),
+            child.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            child.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+            child.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+        ])
+        return container
+    }
+
+    // MARK: - Hydration Pipeline (Curated Bypass + Cross-Site Aggregation + Episode Enrichment)
+
+    private func isCuratedOrDoubanPlaceholder(_ site: CmsSite, video: CmsVideo) -> Bool {
+        CuratedDiscoveryService.isCuratedSite(site)
+            || site.key == "curated"
+            || site.isDoubanSearchUtilitySite
+            || CspBridge.isDoubanSite(site)
+            || (video.lines.isEmpty && CmsClient.isGenericPlaceholderVodId(video.id))
+    }
+
+    private func startHydrationPipeline() {
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             if let rich = SimulatorDemoFixtures.videos.first(where: { $0.id == video.id }) {
                 video = rich
-                video.lines = sortLinesByNetdiskPreference(video.lines)
             }
-            selectPreferredLineIndex()
-            rebuildEpisodeMetadata()
-            applySnapshot()
+            if aggregatedSources.count <= 1 {
+                let id = WorkAggregationService.extractIdentity(from: video)
+                aggregatedSources = [
+                    WorkSourceRef(site: SimulatorDemoFixtures.demoSite, video: video, identity: id, qualityScore: 95),
+                    WorkSourceRef(site: SimulatorDemoFixtures.demoSiteAlt, video: video, identity: id, qualityScore: 88),
+                ]
+                activeSourceId = aggregatedSources[0].id
+            }
+            applyLineSortingAndScrape()
+            populateDemoEpisodeMetadata()
+            renderAllSections()
             return
         }
         #endif
 
-        loadTask = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                var hydrated = try await store.cmsClient.fetchDetailWithSameSiteRecovery(
-                    site: self.site,
-                    video: self.video,
-                    storage: store.storage
-                )
-                guard !Task.isCancelled else { return }
-                hydrated.lines = self.sortLinesByNetdiskPreference(hydrated.lines)
-                self.video = hydrated
-                self.selectPreferredLineIndex()
-                self.rebuildEpisodeMetadata()
-                self.applySnapshot()
-            } catch {
-                // Retain initial preview metadata cleanly.
+        if isCuratedOrDoubanPlaceholder(activeSite, video: video) {
+            resolveCuratedOrDoubanAcrossSites()
+            return
+        }
+
+        fetchDetailForCurrentSite()
+        // If `initialSources` already supplied multiple cross-site matches (e.g. from Search), skip redundant re-search!
+        if aggregatedSources.count <= 1 {
+            discoverAdditionalCrossSiteSourcesInBackground()
+        }
+    }
+
+    private func resolveCuratedOrDoubanAcrossSites() {
+        isResolvingCurated = true
+        curatedResolutionFailed = false
+        updateStatusBanner()
+
+        let targetVideo = video
+        let sitesPool = store.visibleAvailableSites()
+        let cmsClient = store.cmsClient
+        let storage = store.storage
+
+        detailTask?.cancel()
+        detailTask = Task { [weak self] in
+            let resolved = await cmsClient.fetchPlayableDetailAcrossSites(
+                video: targetVideo,
+                sites: sitesPool,
+                storage: storage
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isResolvingCurated = false
+                if let hit = resolved {
+                    self.activeSite = hit.site
+                    self.video = hit.detail
+                    let identity = WorkAggregationService.extractIdentity(from: hit.detail)
+                    let ref = WorkSourceRef(site: hit.site, video: hit.detail, identity: identity, qualityScore: 90)
+                    self.activeSourceId = ref.id
+                    self.sourceDetailCache[ref.id] = hit.detail
+                    if !self.aggregatedSources.contains(where: { $0.id == ref.id }) {
+                        self.aggregatedSources.insert(ref, at: 0)
+                    }
+                    self.loadScrapeOverrides()
+                    self.applyLineSortingAndScrape()
+                    self.renderAllSections()
+                    self.triggerAsyncEpisodeMetadataEnrichment()
+                    self.discoverAdditionalCrossSiteSourcesInBackground()
+                } else {
+                    self.curatedResolutionFailed = true
+                    self.updateStatusBanner()
+                }
             }
         }
+    }
+
+    private func fetchDetailForCurrentSite() {
+        if let cached = sourceDetailCache[activeSourceId], !cached.lines.isEmpty {
+            video = cached
+            applyLineSortingAndScrape()
+            renderAllSections()
+            triggerAsyncEpisodeMetadataEnrichment()
+            return
+        }
+
+        let targetSite = activeSite
+        let targetVideo = video
+        let targetSourceId = activeSourceId
+        let cmsClient = store.cmsClient
+        let storage = store.storage
+
+        detailTask?.cancel()
+        detailTask = Task { [weak self] in
+            do {
+                let hydrated = try await cmsClient.fetchDetailWithSameSiteRecovery(
+                    site: targetSite,
+                    video: targetVideo,
+                    storage: storage
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, self.activeSourceId == targetSourceId else { return }
+                    self.video = hydrated
+                    self.sourceDetailCache[targetSourceId] = hydrated
+                    self.applyLineSortingAndScrape()
+                    self.renderAllSections()
+                    self.triggerAsyncEpisodeMetadataEnrichment()
+                }
+            } catch {
+                // Keep initial preview metadata cleanly without breaking UI.
+            }
+        }
+    }
+
+    private func discoverAdditionalCrossSiteSourcesInBackground() {
+        let query = CspBridge.searchTitleForVideo(video)
+        guard !query.isEmpty else { return }
+        let targetIdentity = WorkAggregationService.extractIdentity(from: video)
+        let baseVideo = video
+        let currentSiteKey = activeSite.key
+        let existingKeys = Set(aggregatedSources.map(\.siteIdentityKey))
+
+        let candidateSites = store.visibleAvailableSites().filter { site in
+            site.supported
+                && site.searchable
+                && !site.isBannerNoticeSite
+                && !site.isPickerHiddenUtilitySite
+                && !site.isDoubanSearchUtilitySite
+                && !CuratedDiscoveryService.isCuratedSite(site)
+                && site.key != currentSiteKey
+                && !existingKeys.contains("\(site.subscriptionId):\(site.key)")
+        }
+        guard !candidateSites.isEmpty else { return }
+
+        isDiscoveringSources = true
+        tier1Spinner.startAnimating()
+
+        let cappedSites = Array(candidateSites.prefix(10))
+        let cmsClient = store.cmsClient
+        let storage = store.storage
+
+        aggregationTask?.cancel()
+        aggregationTask = Task { [weak self] in
+            await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [SiblingSeasonItem]).self) { group in
+                var nextIdx = 0
+                let maxConcurrent = 4
+
+                func enqueue() {
+                    guard nextIdx < cappedSites.count else { return }
+                    let site = cappedSites[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        guard let hits = try? await cmsClient.search(site: site, keyword: query, page: 1, storage: storage) else {
+                            return ([], [])
+                        }
+                        var refs: [WorkSourceRef] = []
+                        var seasons: [SiblingSeasonItem] = []
+                        for hit in hits {
+                            let candId = WorkAggregationService.extractIdentity(from: hit)
+                            if WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) {
+                                refs.append(WorkSourceRef(site: site, video: hit, identity: candId))
+                            } else if let seasonMatch = WorkAggregationService.isSameFranchiseSeasonCandidate(base: baseVideo, candidate: hit),
+                                      let sNum = seasonMatch.seasonNumber
+                            {
+                                seasons.append(SiblingSeasonItem(seasonNumber: sNum, label: seasonMatch.label, site: site, video: hit))
+                            }
+                        }
+                        return (refs, seasons)
+                    }
+                }
+
+                for _ in 0..<min(maxConcurrent, cappedSites.count) { enqueue() }
+
+                for await batch in group {
+                    if Task.isCancelled { break }
+                    if !batch.sameWork.isEmpty || !batch.seasons.isEmpty {
+                        await MainActor.run { [weak self] in
+                            guard let self = self else { return }
+                            var changedSources = false
+                            for ref in batch.sameWork where !self.aggregatedSources.contains(where: { $0.id == ref.id }) {
+                                self.aggregatedSources.append(ref)
+                                changedSources = true
+                            }
+                            var changedSeasons = false
+                            for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
+                                self.siblingSeasons.append(s)
+                                changedSeasons = true
+                            }
+                            if changedSources {
+                                self.rebuildTier1SourcePills()
+                            }
+                            if changedSeasons {
+                                self.siblingSeasons.sort { $0.seasonNumber < $1.seasonNumber }
+                                self.rebuildMultiSeasonBar()
+                            }
+                        }
+                    }
+                    enqueue()
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                self?.isDiscoveringSources = false
+                self?.tier1Spinner.stopAnimating()
+            }
+        }
+    }
+
+    private func triggerAsyncEpisodeMetadataEnrichment() {
+        let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        guard !isPriv else { return }
+        guard let line = currentActiveLine, !line.episodes.isEmpty else { return }
+
+        let lookupTitle = effectiveDisplayTitle
+        let lookupYear = activeSeriesOverride?.matchedYear.isEmpty == false ? activeSeriesOverride!.matchedYear : video.year
+        let seasonNum = selectedInLineSeasonNumber ?? 1
+        let epCount = min(line.episodes.count, 30)
+
+        metadataScrapeTask?.cancel()
+        metadataScrapeTask = Task { [weak self] in
+            async let metaTask = EpisodeScraperService.fetchEpisodeMetadata(title: lookupTitle, season: seasonNum, year: lookupYear)
+            async let stillsTask = EpisodeScraperService.fetchEpisodeStills(title: lookupTitle, count: epCount, year: lookupYear)
+            let (richList, stills) = await (metaTask, stillsTask)
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                var map = self.episodeMetaByNumber
+                for item in richList {
+                    map[item.episodeNumber] = item
+                }
+                self.episodeMetaByNumber = map
+                if !stills.isEmpty {
+                    self.fallbackStillUrls = stills
+                }
+                self.stillsCollectionView.reloadData()
+            }
+        }
+    }
+
+    #if DEBUG || targetEnvironment(simulator)
+    private func populateDemoEpisodeMetadata() {
+        guard let line = currentActiveLine else { return }
+        let list = SimulatorDemoFixtures.episodeMetadata(for: video, count: line.episodes.count)
+        var map: [Int: EpisodeRichMetadata] = [:]
+        for item in list { map[item.episodeNumber] = item }
+        episodeMetaByNumber = map
+    }
+    #endif
+
+    // MARK: - Line Sorting, Override Application & Episode Ordering
+
+    private func loadScrapeOverrides() {
+        activeSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
+            storage: store.storage,
+            site: activeSite,
+            video: video
+        )
+        activeEpisodeOverride = SeriesScrapeSheetViewController.loadEpisodeOverride(
+            storage: store.storage,
+            site: activeSite,
+            video: video
+        )
+    }
+
+    private func applyLineSortingAndScrape() {
+        let prefs = store.storage.preferences()
+        let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
+        video.lines = CmsClient.sortLinesByNetdiskPreference(
+            video.lines,
+            driveOrder: prefs.netdiskDriveOrder,
+            loggedInDrives: loggedIn,
+            prioritizeLoggedIn: prefs.prioritizeLoggedInDrives,
+            preferredQuality: prefs.preferredQuality
+        )
+        selectPreferredLineIndex()
+        rebuildEpisodeOrderingForCurrentLine()
     }
 
     private func selectPreferredLineIndex() {
@@ -830,169 +1519,558 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
             return
         }
         if let hist = matchingWatchHistory(),
-           let matchedLine = video.lines.firstIndex(where: {
+           let matched = video.lines.firstIndex(where: {
                (!hist.lineId.isEmpty && $0.id == hist.lineId) || (!hist.line.isEmpty && $0.name == hist.line)
            })
         {
-            selectedLineIndex = matchedLine
+            selectedLineIndex = matched
             return
         }
-        let prefLine = AppStateStore.shared.storage.preferences().preferredLine
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prefLine.isEmpty,
-           let matchedPref = video.lines.firstIndex(where: { $0.name == prefLine })
+        let prefLine = store.storage.preferences().preferredLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prefLine.isEmpty, let idx = video.lines.firstIndex(where: { $0.name == prefLine }) {
+            selectedLineIndex = idx
+            return
+        }
+        selectedLineIndex = min(max(0, selectedLineIndex), video.lines.count - 1)
+    }
+
+    private func rebuildEpisodeOrderingForCurrentLine() {
+        guard let line = currentActiveLine else {
+            inLineSeasons = []
+            selectedInLineSeasonNumber = nil
+            orderedEpisodeIndices = []
+            scrapedLineResult = LineEpisodeScrapeResult()
+            return
+        }
+
+        inLineSeasons = WorkAggregationService.extractInLineSeasons(from: line.episodes)
+        if inLineSeasons.count >= 2 {
+            if selectedInLineSeasonNumber == nil || !inLineSeasons.contains(where: { $0.seasonNumber == selectedInLineSeasonNumber }) {
+                selectedInLineSeasonNumber = inLineSeasons.first?.seasonNumber
+            }
+        } else {
+            selectedInLineSeasonNumber = nil
+        }
+
+        scrapedLineResult = SeriesScraperService.scrapeLineEpisodes(
+            episodes: line.episodes,
+            seriesTitle: effectiveDisplayTitle,
+            override: activeEpisodeOverride,
+            seriesOverride: activeSeriesOverride
+        )
+
+        let sortByScraped = activeSeriesOverride?.sortByScrapedEpisode ?? activeEpisodeOverride?.sortByEpisodeNumber ?? false
+        let hideSpecials = (activeSeriesOverride?.hideSpecials ?? false) || (activeEpisodeOverride?.hideSpecials ?? false)
+        var baseIndices = scrapedLineResult.orderedIndices(sortByScraped: sortByScraped, hideSpecials: hideSpecials)
+
+        if let activeSeasonNum = selectedInLineSeasonNumber,
+           let bucket = inLineSeasons.first(where: { $0.seasonNumber == activeSeasonNum })
         {
-            selectedLineIndex = matchedPref
-            return
+            let allowed = Set(bucket.episodeIndices)
+            baseIndices = baseIndices.filter { allowed.contains($0) }
         }
-        selectedLineIndex = min(selectedLineIndex, video.lines.count - 1)
-    }
+        if isDescending {
+            baseIndices.reverse()
+        }
+        orderedEpisodeIndices = baseIndices
 
-    private func detectNetdiskProvider(for line: CmsLine) -> NetdiskProvider? {
-        let nameLower = line.name.lowercased()
-        let sampleUrl = (line.episodes.first?.url ?? "").lowercased()
-        let combined = "\(nameLower) \(sampleUrl)"
-        if combined.contains("pan.quark.cn") || combined.contains("quark") || combined.contains("夸克") || combined.contains("夸父") {
-            return .quark
-        }
-        if combined.contains("drive.uc.cn") || combined.contains("uc网盘") || combined.contains("uc盘") || combined.contains("优汐") || nameLower.hasPrefix("uc") || combined.contains("uc4k") {
-            return .uc
-        }
-        if combined.contains("pan.baidu.com") || combined.contains("baidu") || combined.contains("百度") || combined.contains("嘟嘟") {
-            return .baidu
-        }
-        if combined.contains("alipan") || combined.contains("aliyundrive") || combined.contains("阿里") || combined.contains("阿狸") {
-            return .ali
-        }
-        if combined.contains("115.com") || combined.contains("anxia.com") || combined.contains("115网盘") || combined.contains("115原画") || nameLower.hasPrefix("115") {
-            return .drive115
-        }
-        return nil
-    }
+        let pageSize = effectivePageSize
+        let totalPages = max(1, (orderedEpisodeIndices.count + pageSize - 1) / pageSize)
+        selectedPage = min(max(0, selectedPage), totalPages - 1)
+        focusedVisibleIndex = min(max(0, focusedVisibleIndex), max(0, currentPageEpisodeIndices.count - 1))
 
-    private func sortLinesByNetdiskPreference(_ lines: [CmsLine]) -> [CmsLine] {
-        guard lines.count > 1 else { return lines }
-        let store = AppStateStore.shared
-        let prefs = store.storage.preferences()
-        let prioritizeLoggedIn = prefs.prioritizeLoggedInDrives
-        let loggedInSet = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
-
-        var rankByDriveKey: [String: Int] = [:]
-        for (idx, rawKey) in prefs.netdiskDriveOrder.enumerated() {
-            if let provider = NetdiskProvider.fromKey(rawKey) {
-                rankByDriveKey[provider.rawValue] = idx
+        // Seed baseline local metadata from filenames if remote metadata not yet present.
+        if episodeMetaByNumber.isEmpty {
+            let localMeta = EpisodeScraperService.buildLineMetadata(for: line)
+            for item in localMeta where episodeMetaByNumber[item.episodeNumber] == nil {
+                episodeMetaByNumber[item.episodeNumber] = item
             }
         }
-        for provider in NetdiskProvider.defaultOrder where rankByDriveKey[provider.rawValue] == nil {
-            rankByDriveKey[provider.rawValue] = rankByDriveKey.count
-        }
-
-        let indexed = lines.enumerated().map { (idx: $0.offset, line: $0.element, provider: detectNetdiskProvider(for: $0.element)) }
-        guard indexed.contains(where: { $0.provider != nil }) else {
-            return lines
-        }
-
-        func sortKey(for entry: (idx: Int, line: CmsLine, provider: NetdiskProvider?)) -> (tier: Int, driveRank: Int, originalIdx: Int) {
-            guard let provider = entry.provider else {
-                // Keep direct / non-netdisk lines in tier 1 (after logged-in 4K drives when prioritizeLoggedInDrives is on,
-                // or in tier 0 when prioritizeLoggedInDrives is off).
-                return (prioritizeLoggedIn ? 1 : 0, Int.max, entry.idx)
-            }
-            let driveRank = rankByDriveKey[provider.rawValue] ?? 99
-            let isLoggedIn = loggedInSet.contains(provider.rawValue)
-            if prioritizeLoggedIn {
-                return (isLoggedIn ? 0 : 2, driveRank, entry.idx)
-            }
-            return (1, driveRank, entry.idx)
-        }
-
-        return indexed.sorted { lhs, rhs in
-            let lk = sortKey(for: lhs)
-            let rk = sortKey(for: rhs)
-            if lk.tier != rk.tier { return lk.tier < rk.tier }
-            if lk.driveRank != rk.driveRank { return lk.driveRank < rk.driveRank }
-            return lk.originalIdx < rk.originalIdx
-        }.map(\.line)
     }
 
-    private func rebuildEpisodeMetadata() {
-        guard selectedLineIndex < video.lines.count else {
-            episodeMeta = []
-            return
+    private var currentActiveLine: CmsLine? {
+        guard selectedLineIndex >= 0 && selectedLineIndex < video.lines.count else { return nil }
+        return video.lines[selectedLineIndex]
+    }
+
+    private var effectiveDisplayTitle: String {
+        if let matched = activeSeriesOverride?.matchedTitle, !matched.isEmpty {
+            return matched
         }
-        let line = video.lines[selectedLineIndex]
-        #if DEBUG || targetEnvironment(simulator)
-        if AppStateStore.shared.isSimulatorDemoMode {
-            episodeMeta = SimulatorDemoFixtures.episodeMetadata(for: video, count: line.episodes.count)
-            return
+        return video.title
+    }
+
+    private var effectiveVideoForDisplay: CmsVideo {
+        var v = video
+        if let ov = activeSeriesOverride {
+            if !ov.matchedTitle.isEmpty { v.title = ov.matchedTitle }
+            if !ov.matchedYear.isEmpty { v.year = ov.matchedYear }
+            if !ov.posterUrl.isEmpty { v.poster = ov.posterUrl }
+            if !ov.synopsis.isEmpty { v.description = ov.synopsis }
+            if let ds = ov.doubanScore, ds > 0 { v.doubanScore = ds }
         }
-        #endif
-        episodeMeta = EpisodeScraperService.buildLineMetadata(for: line)
+        return v
+    }
+
+    private var effectivePageSize: Int {
+        orderedEpisodeIndices.count > 50 ? 50 : 30
+    }
+
+    private var currentPageEpisodeIndices: [Int] {
+        guard !orderedEpisodeIndices.isEmpty else { return [] }
+        if orderedEpisodeIndices.count <= 30 {
+            return orderedEpisodeIndices
+        }
+        let pageSize = effectivePageSize
+        let start = selectedPage * pageSize
+        guard start < orderedEpisodeIndices.count else { return [] }
+        let end = min(start + pageSize, orderedEpisodeIndices.count)
+        return Array(orderedEpisodeIndices[start..<end])
     }
 
     private func matchingWatchHistory() -> WatchHistoryItem? {
         if let explicit = autoResumeHistory { return explicit }
-        let storage = AppStateStore.shared.storage
-        return storage.watchHistory().first {
-            storage.matchesSiteKey($0.site, site: site) && $0.id == video.id
+        return store.storage.watchHistory().first {
+            store.storage.matchesSiteKey($0.site, site: activeSite) && $0.id == video.id
         }
     }
 
-    private func applySnapshot() {
-        let fav = AppStateStore.shared.storage.isFavorite(site: site.key, id: video.id)
-        let activeEpisodes = (selectedLineIndex < video.lines.count) ? video.lines[selectedLineIndex].episodes : []
+    // MARK: - Section Rendering
 
-        var snapshot = NSDiffableDataSourceSnapshot<Section, DetailItem>()
-        snapshot.appendSections([.header])
-        snapshot.appendItems([
-            .header(
-                videoId: video.id,
-                lineIdx: selectedLineIndex,
-                fav: fav,
-                desc: isDescending,
-                epCount: activeEpisodes.count
-            ),
-        ], toSection: .header)
+    private func renderAllSections() {
+        renderHeroSection()
+        updateStatusBanner()
+        rebuildTier1SourcePills()
+        rebuildTier2LinePills()
+        updateNoticeBanner()
+        rebuildMultiSeasonBar()
+        renderEpisodesSection()
+        renderCastSection()
+    }
 
-        if !activeEpisodes.isEmpty {
-            snapshot.appendSections([.episodes])
-            var indexed = activeEpisodes.enumerated().map { (idx: $0.offset, ep: $0.element) }
-            if isDescending {
-                indexed.reverse()
+    private func renderHeroSection() {
+        let displayVideo = effectiveVideoForDisplay
+        let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+
+        navigationItem.title = displayVideo.title
+        heroTitleLabel.text = displayVideo.title
+
+        mediaBadgeRow.configure(
+            video: displayVideo,
+            line: currentActiveLine,
+            maxBadges: 7,
+            compact: false
+        )
+
+        var metaParts: [String] = []
+        if !displayVideo.year.isEmpty { metaParts.append(displayVideo.year) }
+        if !displayVideo.area.isEmpty { metaParts.append(displayVideo.area) }
+        if !displayVideo.director.isEmpty { metaParts.append("导演 \(displayVideo.director)") }
+        if !displayVideo.tag.isEmpty { metaParts.append(displayVideo.tag) }
+        heroMetaLabel.text = metaParts.joined(separator: " · ")
+
+        if let hist = matchingWatchHistory() {
+            let pct = Int((hist.progressFraction * 100).rounded())
+            let epLabel = hist.episode.isEmpty ? "第 \(hist.index + 1) 集" : hist.episode
+            primaryPlayButton.setContent(title: "继续观看 \(epLabel)", symbolName: "play.fill")
+            resumeBannerLabel.text = pct > 0 ? "上次观看至 \(epLabel) · 已看 \(pct)%" : "上次观看：\(epLabel)"
+            resumeBannerLabel.isHidden = false
+        } else {
+            primaryPlayButton.setContent(title: "立即播放", symbolName: "play.fill")
+            resumeBannerLabel.isHidden = true
+        }
+
+        let isFav = store.storage.isFavorite(site: activeSite.key, id: video.id)
+        favoriteButton.setContent(
+            title: isFav ? "已收藏" : "收藏",
+            symbolName: isFav ? "heart.fill" : "heart"
+        )
+        aiBriefButton.isHidden = isPrivate
+
+        let rawSynopsis = displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        synopsisLabel.text = rawSynopsis.isEmpty ? "暂无剧情简介" : rawSynopsis
+        synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        let needsToggle = rawSynopsis.count > 44
+        synopsisToggleButton.isHidden = !needsToggle
+        synopsisToggleButton.setTitle(isSynopsisExpanded ? "收起简介" : "展开全部", for: .normal)
+
+        // Poster & Full-Bleed Backdrop artwork
+        let placeholder = PosterImageLoader.makeStudioPlaceholder(
+            title: displayVideo.title,
+            subtitle: displayVideo.remarks,
+            seed: displayVideo.id,
+            aspectRatio: 2.0 / 3.0,
+            includeText: false
+        )
+        if currentPosterImage == nil {
+            heroPosterImageView.image = placeholder
+            heroBackdropView.image = placeholder
+        }
+
+        posterToken?.cancel()
+        posterToken = PosterImageLoader.shared.loadImage(urlString: displayVideo.poster, isPrivate: isPrivate) { [weak self] img in
+            guard let self = self, let img = img else { return }
+            self.currentPosterImage = img
+            self.heroPosterImageView.image = img
+            if self.activeSeriesOverride?.backdropUrl.isEmpty != false {
+                self.heroBackdropView.image = img
             }
-            snapshot.appendItems(
-                indexed.map { .episode(lineIdx: selectedLineIndex, originalEpIdx: $0.idx, episode: $0.ep) },
-                toSection: .episodes
-            )
+            if self.store.storage.preferences().ambientGlowEnabled {
+                self.ambientGlowView.updateFromImage(img, animated: true)
+            }
         }
 
-        dataSource.apply(snapshot, animatingDifferences: false)
+        if let backdropUrl = activeSeriesOverride?.backdropUrl, !backdropUrl.isEmpty {
+            backdropToken?.cancel()
+            backdropToken = PosterImageLoader.shared.loadImage(urlString: backdropUrl, isPrivate: isPrivate) { [weak self] img in
+                if let img = img {
+                    self?.heroBackdropView.image = img
+                }
+            }
+        }
     }
 
-    // MARK: - Actions
+    private func updateStatusBanner() {
+        if isResolvingCurated {
+            statusBannerWrapper?.isHidden = false
+            statusBannerCard.isHidden = false
+            statusSpinner.startAnimating()
+            statusLabel.text = "正在跨站检索《\(video.title)》的可播放片源…"
+            statusActionStack.isHidden = true
+        } else if curatedResolutionFailed {
+            statusBannerWrapper?.isHidden = false
+            statusBannerCard.isHidden = false
+            statusSpinner.stopAnimating()
+            statusLabel.text = "当前已启用片源中暂未直接匹配到《\(video.title)》，可前往搜索页手动检索或检查订阅源。"
+            statusActionStack.isHidden = false
+        } else {
+            statusSpinner.stopAnimating()
+            statusBannerCard.isHidden = true
+            statusBannerWrapper?.isHidden = true
+        }
+    }
 
-    private func playPrimaryAction() {
-        guard !video.lines.isEmpty,
-              selectedLineIndex < video.lines.count,
-              !video.lines[selectedLineIndex].episodes.isEmpty
-        else {
-            showAlert(
-                title: "暂无可播放线路",
-                message: "当前片源未返回有效的播放线路或分集，请尝试切换其他片源或在搜索页跨源查找。"
-            )
+    private func rebuildTier1SourcePills() {
+        for sub in tier1Stack.arrangedSubviews {
+            tier1Stack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        let shouldShow = !aggregatedSources.isEmpty
+        tier1Section.isHidden = !shouldShow
+        tier1TitleLabel.text = aggregatedSources.count > 1 ? "片源站点（共 \(aggregatedSources.count) 个）" : "当前片源站点"
+
+        for ref in aggregatedSources {
+            let isSelected = ref.id == activeSourceId
+            let chip = UIButton(type: .system)
+            var title = ref.sourceLabel
+            if let cached = sourceDetailCache[ref.id], !cached.lines.isEmpty {
+                title += " · \(cached.lines.count)线"
+            } else if !ref.video.remarks.isEmpty {
+                let shortRemark = String(ref.video.remarks.prefix(8))
+                title += " · \(shortRemark)"
+            }
+            chip.setTitle(title, for: .normal)
+            chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
+            chip.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
+            chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
+            chip.applyContinuousCorners(16)
+            if !isSelected {
+                chip.applyHairlineBorder()
+            }
+            chip.contentEdgeInsets = UIEdgeInsets(top: 7, left: 13, bottom: 7, right: 13)
+            chip.addAction(UIAction { [weak self] _ in
+                self?.switchToSource(ref)
+            }, for: .touchUpInside)
+            tier1Stack.addArrangedSubview(chip)
+        }
+    }
+
+    private func rebuildTier2LinePills() {
+        for sub in tier2Stack.arrangedSubviews {
+            tier2Stack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        tier2Section.isHidden = video.lines.isEmpty
+
+        for (idx, line) in video.lines.enumerated() {
+            let isSelected = idx == selectedLineIndex
+            let driveKey = line.netdiskDriveKey
+            let chip = UIButton(type: .system)
+
+            var labelText = line.name
+            if let dk = driveKey {
+                let shortDrive = IOSDrivePrioritySheetViewController.driveShortName(for: dk)
+                let logged = store.storage.isNetdiskLoggedIn(dk)
+                let prefix = logged ? "● \(shortDrive)" : "○ \(shortDrive)"
+                if !labelText.contains(shortDrive) {
+                    labelText = "\(prefix) · \(labelText)"
+                } else {
+                    labelText = "\(logged ? "●" : "○") \(labelText)"
+                }
+            }
+            labelText += "（\(line.episodes.count)集）"
+
+            chip.setTitle(labelText, for: .normal)
+            chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
+            if isSelected {
+                let brandBg = driveKey.map { IOSDrivePrioritySheetViewController.driveBrandColor(for: $0) } ?? MarcoColors.accentTint
+                chip.backgroundColor = brandBg
+                chip.setTitleColor(.white, for: .normal)
+            } else {
+                chip.backgroundColor = MarcoColors.cardSurface
+                chip.setTitleColor(MarcoColors.primaryText, for: .normal)
+                chip.applyHairlineBorder()
+            }
+            chip.applyContinuousCorners(16)
+            chip.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+            chip.addAction(UIAction { [weak self] _ in
+                self?.selectLine(at: idx)
+            }, for: .touchUpInside)
+            tier2Stack.addArrangedSubview(chip)
+        }
+    }
+
+    private func updateNoticeBanner() {
+        var messages = video.sourceWarnings.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var needsNetdiskAction = false
+
+        if let line = currentActiveLine,
+           let dk = line.netdiskDriveKey,
+           !store.storage.isNetdiskLoggedIn(dk)
+        {
+            let name = NetdiskProvider.fromKey(dk)?.displayName ?? "网盘"
+            messages.append("当前线路来自\(name)，登录网盘账号可解锁 4K 原画直出播放。")
+            needsNetdiskAction = true
+        }
+
+        if messages.isEmpty {
+            noticeBannerCard.isHidden = true
+            noticeBannerWrapper?.isHidden = true
+        } else {
+            noticeLabel.text = messages.joined(separator: "\n")
+            noticeActionButton.isHidden = !needsNetdiskAction
+            noticeBannerCard.isHidden = false
+            noticeBannerWrapper?.isHidden = false
+        }
+    }
+
+    private func rebuildMultiSeasonBar() {
+        for sub in seasonStack.arrangedSubviews {
+            seasonStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        if inLineSeasons.count >= 2 {
+            seasonSection.isHidden = false
+            for season in inLineSeasons {
+                let isSelected = season.seasonNumber == selectedInLineSeasonNumber
+                let btn = makeSeasonChip(title: "\(season.label)（\(season.episodeIndices.count)）", isSelected: isSelected) { [weak self] in
+                    guard let self = self else { return }
+                    MarcoHaptics.selection()
+                    self.selectedInLineSeasonNumber = season.seasonNumber
+                    self.selectedPage = 0
+                    self.focusedVisibleIndex = 0
+                    self.rebuildEpisodeOrderingForCurrentLine()
+                    self.rebuildMultiSeasonBar()
+                    self.renderEpisodesSection()
+                    self.triggerAsyncEpisodeMetadataEnrichment()
+                }
+                seasonStack.addArrangedSubview(btn)
+            }
+            return
+        }
+
+        if siblingSeasons.count >= 1 {
+            var allSeasons = siblingSeasons
+            let curIdentity = WorkAggregationService.extractIdentity(from: video)
+            let curSeasonNum = curIdentity.effectiveSeason
+            if !allSeasons.contains(where: { $0.seasonNumber == curSeasonNum }) {
+                allSeasons.append(
+                    SiblingSeasonItem(
+                        seasonNumber: curSeasonNum,
+                        label: "第 \(curSeasonNum) 季",
+                        site: activeSite,
+                        video: video
+                    )
+                )
+            }
+            allSeasons.sort { $0.seasonNumber < $1.seasonNumber }
+
+            if allSeasons.count >= 2 {
+                seasonSection.isHidden = false
+                for item in allSeasons {
+                    let isSelected = item.video.id == video.id && item.site.key == activeSite.key
+                    let btn = makeSeasonChip(title: item.label, isSelected: isSelected) { [weak self] in
+                        self?.switchToSiblingSeason(item)
+                    }
+                    seasonStack.addArrangedSubview(btn)
+                }
+                return
+            }
+        }
+
+        seasonSection.isHidden = true
+    }
+
+    private func makeSeasonChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
+        btn.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
+        btn.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
+        btn.applyContinuousCorners(15)
+        if !isSelected { btn.applyHairlineBorder() }
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return btn
+    }
+
+    private func renderEpisodesSection() {
+        let totalCount = orderedEpisodeIndices.count
+        episodesSection.isHidden = (currentActiveLine == nil || totalCount == 0)
+        episodesCountLabel.text = "共 \(totalCount) 集"
+        sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
+
+        // Range pagination chips when > 30 episodes (`1·50`, `51·100` or `1·30`, `31·N`)
+        for sub in paginationStack.arrangedSubviews {
+            paginationStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        if totalCount > 30 {
+            paginationScroll.isHidden = false
+            let pageSize = effectivePageSize
+            let pageCount = (totalCount + pageSize - 1) / pageSize
+            for p in 0..<pageCount {
+                let startNum = p * pageSize + 1
+                let endNum = min((p + 1) * pageSize, totalCount)
+                let isSelected = p == selectedPage
+                let chip = UIButton(type: .system)
+                chip.setTitle("\(startNum)·\(endNum)", for: .normal)
+                chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .bold : .medium)
+                chip.setTitleColor(isSelected ? .white : MarcoColors.secondaryText, for: .normal)
+                chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
+                chip.applyContinuousCorners(13)
+                chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+                chip.addAction(UIAction { [weak self] _ in
+                    guard let self = self else { return }
+                    MarcoHaptics.selection()
+                    self.selectedPage = p
+                    self.focusedVisibleIndex = 0
+                    self.renderEpisodesSection()
+                }, for: .touchUpInside)
+                paginationStack.addArrangedSubview(chip)
+            }
+        } else {
+            paginationScroll.isHidden = true
+        }
+
+        pillsCollectionView.reloadData()
+        stillsCollectionView.reloadData()
+    }
+
+    private func renderCastSection() {
+        let displayVideo = effectiveVideoForDisplay
+        castSectionView.isSitePrivate = activeSite.isEffectivelyPrivate
+        castSectionView.configure(
+            video: displayVideo,
+            isPrivacySpaceUnlocked: store.isPrivacySpaceUnlocked || activeSite.isEffectivelyPrivate
+        ) { [weak self] actorName in
+            self?.handleActorSelected(actorName)
+        }
+    }
+
+    // MARK: - User Actions & Switching
+
+    private func switchToSource(_ ref: WorkSourceRef) {
+        guard ref.id != activeSourceId else { return }
+        MarcoHaptics.selection()
+        let nextVideo = sourceDetailCache[ref.id] ?? ref.video
+        if nextVideo.poster != video.poster {
+            currentPosterImage = nil
+        }
+        activeSourceId = ref.id
+        activeSite = ref.site
+        video = nextVideo
+        selectedLineIndex = 0
+        selectedPage = 0
+        focusedVisibleIndex = 0
+        loadScrapeOverrides()
+        applyLineSortingAndScrape()
+        renderAllSections()
+        fetchDetailForCurrentSite()
+    }
+
+    private func switchToSiblingSeason(_ item: SiblingSeasonItem) {
+        guard !(item.video.id == video.id && item.site.key == activeSite.key) else { return }
+        MarcoHaptics.selection()
+        if item.video.poster != video.poster {
+            currentPosterImage = nil
+        }
+        activeSite = item.site
+        video = item.video
+        let ref = WorkSourceRef(site: item.site, video: item.video, identity: WorkAggregationService.extractIdentity(from: item.video))
+        activeSourceId = ref.id
+        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            aggregatedSources.insert(ref, at: 0)
+        }
+        selectedLineIndex = 0
+        selectedPage = 0
+        focusedVisibleIndex = 0
+        episodeMetaByNumber.removeAll()
+        loadScrapeOverrides()
+        applyLineSortingAndScrape()
+        renderAllSections()
+        fetchDetailForCurrentSite()
+    }
+
+    private func selectLine(at index: Int) {
+        guard index >= 0 && index < video.lines.count else { return }
+        MarcoHaptics.selection()
+        selectedLineIndex = index
+        selectedPage = 0
+        focusedVisibleIndex = 0
+        rebuildEpisodeOrderingForCurrentLine()
+        rebuildTier2LinePills()
+        updateNoticeBanner()
+        rebuildMultiSeasonBar()
+        renderEpisodesSection()
+        mediaBadgeRow.configure(video: effectiveVideoForDisplay, line: currentActiveLine, maxBadges: 7, compact: false)
+    }
+
+    @objc private func toggleSynopsisExpansion() {
+        MarcoHaptics.light()
+        isSynopsisExpanded.toggle()
+        synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        synopsisToggleButton.setTitle(isSynopsisExpanded ? "收起简介" : "展开全部", for: .normal)
+    }
+
+    @objc private func handleToggleEpisodeSort() {
+        MarcoHaptics.selection()
+        isDescending.toggle()
+        store.storage.updatePreferences { $0.episodesDescending = isDescending }
+        selectedPage = 0
+        focusedVisibleIndex = 0
+        rebuildEpisodeOrderingForCurrentLine()
+        renderEpisodesSection()
+    }
+
+    @objc private func handlePlayPrimary() {
+        MarcoHaptics.medium()
+        guard let line = currentActiveLine, !line.episodes.isEmpty else {
+            showAlert(title: "暂无可播放线路", message: "当前片源未返回有效的播放线路，可切换上方其他片源站点或前往搜索页。")
             return
         }
         let hist = matchingWatchHistory()
-        let epIdx = hist?.index ?? 0
+        let epIdx = min(max(0, hist?.index ?? (orderedEpisodeIndices.first ?? 0)), line.episodes.count - 1)
         let posMs = hist?.resumePosition ?? 0
         launchPlayer(lineIndex: selectedLineIndex, episodeIndex: epIdx, startPositionMs: posMs)
     }
 
     private func launchPlayer(lineIndex: Int, episodeIndex: Int, startPositionMs: Int) {
-        AppStateStore.shared.presentPlayer(
+        store.presentPlayer(
             from: self,
-            video: video,
-            site: site,
+            video: effectiveVideoForDisplay,
+            site: activeSite,
             lines: video.lines,
             initialLineIndex: lineIndex,
             initialEpisodeIndex: episodeIndex,
@@ -1000,39 +2078,78 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         )
     }
 
-    private func toggleFavorite() {
-        let store = AppStateStore.shared
-        _ = store.storage.toggleFavorite(
-            site: site.key,
-            video: video,
-            isPrivateSpace: site.isEffectivelyPrivate
+    @objc private func handleToggleFavorite() {
+        MarcoHaptics.light()
+        if let iv = favoriteButton.imageView {
+            MarcoSymbols.bounce(iv)
+        }
+        let nowFav = store.storage.toggleFavorite(
+            site: activeSite.key,
+            video: effectiveVideoForDisplay,
+            isPrivateSpace: activeSite.isEffectivelyPrivate
         )
-        if site.isEffectivelyPrivate {
+        if activeSite.isEffectivelyPrivate {
             NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         } else {
             store.notifyMutatedPublicData()
         }
-        applySnapshot()
+        renderHeroSection()
+
+        if let window = view.window {
+            FavoritePostcardFlightOverlay.play(
+                in: window,
+                video: effectiveVideoForDisplay,
+                posterImage: currentPosterImage ?? heroPosterImageView.image,
+                isFavorite: nowFav
+            )
+        }
     }
 
-    private func enqueueCurrentLineDownload() {
-        if site.isEffectivelyPrivate {
+    @objc private func handleOpenDrivePrioritySheet() {
+        MarcoHaptics.selection()
+        IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store) { [weak self] in
+            guard let self = self else { return }
+            self.applyLineSortingAndScrape()
+            self.renderAllSections()
+        }
+    }
+
+    @objc private func handleOpenScrapeSheet() {
+        MarcoHaptics.selection()
+        let activeLine = currentActiveLine
+        SeriesScrapeSheetViewController.presentSheet(
+            from: self,
+            store: store,
+            site: activeSite,
+            video: video,
+            lineName: activeLine?.name ?? "",
+            episodes: activeLine?.episodes ?? []
+        ) { [weak self] in
+            guard let self = self else { return }
+            self.loadScrapeOverrides()
+            self.episodeMetaByNumber.removeAll()
+            self.rebuildEpisodeOrderingForCurrentLine()
+            self.renderAllSections()
+            self.triggerAsyncEpisodeMetadataEnrichment()
+        }
+    }
+
+    @objc private func handleOpenDownloadPicker() {
+        MarcoHaptics.selection()
+        if activeSite.isEffectivelyPrivate {
             showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)
             return
         }
-        guard selectedLineIndex < video.lines.count,
-              !video.lines[selectedLineIndex].episodes.isEmpty
-        else {
+        guard let line = currentActiveLine, !line.episodes.isEmpty else {
             showAlert(title: "暂无可离线剧集", message: "当前片源暂未返回可供离线缓存的分集线路。")
             return
         }
-        let line = video.lines[selectedLineIndex]
         let picker = EpisodeDownloadPickerViewController(
-            videoTitle: video.title,
+            videoTitle: effectiveDisplayTitle,
             lineName: line.name,
             episodes: line.episodes
-        ) { [weak self] selectedIndices in
-            self?.enqueueDownloadEpisodes(indices: selectedIndices, in: line)
+        ) { [weak self] indices in
+            self?.enqueueDownloadEpisodes(indices: indices, in: line)
         }
         let options = MarcoModalOptions(
             detents: [.medium, .large],
@@ -1046,87 +2163,109 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         let validIndices = indices.filter { $0 >= 0 && $0 < line.episodes.count }
         guard !validIndices.isEmpty else { return }
 
+        let targetVideo = effectiveVideoForDisplay
+        let targetSite = activeSite
         let tasks: [DownloadTask] = validIndices.map { epIdx in
             let ep = line.episodes[epIdx]
             return DownloadTask(
-                id: "\(site.key)_\(video.id)_\(line.id)_\(epIdx)",
-                siteKey: site.key,
-                siteName: site.name,
-                siteApi: site.api,
-                siteType: site.type,
-                videoId: video.id,
-                title: video.title,
-                poster: video.poster,
+                id: "\(targetSite.key)_\(targetVideo.id)_\(line.id)_\(epIdx)",
+                siteKey: targetSite.key,
+                siteName: targetSite.name,
+                siteApi: targetSite.api,
+                siteType: targetSite.type,
+                videoId: targetVideo.id,
+                title: targetVideo.title,
+                poster: targetVideo.poster,
                 lineName: line.name,
                 episodeName: ep.name,
                 episodeIndex: epIdx,
                 sourceUrl: ep.url,
                 headers: ep.headers,
-                sourceSite: site,
-                isPrivate: site.isEffectivelyPrivate,
-                subscriptionId: site.subscriptionId
+                sourceSite: targetSite,
+                isPrivate: targetSite.isEffectivelyPrivate,
+                subscriptionId: targetSite.subscriptionId
             )
         }
 
+        let downloadManager = store.downloadManager
         Task { [weak self] in
-            guard let self = self else { return }
             var queuedCount = 0
             for task in tasks {
-                let res = await AppStateStore.shared.downloadManager.enqueue(task)
-                if res.status != .failed {
-                    queuedCount += 1
-                }
+                let res = await downloadManager.enqueue(task)
+                if res.status != .failed { queuedCount += 1 }
             }
-            await MainActor.run {
-                let detailMsg: String
-                if queuedCount == 1, let onlyIdx = validIndices.first {
-                    detailMsg = "《\(self.video.title)》\(line.episodes[onlyIdx].name) 已加入片库下载队列。"
-                } else {
-                    detailMsg = "《\(self.video.title)》共 \(queuedCount) 集已加入片库下载队列。"
-                }
-                self.showAlert(title: "已加入离线缓存", message: detailMsg)
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                let msg = queuedCount == 1
+                    ? "《\(targetVideo.title)》\(line.episodes[validIndices[0]].name) 已加入片库离线下载队列。"
+                    : "《\(targetVideo.title)》共 \(queuedCount) 集已加入片库离线下载队列。"
+                self.showAlert(title: "已加入离线缓存", message: msg)
             }
         }
     }
 
-    private func presentAiWatchBrief() {
-        let store = AppStateStore.shared
-        guard !site.isEffectivelyPrivate && !store.isPrivacySpaceUnlocked else {
+    @objc private func handleOpenAiWatchBrief() {
+        MarcoHaptics.selection()
+        guard !activeSite.isEffectivelyPrivate && !store.isPrivacySpaceUnlocked else {
             showAlert(title: "隐私保护", message: "隐私空间已自动熔断外部 AI 网络调用。")
             return
         }
         guard store.isAiLabUnlocked else {
-            showAlert(title: "AI 观影实验室未解锁", message: "请先前往「设置 → AI 观影实验室」输入 Ed25519 口令解锁后再使用无剧透观影导览。")
+            showAlert(title: "AI 观影实验室未解锁", message: "请先前往「设置 → AI 观影实验室」输入口令解锁后再使用无剧透观影导览。")
             return
         }
         let aiCfg = store.storage.aiConfig()
-        guard aiCfg.enabled else {
-            showAlert(title: "AI 观影能力未开启", message: "请前往「设置 → AI 观影实验室」开启 AI 观影能力并配置模型接口。")
-            return
-        }
-        guard aiCfg.spoilerFreeRecapEnabled else {
-            showAlert(title: "无剧透观影导览已关闭", message: "请前往「设置 → AI 观影实验室」开启「无剧透观影导览」开关。")
+        guard aiCfg.enabled && aiCfg.spoilerFreeRecapEnabled else {
+            showAlert(title: "AI 观影导览未开启", message: "请前往「设置 → AI 观影实验室」开启 AI 观影能力与「无剧透观影导览」。")
             return
         }
 
         let loading = UIAlertController(title: "AI 观影导览", message: "正在生成无剧透观影看点…", preferredStyle: .alert)
         present(loading, animated: true)
 
-        Task { [weak self] in
-            guard let self = self else { return }
+        let displayVideo = effectiveVideoForDisplay
+        let aiService = store.aiService
+        Task {
             do {
-                let res = try await store.aiService.complete(
+                let res = try await aiService.complete(
                     systemPrompt: "你是一位克制专业的影评人，请用不超过120字的中文生成无剧透观影导览。",
-                    userPrompt: "片名：\(self.video.title)\n年份：\(self.video.year)\n类型：\(self.video.tag)\n简介：\(self.video.description)",
+                    userPrompt: "片名：\(displayVideo.title)\n年份：\(displayVideo.year)\n类型：\(displayVideo.tag)\n简介：\(displayVideo.description)",
                     preferFastModel: true,
                     isPrivateSpace: false
                 )
-                loading.message = res.text
-                loading.addAction(UIAlertAction(title: "关闭", style: .default))
+                await MainActor.run {
+                    loading.message = res.text
+                    loading.addAction(UIAlertAction(title: "关闭", style: .default))
+                }
             } catch {
-                loading.message = error.localizedDescription
-                loading.addAction(UIAlertAction(title: "关闭", style: .default))
+                await MainActor.run {
+                    loading.message = error.localizedDescription
+                    loading.addAction(UIAlertAction(title: "关闭", style: .default))
+                }
             }
+        }
+    }
+
+    @objc private func handleJumpToSearchForTitle() {
+        MarcoHaptics.selection()
+        handleActorSelected(effectiveDisplayTitle)
+    }
+
+    @objc private func handleOpenConfigCenter() {
+        MarcoHaptics.selection()
+        ConfigCenterViewController.presentSheet(from: self, store: store)
+    }
+
+    private func handleActorSelected(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let custom = onActorSearch {
+            custom(trimmed)
+        } else if let coordinator = marcoRootCoordinator {
+            coordinator.openSearch(withQuery: trimmed)
+        } else {
+            let searchVC = SearchViewController(store: store, initialQuery: trimmed)
+            navigationController?.pushViewController(searchVC, animated: true)
         }
     }
 
@@ -1136,11 +2275,143 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         present(alert, animated: true)
     }
 
+    // MARK: - Dual-Row Linked UICollectionViewDataSource & Delegate
+
+    public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        currentPageEpisodeIndices.count
+    }
+
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        cellForItemAt indexPath: IndexPath
+    ) -> UICollectionViewCell {
+        let pageIndices = currentPageEpisodeIndices
+        guard let line = currentActiveLine, indexPath.item < pageIndices.count else {
+            return UICollectionViewCell()
+        }
+        let origIdx = pageIndices[indexPath.item]
+        let ep = line.episodes[origIdx]
+        let scraped = scrapedLineResult.infoForOriginalIndex(origIdx)
+        let hist = matchingWatchHistory()
+        let isWatched = hist?.index == origIdx
+        let isFocused = indexPath.item == focusedVisibleIndex
+
+        if collectionView === pillsCollectionView {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: EpisodeIndexPillCell.reuseIdentifier,
+                for: indexPath
+            ) as! EpisodeIndexPillCell
+            let pillTitle: String
+            if let num = scraped?.resolvedEpisodeNumber, num > 0 {
+                pillTitle = "\(num)"
+            } else {
+                pillTitle = ep.name.count <= 6 ? ep.name : "\(origIdx + 1)"
+            }
+            cell.configure(text: pillTitle, isFocused: isFocused, isWatched: isWatched)
+            return cell
+        }
+
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: EpisodeStillCardCell.reuseIdentifier,
+            for: indexPath
+        ) as! EpisodeStillCardCell
+        let epNum = scraped?.resolvedEpisodeNumber ?? (origIdx + 1)
+        let meta = episodeMetaByNumber[epNum]
+        let fallbackStill: String? = (!fallbackStillUrls.isEmpty)
+            ? fallbackStillUrls[(max(0, epNum - 1)) % fallbackStillUrls.count]
+            : effectiveVideoForDisplay.poster
+        let progress: Double? = (hist?.index == origIdx) ? hist?.progressFraction : nil
+        cell.configure(
+            episode: ep,
+            lineName: line.name,
+            meta: meta,
+            fallbackStillUrl: fallbackStill,
+            videoTitle: effectiveDisplayTitle,
+            isFocused: isFocused,
+            watchProgress: progress,
+            isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        )
+        return cell
+    }
+
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        layout collectionViewLayout: UICollectionViewLayout,
+        sizeForItemAt indexPath: IndexPath
+    ) -> CGSize {
+        if collectionView === stillsCollectionView {
+            return CGSize(width: 220, height: 212)
+        }
+        let pageIndices = currentPageEpisodeIndices
+        guard let line = currentActiveLine, indexPath.item < pageIndices.count else {
+            return CGSize(width: 48, height: 34)
+        }
+        let origIdx = pageIndices[indexPath.item]
+        let scraped = scrapedLineResult.infoForOriginalIndex(origIdx)
+        let text: String
+        if let num = scraped?.resolvedEpisodeNumber, num > 0 {
+            text = "\(num)"
+        } else {
+            let name = line.episodes[origIdx].name
+            text = name.count <= 6 ? name : "\(origIdx + 1)"
+        }
+        let measured = (text as NSString).size(withAttributes: [
+            .font: MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold),
+        ]).width
+        return CGSize(width: max(46, ceil(measured) + 26), height: 34)
+    }
+
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard case .episode(let lineIdx, let originalEpIdx, _) = dataSource.itemIdentifier(for: indexPath) else {
+        let pageIndices = currentPageEpisodeIndices
+        guard indexPath.item < pageIndices.count else { return }
+        let origIdx = pageIndices[indexPath.item]
+
+        if collectionView === pillsCollectionView {
+            MarcoHaptics.selection()
+            if focusedVisibleIndex == indexPath.item {
+                // Second tap on already-focused pill launches playback immediately.
+                launchPlayer(lineIndex: selectedLineIndex, episodeIndex: origIdx, startPositionMs: 0)
+                return
+            }
+            focusedVisibleIndex = indexPath.item
+            pillsCollectionView.reloadData()
+            stillsCollectionView.reloadData()
+            stillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+            pillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
             return
         }
+
+        // Tapping any 16:9 episode still card launches playback directly.
         MarcoHaptics.medium()
-        launchPlayer(lineIndex: lineIdx, episodeIndex: originalEpIdx, startPositionMs: 0)
+        focusedVisibleIndex = indexPath.item
+        pillsCollectionView.reloadData()
+        launchPlayer(lineIndex: selectedLineIndex, episodeIndex: origIdx, startPositionMs: 0)
+    }
+
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        syncPillFocusFromStillsScroll(scrollView)
+    }
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            syncPillFocusFromStillsScroll(scrollView)
+        }
+    }
+
+    private func syncPillFocusFromStillsScroll(_ targetScroll: UIScrollView) {
+        guard targetScroll === stillsCollectionView else { return }
+        let centerPoint = CGPoint(
+            x: stillsCollectionView.contentOffset.x + stillsCollectionView.bounds.width * 0.35,
+            y: stillsCollectionView.bounds.midY
+        )
+        guard let indexPath = stillsCollectionView.indexPathForItem(at: centerPoint),
+              indexPath.item != focusedVisibleIndex,
+              indexPath.item < currentPageEpisodeIndices.count
+        else { return }
+        focusedVisibleIndex = indexPath.item
+        pillsCollectionView.reloadData()
+        if indexPath.item < pillsCollectionView.numberOfItems(inSection: 0) {
+            pillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
+        }
     }
 }

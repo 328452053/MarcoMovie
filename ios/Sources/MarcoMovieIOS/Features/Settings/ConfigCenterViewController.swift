@@ -1,0 +1,1306 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+// Marco Movie iOS — Unified Config Center (1:1 Port of flutter/lib/ui/netdisk_sheet.dart)
+
+import MarcoIOSCore
+import UIKit
+
+// MARK: - Brand Visual Styling for All 5 Personal Netdisks
+
+internal struct NetdiskBrandStyle {
+    let provider: NetdiskProvider
+    let colorStart: UIColor
+    let colorEnd: UIColor
+    let symbolName: String
+    let shortTag: String
+    let manualPlaceholder: String
+
+    static func style(for provider: NetdiskProvider) -> NetdiskBrandStyle {
+        switch provider {
+        case .quark:
+            return NetdiskBrandStyle(
+                provider: .quark,
+                colorStart: UIColor(red: 0.24, green: 0.42, blue: 0.98, alpha: 1.0),
+                colorEnd: UIColor(red: 0.36, green: 0.24, blue: 0.88, alpha: 1.0),
+                symbolName: "bolt.circle.fill",
+                shortTag: "夸父4K",
+                manualPlaceholder: "粘贴夸克 Cookie（含 __pus / __puus）…"
+            )
+        case .uc:
+            return NetdiskBrandStyle(
+                provider: .uc,
+                colorStart: UIColor(red: 0.98, green: 0.54, blue: 0.14, alpha: 1.0),
+                colorEnd: UIColor(red: 0.88, green: 0.32, blue: 0.12, alpha: 1.0),
+                symbolName: "flame.fill",
+                shortTag: "优汐4K",
+                manualPlaceholder: "粘贴 UC 网盘 Cookie（含 __pus / __puus）…"
+            )
+        case .ali:
+            return NetdiskBrandStyle(
+                provider: .ali,
+                colorStart: UIColor(red: 0.38, green: 0.40, blue: 0.96, alpha: 1.0),
+                colorEnd: UIColor(red: 0.24, green: 0.26, blue: 0.78, alpha: 1.0),
+                symbolName: "icloud.fill",
+                shortTag: "阿狸4K",
+                manualPlaceholder: "粘贴阿里云盘 refresh_token 或 ali_token=…"
+            )
+        case .baidu:
+            return NetdiskBrandStyle(
+                provider: .baidu,
+                colorStart: UIColor(red: 0.06, green: 0.54, blue: 0.96, alpha: 1.0),
+                colorEnd: UIColor(red: 0.04, green: 0.34, blue: 0.82, alpha: 1.0),
+                symbolName: "cloud.fill",
+                shortTag: "嘟嘟4K",
+                manualPlaceholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）…"
+            )
+        case .drive115:
+            return NetdiskBrandStyle(
+                provider: .drive115,
+                colorStart: UIColor(red: 0.08, green: 0.66, blue: 0.58, alpha: 1.0),
+                colorEnd: UIColor(red: 0.05, green: 0.44, blue: 0.46, alpha: 1.0),
+                symbolName: "externaldrive.fill.badge.icloud",
+                shortTag: "115原画",
+                manualPlaceholder: "粘贴 115 Cookie（含 UID / CID / SEID）…"
+            )
+        }
+    }
+}
+
+// MARK: - Gradient Squircle Icon Badge
+
+private final class BrandSquircleBadgeView: UIView {
+    private let gradient = CAGradientLayer()
+    private let gloss = CAGradientLayer()
+    private let iconView = UIImageView()
+
+    init(colorStart: UIColor, colorEnd: UIColor, symbolName: String, cornerRadius: CGFloat = 12, iconSize: CGFloat = 20) {
+        super.init(frame: .zero)
+        applyContinuousCorners(cornerRadius)
+        gradient.colors = [colorStart.cgColor, colorEnd.cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 0)
+        gradient.endPoint = CGPoint(x: 1, y: 1)
+        layer.addSublayer(gradient)
+
+        gloss.colors = [UIColor(white: 1, alpha: 0.22).cgColor, UIColor(white: 1, alpha: 0).cgColor]
+        gloss.startPoint = CGPoint(x: 0.5, y: 0)
+        gloss.endPoint = CGPoint(x: 0.5, y: 1)
+        layer.addSublayer(gloss)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.image = MarcoSymbols.image(symbolName, pointSize: iconSize, weight: .semibold, hierarchicalColor: .white)
+        addSubview(iconView)
+
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradient.frame = bounds
+        gloss.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height * 0.42)
+        CATransaction.commit()
+    }
+}
+
+// MARK: - Expandable Brand Netdisk Card
+
+private final class ExpandableNetdiskCardView: UIView {
+    let provider: NetdiskProvider
+    private let brand: NetdiskBrandStyle
+
+    private let mainStack = UIStackView()
+    private let headerControl = UIControl()
+    private let badgeView: BrandSquircleBadgeView
+    private let titleLabel = UILabel()
+    private let lineTagLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let statusPill = UILabel()
+    private let chevronView = UIImageView()
+
+    private let detailStack = UIStackView()
+    private let divider = UIView()
+    private let actionRowPrimary = UIStackView()
+    private let webAuthButton = UIButton(type: .system)
+    private let qrAuthButton = UIButton(type: .system)
+
+    private let actionRowSecondary = UIStackView()
+    private let browseButton = UIButton(type: .system)
+    private let logoutButton = UIButton(type: .system)
+
+    // Inline QR Container
+    private let qrContainer = UIView()
+    private let qrImageView = UIImageView()
+    private let qrSpinner = UIActivityIndicatorView(style: .medium)
+    private let qrStatusLabel = UILabel()
+    private let qrActionsStack = UIStackView()
+    private let qrOpenAppButton = UIButton(type: .system)
+    private let qrShareButton = UIButton(type: .system)
+    private let qrRefreshButton = UIButton(type: .system)
+    private let qrCancelButton = UIButton(type: .system)
+
+    // Inline Manual Cookie/Token Box
+    private let manualContainer = UIView()
+    private let manualHeaderLabel = UILabel()
+    private let manualTextView = UITextView()
+    private let manualFeedbackLabel = UILabel()
+    private let manualButtonsStack = UIStackView()
+    private let pasteButton = UIButton(type: .system)
+    private let verifySaveButton = UIButton(type: .system)
+
+    var onToggleExpand: (() -> Void)?
+    var onWebAuth: (() -> Void)?
+    var onStartQr: (() -> Void)?
+    var onCancelQr: (() -> Void)?
+    var onOpenQrApp: (() -> Void)?
+    var onShareQr: ((UIView) -> Void)?
+    var onBrowse: (() -> Void)?
+    var onLogout: (() -> Void)?
+    var onSaveManual: ((String) -> Void)?
+
+    private var isExpandedState = false
+
+    init(provider: NetdiskProvider) {
+        self.provider = provider
+        self.brand = NetdiskBrandStyle.style(for: provider)
+        self.badgeView = BrandSquircleBadgeView(
+            colorStart: brand.colorStart,
+            colorEnd: brand.colorEnd,
+            symbolName: brand.symbolName,
+            cornerRadius: 12,
+            iconSize: 19
+        )
+        super.init(frame: .zero)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = MarcoColors.cardSurface
+        applyContinuousCorners(MarcoRadii.card)
+        applyHairlineBorder()
+
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.axis = .vertical
+        mainStack.spacing = 0
+        addSubview(mainStack)
+
+        NSLayoutConstraint.activate([
+            mainStack.topAnchor.constraint(equalTo: topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        setupHeader()
+        setupDetailBody()
+    }
+
+    private func setupHeader() {
+        headerControl.translatesAutoresizingMaskIntoConstraints = false
+        headerControl.addTarget(self, action: #selector(handleHeaderTap), for: .touchUpInside)
+        mainStack.addArrangedSubview(headerControl)
+
+        badgeView.translatesAutoresizingMaskIntoConstraints = false
+        badgeView.isUserInteractionEnabled = false
+        headerControl.addSubview(badgeView)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = provider.displayName
+        titleLabel.font = MarcoTypography.bodySemibold
+        titleLabel.textColor = MarcoColors.primaryText
+
+        lineTagLabel.translatesAutoresizingMaskIntoConstraints = false
+        lineTagLabel.text = "  \(brand.shortTag)  "
+        lineTagLabel.font = MarcoTypography.badge
+        lineTagLabel.textColor = brand.colorStart
+        lineTagLabel.backgroundColor = brand.colorStart.withAlphaComponent(0.14)
+        lineTagLabel.applyContinuousCorners(6)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+
+        statusPill.translatesAutoresizingMaskIntoConstraints = false
+        statusPill.font = MarcoTypography.badge
+        statusPill.textAlignment = .center
+        statusPill.applyContinuousCorners(9)
+        statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.image = MarcoSymbols.image(
+            "chevron.down",
+            pointSize: 13,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.tertiaryText
+        )
+        chevronView.contentMode = .scaleAspectFit
+
+        headerControl.addSubview(titleLabel)
+        headerControl.addSubview(lineTagLabel)
+        headerControl.addSubview(subtitleLabel)
+        headerControl.addSubview(statusPill)
+        headerControl.addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            headerControl.heightAnchor.constraint(greaterThanOrEqualToConstant: 70),
+
+            badgeView.leadingAnchor.constraint(equalTo: headerControl.leadingAnchor, constant: 14),
+            badgeView.centerYAnchor.constraint(equalTo: headerControl.centerYAnchor),
+            badgeView.widthAnchor.constraint(equalToConstant: 42),
+            badgeView.heightAnchor.constraint(equalToConstant: 42),
+
+            titleLabel.topAnchor.constraint(equalTo: headerControl.topAnchor, constant: 14),
+            titleLabel.leadingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: 12),
+
+            lineTagLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            lineTagLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
+            lineTagLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -8),
+            lineTagLabel.heightAnchor.constraint(equalToConstant: 18),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -10),
+            subtitleLabel.bottomAnchor.constraint(equalTo: headerControl.bottomAnchor, constant: -14),
+
+            chevronView.trailingAnchor.constraint(equalTo: headerControl.trailingAnchor, constant: -14),
+            chevronView.centerYAnchor.constraint(equalTo: headerControl.centerYAnchor),
+            chevronView.widthAnchor.constraint(equalToConstant: 14),
+            chevronView.heightAnchor.constraint(equalToConstant: 14),
+
+            statusPill.trailingAnchor.constraint(equalTo: chevronView.leadingAnchor, constant: -8),
+            statusPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            statusPill.heightAnchor.constraint(equalToConstant: 20),
+        ])
+    }
+
+    private func setupDetailBody() {
+        detailStack.axis = .vertical
+        detailStack.spacing = 12
+        detailStack.isLayoutMarginsRelativeArrangement = true
+        detailStack.layoutMargins = UIEdgeInsets(top: 0, left: 14, bottom: 14, right: 14)
+        detailStack.isHidden = true
+        mainStack.addArrangedSubview(detailStack)
+
+        divider.backgroundColor = MarcoColors.separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)).isActive = true
+        detailStack.addArrangedSubview(divider)
+
+        // Row 1: Web Auth + QR Login
+        styleActionPill(
+            webAuthButton,
+            title: "网页授权登录",
+            symbol: "safari.fill",
+            fillColor: brand.colorStart,
+            foreground: .white
+        )
+        webAuthButton.addTarget(self, action: #selector(handleWebAuth), for: .touchUpInside)
+
+        styleActionPill(
+            qrAuthButton,
+            title: "二维码扫码登录",
+            symbol: "qrcode",
+            fillColor: MarcoColors.subtleFill,
+            foreground: MarcoColors.primaryText
+        )
+        qrAuthButton.addTarget(self, action: #selector(handleStartQr), for: .touchUpInside)
+
+        actionRowPrimary.axis = .horizontal
+        actionRowPrimary.distribution = .fillEqually
+        actionRowPrimary.spacing = 10
+        actionRowPrimary.addArrangedSubview(webAuthButton)
+        actionRowPrimary.addArrangedSubview(qrAuthButton)
+        detailStack.addArrangedSubview(actionRowPrimary)
+
+        // Row 2: Browse + Logout (visible when logged in)
+        styleActionPill(
+            browseButton,
+            title: "浏览网盘文件",
+            symbol: "folder.fill",
+            fillColor: MarcoColors.accentTint.withAlphaComponent(0.14),
+            foreground: MarcoColors.accentTint
+        )
+        browseButton.addTarget(self, action: #selector(handleBrowse), for: .touchUpInside)
+
+        styleActionPill(
+            logoutButton,
+            title: "退出登录",
+            symbol: "rectangle.portrait.and.arrow.right",
+            fillColor: MarcoColors.destructive.withAlphaComponent(0.12),
+            foreground: MarcoColors.destructive
+        )
+        logoutButton.addTarget(self, action: #selector(handleLogout), for: .touchUpInside)
+
+        actionRowSecondary.axis = .horizontal
+        actionRowSecondary.distribution = .fillEqually
+        actionRowSecondary.spacing = 10
+        actionRowSecondary.addArrangedSubview(browseButton)
+        actionRowSecondary.addArrangedSubview(logoutButton)
+        detailStack.addArrangedSubview(actionRowSecondary)
+
+        // Inline QR Panel
+        qrContainer.backgroundColor = MarcoColors.elevatedSurface
+        qrContainer.applyContinuousCorners(14)
+        qrContainer.applyHairlineBorder()
+        qrContainer.isHidden = true
+
+        let qrVStack = UIStackView()
+        qrVStack.translatesAutoresizingMaskIntoConstraints = false
+        qrVStack.axis = .vertical
+        qrVStack.alignment = .center
+        qrVStack.spacing = 10
+        qrContainer.addSubview(qrVStack)
+
+        let qrImageWrap = UIView()
+        qrImageWrap.translatesAutoresizingMaskIntoConstraints = false
+        qrImageWrap.backgroundColor = .white
+        qrImageWrap.applyContinuousCorners(12)
+        qrImageWrap.widthAnchor.constraint(equalToConstant: 172).isActive = true
+        qrImageWrap.heightAnchor.constraint(equalToConstant: 172).isActive = true
+
+        qrImageView.translatesAutoresizingMaskIntoConstraints = false
+        qrImageView.contentMode = .scaleAspectFit
+        qrImageWrap.addSubview(qrImageView)
+
+        qrSpinner.translatesAutoresizingMaskIntoConstraints = false
+        qrSpinner.color = .darkGray
+        qrImageWrap.addSubview(qrSpinner)
+
+        NSLayoutConstraint.activate([
+            qrImageView.topAnchor.constraint(equalTo: qrImageWrap.topAnchor, constant: 8),
+            qrImageView.leadingAnchor.constraint(equalTo: qrImageWrap.leadingAnchor, constant: 8),
+            qrImageView.trailingAnchor.constraint(equalTo: qrImageWrap.trailingAnchor, constant: -8),
+            qrImageView.bottomAnchor.constraint(equalTo: qrImageWrap.bottomAnchor, constant: -8),
+            qrSpinner.centerXAnchor.constraint(equalTo: qrImageWrap.centerXAnchor),
+            qrSpinner.centerYAnchor.constraint(equalTo: qrImageWrap.centerYAnchor),
+        ])
+
+        qrStatusLabel.font = MarcoTypography.caption
+        qrStatusLabel.textColor = MarcoColors.secondaryText
+        qrStatusLabel.textAlignment = .center
+        qrStatusLabel.numberOfLines = 0
+
+        styleCompactPill(qrOpenAppButton, title: "打开 App", symbol: "arrow.up.forward.app")
+        qrOpenAppButton.addTarget(self, action: #selector(handleOpenQrApp), for: .touchUpInside)
+
+        styleCompactPill(qrShareButton, title: "分享/保存", symbol: "square.and.arrow.up")
+        qrShareButton.addTarget(self, action: #selector(handleShareQr), for: .touchUpInside)
+
+        styleCompactPill(qrRefreshButton, title: "刷新码", symbol: "arrow.clockwise")
+        qrRefreshButton.addTarget(self, action: #selector(handleStartQr), for: .touchUpInside)
+
+        styleCompactPill(qrCancelButton, title: "关闭", symbol: "xmark")
+        qrCancelButton.addTarget(self, action: #selector(handleCancelQr), for: .touchUpInside)
+
+        qrActionsStack.axis = .horizontal
+        qrActionsStack.spacing = 6
+        qrActionsStack.distribution = .fillProportionally
+        qrActionsStack.addArrangedSubview(qrOpenAppButton)
+        qrActionsStack.addArrangedSubview(qrShareButton)
+        qrActionsStack.addArrangedSubview(qrRefreshButton)
+        qrActionsStack.addArrangedSubview(qrCancelButton)
+
+        qrVStack.addArrangedSubview(qrImageWrap)
+        qrVStack.addArrangedSubview(qrStatusLabel)
+        qrVStack.addArrangedSubview(qrActionsStack)
+
+        NSLayoutConstraint.activate([
+            qrVStack.topAnchor.constraint(equalTo: qrContainer.topAnchor, constant: 14),
+            qrVStack.leadingAnchor.constraint(equalTo: qrContainer.leadingAnchor, constant: 12),
+            qrVStack.trailingAnchor.constraint(equalTo: qrContainer.trailingAnchor, constant: -12),
+            qrVStack.bottomAnchor.constraint(equalTo: qrContainer.bottomAnchor, constant: -14),
+        ])
+        detailStack.addArrangedSubview(qrContainer)
+
+        // Inline Manual Cookie/Token Panel
+        manualContainer.backgroundColor = MarcoColors.elevatedSurface
+        manualContainer.applyContinuousCorners(12)
+        manualContainer.applyHairlineBorder()
+
+        let manualVStack = UIStackView()
+        manualVStack.translatesAutoresizingMaskIntoConstraints = false
+        manualVStack.axis = .vertical
+        manualVStack.spacing = 8
+        manualContainer.addSubview(manualVStack)
+
+        manualHeaderLabel.text = "手动粘贴 Cookie / Token（存入 Apple Keychain）"
+        manualHeaderLabel.font = MarcoTypography.caption
+        manualHeaderLabel.textColor = MarcoColors.secondaryText
+
+        manualTextView.translatesAutoresizingMaskIntoConstraints = false
+        manualTextView.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        manualTextView.textColor = MarcoColors.primaryText
+        manualTextView.backgroundColor = MarcoColors.cardSurface
+        manualTextView.autocorrectionType = .no
+        manualTextView.autocapitalizationType = .none
+        manualTextView.spellCheckingType = .no
+        manualTextView.applyContinuousCorners(9)
+        manualTextView.applyHairlineBorder()
+        manualTextView.textContainerInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        manualTextView.heightAnchor.constraint(equalToConstant: 66).isActive = true
+
+        manualFeedbackLabel.font = MarcoTypography.caption
+        manualFeedbackLabel.numberOfLines = 0
+        manualFeedbackLabel.isHidden = true
+
+        styleCompactPill(pasteButton, title: "粘贴剪贴板", symbol: "doc.on.clipboard")
+        pasteButton.addTarget(self, action: #selector(handlePaste), for: .touchUpInside)
+
+        styleActionPill(
+            verifySaveButton,
+            title: provider == .quark ? "验证并保存" : "立即验证保存",
+            symbol: "checkmark.shield.fill",
+            fillColor: MarcoColors.primaryActionFill,
+            foreground: MarcoColors.primaryActionForeground,
+            height: 34
+        )
+        verifySaveButton.addTarget(self, action: #selector(handleSaveManual), for: .touchUpInside)
+
+        manualButtonsStack.axis = .horizontal
+        manualButtonsStack.spacing = 8
+        manualButtonsStack.addArrangedSubview(pasteButton)
+        manualButtonsStack.addArrangedSubview(verifySaveButton)
+
+        manualVStack.addArrangedSubview(manualHeaderLabel)
+        manualVStack.addArrangedSubview(manualTextView)
+        manualVStack.addArrangedSubview(manualFeedbackLabel)
+        manualVStack.addArrangedSubview(manualButtonsStack)
+
+        NSLayoutConstraint.activate([
+            manualVStack.topAnchor.constraint(equalTo: manualContainer.topAnchor, constant: 10),
+            manualVStack.leadingAnchor.constraint(equalTo: manualContainer.leadingAnchor, constant: 10),
+            manualVStack.trailingAnchor.constraint(equalTo: manualContainer.trailingAnchor, constant: -10),
+            manualVStack.bottomAnchor.constraint(equalTo: manualContainer.bottomAnchor, constant: -10),
+        ])
+        detailStack.addArrangedSubview(manualContainer)
+    }
+
+    private func styleActionPill(
+        _ button: UIButton,
+        title: String,
+        symbol: String,
+        fillColor: UIColor,
+        foreground: UIColor,
+        height: CGFloat = 38
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(" \(title)", for: .normal)
+        button.setTitleColor(foreground, for: .normal)
+        button.tintColor = foreground
+        button.titleLabel?.font = MarcoTypography.caption
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.setImage(MarcoSymbols.image(symbol, pointSize: 13, weight: .semibold, hierarchicalColor: foreground), for: .normal)
+        button.backgroundColor = fillColor
+        button.applyContinuousCorners(10)
+        button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        button.heightAnchor.constraint(equalToConstant: height).isActive = true
+    }
+
+    private func styleCompactPill(_ button: UIButton, title: String, symbol: String) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(" \(title)", for: .normal)
+        button.setTitleColor(MarcoColors.primaryText, for: .normal)
+        button.tintColor = MarcoColors.accentTint
+        button.titleLabel?.font = MarcoTypography.badge
+        button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .medium, hierarchicalColor: MarcoColors.accentTint), for: .normal)
+        button.backgroundColor = MarcoColors.subtleFill
+        button.applyContinuousCorners(9)
+        button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+    }
+
+    func update(
+        isLoggedIn: Bool,
+        isUsable: Bool,
+        accountSummary: String,
+        expanded: Bool,
+        existingCredential: String,
+        validationNote: (text: String, isError: Bool)?
+    ) {
+        isExpandedState = expanded
+        detailStack.isHidden = !expanded
+        chevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+
+        if isLoggedIn && isUsable {
+            statusPill.text = "  已授权  "
+            statusPill.textColor = MarcoColors.success
+            statusPill.backgroundColor = MarcoColors.success.withAlphaComponent(0.15)
+        } else if isLoggedIn {
+            statusPill.text = "  待校验  "
+            statusPill.textColor = MarcoColors.ratingGold
+            statusPill.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.16)
+        } else {
+            statusPill.text = "  未登录  "
+            statusPill.textColor = MarcoColors.tertiaryText
+            statusPill.backgroundColor = MarcoColors.subtleFill
+        }
+
+        subtitleLabel.text = accountSummary
+        actionRowSecondary.isHidden = !isLoggedIn
+
+        if !manualTextView.isFirstResponder {
+            if !existingCredential.isEmpty {
+                let extracted = NetdiskSessionValidator.extractCookieHeader(
+                    driveKey: provider.rawValue,
+                    credential: existingCredential
+                )
+                manualTextView.text = extracted
+                manualTextView.textColor = MarcoColors.primaryText
+            } else if manualTextView.text.isEmpty {
+                manualTextView.text = ""
+            }
+        }
+        manualHeaderLabel.text = brand.manualPlaceholder
+
+        if let note = validationNote, !note.text.isEmpty {
+            manualFeedbackLabel.isHidden = false
+            manualFeedbackLabel.text = note.text
+            manualFeedbackLabel.textColor = note.isError ? MarcoColors.destructive : MarcoColors.success
+        } else {
+            manualFeedbackLabel.isHidden = true
+        }
+    }
+
+    func updateQrState(active: Bool, loading: Bool, qrImage: UIImage?, statusText: String, canOpenApp: Bool) {
+        qrContainer.isHidden = !active
+        if loading {
+            qrSpinner.startAnimating()
+        } else {
+            qrSpinner.stopAnimating()
+        }
+        qrImageView.image = qrImage
+        qrStatusLabel.text = statusText
+        qrOpenAppButton.isHidden = !canOpenApp
+        qrShareButton.isEnabled = qrImage != nil
+    }
+
+    func setSavingManual(_ saving: Bool) {
+        verifySaveButton.isEnabled = !saving
+        let title = saving ? " 正在验证…" : (provider == .quark ? " 验证并保存" : " 立即验证保存")
+        verifySaveButton.setTitle(title, for: .normal)
+    }
+
+    @objc private func handleHeaderTap() {
+        MarcoHaptics.selection()
+        onToggleExpand?()
+    }
+
+    @objc private func handleWebAuth() {
+        MarcoHaptics.selection()
+        onWebAuth?()
+    }
+
+    @objc private func handleStartQr() {
+        MarcoHaptics.selection()
+        onStartQr?()
+    }
+
+    @objc private func handleCancelQr() {
+        MarcoHaptics.light()
+        onCancelQr?()
+    }
+
+    @objc private func handleOpenQrApp() {
+        MarcoHaptics.selection()
+        onOpenQrApp?()
+    }
+
+    @objc private func handleShareQr() {
+        MarcoHaptics.selection()
+        onShareQr?(qrShareButton)
+    }
+
+    @objc private func handleBrowse() {
+        MarcoHaptics.selection()
+        onBrowse?()
+    }
+
+    @objc private func handleLogout() {
+        MarcoHaptics.warning()
+        onLogout?()
+    }
+
+    @objc private func handlePaste() {
+        MarcoHaptics.light()
+        if let str = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            manualTextView.text = str
+            manualTextView.textColor = MarcoColors.primaryText
+        }
+    }
+
+    @objc private func handleSaveManual() {
+        MarcoHaptics.selection()
+        manualTextView.resignFirstResponder()
+        onSaveManual?(manualTextView.text ?? "")
+    }
+}
+
+// MARK: - Unified Config Center View Controller (1:1 Flutter netdisk_sheet.dart)
+
+public final class ConfigCenterViewController: UIViewController {
+    private static let displayProviders: [NetdiskProvider] = [.quark, .uc, .ali, .baidu, .drive115]
+
+    private let store: AppStateStore
+    private let initialDriveFilter: NetdiskProvider?
+
+    private let scrollView = UIScrollView()
+    private let contentStack = UIStackView()
+
+    // Top Summary Card
+    private let summaryGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
+    private let summaryTitleLabel = UILabel()
+    private let summaryStatsLabel = UILabel()
+    private let prioritySummaryLabel = UILabel()
+    private let priorityButton = UIButton(type: .system)
+    private let lanTransferButton = UIButton(type: .system)
+    private let validateAllButton = UIButton(type: .system)
+
+    // Filter Segmented Control
+    private let filterSegment = UISegmentedControl(items: ["全部", "夸克", "UC", "阿里", "百度", "115"])
+
+    private var driveCards: [NetdiskProvider: ExpandableNetdiskCardView] = [:]
+    private var expandedProviders: Set<NetdiskProvider> = []
+    private var feedbackByProvider: [NetdiskProvider: (text: String, isError: Bool)] = [:]
+    private var activeQrProvider: NetdiskProvider?
+    private var activeQrSession: NetdiskQrSession?
+    private var activeQrImage: UIImage?
+    private var qrPollTask: Task<Void, Never>?
+    private var didScrollToInitialDrive = false
+
+    public init(store: AppStateStore = .shared, initialDriveFilter: NetdiskProvider? = nil) {
+        self.store = store
+        self.initialDriveFilter = initialDriveFilter
+        super.init(nibName: nil, bundle: nil)
+        if let initial = initialDriveFilter {
+            expandedProviders.insert(initial)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        qrPollTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public static func presentSheet(
+        from presenter: UIViewController,
+        store: AppStateStore = .shared,
+        initialDriveFilter: NetdiskProvider? = nil
+    ) {
+        let vc = ConfigCenterViewController(store: store, initialDriveFilter: initialDriveFilter)
+        vc.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: vc,
+            action: #selector(closeSheetTapped)
+        )
+        let options = MarcoModalOptions(
+            detents: [.large],
+            preferredFormSheetSize: CGSize(width: 580, height: 680),
+            prefersGrabberVisible: true,
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(vc, from: presenter, options: options)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.title = "配置中心"
+        navigationItem.largeTitleDisplayMode = .never
+        view.backgroundColor = MarcoColors.canvasBackground
+
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "线路排序",
+            style: .plain,
+            target: self,
+            action: #selector(openDrivePriorityTapped)
+        )
+
+        setupLayout()
+        buildSummaryCard()
+        buildFilterAndDriveCards()
+        refreshAllUI()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStateChanged),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !didScrollToInitialDrive, let target = initialDriveFilter, let card = driveCards[target] {
+            didScrollToInitialDrive = true
+            view.layoutIfNeeded()
+            let rect = card.convert(card.bounds, to: scrollView)
+            scrollView.scrollRectToVisible(rect.insetBy(dx: 0, dy: -16), animated: true)
+        }
+    }
+
+    @objc private func closeSheetTapped() {
+        qrPollTask?.cancel()
+        dismiss(animated: true)
+    }
+
+    @objc private func handleStateChanged() {
+        refreshAllUI()
+    }
+
+    // MARK: - View Construction
+
+    private func setupLayout() {
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.alwaysBounceVertical = true
+        scrollView.keyboardDismissMode = .interactive
+        view.addSubview(scrollView)
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.spacing = 14
+        scrollView.addSubview(contentStack)
+
+        let guide = view.safeAreaLayoutGuide
+        let prefWidth = contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
+        prefWidth.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: guide.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -36),
+            contentStack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
+            prefWidth,
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 660),
+        ])
+    }
+
+    private func buildSummaryCard() {
+        summaryGlass.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(summaryGlass)
+
+        let vStack = UIStackView()
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 10
+        summaryGlass.contentView.addSubview(vStack)
+
+        let headerRow = UIStackView()
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 8
+
+        let icon = UIImageView(image: MarcoSymbols.image(
+            "externaldrive.fill.badge.icloud",
+            pointSize: 19,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.accentTint
+        ))
+        icon.contentMode = .scaleAspectFit
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+
+        summaryTitleLabel.font = MarcoTypography.sectionHeader
+        summaryTitleLabel.textColor = MarcoColors.primaryText
+
+        headerRow.addArrangedSubview(icon)
+        headerRow.addArrangedSubview(summaryTitleLabel)
+
+        summaryStatsLabel.font = MarcoTypography.cardSubtitle
+        summaryStatsLabel.textColor = MarcoColors.secondaryText
+        summaryStatsLabel.numberOfLines = 0
+
+        prioritySummaryLabel.font = MarcoTypography.caption
+        prioritySummaryLabel.textColor = MarcoColors.accentTint
+        prioritySummaryLabel.numberOfLines = 2
+
+        configureSummaryPill(priorityButton, title: "网盘线路排序", symbol: "arrow.up.arrow.down", primary: true)
+        priorityButton.addTarget(self, action: #selector(openDrivePriorityTapped), for: .touchUpInside)
+
+        configureSummaryPill(lanTransferButton, title: "局域网快传", symbol: "qrcode.viewfinder", primary: false)
+        lanTransferButton.addTarget(self, action: #selector(openLanTransferTapped), for: .touchUpInside)
+
+        configureSummaryPill(validateAllButton, title: "校验会话", symbol: "checkmark.seal", primary: false)
+        validateAllButton.addTarget(self, action: #selector(validateAllAccountsTapped), for: .touchUpInside)
+
+        let btnRow = UIStackView(arrangedSubviews: [priorityButton, lanTransferButton, validateAllButton])
+        btnRow.axis = .horizontal
+        btnRow.spacing = 8
+        btnRow.distribution = .fillProportionally
+
+        vStack.addArrangedSubview(headerRow)
+        vStack.addArrangedSubview(summaryStatsLabel)
+        vStack.addArrangedSubview(prioritySummaryLabel)
+        vStack.addArrangedSubview(btnRow)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: summaryGlass.contentView.topAnchor, constant: 14),
+            vStack.leadingAnchor.constraint(equalTo: summaryGlass.contentView.leadingAnchor, constant: 16),
+            vStack.trailingAnchor.constraint(equalTo: summaryGlass.contentView.trailingAnchor, constant: -16),
+            vStack.bottomAnchor.constraint(equalTo: summaryGlass.contentView.bottomAnchor, constant: -14),
+        ])
+    }
+
+    private func configureSummaryPill(_ button: UIButton, title: String, symbol: String, primary: Bool) {
+        let fg = primary ? MarcoColors.primaryActionForeground : MarcoColors.primaryText
+        let bg = primary ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
+        button.setTitle(" \(title)", for: .normal)
+        button.setTitleColor(fg, for: .normal)
+        button.tintColor = fg
+        button.titleLabel?.font = MarcoTypography.badge
+        button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: fg), for: .normal)
+        button.backgroundColor = bg
+        button.applyContinuousCorners(10)
+        button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
+    }
+
+    private func buildFilterAndDriveCards() {
+        filterSegment.selectedSegmentIndex = 0
+        filterSegment.addTarget(self, action: #selector(filterSegmentChanged), for: .valueChanged)
+        contentStack.addArrangedSubview(filterSegment)
+
+        for provider in Self.displayProviders {
+            let card = ExpandableNetdiskCardView(provider: provider)
+            card.onToggleExpand = { [weak self] in
+                guard let self = self else { return }
+                if self.expandedProviders.contains(provider) {
+                    self.expandedProviders.remove(provider)
+                } else {
+                    self.expandedProviders.insert(provider)
+                }
+                UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                    self.refreshCard(for: provider)
+                    self.view.layoutIfNeeded()
+                }
+            }
+            card.onWebAuth = { [weak self] in self?.startWebAuth(for: provider) }
+            card.onStartQr = { [weak self] in self?.startQrLogin(for: provider) }
+            card.onCancelQr = { [weak self] in self?.cancelActiveQr() }
+            card.onOpenQrApp = { [weak self] in self?.openNativeDriveAppForActiveQr() }
+            card.onShareQr = { [weak self] anchor in self?.shareActiveQrImage(from: anchor) }
+            card.onBrowse = { [weak self] in self?.openDriveBrowser(for: provider) }
+            card.onLogout = { [weak self] in self?.confirmLogout(for: provider) }
+            card.onSaveManual = { [weak self] raw in self?.saveManualCredential(raw, for: provider) }
+
+            driveCards[provider] = card
+            contentStack.addArrangedSubview(card)
+        }
+    }
+
+    // MARK: - Refresh UI
+
+    private func refreshAllUI() {
+        let loggedCount = Self.displayProviders.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+        let visibleSubs = store.storage.subscriptions().filter { store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
+        let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
+
+        summaryTitleLabel.text = "多源网盘与配置中心（\(loggedCount)/5）"
+        summaryStatsLabel.text = "已配置 \(visibleSubs.count) 条片源订阅 · \(mediaCount) 个媒体库 · 一次登录全片源通用（Apple Keychain 加密）"
+
+        let prefs = store.storage.preferences()
+        let orderNames = prefs.netdiskDriveOrder.compactMap { NetdiskProvider.fromKey($0)?.tvName }
+        let orderText = orderNames.isEmpty
+            ? NetdiskProvider.defaultOrder.map(\.tvName).joined(separator: " > ")
+            : orderNames.joined(separator: " > ")
+        prioritySummaryLabel.text = "当前网盘优先序：\(orderText)"
+
+        let filterIdx = filterSegment.selectedSegmentIndex
+        for (idx, provider) in Self.displayProviders.enumerated() {
+            let visible = (filterIdx == 0) || (filterIdx == idx + 1)
+            driveCards[provider]?.isHidden = !visible
+            refreshCard(for: provider)
+        }
+    }
+
+    private func refreshCard(for provider: NetdiskProvider) {
+        guard let card = driveCards[provider] else { return }
+        let cred = store.storage.netdiskCredential(for: provider.rawValue)
+        let loggedIn = !cred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let usable = loggedIn && NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred)
+        let summary = buildAccountSummary(provider: provider, credential: cred, isLoggedIn: loggedIn, isUsable: usable)
+
+        card.update(
+            isLoggedIn: loggedIn,
+            isUsable: usable,
+            accountSummary: summary,
+            expanded: expandedProviders.contains(provider),
+            existingCredential: cred,
+            validationNote: feedbackByProvider[provider]
+        )
+
+        if activeQrProvider != provider {
+            card.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
+        }
+    }
+
+    private func buildAccountSummary(
+        provider: NetdiskProvider,
+        credential: String,
+        isLoggedIn: Bool,
+        isUsable: Bool
+    ) -> String {
+        guard isLoggedIn else {
+            return "未授权 · 展开支持网页登录、二维码扫码或手动粘贴凭证"
+        }
+        let meta = extractCredentialMetadata(credential)
+        var parts: [String] = []
+        if let nick = meta.nickname, !nick.isEmpty {
+            parts.append("账号：\(nick)")
+        }
+        if let vip = meta.vipBadge, !vip.isEmpty {
+            parts.append(vip)
+        }
+        if parts.isEmpty {
+            parts.append(isUsable ? "会话凭证有效 · 支持 4K 原画直出与云盘浏览" : "凭证格式待重新校验，建议重新授权")
+        } else {
+            parts.append(isUsable ? "会话有效" : "待校验")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func extractCredentialMetadata(_ raw: String) -> (nickname: String?, vipBadge: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return (nil, nil)
+        }
+        let nickname = (dict["nickname"] as? String)
+            ?? (dict["userName"] as? String)
+            ?? (dict["username"] as? String)
+            ?? (dict["nick_name"] as? String)
+        let memberType = (dict["memberType"] as? String) ?? (dict["member_type"] as? String) ?? ""
+        let isVip = (dict["isVip"] as? Bool) ?? (dict["vip"] as? Bool) ?? !memberType.isEmpty
+        let vipBadge: String? = {
+            if !memberType.isEmpty { return memberType.uppercased() }
+            return isVip ? "VIP 会员" : nil
+        }()
+        return (nickname, vipBadge)
+    }
+
+    // MARK: - Actions
+
+    @objc private func filterSegmentChanged() {
+        MarcoHaptics.selection()
+        let idx = filterSegment.selectedSegmentIndex
+        if idx > 0 && idx - 1 < Self.displayProviders.count {
+            expandedProviders.insert(Self.displayProviders[idx - 1])
+        }
+        refreshAllUI()
+    }
+
+    @objc private func openDrivePriorityTapped() {
+        MarcoHaptics.selection()
+        IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store)
+    }
+
+    @objc private func openLanTransferTapped() {
+        MarcoHaptics.selection()
+        let vc = CloudSyncAndLanSettingsViewController(store: store)
+        if let nav = navigationController {
+            nav.pushViewController(vc, animated: true)
+        } else {
+            MarcoModalPresenter.present(
+                vc,
+                from: self,
+                options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true)
+            )
+        }
+    }
+
+    @objc private func validateAllAccountsTapped() {
+        MarcoHaptics.selection()
+        validateAllButton.isEnabled = false
+        validateAllButton.setTitle(" 校验中…", for: .normal)
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.validateAllButton.isEnabled = true
+                self.validateAllButton.setTitle(" 校验会话", for: .normal)
+            }
+            for provider in Self.displayProviders {
+                let cred = self.store.storage.netdiskCredential(for: provider.rawValue)
+                guard !cred.isEmpty else { continue }
+                if provider == .quark {
+                    do {
+                        let refreshed = try await self.store.netdiskService.validateQuarkSessionCookie(cred)
+                        try? self.store.storage.setNetdiskCredential(refreshed, for: provider.rawValue)
+                        self.feedbackByProvider[provider] = ("夸克云端会话验证通过，已刷新最新凭据", false)
+                    } catch {
+                        self.feedbackByProvider[provider] = (error.localizedDescription, true)
+                    }
+                } else {
+                    let ok = NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred)
+                    self.feedbackByProvider[provider] = ok
+                        ? ("\(provider.displayName)本地凭证结构完整有效", false)
+                        : ("\(provider.displayName)凭证无效或已失效，请重新登录", true)
+                }
+            }
+            self.syncCatPawIfAvailable()
+            self.refreshAllUI()
+        }
+    }
+
+    private func startWebAuth(for provider: NetdiskProvider) {
+        cancelActiveQr()
+        guard let kind = NetdiskDriveKind(identifier: provider.rawValue) else { return }
+        NetdiskWebAuthViewController.present(from: self, drive: kind) { [weak self] result in
+            guard let self = self, let result = result else { return }
+            switch result {
+            case .credential(let raw):
+                self.saveManualCredential(raw, for: provider)
+            case .bizExt(let biz):
+                if let rt = NetdiskService.extractAliRefreshTokenFromBizExt(biz) {
+                    self.saveManualCredential("ali_token=\(rt)", for: provider)
+                } else {
+                    self.feedbackByProvider[provider] = ("未能从阿里云盘网页回调解析令牌，请改用扫码登录", true)
+                    self.refreshCard(for: provider)
+                }
+            case .openScanApp:
+                self.startQrLogin(for: provider)
+            }
+        }
+    }
+
+    private func startQrLogin(for provider: NetdiskProvider) {
+        cancelActiveQr()
+        expandedProviders.insert(provider)
+        activeQrProvider = provider
+        activeQrSession = nil
+        activeQrImage = nil
+
+        let card = driveCards[provider]
+        card?.updateQrState(
+            active: true,
+            loading: true,
+            qrImage: nil,
+            statusText: "正在连接 \(provider.displayName) 生成登录二维码…",
+            canOpenApp: false
+        )
+        refreshCard(for: provider)
+
+        qrPollTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let session = try await self.store.netdiskService.startQrSession(driveKey: provider.rawValue)
+                guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+                let img = MarcoQrCodeGenerator.image(for: session.qrUrl, size: CGSize(width: 240, height: 240))
+                let isPad = self.traitCollection.userInterfaceIdiom == .pad
+                let deepLinks = NetdiskService.buildNativeAppDeepLinks(
+                    driveKey: provider.rawValue,
+                    qrContent: session.qrUrl,
+                    isTablet: isPad
+                )
+                let hint = NetdiskDriveInfo.info(for: provider.rawValue)?.appHint ?? "请使用对应网盘 App 扫码确认登录"
+
+                self.activeQrSession = session
+                self.activeQrImage = img
+                self.driveCards[provider]?.updateQrState(
+                    active: true,
+                    loading: false,
+                    qrImage: img,
+                    statusText: hint,
+                    canOpenApp: !deepLinks.isEmpty
+                )
+
+                for _ in 0..<75 {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+                    let poll = await self.store.netdiskService.pollQrSession(session)
+                    guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+
+                    self.driveCards[provider]?.updateQrState(
+                        active: true,
+                        loading: false,
+                        qrImage: self.activeQrImage,
+                        statusText: poll.message,
+                        canOpenApp: !deepLinks.isEmpty
+                    )
+
+                    if poll.state == .confirmed && !poll.credential.isEmpty {
+                        let normalized = NetdiskSessionValidator.normalizeCredential(
+                            driveKey: provider.rawValue,
+                            rawCredential: poll.credential
+                        )
+                        do {
+                            try self.store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                            MarcoHaptics.success()
+                            self.feedbackByProvider[provider] = ("\(provider.displayName)扫码授权成功，凭证已安全存入钥匙串", false)
+                            self.cancelActiveQr()
+                            self.syncCatPawIfAvailable()
+                            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                            self.refreshAllUI()
+                        } catch {
+                            self.feedbackByProvider[provider] = ("凭据保存失败：\(error.localizedDescription)", true)
+                            self.refreshCard(for: provider)
+                        }
+                        return
+                    }
+                    if poll.state == .expired {
+                        return
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+                self.driveCards[provider]?.updateQrState(
+                    active: true,
+                    loading: false,
+                    qrImage: nil,
+                    statusText: "二维码获取失败：\(error.localizedDescription)",
+                    canOpenApp: false
+                )
+            }
+        }
+    }
+
+    private func cancelActiveQr() {
+        qrPollTask?.cancel()
+        qrPollTask = nil
+        if let prev = activeQrProvider {
+            driveCards[prev]?.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
+        }
+        activeQrProvider = nil
+        activeQrSession = nil
+        activeQrImage = nil
+    }
+
+    private func openNativeDriveAppForActiveQr() {
+        guard let provider = activeQrProvider, let session = activeQrSession else { return }
+        let isPad = traitCollection.userInterfaceIdiom == .pad
+        let links = NetdiskService.buildNativeAppDeepLinks(
+            driveKey: provider.rawValue,
+            qrContent: session.qrUrl,
+            isTablet: isPad
+        )
+        for raw in links {
+            if let url = URL(string: raw), UIApplication.shared.canOpenURL(url) {
+                UIApplication.shared.open(url)
+                return
+            }
+        }
+        if let first = links.first, let url = URL(string: first) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private func shareActiveQrImage(from anchor: UIView) {
+        guard let img = activeQrImage else { return }
+        let activity = UIActivityViewController(activityItems: [img], applicationActivities: nil)
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = anchor
+            pop.sourceRect = anchor.bounds
+        }
+        present(activity, animated: true)
+    }
+
+    private func saveManualCredential(_ rawInput: String, for provider: NetdiskProvider) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            feedbackByProvider[provider] = ("请输入有效的 Cookie 或 Refresh Token", true)
+            refreshCard(for: provider)
+            return
+        }
+
+        driveCards[provider]?.setSavingManual(true)
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer { self.driveCards[provider]?.setSavingManual(false) }
+
+            do {
+                var normalized = NetdiskSessionValidator.normalizeCredential(
+                    driveKey: provider.rawValue,
+                    rawCredential: trimmed
+                )
+                if provider == .quark {
+                    normalized = try await self.store.netdiskService.validateQuarkSessionCookie(normalized)
+                } else if !NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: normalized) {
+                    throw MarcoError.invalidFormat("凭据格式不符合 \(provider.displayName) 要求，请检查后重试")
+                }
+                try self.store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                MarcoHaptics.success()
+                self.feedbackByProvider[provider] = ("验证通过并已加密保存", false)
+                self.syncCatPawIfAvailable()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.refreshAllUI()
+            } catch {
+                MarcoHaptics.error()
+                self.feedbackByProvider[provider] = (error.localizedDescription, true)
+                self.refreshCard(for: provider)
+            }
+        }
+    }
+
+    private func openDriveBrowser(for provider: NetdiskProvider) {
+        let browser = NetdiskAndMediaBrowserViewController(
+            mode: .personalNetdisk(
+                provider: provider,
+                folderId: provider.rootFolderId,
+                driveId: "",
+                title: provider.displayName
+            )
+        )
+        if let nav = navigationController {
+            nav.pushViewController(browser, animated: true)
+        } else {
+            MarcoModalPresenter.present(
+                browser,
+                from: self,
+                options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true)
+            )
+        }
+    }
+
+    private func confirmLogout(for provider: NetdiskProvider) {
+        let alert = UIAlertController(
+            title: "退出 \(provider.displayName)",
+            message: "将从本机 Keychain 清除该网盘的授权凭证，确认退出？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "退出登录", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            if self.activeQrProvider == provider {
+                self.cancelActiveQr()
+            }
+            try? self.store.storage.removeNetdiskCredential(for: provider.rawValue)
+            self.feedbackByProvider[provider] = ("已清除本地授权凭证", false)
+            self.syncCatPawIfAvailable()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.refreshAllUI()
+        })
+        present(alert, animated: true)
+    }
+
+    private func syncCatPawIfAvailable() {
+        Task { [storage = store.storage] in
+            if MarcoBuildCapabilities.hasCatpaw {
+                await CatpawSourceHost.shared.syncNetdiskConfig(from: storage)
+            }
+        }
+    }
+}

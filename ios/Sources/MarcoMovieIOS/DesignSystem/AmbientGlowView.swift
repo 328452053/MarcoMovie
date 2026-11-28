@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Cover-Art Dominant Color Extraction & Subtle Ambient Mesh Glow
+// Marco Movie iOS — Cover-Art Dominant Color Extraction, Subtle Ambient Mesh Glow & Layer-0 Rex Atmosphere
 
 import UIKit
 
@@ -150,13 +150,16 @@ public enum MarcoDominantColorExtractor {
     }
 }
 
-// MARK: - Ambient Mesh Glow View
+// MARK: - Ambient Mesh Glow & Layer-0 Continuous Rex Atmosphere View
 
-/// Multi-layer radial ambient wash that softly radiates cover-art warmth behind hero shelves
-/// and detail pages, seamlessly dissolving into `MarcoColors.canvasBackground`.
+/// Multi-layer radial ambient wash and Layer-0 continuous Rex full-bleed atmosphere view.
+/// When `heroBottomAnchorY > 0`, extends the dominant tint `42pt` past the Hero bottom edge
+/// before dissolving via a smooth 7-stop gradient into `MarcoColors.canvasBackground`.
 public final class AmbientGlowView: UIView {
     private static let defaultCinemaTint = UIColor(red: 0.24, green: 0.31, blue: 0.44, alpha: 1.0)
+    private static let rexSolidPastHero: CGFloat = 42.0
 
+    private let rexWashLayer = CAGradientLayer()
     private let primaryBlobLayer = CAGradientLayer()
     private let secondaryBlobLayer = CAGradientLayer()
     private let canvasFadeLayer = CAGradientLayer()
@@ -168,6 +171,17 @@ public final class AmbientGlowView: UIView {
     public var intensityMultiplier: CGFloat = 1.0 {
         didSet {
             applyGradientColors(animated: false)
+        }
+    }
+
+    /// Layer-0 Rex Hero bottom anchor in this view's coordinate space (`0` disables Rex mode and uses radial wash).
+    /// When `> 0`, extends dominant tint `42pt` past `heroBottomAnchorY` into a 7-stop vertical dissolve down
+    /// to `MarcoColors.canvasBackground`.
+    public var heroBottomAnchorY: CGFloat = 0 {
+        didSet {
+            if abs(oldValue - heroBottomAnchorY) > 0.25 {
+                applyGradientColors(animated: false)
+            }
         }
     }
 
@@ -186,6 +200,11 @@ public final class AmbientGlowView: UIView {
         backgroundColor = .clear
         clipsToBounds = true
 
+        rexWashLayer.type = .axial
+        rexWashLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        rexWashLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        rexWashLayer.isHidden = true
+
         primaryBlobLayer.type = .radial
         primaryBlobLayer.startPoint = CGPoint(x: 0.28, y: 0.08)
         primaryBlobLayer.endPoint = CGPoint(x: 1.05, y: 0.92)
@@ -201,6 +220,7 @@ public final class AmbientGlowView: UIView {
         canvasFadeLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         canvasFadeLayer.locations = [0.0, 0.58, 1.0]
 
+        layer.addSublayer(rexWashLayer)
         layer.addSublayer(primaryBlobLayer)
         layer.addSublayer(secondaryBlobLayer)
         layer.addSublayer(canvasFadeLayer)
@@ -212,10 +232,14 @@ public final class AmbientGlowView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        rexWashLayer.frame = bounds
         primaryBlobLayer.frame = bounds
         secondaryBlobLayer.frame = bounds
         canvasFadeLayer.frame = bounds
         CATransaction.commit()
+        if heroBottomAnchorY > 0 {
+            updateRexGeometryAndColors(animated: false)
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -231,6 +255,15 @@ public final class AmbientGlowView: UIView {
         let target = color.map(MarcoDominantColorExtractor.clampForAmbientWarmth) ?? Self.defaultCinemaTint
         currentPrimaryColor = target
         applyGradientColors(animated: animated)
+    }
+
+    /// Linearly blends between two slide dominant colors during live horizontal Hero carousel swipes.
+    public func setBlendedColor(from: UIColor, to: UIColor, progress: CGFloat) {
+        extractionGeneration &+= 1
+        let t = min(max(progress, 0.0), 1.0)
+        let blended = Self.interpolateColor(from: from, to: to, progress: t)
+        currentPrimaryColor = MarcoDominantColorExtractor.clampForAmbientWarmth(blended)
+        applyGradientColors(animated: false)
     }
 
     /// Extracts the dominant tone off the main thread from cover artwork and cross-fades smoothly.
@@ -257,7 +290,61 @@ public final class AmbientGlowView: UIView {
         setDominantColor(nil, animated: animated)
     }
 
+    /// Returns the currently active atmospheric edge color (useful for Hero bottom dissolve scrim matching).
+    public var currentAtmosphericEdgeColor: UIColor {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        let blendWeight: CGFloat = isDark ? 0.56 : 0.34
+        return Self.interpolateColor(from: canvas, to: currentPrimaryColor, progress: blendWeight)
+    }
+
+    /// WCAG relative luminance ink-polarity helper (`true` -> use crisp white ink; `false` -> use dark ink).
+    public static func shouldUseLightForeground(over color: UIColor) -> Bool {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 1
+        if !color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            var white: CGFloat = 0
+            if color.getWhite(&white, alpha: &a) {
+                r = white
+                g = white
+                b = white
+            }
+        }
+        func linearize(_ c: CGFloat) -> CGFloat {
+            let clamped = min(max(c, 0), 1)
+            return clamped <= 0.03928 ? (clamped / 12.92) : pow((clamped + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+        return luminance < 0.42
+    }
+
+    private static func interpolateColor(from: UIColor, to: UIColor, progress: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 1
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 1
+        if !from.getRed(&r1, green: &g1, blue: &b1, alpha: &a1) {
+            var w: CGFloat = 0
+            if from.getWhite(&w, alpha: &a1) { r1 = w; g1 = w; b1 = w }
+        }
+        if !to.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) {
+            var w: CGFloat = 0
+            if to.getWhite(&w, alpha: &a2) { r2 = w; g2 = w; b2 = w }
+        }
+        return UIColor(
+            red: r1 + (r2 - r1) * progress,
+            green: g1 + (g2 - g1) * progress,
+            blue: b1 + (b2 - b1) * progress,
+            alpha: a1 + (a2 - a1) * progress
+        )
+    }
+
     private func applyGradientColors(animated: Bool) {
+        if heroBottomAnchorY > 0 {
+            updateRexGeometryAndColors(animated: animated)
+            return
+        }
+
         let isDark = traitCollection.userInterfaceStyle == .dark
         let multiplier = min(max(intensityMultiplier, 0.0), 1.5)
 
@@ -285,6 +372,11 @@ public final class AmbientGlowView: UIView {
             canvas.withAlphaComponent(1.0).cgColor,
         ]
 
+        rexWashLayer.isHidden = true
+        primaryBlobLayer.isHidden = false
+        secondaryBlobLayer.isHidden = false
+        canvasFadeLayer.isHidden = false
+
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
         if shouldAnimate {
             let duration: CFTimeInterval = 0.55
@@ -297,6 +389,59 @@ public final class AmbientGlowView: UIView {
             primaryBlobLayer.colors = newPrimaryColors
             secondaryBlobLayer.colors = newSecondaryColors
             canvasFadeLayer.colors = newFadeColors
+            CATransaction.commit()
+        }
+    }
+
+    private func updateRexGeometryAndColors(animated: Bool) {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let multiplier = min(max(intensityMultiplier, 0.0), 1.5)
+        let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        let edgeTone = Self.interpolateColor(
+            from: canvas,
+            to: currentPrimaryColor,
+            progress: min(max((isDark ? 0.56 : 0.34) * multiplier, 0.0), 0.85)
+        )
+
+        let totalHeight = max(bounds.height, heroBottomAnchorY + Self.rexSolidPastHero + 260)
+        let solidEndY = max(0, heroBottomAnchorY + Self.rexSolidPastHero)
+        let dissolveSpan: CGFloat = isDark ? 250.0 : 196.0
+
+        func norm(_ y: CGFloat) -> NSNumber {
+            NSNumber(value: Double(min(max(y / max(totalHeight, 1.0), 0.0), 1.0)))
+        }
+
+        // 7-stop continuous Rex vertical dissolve:
+        // 0 -> solidEndY (heroBottomAnchorY + 42pt), then smooth eased dissolve to canvasBackground.
+        let locations: [NSNumber] = [
+            0.0,
+            norm(solidEndY),
+            norm(solidEndY + dissolveSpan * 0.18),
+            norm(solidEndY + dissolveSpan * 0.40),
+            norm(solidEndY + dissolveSpan * 0.64),
+            norm(solidEndY + dissolveSpan * 0.84),
+            norm(solidEndY + dissolveSpan),
+        ]
+
+        let alphas: [CGFloat] = [1.0, 1.0, 0.86, 0.58, 0.28, 0.09, 0.0]
+        let newRexColors: [CGColor] = alphas.map { alpha in
+            Self.interpolateColor(from: canvas, to: edgeTone, progress: alpha).cgColor
+        }
+
+        rexWashLayer.isHidden = false
+        primaryBlobLayer.isHidden = true
+        secondaryBlobLayer.isHidden = true
+        canvasFadeLayer.isHidden = true
+
+        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
+        if shouldAnimate {
+            rexWashLayer.locations = locations
+            animateColors(on: rexWashLayer, to: newRexColors, duration: 0.42)
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rexWashLayer.locations = locations
+            rexWashLayer.colors = newRexColors
             CATransaction.commit()
         }
     }

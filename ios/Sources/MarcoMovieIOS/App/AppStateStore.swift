@@ -14,6 +14,7 @@ public extension Notification.Name {
     static let marcoPrivacyDidChange = Notification.Name("com.pilipala.marcoMovie.privacyDidChange")
     static let marcoThemeDidChange = Notification.Name("com.pilipala.marcoMovie.themeDidChange")
     static let marcoDownloadsDidChange = Notification.Name("com.pilipala.marcoMovie.downloadsDidChange")
+    static let marcoDockVisibilityDidChange = Notification.Name("com.pilipala.marcoMovie.dockVisibilityDidChange")
 }
 
 // MARK: - Ed25519 AI Lab Passcode Verifier (MMAILAB1)
@@ -75,6 +76,8 @@ public final class AppStateStore {
     public private(set) var config: CmsConfig = CmsConfig()
     public private(set) var activeSite: CmsSite?
     public private(set) var isPrivacySpaceUnlocked: Bool = false
+    /// Cached home videos for the currently active site so Search zero-state (`本源热播`) renders immediately.
+    public var activeSiteHomeVideos: [CmsVideo] = []
     #if DEBUG || targetEnvironment(simulator)
     public var isSimulatorDemoMode: Bool = false
     #else
@@ -88,8 +91,8 @@ public final class AppStateStore {
 
     /// Optional biometric unlock preference stored in `UserDefaults`.
     private static let biometricEnabledDefaultsKey = "marco_ios_privacy_biometric_enabled"
-    private static let logoTapWindowSeconds: TimeInterval = 2.5
-    private static let requiredLogoTaps = 5
+    public static let logoTapWindowSeconds: TimeInterval = 1.8
+    public static let requiredLogoTaps = 5
 
     private var logoTapTimestamps: [TimeInterval] = []
     private var autoSyncTask: Task<Void, Never>?
@@ -190,6 +193,7 @@ public final class AppStateStore {
     // MARK: - Config, Sites & Subscriptions
 
     public func reloadConfig() {
+        SpiderPluginRegistry.shared.setGatewayConfig(storage.spiderGatewayConfig())
         let rawMerged = storage.mergedConfig()
         config = storage.applySiteOverrides(to: rawMerged)
         let pool = visibleAvailableSites()
@@ -200,15 +204,21 @@ public final class AppStateStore {
         {
             activeSite = resolvedCurrent
         } else if !prefs.selectedSiteKey.isEmpty,
-                  let selected = storage.resolveSite(matching: prefs.selectedSiteKey, in: pool)
+                  let selected = storage.resolveSite(matching: prefs.selectedSiteKey, in: pool),
+                  !selected.isBannerNoticeSite
         {
             activeSite = selected
         } else if !prefs.preferredSiteKey.isEmpty,
-                  let preferred = storage.resolveSite(matching: prefs.preferredSiteKey, in: pool)
+                  let preferred = storage.resolveSite(matching: prefs.preferredSiteKey, in: pool),
+                  !preferred.isBannerNoticeSite
         {
             activeSite = preferred
         } else {
-            activeSite = pool.first(where: { !$0.isBannerNoticeSite }) ?? pool.first
+            activeSite = CspBridge.selectDefaultSite(
+                from: pool,
+                preferredKey: prefs.preferredSiteKey,
+                selectedKey: prefs.selectedSiteKey
+            )
         }
 
         NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
@@ -257,6 +267,10 @@ public final class AppStateStore {
         return deduped
     }
 
+    public var loggedInNetdiskCount: Int {
+        storage.loggedInNetdiskDrives().count
+    }
+
     public func selectSite(_ site: CmsSite) {
         activeSite = site
         if !site.isEffectivelyPrivate && !isSimulatorDemoMode {
@@ -277,10 +291,33 @@ public final class AppStateStore {
         }
     }
 
+    /// Returns the multi-depot subscription owning the active site, or the first visible multi-depot subscription.
+    public func activeMultiDepotSubscription() -> SubscriptionEntry? {
+        let multi = multiDepotSubscriptions()
+        if let activeSubId = activeSite?.subscriptionId,
+           !activeSubId.isEmpty,
+           let matched = multi.first(where: { $0.id == activeSubId })
+        {
+            return matched
+        }
+        return multi.first
+    }
+
+    /// Flattens all visible sub-depots paired with their owning multi-depot subscription.
+    public func allVisibleDepots() -> [(subscription: SubscriptionEntry, depot: CmsDepot)] {
+        var result: [(subscription: SubscriptionEntry, depot: CmsDepot)] = []
+        for sub in multiDepotSubscriptions() {
+            for depot in sub.depots where isPrivacySpaceUnlocked || !depot.isPrivate {
+                result.append((sub, depot))
+            }
+        }
+        return result
+    }
+
     private func focusFirstAvailableSite(inSubscriptionId subId: String) {
         let pool = visibleAvailableSites()
         let subSites = pool.filter { $0.subscriptionId == subId }
-        if let target = subSites.first(where: { !$0.isBannerNoticeSite }) ?? subSites.first {
+        if let target = CspBridge.selectDefaultSite(from: subSites) {
             selectSite(target)
         }
     }

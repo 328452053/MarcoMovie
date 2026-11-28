@@ -45,6 +45,30 @@ private enum NativeCallbackMagic: Int32 {
     case parseUrl = 11
     case readAsset = 12
     case readArtifact = 13
+    case sleep = 14
+    case encodeStr = 15
+    case decodeStr = 16
+}
+
+private typealias InternalJsHttpTransport = @Sendable (
+    _ url: String,
+    _ method: String,
+    _ headers: [String: String],
+    _ body: Data?,
+    _ timeoutSeconds: TimeInterval,
+    _ followRedirects: Bool
+) throws -> JsHttpResponse
+
+private final class QuickJsNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }
 
 private func quickJsInterruptCallback(
@@ -72,8 +96,38 @@ private func quickJsNativeClosureCallback(
     return bridge.handleNativeCallback(ctx: ctx, argc: argc, argv: argv, magic: magic)
 }
 
+private func quickjsModuleNormalize(
+    _ ctx: OpaquePointer?,
+    _ moduleBaseName: UnsafePointer<CChar>?,
+    _ moduleName: UnsafePointer<CChar>?,
+    _ opaque: UnsafeMutableRawPointer?
+) -> UnsafeMutablePointer<CChar>? {
+    guard let ctx = ctx, let moduleName = moduleName else { return nil }
+    let rawName = String(cString: moduleName)
+    let rawBase = moduleBaseName.map { String(cString: $0) } ?? ""
+    let normalized = QuickJSBridge.normalizeModuleSpecifier(rawName, relativeTo: rawBase)
+    return normalized.withCString { js_strdup(ctx, $0) }
+}
+
+private func quickjsModuleLoader(
+    _ ctx: OpaquePointer?,
+    _ moduleName: UnsafePointer<CChar>?,
+    _ opaque: UnsafeMutableRawPointer?
+) -> OpaquePointer? {
+    guard let ctx = ctx, let moduleName = moduleName, let opaque = opaque else {
+        return nil
+    }
+    let bridge = Unmanaged<QuickJSBridge>.fromOpaque(opaque).takeUnretainedValue()
+    let name = String(cString: moduleName)
+    return bridge.loadRegisteredModule(ctx: ctx, name: name)
+}
+
 /// Thread-safe, memory-bounded, deadline-enforced Swift wrapper around QuickJS-NG (`CQuickJS`).
 public final class QuickJSBridge: @unchecked Sendable {
+    public static let maxHttpResponseBytes = 6 * 1024 * 1024
+    public static let maxRequestsPerOperation = 32
+    public static let maxActiveTimers = 128
+
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.quickjs")
     private let httpQueue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.quickjs.http", attributes: .concurrent)
     private var runtime: OpaquePointer?
@@ -81,13 +135,16 @@ public final class QuickJSBridge: @unchecked Sendable {
     private let deadlinePtr: UnsafeMutablePointer<UInt64>
     private var kvStorage: [String: Any] = [:]
     private let storageFileUrl: URL?
-    private let httpTransport: JsHttpTransport
+    private let internalHttpTransport: InternalJsHttpTransport
+    private var ownedDefaultSession: URLSession?
+    private var ownedNoRedirectSession: URLSession?
     private var moduleRegistry: [String: String] = [:]
     private var originUrlString: String = ""
     private var defaultOriginHeaders: [String: String] = [:]
     private var localModules: [String: String] = [:]
     private var assetReader: ((String) -> String?)?
     private var artifactBytes: Data?
+    private var operationRequestCount: Int = 0
     private var disposed = false
 
     public init(
@@ -108,12 +165,25 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
 
         if let customTransport = httpTransport {
-            self.httpTransport = customTransport
+            self.internalHttpTransport = { url, method, headers, body, timeoutSec, _ in
+                try customTransport(url, method, headers, body, timeoutSec)
+            }
         } else {
             let sessionConfig = URLSessionConfiguration.ephemeral
             sessionConfig.httpShouldSetCookies = false
-            let urlSession = URLSession(configuration: sessionConfig)
-            self.httpTransport = { urlString, method, headers, bodyData, timeoutSec in
+            let defaultSession = URLSession(configuration: sessionConfig)
+            let noRedirectConfig = URLSessionConfiguration.ephemeral
+            noRedirectConfig.httpShouldSetCookies = false
+            let noRedirectDelegate = QuickJsNoRedirectDelegate()
+            let noRedirectSession = URLSession(
+                configuration: noRedirectConfig,
+                delegate: noRedirectDelegate,
+                delegateQueue: nil
+            )
+            self.ownedDefaultSession = defaultSession
+            self.ownedNoRedirectSession = noRedirectSession
+
+            self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects in
                 guard let url = URL(string: CmsParser.normalizeUrl(urlString)),
                       let scheme = url.scheme?.lowercased(),
                       scheme == "http" || scheme == "https"
@@ -130,12 +200,18 @@ public final class QuickJSBridge: @unchecked Sendable {
                 }
                 req.httpBody = bodyData
 
+                let activeSession = followRedirects ? defaultSession : noRedirectSession
                 let sema = DispatchSemaphore(value: 0)
                 let box = LockedResultBox<JsHttpResponse>()
-                let task = urlSession.dataTask(with: req) { data, resp, err in
+                let task = activeSession.dataTask(with: req) { data, resp, err in
                     defer { sema.signal() }
                     if let err = err {
                         box.store(.failure(err))
+                        return
+                    }
+                    let payload = data ?? Data()
+                    if payload.count > QuickJSBridge.maxHttpResponseBytes {
+                        box.store(.failure(MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")))
                         return
                     }
                     let http = resp as? HTTPURLResponse
@@ -150,7 +226,7 @@ public final class QuickJSBridge: @unchecked Sendable {
                             JsHttpResponse(
                                 statusCode: http?.statusCode ?? 200,
                                 headers: respHeaders,
-                                body: data ?? Data(),
+                                body: payload,
                                 finalUrl: http?.url?.absoluteString ?? urlString
                             )
                         )
@@ -174,7 +250,11 @@ public final class QuickJSBridge: @unchecked Sendable {
             JS_SetMaxStackSize(rt, maxStackBytes)
             JS_SetInterruptHandler(rt, quickJsInterruptCallback, deadlinePtr)
 
+            let opaqueSelf = Unmanaged.passUnretained(self).toOpaque()
+            JS_SetModuleLoaderFunc(rt, quickjsModuleNormalize, quickjsModuleLoader, opaqueSelf)
+
             guard let ctx = JS_NewContext(rt) else {
+                JS_SetModuleLoaderFunc(rt, nil, nil, nil)
                 JS_FreeRuntime(rt)
                 throw MarcoError.scriptExecutionFailed("Failed to allocate QuickJS context")
             }
@@ -196,6 +276,14 @@ public final class QuickJSBridge: @unchecked Sendable {
             disposed = true
             assetReader = nil
             artifactBytes = nil
+            moduleRegistry.removeAll()
+            ownedDefaultSession?.finishTasksAndInvalidate()
+            ownedDefaultSession = nil
+            ownedNoRedirectSession?.finishTasksAndInvalidate()
+            ownedNoRedirectSession = nil
+            if let rt = runtime {
+                JS_SetModuleLoaderFunc(rt, nil, nil, nil)
+            }
             if let ctx = context {
                 JS_FreeContext(ctx)
                 context = nil
@@ -210,6 +298,24 @@ public final class QuickJSBridge: @unchecked Sendable {
     public func registerModule(name: String, source: String) {
         queue.sync {
             moduleRegistry[name] = source
+            let normalized = Self.normalizeModuleSpecifier(name)
+            if normalized != name {
+                moduleRegistry[normalized] = source
+            }
+        }
+    }
+
+    public func hasRegisteredModule(named name: String) -> Bool {
+        queue.sync {
+            if moduleRegistry[name] != nil { return true }
+            let normalized = Self.normalizeModuleSpecifier(name)
+            return moduleRegistry[normalized] != nil
+        }
+    }
+
+    public func resetOperationRequestGuard() {
+        queue.sync {
+            operationRequestCount = 0
         }
     }
 
@@ -235,6 +341,146 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
     }
 
+    /// Normalizes CatVod/TVBox virtual module aliases (`assets://js/lib/...`, `assets://js-host/...`,
+    /// `catvod`, `marco:catvod-crypto`) and resolves relative `./` / `../` paths against `baseName`.
+    public static func normalizeModuleSpecifier(
+        _ rawModuleName: String,
+        relativeTo baseName: String = ""
+    ) -> String {
+        let trimmed = rawModuleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+
+        var resolved = trimmed
+        if (trimmed.hasPrefix("./") || trimmed.hasPrefix("../")) && !baseName.isEmpty {
+            resolved = resolveRelativeModulePath(relative: trimmed, base: baseName)
+        }
+
+        if resolved == "catvod" {
+            return "catvod"
+        }
+        if resolved == "marco:catvod-crypto" {
+            return "marco:catvod-crypto"
+        }
+
+        let lower = resolved.lowercased()
+        if lower.hasPrefix("assets://js-host/") {
+            let clean = String(resolved.dropFirst("assets://js-host/".count))
+                .components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? ""
+            let file = (clean.components(separatedBy: "/").last ?? clean).lowercased()
+            switch file {
+            case "cat-lib.mjs", "cat.js", "cat.mjs", "cat.min.js":
+                return "assets://js/lib/cat.js"
+            case "crypto-js.js", "crypto-js.min.js", "crypto.js":
+                return "marco:catvod-crypto"
+            case "lodash-shim.mjs", "lodash.min.js", "lodash.js", "underscore.min.js", "underscore.js":
+                return "assets://js/lib/lodash-shim.mjs"
+            case "cheerio-bridge.mjs", "cheerio.min.js", "cheerio.js":
+                return "assets://js/lib/cheerio-bridge.mjs"
+            case "jsonpath.mjs", "jsonpath.min.js", "jsonpath.js", "jsonpath-plus.min.js":
+                return "assets://js/lib/jsonpath.mjs"
+            case "utils-lib.mjs", "utils.js", "utils.mjs", "util.js", "common.js":
+                return "assets://js/lib/utils-lib.mjs"
+            case "http-shim.mjs", "http.js", "net.js", "request.js":
+                return "assets://js/lib/http-shim.mjs"
+            case "uri-shim.mjs", "uri.min.js", "uri.js":
+                return "assets://js/lib/uri-shim.mjs"
+            case "jinja-shim.mjs", "jinja.js", "jinja2.js", "jinja.min.js":
+                return "assets://js/lib/jinja-shim.mjs"
+            default:
+                return resolved
+            }
+        }
+
+        if lower.hasPrefix("assets://js/lib/") {
+            let clean = String(resolved.dropFirst("assets://js/lib/".count))
+                .components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? ""
+            let file = (clean.components(separatedBy: "/").last ?? clean).lowercased()
+            switch file {
+            case "cat.js", "cat.mjs", "cat.min.js", "cat-lib.mjs":
+                return "assets://js/lib/cat.js"
+            case "crypto-js.js", "crypto-js.min.js", "crypto.js":
+                return "marco:catvod-crypto"
+            case "lodash.min.js", "lodash.js", "lodash-shim.mjs", "underscore.min.js", "underscore.js":
+                return "assets://js/lib/lodash-shim.mjs"
+            case "cheerio.min.js", "cheerio.js", "cheerio-bridge.mjs":
+                return "assets://js/lib/cheerio-bridge.mjs"
+            case "jsonpath.min.js", "jsonpath.js", "jsonpath-plus.min.js", "jsonpath.mjs":
+                return "assets://js/lib/jsonpath.mjs"
+            case "utils.js", "utils.mjs", "util.js", "common.js", "utils-lib.mjs":
+                return "assets://js/lib/utils-lib.mjs"
+            case "http.js", "net.js", "request.js", "http-shim.mjs":
+                return "assets://js/lib/http-shim.mjs"
+            case "uri.min.js", "uri.js", "uri-shim.mjs":
+                return "assets://js/lib/uri-shim.mjs"
+            case "jinja.js", "jinja2.js", "jinja.min.js", "jinja-shim.mjs":
+                return "assets://js/lib/jinja-shim.mjs"
+            default:
+                return resolved
+            }
+        }
+
+        return resolved
+    }
+
+    private static func resolveRelativeModulePath(relative: String, base: String) -> String {
+        if let schemeRange = base.range(of: "://") {
+            let schemePrefix = String(base[..<schemeRange.upperBound])
+            let afterScheme = String(base[schemeRange.upperBound...])
+            let noQuery = afterScheme.components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? afterScheme
+            let authority: String
+            let basePath: String
+            if let slashIdx = noQuery.firstIndex(of: "/") {
+                authority = String(noQuery[..<slashIdx])
+                basePath = String(noQuery[slashIdx...])
+            } else {
+                authority = noQuery
+                basePath = "/"
+            }
+            let baseDir: String
+            if let lastSlash = basePath.lastIndex(of: "/") {
+                baseDir = String(basePath[...lastSlash])
+            } else {
+                baseDir = "/"
+            }
+            let relQuerySplit = relative.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            let relPath = String(relQuerySplit[0])
+            let relSuffix = relQuerySplit.count > 1 ? "?\(relQuerySplit[1])" : ""
+            let normalizedPath = normalizePosixPath(baseDir + relPath, leadingSlash: true)
+            return "\(schemePrefix)\(authority)\(normalizedPath)\(relSuffix)"
+        }
+
+        let baseDir: String
+        if let lastSlash = base.lastIndex(of: "/") {
+            baseDir = String(base[...lastSlash])
+        } else {
+            baseDir = ""
+        }
+        return normalizePosixPath(baseDir + relative, leadingSlash: base.hasPrefix("/"))
+    }
+
+    private static func normalizePosixPath(_ raw: String, leadingSlash: Bool) -> String {
+        var stack: [String] = []
+        for part in raw.split(separator: "/", omittingEmptySubsequences: true) {
+            let seg = String(part)
+            if seg == "." { continue }
+            if seg == ".." {
+                if !stack.isEmpty { stack.removeLast() }
+                continue
+            }
+            stack.append(seg)
+        }
+        let joined = stack.joined(separator: "/")
+        return leadingSlash ? "/\(joined)" : joined
+    }
+
+    private static func stripShebang(_ source: String) -> String {
+        guard source.hasPrefix("#!") else { return source }
+        if let nl = source.firstIndex(of: "\n") {
+            return String(source[source.index(after: nl)...])
+        }
+        return ""
+    }
+
     public func evaluate(
         _ script: String,
         filename: String = "<eval>",
@@ -246,22 +492,87 @@ public final class QuickJSBridge: @unchecked Sendable {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
             JS_UpdateStackTop(rt)
+            operationRequestCount = 0
             let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
             deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
-            defer { deadlinePtr.pointee = 0 }
+            defer {
+                clearAllTimers(ctx: ctx)
+                deadlinePtr.pointee = 0
+            }
 
+            let cleanScript = asModule ? Self.stripShebang(script) : script
             let flags = asModule ? Int32(JS_EVAL_TYPE_MODULE) : Int32(JS_EVAL_TYPE_GLOBAL)
-            var utf8Bytes = Array(script.utf8)
-            let byteCount = utf8Bytes.count
-            utf8Bytes.append(0)
+            let cChars = cleanScript.utf8CString
+            let byteCount = max(0, cChars.count - 1)
 
-            let rawVal: JSValue = utf8Bytes.withUnsafeBufferPointer { codePtr in
+            let rawVal: JSValue = cChars.withUnsafeBufferPointer { codePtr in
                 filename.withCString { filePtr in
                     JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, flags)
                 }
             }
 
             return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: rawVal)
+        }
+    }
+
+    /// Compiles and evaluates an ES module, drains its microtask queue and bounded timers,
+    /// exposes the evaluated module namespace object on `globalThis.__marcoLastModuleNamespace`,
+    /// and returns `"ok"`.
+    public func evaluateModule(
+        _ source: String,
+        filename: String,
+        timeoutSeconds: TimeInterval = 10.0
+    ) throws -> String {
+        try queue.sync {
+            guard !disposed, let rt = runtime, let ctx = context else {
+                throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+            }
+            JS_UpdateStackTop(rt)
+            operationRequestCount = 0
+            let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+            deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+            defer {
+                clearAllTimers(ctx: ctx)
+                deadlinePtr.pointee = 0
+            }
+
+            let cleanSource = Self.stripShebang(source)
+            let cChars = cleanSource.utf8CString
+            let byteCount = max(0, cChars.count - 1)
+            let compileFlags = Int32(JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY)
+
+            let compiled: JSValue = cChars.withUnsafeBufferPointer { codePtr in
+                filename.withCString { filePtr in
+                    JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, compileFlags)
+                }
+            }
+            if JS_IsException(compiled) {
+                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+            }
+            guard JS_IsModule(compiled), let rawModPtr = compiled.u.ptr else {
+                JS_FreeValue(ctx, compiled)
+                throw MarcoError.scriptExecutionFailed("Failed to compile ES module: \(filename)")
+            }
+            let modDef = OpaquePointer(rawModPtr)
+
+            // JS_EvalFunction consumes `compiled` and returns the module evaluation promise.
+            let evalRet = JS_EvalFunction(ctx, compiled)
+            _ = try resolveAndStringifyValue(ctx: ctx, rt: rt, value: evalRet)
+
+            let nsVal = JS_GetModuleNamespace(ctx, modDef)
+            if JS_IsException(nsVal) {
+                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+            }
+
+            let global = JS_GetGlobalObject(ctx)
+            defer { JS_FreeValue(ctx, global) }
+            let setRc = "__marcoLastModuleNamespace".withCString { keyPtr in
+                JS_SetPropertyStr(ctx, global, keyPtr, nsVal)
+            }
+            if setRc < 0 {
+                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+            }
+            return "ok"
         }
     }
 
@@ -275,9 +586,13 @@ public final class QuickJSBridge: @unchecked Sendable {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
             JS_UpdateStackTop(rt)
+            operationRequestCount = 0
             let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
             deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
-            defer { deadlinePtr.pointee = 0 }
+            defer {
+                clearAllTimers(ctx: ctx)
+                deadlinePtr.pointee = 0
+            }
 
             let global = JS_GetGlobalObject(ctx)
             defer { JS_FreeValue(ctx, global) }
@@ -306,6 +621,52 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
             return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: retVal)
         }
+    }
+
+    fileprivate func loadRegisteredModule(ctx: OpaquePointer, name: String) -> OpaquePointer? {
+        let normalized = Self.normalizeModuleSpecifier(name)
+        let candidateKeys = [
+            name,
+            normalized,
+            "\(name).js",
+            "\(name).mjs",
+            "\(normalized).js",
+            "\(normalized).mjs",
+        ]
+        var source: String?
+        for key in candidateKeys {
+            if let found = moduleRegistry[key] ?? localModules[key] {
+                source = found
+                break
+            }
+        }
+        guard let rawSource = source else {
+            _ = cquickjs_throw_plain_error(ctx, "Script dependency not found: \(name)")
+            return nil
+        }
+
+        let cleanSource = Self.stripShebang(rawSource)
+        let cChars = cleanSource.utf8CString
+        let byteCount = max(0, cChars.count - 1)
+        let compileFlags = Int32(JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY)
+
+        let funcVal: JSValue = cChars.withUnsafeBufferPointer { codePtr in
+            name.withCString { namePtr in
+                JS_Eval(ctx, codePtr.baseAddress, byteCount, namePtr, compileFlags)
+            }
+        }
+        if JS_IsException(funcVal) {
+            return nil
+        }
+        guard JS_IsModule(funcVal), let rawPtr = funcVal.u.ptr else {
+            JS_FreeValue(ctx, funcVal)
+            _ = cquickjs_throw_plain_error(ctx, "Compiled module invalid: \(name)")
+            return nil
+        }
+        let modDef = OpaquePointer(rawPtr)
+        // QuickJS retains `modDef` inside `ctx->loaded_modules`; release the extra JSValue ref.
+        JS_FreeValue(ctx, funcVal)
+        return modDef
     }
 
     // MARK: - Internal Host Setup & Callback Dispatch
@@ -338,6 +699,9 @@ public final class QuickJSBridge: @unchecked Sendable {
         bindClosure("__hostParseUrl", argc: 2, magic: .parseUrl)
         bindClosure("__hostReadAsset", argc: 1, magic: .readAsset)
         bindClosure("__hostReadArtifact", argc: 0, magic: .readArtifact)
+        bindClosure("__hostSleep", argc: 1, magic: .sleep)
+        bindClosure("__hostEncode", argc: 2, magic: .encodeStr)
+        bindClosure("__hostDecode", argc: 2, magic: .decodeStr)
 
         let bootstrapJs = #"""
         globalThis.global = globalThis;
@@ -345,6 +709,79 @@ public final class QuickJSBridge: @unchecked Sendable {
         globalThis.self = globalThis;
         globalThis.navigator = { appName: "Netscape" };
         globalThis.__proxyAddress = "http://127.0.0.1:0/proxy";
+        globalThis.sleep = function(ms) { return __hostSleep(Number(ms || 0)); };
+        globalThis.encodeStr = function(s, encoding) { return __hostEncode(String(s == null ? "" : s), String(encoding || "UTF-8")); };
+        globalThis.decodeStr = function(s, encoding) { return __hostDecode(String(s == null ? "" : s), String(encoding || "UTF-8")); };
+        (function() {
+            var MAX_TIMERS = 128;
+            var seq = 0;
+            var timers = Object.create(null);
+            var count = 0;
+            globalThis.__marcoInstallBoundedTimers = function() {
+                globalThis.setTimeout = function(fn, delay) {
+                    if (typeof fn !== "function") {
+                        throw new TypeError("setTimeout requires a function callback");
+                    }
+                    if (count >= MAX_TIMERS) {
+                        throw new Error("Too many active timers (max 128)");
+                    }
+                    var id = ++seq;
+                    var ms = Number(delay);
+                    if (!Number.isFinite(ms) || ms < 0) ms = 0;
+                    if (ms > 5000) ms = 5000;
+                    var args = [];
+                    for (var i = 2; i < arguments.length; i++) args.push(arguments[i]);
+                    timers[id] = { id: id, fn: fn, args: args, due: Date.now() + ms };
+                    count++;
+                    return id;
+                };
+                globalThis.clearTimeout = function(id) {
+                    var key = Number(id);
+                    if (Object.prototype.hasOwnProperty.call(timers, key)) {
+                        delete timers[key];
+                        count = Math.max(0, count - 1);
+                    }
+                };
+            };
+            globalThis.__marcoNextTimerDelayMs = function() {
+                var keys = Object.keys(timers);
+                if (!keys.length) return -1;
+                var earliest = Infinity;
+                for (var i = 0; i < keys.length; i++) {
+                    var t = timers[keys[i]];
+                    if (t && t.due < earliest) earliest = t.due;
+                }
+                if (!Number.isFinite(earliest)) return -1;
+                var delta = earliest - Date.now();
+                return delta > 0 ? Math.ceil(delta) : 0;
+            };
+            globalThis.__marcoFireDueTimers = function() {
+                var now = Date.now();
+                var keys = Object.keys(timers);
+                var dueList = [];
+                for (var i = 0; i < keys.length; i++) {
+                    var t = timers[keys[i]];
+                    if (t && t.due <= now) dueList.push(t);
+                }
+                if (!dueList.length) return 0;
+                dueList.sort(function(a, b) { return a.due - b.due || a.id - b.id; });
+                var fired = 0;
+                for (var j = 0; j < dueList.length; j++) {
+                    var item = dueList[j];
+                    if (!Object.prototype.hasOwnProperty.call(timers, item.id)) continue;
+                    delete timers[item.id];
+                    count = Math.max(0, count - 1);
+                    fired++;
+                    item.fn.apply(globalThis, item.args);
+                }
+                return fired;
+            };
+            globalThis.__marcoClearAllTimers = function() {
+                timers = Object.create(null);
+                count = 0;
+            };
+            globalThis.__marcoInstallBoundedTimers();
+        })();
         globalThis.process = {
             env: {},
             versions: { node: "20.0.0" },
@@ -839,10 +1276,9 @@ public final class QuickJSBridge: @unchecked Sendable {
             globalThis.URL = URL;
         })();
         """#
-        var utf8 = Array(bootstrapJs.utf8)
-        let len = utf8.count
-        utf8.append(0)
-        let res = utf8.withUnsafeBufferPointer { ptr in
+        let cChars = bootstrapJs.utf8CString
+        let len = max(0, cChars.count - 1)
+        let res = cChars.withUnsafeBufferPointer { ptr in
             "bootstrap.js".withCString { fPtr in
                 JS_Eval(ctx, ptr.baseAddress, len, fPtr, Int32(JS_EVAL_TYPE_GLOBAL))
             }
@@ -902,7 +1338,15 @@ public final class QuickJSBridge: @unchecked Sendable {
                 let method = ((options["method"] as? String) ?? "GET").uppercased()
                 if method == "GET", let text = localModules[resolvedUrlStr] {
                     let bufferMode = (options["buffer"] as? NSNumber)?.intValue ?? 0
-                    let content = bufferMode == 2 ? Data(text.utf8).base64EncodedString() : text
+                    let rawBytes = Data(text.utf8)
+                    let content: Any
+                    if bufferMode == 1 || bufferMode == 3 {
+                        content = rawBytes.map { Int($0) }
+                    } else if bufferMode == 2 {
+                        content = rawBytes.base64EncodedString()
+                    } else {
+                        content = text
+                    }
                     let contentType = resolvedUrlStr.lowercased().hasSuffix(".json") ? "application/json" : "text/javascript"
                     let respObj: [String: Any] = [
                         "code": 200,
@@ -914,6 +1358,19 @@ public final class QuickJSBridge: @unchecked Sendable {
                     return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
                 }
                 let errObj: [String: Any] = ["code": 0, "headers": [:], "content": "", "error": "drpy_local_module_missing"]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
+
+            operationRequestCount += 1
+            if operationRequestCount > Self.maxRequestsPerOperation {
+                let errObj: [String: Any] = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "单次脚本操作的网络请求过多（上限 \(Self.maxRequestsPerOperation) 次）",
+                ]
                 let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
                 return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
             }
@@ -932,12 +1389,56 @@ public final class QuickJSBridge: @unchecked Sendable {
                     headers[k] = String(describing: v)
                 }
             }
+
+            let postType = ((options["postType"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             var bodyData: Data?
-            if let bodyStr = options["body"] as? String {
+            if let bodyB64 = options["bodyBase64"] as? String {
+                let cleanB64 = bodyB64.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let decoded = Data(base64Encoded: cleanB64),
+                      decoded.count <= Self.maxHttpResponseBytes
+                else {
+                    let errObj: [String: Any] = [
+                        "code": 0,
+                        "headers": [:],
+                        "content": "",
+                        "url": resolvedUrlStr,
+                        "error": "Invalid or oversized bodyBase64 payload",
+                    ]
+                    let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                    return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+                }
+                bodyData = decoded
+            } else if let bodyStr = options["body"] as? String {
                 bodyData = Data(bodyStr.utf8)
+            } else if let bodyBytes = options["body"] as? [Any] {
+                var raw = Data()
+                raw.reserveCapacity(bodyBytes.count)
+                for item in bodyBytes {
+                    if let n = item as? NSNumber {
+                        raw.append(UInt8(truncatingIfNeeded: n.intValue))
+                    }
+                }
+                bodyData = raw
             } else if let dataObj = options["data"] {
                 if let s = dataObj as? String {
                     bodyData = Data(s.utf8)
+                } else if postType == "form", let dict = dataObj as? [String: Any] {
+                    var allowed = CharacterSet.urlQueryAllowed
+                    allowed.remove(charactersIn: "&+=?#/")
+                    let formBody = dict
+                        .sorted(by: { $0.key < $1.key })
+                        .compactMap { k, v -> String? in
+                            guard !(v is NSNull) else { return nil }
+                            let ek = k.addingPercentEncoding(withAllowedCharacters: allowed) ?? k
+                            let sv = String(describing: v)
+                            let ev = sv.addingPercentEncoding(withAllowedCharacters: allowed) ?? sv
+                            return "\(ek)=\(ev)"
+                        }
+                        .joined(separator: "&")
+                    bodyData = Data(formBody.utf8)
+                    if headers.keys.allSatisfy({ $0.lowercased() != "content-type" }) {
+                        headers["Content-Type"] = "application/x-www-form-urlencoded"
+                    }
                 } else if JSONSerialization.isValidJSONObject(dataObj),
                           let encoded = try? JSONSerialization.data(withJSONObject: dataObj)
                 {
@@ -947,7 +1448,32 @@ public final class QuickJSBridge: @unchecked Sendable {
                     }
                 }
             }
-            let timeoutMs = (options["timeout"] as? NSNumber)?.doubleValue ?? 10_000
+            if let bodyData = bodyData, bodyData.count > Self.maxHttpResponseBytes {
+                let errObj: [String: Any] = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Request body exceeds 6 MiB limit",
+                ]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
+
+            let followRedirects: Bool = {
+                guard let raw = options["redirect"] else { return true }
+                if let b = raw as? Bool { return b }
+                if let n = raw as? NSNumber { return n.intValue != 0 }
+                if let s = raw as? String {
+                    let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return !(lower == "0" || lower == "false")
+                }
+                return true
+            }()
+
+            let timeoutMs = (options["timeout"] as? NSNumber)?.doubleValue
+                ?? (options["callTimeout"] as? NSNumber)?.doubleValue
+                ?? 10_000
             let remainingSec: TimeInterval = {
                 let d = deadlinePtr.pointee
                 guard d > 0 else { return min(max(timeoutMs / 1000.0, 0.5), 15.0) }
@@ -958,27 +1484,58 @@ public final class QuickJSBridge: @unchecked Sendable {
 
             let bufferMode = (options["buffer"] as? NSNumber)?.intValue ?? 0
             let explicitEncoding = (options["encoding"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let transport = self.httpTransport
+            let transport = self.internalHttpTransport
             var responseDict: [String: Any] = ["code": 0, "headers": [:], "content": "", "url": resolvedUrlStr]
             let sema = DispatchSemaphore(value: 0)
             httpQueue.async {
                 defer { sema.signal() }
                 do {
-                    let resp = try transport(resolvedUrlStr, method, headers, bodyData, max(0.1, remainingSec))
+                    let resp = try transport(
+                        resolvedUrlStr,
+                        method,
+                        headers,
+                        bodyData,
+                        max(0.1, remainingSec),
+                        followRedirects
+                    )
+                    if resp.body.count > Self.maxHttpResponseBytes {
+                        throw MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")
+                    }
+                    var cleanHeaders: [String: String] = [:]
+                    for (hk, hv) in resp.headers {
+                        let sk = hk.replacingOccurrences(of: "\r", with: "")
+                            .replacingOccurrences(of: "\n", with: "")
+                            .replacingOccurrences(of: "\0", with: "")
+                        let sv = hv.replacingOccurrences(of: "\r", with: "")
+                            .replacingOccurrences(of: "\n", with: "")
+                            .replacingOccurrences(of: "\0", with: "")
+                        if !sk.isEmpty { cleanHeaders[sk] = sv }
+                    }
                     let contentVal: Any
-                    if bufferMode == 2 {
+                    if bufferMode == 1 {
+                        contentVal = resp.body.map { Int($0) }
+                    } else if bufferMode == 2 {
                         contentVal = resp.body.base64EncodedString()
+                    } else if bufferMode == 3 {
+                        let inflated = ConfigDecoder.gunzipIfNeeded(resp.body)
+                        if inflated.count > Self.maxHttpResponseBytes {
+                            throw MarcoError.networkFailure("JS HTTP decompressed response exceeds 6 MiB limit")
+                        }
+                        contentVal = inflated.map { Int($0) }
                     } else {
-                        let contentType = resp.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
-                        let headerCharset = Self.extractCharset(from: contentType)
-                        let effectiveCharset = !explicitEncoding.isEmpty
+                        let contentType = cleanHeaders.first(where: { $0.key.lowercased() == "content-type" })?.value
+                        let preferred = !explicitEncoding.isEmpty
                             ? explicitEncoding
-                            : (!headerCharset.isEmpty ? headerCharset : (!sourceEncoding.isEmpty ? sourceEncoding : "utf-8"))
-                        contentVal = Self.decodeText(resp.body, charset: effectiveCharset)
+                            : (!sourceEncoding.isEmpty ? sourceEncoding : nil)
+                        contentVal = ConfigDecoder.decodeText(
+                            resp.body,
+                            preferredEncoding: preferred,
+                            contentType: contentType
+                        )
                     }
                     responseDict = [
                         "code": resp.statusCode,
-                        "headers": resp.headers,
+                        "headers": cleanHeaders,
                         "content": contentVal,
                         "url": resp.finalUrl.isEmpty ? resolvedUrlStr : resp.finalUrl,
                     ]
@@ -1135,6 +1692,40 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
             return newArrayBuffer(ctx: ctx, data: bytes)
 
+        case .sleep:
+            var ms: Double = 0
+            if let argv = argv, argc >= 1 {
+                _ = JS_ToFloat64(ctx, &ms, argv[0])
+            }
+            if !ms.isFinite || ms < 0 || ms > 5000 {
+                return cquickjs_throw_plain_error(ctx, "sleep duration out of allowed range (0..5000ms)")
+            }
+            if ms > 0 {
+                let d = deadlinePtr.pointee
+                var sleepSec = ms / 1000.0
+                if d > 0 {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if now >= d {
+                        return cquickjs_throw_plain_error(ctx, "Script execution timeout")
+                    }
+                    sleepSec = min(sleepSec, Double(d - now) / 1_000_000_000.0)
+                }
+                if sleepSec > 0 {
+                    Thread.sleep(forTimeInterval: sleepSec)
+                }
+            }
+            return cquickjs_undefined()
+
+        case .encodeStr:
+            let raw = argString(0)
+            let encodingLabel = argString(1)
+            return newJsString(ctx: ctx, Self.percentEncode(raw, charsetLabel: encodingLabel))
+
+        case .decodeStr:
+            let raw = argString(0)
+            let encodingLabel = argString(1)
+            return newJsString(ctx: ctx, Self.percentDecode(raw, charsetLabel: encodingLabel))
+
         case .none:
             return cquickjs_undefined()
         }
@@ -1152,56 +1743,54 @@ public final class QuickJSBridge: @unchecked Sendable {
         try? data.write(to: url, options: .atomic)
     }
 
-    private static func extractCharset(from contentType: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"charset\s*=\s*["']?([^;\s"']+)"#, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: contentType, range: NSRange(contentType.startIndex..., in: contentType)),
-              let range = Range(match.range(at: 1), in: contentType)
-        else {
-            return ""
+    private static func percentEncode(_ input: String, charsetLabel: String) -> String {
+        let encoding = ConfigDecoder.stringEncoding(forLabel: charsetLabel) ?? .utf8
+        let data = input.data(using: encoding) ?? Data(input.utf8)
+        var out = String()
+        out.reserveCapacity(data.count * 2)
+        for b in data {
+            if (b >= 0x41 && b <= 0x5A)
+                || (b >= 0x61 && b <= 0x7A)
+                || (b >= 0x30 && b <= 0x39)
+                || b == 0x2D || b == 0x5F || b == 0x2E || b == 0x7E
+            {
+                out.append(Character(UnicodeScalar(b)))
+            } else {
+                out.append(String(format: "%%%02X", b))
+            }
         }
-        return String(contentType[range])
+        return out
     }
 
-    private static func decodeText(_ data: Data, charset: String) -> String {
-        let label = charset
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "")
-            .replacingOccurrences(of: "_", with: "")
-        if label.isEmpty || label == "utf8" || label == "unicode11utf8" {
-            return String(decoding: data, as: UTF8.self)
-        }
-        let gbkLabels: Set<String> = [
-            "gbk", "gb2312", "gb231280", "csgb2312", "csiso58gb231280",
-            "chinese", "isoir58", "xgbk", "cp936", "ms936", "windows936", "gb18030",
-        ]
-        if gbkLabels.contains(label) {
-            let cfEnc = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            let nsEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
-            if let decoded = String(data: data, encoding: nsEnc) {
-                return decoded
+    private static func percentDecode(_ input: String, charsetLabel: String) -> String {
+        let utf8 = Array(input.utf8)
+        var bytes = Data()
+        bytes.reserveCapacity(utf8.count)
+        var i = 0
+        while i < utf8.count {
+            let b = utf8[i]
+            if b == 0x2B { // '+'
+                bytes.append(0x20)
+                i += 1
+            } else if b == 0x25 && i + 2 < utf8.count,
+                      let hi = hexVal(utf8[i + 1]),
+                      let lo = hexVal(utf8[i + 2])
+            {
+                bytes.append((hi << 4) | lo)
+                i += 3
+            } else {
+                bytes.append(b)
+                i += 1
             }
         }
-        let big5Labels: Set<String> = [
-            "big5", "big5hkscs", "cnbig5", "csbig5", "xxbig5", "cp950", "windows950",
-        ]
-        if big5Labels.contains(label) {
-            let cfEnc = CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)
-            let nsEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEnc))
-            if let decoded = String(data: data, encoding: nsEnc) {
-                return decoded
-            }
-        }
-        if label == "latin1" || label == "iso88591" || label == "windows1252" || label == "ascii" {
-            return String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
-        }
-        if label == "utf16le" || label == "ucs2" {
-            return String(data: data, encoding: .utf16LittleEndian) ?? String(decoding: data, as: UTF8.self)
-        }
-        if label == "utf16be" {
-            return String(data: data, encoding: .utf16BigEndian) ?? String(decoding: data, as: UTF8.self)
-        }
-        return String(decoding: data, as: UTF8.self)
+        return ConfigDecoder.decodeText(bytes, preferredEncoding: charsetLabel)
+    }
+
+    private static func hexVal(_ b: UInt8) -> UInt8? {
+        if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+        if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+        if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+        return nil
     }
 
     private static func parseUrlJson(input: String, base: String) -> String {
@@ -1275,6 +1864,74 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
     }
 
+    private func drainJobsAndTimers(ctx: OpaquePointer, rt: OpaquePointer) throws {
+        try drainJobs(rt: rt)
+
+        let global = JS_GetGlobalObject(ctx)
+        defer { JS_FreeValue(ctx, global) }
+
+        let nextFn = "__marcoNextTimerDelayMs".withCString { JS_GetPropertyStr(ctx, global, $0) }
+        defer { JS_FreeValue(ctx, nextFn) }
+        let fireFn = "__marcoFireDueTimers".withCString { JS_GetPropertyStr(ctx, global, $0) }
+        defer { JS_FreeValue(ctx, fireFn) }
+
+        guard JS_IsFunction(ctx, nextFn) && JS_IsFunction(ctx, fireFn) else {
+            return
+        }
+
+        var rounds = 0
+        while rounds < 512 {
+            let delayVal = JS_Call(ctx, nextFn, global, 0, nil)
+            if JS_IsException(delayVal) {
+                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+            }
+            var delayMs: Int64 = -1
+            _ = JS_ToInt64(ctx, &delayMs, delayVal)
+            JS_FreeValue(ctx, delayVal)
+
+            if delayMs < 0 {
+                break
+            }
+
+            if delayMs > 0 {
+                let d = deadlinePtr.pointee
+                if d > 0 {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if now >= d {
+                        throw MarcoError.scriptExecutionFailed("Script execution timed out waiting for timer")
+                    }
+                    let remainingMs = Double(d - now) / 1_000_000.0
+                    let sleepMs = min(Double(delayMs), remainingMs)
+                    if sleepMs > 0 {
+                        Thread.sleep(forTimeInterval: sleepMs / 1000.0)
+                    }
+                } else {
+                    Thread.sleep(forTimeInterval: min(Double(delayMs), 5000.0) / 1000.0)
+                }
+            }
+
+            let fireVal = JS_Call(ctx, fireFn, global, 0, nil)
+            if JS_IsException(fireVal) {
+                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+            }
+            JS_FreeValue(ctx, fireVal)
+
+            try drainJobs(rt: rt)
+            rounds += 1
+        }
+    }
+
+    private func clearAllTimers(ctx: OpaquePointer) {
+        let global = JS_GetGlobalObject(ctx)
+        defer { JS_FreeValue(ctx, global) }
+        let clearFn = "__marcoClearAllTimers".withCString { JS_GetPropertyStr(ctx, global, $0) }
+        defer { JS_FreeValue(ctx, clearFn) }
+        if JS_IsFunction(ctx, clearFn) {
+            let res = JS_Call(ctx, clearFn, global, 0, nil)
+            JS_FreeValue(ctx, res)
+        }
+    }
+
     private func resolveAndStringifyValue(
         ctx: OpaquePointer,
         rt: OpaquePointer,
@@ -1286,7 +1943,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
         defer { JS_FreeValue(ctx, value) }
 
-        try drainJobs(rt: rt)
+        try drainJobsAndTimers(ctx: ctx, rt: rt)
 
         if JS_IsPromise(value) {
             let state = JS_PromiseState(ctx, value)

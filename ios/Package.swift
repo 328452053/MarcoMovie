@@ -20,6 +20,11 @@ let shadersExists = FileManager.default.fileExists(
         .appendingPathComponent("Sources/MarcoIOSCore/Resources/shaders")
         .path
 )
+let uiSpecExists = FileManager.default.fileExists(
+    atPath: packageDir
+        .appendingPathComponent("Sources/MarcoIOSCore/Resources/ui-spec")
+        .path
+)
 let resourcesReadmeExists = FileManager.default.fileExists(
     atPath: packageDir
         .appendingPathComponent("Sources/MarcoIOSCore/Resources/README.md")
@@ -35,6 +40,9 @@ if catpawExists {
 }
 if shadersExists {
     coreResources.append(.copy("Resources/shaders"))
+}
+if uiSpecExists {
+    coreResources.append(.copy("Resources/ui-spec"))
 }
 
 var coreExcludes: [String] = []

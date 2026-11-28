@@ -5,10 +5,16 @@ import Foundation
 public struct SiteHomePayload: Sendable {
     public var categories: [CmsCategory]
     public var listing: CmsListing
+    public var filters: [String: [CmsFilterGroup]]
 
-    public init(categories: [CmsCategory], listing: CmsListing) {
+    public init(
+        categories: [CmsCategory],
+        listing: CmsListing,
+        filters: [String: [CmsFilterGroup]] = [:]
+    ) {
         self.categories = categories
         self.listing = listing
+        self.filters = filters.isEmpty ? listing.filters : filters
     }
 }
 
@@ -48,11 +54,16 @@ public typealias WebSnifferCallback = @Sendable (
     _ timeoutMs: Int
 ) async -> (url: String, headers: [String: String])?
 
+private struct CachedDetailEntry: Sendable {
+    let video: CmsVideo
+    let storedAt: Date
+}
+
 /// Unified async HTTP & script-runtime CMS client for iOS 14+ and macOS 13+.
-/// Dispatches standard MacCMS JSON/XML/Type-4/M3U_VOD, QuickJS, DRPY2/Guard,
-/// CspRuleEngines, WoggNetdiskSource, CPython (`PythonSourceHost`), CatPaw (`CatpawSourceHost`),
-/// BYO Spider Gateway (`SpiderGatewayClient`), External Media Libraries, Blu-ray ISO proxies,
-/// Headless Web Sniffer callbacks, and all 5 Netdisks.
+/// Dispatches standard MacCMS JSON/XML/Type-4/M3U_VOD, CspBridge built-ins, QuickJS, DRPY2/Guard,
+/// CspRuleEngines, WoggSource, WoggNetdiskSource, CPython (`PythonSourceHost`), CatPaw (`CatpawSourceHost`),
+/// SpiderPluginRegistry & BYO Spider Gateway (`SpiderGatewayClient`), External Media Libraries,
+/// Blu-ray ISO proxies, Headless Web Sniffer callbacks, and unified 5-drive Cloud Share expansion.
 public final class CmsClient: @unchecked Sendable {
     public typealias WebSnifferCallback = @Sendable (
         _ url: String,
@@ -68,12 +79,30 @@ public final class CmsClient: @unchecked Sendable {
     public static let defaultSafariUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
+    private static let detailCacheTTL: TimeInterval = 300.0
+    private static let detailEmptyCacheTTL: TimeInterval = 120.0
+    private static let detailCacheLimit = 48
+    private static let maxExpandedSharesPerDetail = 10
+    private static let maxShareExpansionConcurrency = 3
+    private static let shareExpansionTimeoutSeconds: TimeInterval = 18.0
+
     private let session: URLSession
     private let timeoutSeconds: TimeInterval
+    private let resilientClient: ResilientHttpClient
+    private let cloudShareClient: CloudShareClient
+    private let cspBridge: CspBridge
+    private let woggSource: WoggSource
+    private let woggNetdiskSource: WoggNetdiskSource
     private let jsHostLock = NSLock()
     private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
     private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
     private var pythonSourceBySiteKey: [String: String] = [:]
+    private let detailCacheLock = NSLock()
+    private var detailCache: [String: CachedDetailEntry] = [:]
+    private var detailCacheOrder: [String] = []
+    private var detailEmptyCache: [String: Date] = [:]
+    private var detailPendingRetryCache: [String: Date] = [:]
+    private var detailShareEpisodeCache: [String: [CmsEpisode]] = [:]
     private let snifferLock = NSLock()
     private var webSniffer: WebSnifferCallback?
     private let isoLeaseLock = NSLock()
@@ -88,22 +117,32 @@ public final class CmsClient: @unchecked Sendable {
         session: URLSession? = nil,
         pythonHost: PythonSourceHost = .shared,
         catpawHost: CatpawSourceHost = .shared,
-        gatewayClient: SpiderGatewayClient? = nil
+        gatewayClient: SpiderGatewayClient? = nil,
+        cloudShareClient: CloudShareClient? = nil
     ) {
         self.timeoutSeconds = timeoutSeconds
+        let effectiveSession: URLSession
         if let session = session {
-            self.session = session
+            effectiveSession = session
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = timeoutSeconds
             config.timeoutIntervalForResource = timeoutSeconds * 2
             config.httpShouldSetCookies = false
-            self.session = URLSession(configuration: config)
+            effectiveSession = URLSession(configuration: config)
         }
-        self.netdiskResolver = NetdiskShareResolver(session: self.session)
+        self.session = effectiveSession
+        let resilient = ResilientHttpClient(session: effectiveSession)
+        self.resilientClient = resilient
+        let shareClient = cloudShareClient ?? CloudShareClient(httpClient: resilient)
+        self.cloudShareClient = shareClient
+        self.netdiskResolver = NetdiskShareResolver(cloudShareClient: shareClient)
+        self.cspBridge = CspBridge(session: effectiveSession)
+        self.woggSource = WoggSource(httpClient: resilient, cloudShareClient: shareClient)
+        self.woggNetdiskSource = WoggNetdiskSource(httpClient: resilient)
         self.pythonHost = pythonHost
         self.catpawHost = catpawHost
-        self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: self.session)
+        self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: effectiveSession)
     }
 
     deinit {
@@ -122,6 +161,78 @@ public final class CmsClient: @unchecked Sendable {
         snifferLock.lock()
         defer { snifferLock.unlock() }
         return webSniffer
+    }
+
+    // MARK: - Detail Cache Helpers
+
+    public func clearDetailCache() {
+        detailCacheLock.lock()
+        detailCache.removeAll()
+        detailCacheOrder.removeAll()
+        detailEmptyCache.removeAll()
+        detailPendingRetryCache.removeAll()
+        detailCacheLock.unlock()
+    }
+
+    public func peekFreshCachedDetail(siteKey: String, videoId: String) -> CmsVideo? {
+        let key = "\(siteKey)|\(videoId)"
+        detailCacheLock.lock()
+        defer { detailCacheLock.unlock() }
+        guard let entry = detailCache[key] else { return nil }
+        if Date().timeIntervalSince(entry.storedAt) > Self.detailCacheTTL {
+            detailCache.removeValue(forKey: key)
+            detailCacheOrder.removeAll { $0 == key }
+            return nil
+        }
+        return entry.video
+    }
+
+    public func hasAuthoritativeEmptyDetail(siteKey: String, videoId: String) -> Bool {
+        let key = "\(siteKey)|\(videoId)"
+        detailCacheLock.lock()
+        defer { detailCacheLock.unlock() }
+        guard let ts = detailEmptyCache[key] else { return false }
+        if Date().timeIntervalSince(ts) > Self.detailEmptyCacheTTL {
+            detailEmptyCache.removeValue(forKey: key)
+            return false
+        }
+        return true
+    }
+
+    public func hasPendingDetailRetry(siteKey: String, videoId: String) -> Bool {
+        let key = "\(siteKey)|\(videoId)"
+        detailCacheLock.lock()
+        defer { detailCacheLock.unlock() }
+        guard let ts = detailPendingRetryCache[key] else { return false }
+        if Date().timeIntervalSince(ts) > Self.detailCacheTTL {
+            detailPendingRetryCache.removeValue(forKey: key)
+            return false
+        }
+        return true
+    }
+
+    private func storeDetailCache(siteKey: String, videoId: String, video: CmsVideo, hadTransientShareError: Bool) {
+        let key = "\(siteKey)|\(videoId)"
+        let now = Date()
+        detailCacheLock.lock()
+        if video.lines.isEmpty && !hadTransientShareError {
+            detailEmptyCache[key] = now
+        } else {
+            detailEmptyCache.removeValue(forKey: key)
+        }
+        if hadTransientShareError {
+            detailPendingRetryCache[key] = now
+        } else {
+            detailPendingRetryCache.removeValue(forKey: key)
+        }
+        detailCache[key] = CachedDetailEntry(video: video, storedAt: now)
+        detailCacheOrder.removeAll { $0 == key }
+        detailCacheOrder.append(key)
+        while detailCacheOrder.count > Self.detailCacheLimit {
+            let evicted = detailCacheOrder.removeFirst()
+            detailCache.removeValue(forKey: evicted)
+        }
+        detailCacheLock.unlock()
     }
 
     /// Revokes a specific active Blu-ray ISO loopback lease by its proxy URL string.
@@ -175,10 +286,15 @@ public final class CmsClient: @unchecked Sendable {
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = body
 
-        let (data, response) = try await session.marcoData(for: request)
-        let http = response as? HTTPURLResponse
-        if let status = http?.statusCode, status >= 400 {
-            throw MarcoError.networkFailure("服务器返回 HTTP \(status)")
+        let (data, http, _) = try await resilientClient.send(
+            request,
+            maxRedirects: 5,
+            followRedirects: true,
+            retryWithDoh: true,
+            retryUaFallback: false
+        )
+        if http.statusCode >= 400 {
+            throw MarcoError.networkFailure("服务器返回 HTTP \(http.statusCode)")
         }
         if data.count > maxBytes {
             throw MarcoError.invalidFormat("响应体积超过 \(maxBytes / (1024 * 1024)) MB 上限")
@@ -191,8 +307,9 @@ public final class CmsClient: @unchecked Sendable {
         headers: [String: String] = [:],
         maxBytes: Int = 16 * 1024 * 1024
     ) async throws -> String {
-        let (data, _) = try await fetchRawData(from: rawUrl, headers: headers, maxBytes: maxBytes)
-        return try ConfigDecoder.decodeTextDocument(data)
+        let (data, http) = try await fetchRawData(from: rawUrl, headers: headers, maxBytes: maxBytes)
+        let contentType = http?.value(forHTTPHeaderField: "Content-Type")
+        return ConfigDecoder.decodeText(data, contentType: contentType)
     }
 
     private static func looksLikeHtmlLandingPage(_ decoded: String) -> Bool {
@@ -626,6 +743,7 @@ public final class CmsClient: @unchecked Sendable {
                             let rawApi = (siteObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                             guard !rawApi.isEmpty else { continue }
                             siteObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                            siteObj["_marco_origin"] = resolved.origin
                             let rawKey = ((siteObj["key"] as? String) ?? (siteObj["name"] as? String) ?? "site-\(idx)")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
                             var uniqueKey = rawKey.isEmpty ? "site-\(idx)" : rawKey
@@ -644,21 +762,24 @@ public final class CmsClient: @unchecked Sendable {
                             } else if !leafSpider.isEmpty {
                                 siteObj["jar"] = leafSpider
                             }
+                            if let playUrlStr = siteObj["playUrl"] as? String {
+                                let t = playUrlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !t.isEmpty && !t.lowercased().hasPrefix("http") {
+                                    siteObj["playUrl"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                                }
+                            }
                             if let extStr = siteObj["ext"] as? String {
                                 let t = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if t.hasPrefix("./") || t.hasPrefix("../") {
+                                if rawApi.lowercased() == "csp_drpy",
+                                   !ConfigDecoder.looksLikeScript(t),
+                                   !t.hasPrefix("{")
+                                {
                                     siteObj["ext"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                                } else {
+                                    siteObj["ext"] = CmsParser.resolveRelativeExtString(extStr, origin: resolved.origin)
                                 }
-                            } else if var extMap = siteObj["ext"] as? [String: Any] {
-                                for field in ["json", "url", "rule"] {
-                                    if let val = extMap[field] as? String {
-                                        let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        if t.hasPrefix("./") || t.hasPrefix("../") {
-                                            extMap[field] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
-                                        }
-                                    }
-                                }
-                                siteObj["ext"] = extMap
+                            } else if let extMap = siteObj["ext"] as? [String: Any] {
+                                siteObj["ext"] = CmsParser.resolveRelativeExtMap(extMap, origin: resolved.origin)
                             }
                             mergedSiteMaps.append(siteObj)
                         }
@@ -673,15 +794,31 @@ public final class CmsClient: @unchecked Sendable {
                         if let urlStr = entry as? String {
                             let resolvedLive = CmsParser.resolveUrl(base: resolved.origin, relative: urlStr)
                             if seenLiveKeys.insert(resolvedLive.lowercased()).inserted {
-                                mergedLiveMaps.append(["name": depotLabel, "url": resolvedLive, "group": depotLabel])
+                                mergedLiveMaps.append([
+                                    "name": depotLabel,
+                                    "url": resolvedLive,
+                                    "group": depotLabel,
+                                    "_marco_origin": resolved.origin,
+                                ])
                             }
                         } else if var liveObj = entry as? [String: Any] {
+                            liveObj["_marco_origin"] = resolved.origin
                             let rawUrl = (liveObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                             let resolvedLive = rawUrl.isEmpty ? "" : CmsParser.resolveUrl(base: resolved.origin, relative: rawUrl)
                             if !resolvedLive.isEmpty { liveObj["url"] = resolvedLive }
                             let rawApi = (liveObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                             if !rawApi.isEmpty {
                                 liveObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                            }
+                            if let rawLiveJar = liveObj["jar"] as? String, !rawLiveJar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                liveObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: rawLiveJar)
+                            } else if !leafSpider.isEmpty {
+                                liveObj["jar"] = leafSpider
+                            }
+                            if let rawLiveExt = liveObj["ext"] as? String {
+                                liveObj["ext"] = CmsParser.resolveRelativeExtString(rawLiveExt, origin: resolved.origin)
+                            } else if let liveExtMap = liveObj["ext"] as? [String: Any] {
+                                liveObj["ext"] = CmsParser.resolveRelativeExtMap(liveExtMap, origin: resolved.origin)
                             }
                             let existingGroup = (liveObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                             if existingGroup.isEmpty { liveObj["group"] = depotLabel }
@@ -694,11 +831,13 @@ public final class CmsClient: @unchecked Sendable {
 
                     if let rawParses = rootObj["parses"] as? [Any] {
                         for entry in rawParses {
-                            guard let p = entry as? [String: Any],
-                                  let pUrl = (p["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  !pUrl.isEmpty,
-                                  seenParseUrls.insert(pUrl).inserted
+                            guard var p = entry as? [String: Any],
+                                  let rawPUrl = (p["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  !rawPUrl.isEmpty
                             else { continue }
+                            let resolvedPUrl = CmsParser.resolveUrl(base: resolved.origin, relative: rawPUrl)
+                            guard seenParseUrls.insert(resolvedPUrl).inserted else { continue }
+                            p["url"] = resolvedPUrl
                             mergedParseMaps.append(p)
                         }
                     }
@@ -799,10 +938,18 @@ public final class CmsClient: @unchecked Sendable {
 
     // MARK: - CMS Browse / Detail / Search
 
+    private func materializeEffectiveSite(_ site: CmsSite) -> CmsSite {
+        if let rule = SpiderPluginRegistry.shared.matchAdapterRule(for: site) {
+            return rule.materializeSite(site)
+        }
+        return site
+    }
+
     public func fetchHome(
-        site: CmsSite,
+        site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async throws -> SiteHomePayload {
+        let site = materializeEffectiveSite(rawSite)
         if site.isExternalMediaLibrary, let storage = storage {
             return try await ExternalMediaLibraryDispatcher.home(site: site, storage: storage, session: session)
         }
@@ -817,7 +964,8 @@ public final class CmsClient: @unchecked Sendable {
                 body: ["site": sitePayloadDict(site)],
                 storage: storage
             )
-            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: try CmsParser.parseListing(raw))
+            let listing = try CmsParser.parseListing(raw)
+            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: listing, filters: CmsParser.parseFilters(raw))
         }
         if site.isPythonSource {
             let src = try await loadPythonSource(for: site)
@@ -826,8 +974,20 @@ public final class CmsClient: @unchecked Sendable {
         if site.isCspRuleEngine {
             return try await CspRuleEngines.homeContent(site: site, fetchText: makeTextFetcher())
         }
+        if site.isWoggSource {
+            return try await woggSource.homeContent(
+                site: site,
+                fetchText: makeTextFetcher(),
+                fetchBytes: makeBytesFetcher()
+            )
+        }
         if site.isWoggNetdiskSource {
-            return try await WoggNetdiskSource.homeContent(site: site, fetchText: makeTextFetcher())
+            return try await woggNetdiskSource.homeContent(site: site)
+        }
+        if site.isCspBridgeBuiltin {
+            let result = try await cspBridge.homeContent(site: site)
+            let listing = CmsListing(page: 1, pageCount: 1, videos: result.videos, filters: result.filters)
+            return SiteHomePayload(categories: result.categories, listing: listing, filters: result.filters)
         }
         if site.hasQuickJsAdapter {
             switch try await getOrCreateScriptHost(for: site) {
@@ -835,14 +995,15 @@ public final class CmsClient: @unchecked Sendable {
             case .drpy(let host): return try await host.homeContent(filter: true)
             }
         }
-        if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
+        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
                 site: site,
                 action: "home",
                 params: ["filter": true]
             )
-            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: try CmsParser.parseListing(raw))
+            let listing = try CmsParser.parseListing(raw)
+            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: listing, filters: CmsParser.parseFilters(raw))
         }
 
         guard site.supported else {
@@ -850,8 +1011,9 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         if site.type == 4 {
-            let body = try await fetchText(from: site.api, headers: site.headers)
+            let body = try await fetchT4Text(site: site, params: [:])
             var categories = CmsParser.parseCategories(body)
+            let parsedFilters = CmsParser.parseFilters(body)
             var listing = try CmsParser.parseListing(body)
             if listing.videos.isEmpty, let firstCat = categories.first {
                 let firstListing = try await fetchCategory(site: site, categoryId: firstCat.id, page: 1, storage: storage)
@@ -860,37 +1022,45 @@ public final class CmsClient: @unchecked Sendable {
             if categories.isEmpty && !listing.videos.isEmpty {
                 categories = [CmsCategory(id: "all", name: "精选")]
             }
-            return SiteHomePayload(categories: categories, listing: listing)
+            return SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
         }
 
         let catUrl = appendQuery(site.api, params: ["ac": "list"])
         let catBody = try await fetchText(from: catUrl, headers: site.headers)
         var categories = CmsParser.parseCategories(catBody)
 
-        let detailUrl = appendQuery(site.api, params: ["ac": "detail", "pg": "1"])
-        var listing: CmsListing
-        if let detailBody = try? await fetchText(from: detailUrl, headers: site.headers),
-           let parsed = try? CmsParser.parseListing(detailBody),
-           !parsed.videos.isEmpty
-        {
-            listing = parsed
-        } else {
+        let primaryAc = (site.type == 0) ? "videolist" : "detail"
+        let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+        var listing = CmsListing()
+        for ac in [primaryAc, secondaryAc] {
+            let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
+            if let body = try? await fetchText(from: u, headers: site.headers),
+               let parsed = try? CmsParser.parseListing(body),
+               !parsed.videos.isEmpty
+            {
+                listing = parsed
+                break
+            }
+        }
+        if listing.videos.isEmpty {
+            try CmsParser.validateCmsJsonEnvelope(catBody)
             listing = try CmsParser.parseListing(catBody)
         }
 
         if categories.isEmpty && !listing.videos.isEmpty {
             categories = [CmsCategory(id: "all", name: "精选")]
         }
-        return SiteHomePayload(categories: categories, listing: listing)
+        return SiteHomePayload(categories: categories, listing: listing, filters: listing.filters)
     }
 
     public func fetchCategory(
-        site: CmsSite,
+        site rawSite: CmsSite,
         categoryId: String,
         page: Int = 1,
         filters: [String: String] = [:],
         storage: IOSStorageManager? = nil
     ) async throws -> CmsListing {
+        let site = materializeEffectiveSite(rawSite)
         if site.isExternalMediaLibrary, let storage = storage {
             return try await ExternalMediaLibraryDispatcher.list(
                 site: site,
@@ -921,10 +1091,23 @@ public final class CmsClient: @unchecked Sendable {
             return try await pythonHost.categoryContent(site: site, scriptSource: src, tid: categoryId, page: page, extend: filters)
         }
         if site.isCspRuleEngine {
-            return try await CspRuleEngines.categoryContent(site: site, categoryId: categoryId, page: page, fetchText: makeTextFetcher())
+            return try await CspRuleEngines.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters, fetchText: makeTextFetcher())
+        }
+        if site.isWoggSource {
+            return try await woggSource.categoryContent(
+                site: site,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                fetchText: makeTextFetcher(),
+                fetchBytes: makeBytesFetcher()
+            )
         }
         if site.isWoggNetdiskSource {
-            return try await WoggNetdiskSource.categoryContent(site: site, categoryId: categoryId, page: page, fetchText: makeTextFetcher())
+            return try await woggNetdiskSource.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters)
+        }
+        if site.isCspBridgeBuiltin {
+            return try await cspBridge.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters)
         }
         if site.hasQuickJsAdapter {
             switch try await getOrCreateScriptHost(for: site) {
@@ -932,7 +1115,7 @@ public final class CmsClient: @unchecked Sendable {
             case .drpy(let host): return try await host.categoryContent(tid: categoryId, page: page, filter: true, extend: filters)
             }
         }
-        if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
+        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
                 site: site,
@@ -950,88 +1133,406 @@ public final class CmsClient: @unchecked Sendable {
             if !filters.isEmpty, let extData = try? JSONSerialization.data(withJSONObject: filters) {
                 params["ext"] = extData.base64EncodedString()
             }
-            let body = try await fetchText(from: appendQuery(site.api, params: params), headers: site.headers)
+            let body = try await fetchT4Text(site: site, params: params)
             return try CmsParser.parseListing(body)
         }
 
-        var params: [String: String] = ["ac": "detail", "pg": "\(max(1, page))"]
-        if !categoryId.isEmpty && categoryId != "all" { params["t"] = categoryId }
-        let body = try await fetchText(from: appendQuery(site.api, params: params), headers: site.headers)
-        return try CmsParser.parseListing(body)
+        let primaryAc = (site.type == 0) ? "videolist" : "detail"
+        let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+        var lastBody = ""
+        for ac in [primaryAc, secondaryAc] {
+            var params: [String: String] = ["ac": ac, "pg": "\(max(1, page))"]
+            if !categoryId.isEmpty && categoryId != "all" { params["t"] = categoryId }
+            for (k, v) in filters where !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let lowerK = k.lowercased()
+                if ["area", "year", "class", "by", "lang", "letter", "sort"].contains(lowerK) {
+                    params[lowerK] = v
+                }
+            }
+            if let body = try? await fetchText(from: appendQuery(site.api, params: params), headers: site.headers) {
+                lastBody = body
+                let parsed = try CmsParser.parseListing(body)
+                if !parsed.videos.isEmpty || ac == secondaryAc {
+                    return parsed
+                }
+            }
+        }
+        try CmsParser.validateCmsJsonEnvelope(lastBody)
+        return try CmsParser.parseListing(lastBody)
     }
 
     public func fetchDetail(
-        site: CmsSite,
+        site rawSite: CmsSite,
         video: CmsVideo,
-        storage: IOSStorageManager? = nil
+        storage: IOSStorageManager? = nil,
+        forceRefresh: Bool = false
     ) async throws -> CmsVideo {
+        let site = materializeEffectiveSite(rawSite)
+        if !forceRefresh, !video.id.isEmpty,
+           let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
+           !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
+        {
+            return sortDetailLines(cached, storage: storage)
+        }
+
+        var detailed: CmsVideo
         if site.isExternalMediaLibrary, let storage = storage {
             return try await ExternalMediaLibraryDispatcher.detail(site: site, fallback: video, storage: storage, session: session)
-        }
-        if site.isM3uVodApi { return video }
-        if site.isCatPaw {
+        } else if site.isM3uVodApi {
+            return video
+        } else if site.isCatPaw {
             let raw = try await catpawHost.callEndpoint(
                 path: "/detail",
                 body: ["site": sitePayloadDict(site), "id": video.id],
                 storage: storage
             )
-            if let detailed = try CmsParser.parseListing(raw).videos.first {
-                return mergeVideoFallback(primary: detailed, fallback: video)
+            if let parsed = try CmsParser.parseListing(raw).videos.first {
+                detailed = mergeVideoFallback(primary: parsed, fallback: video)
+            } else {
+                detailed = video
             }
-            return video
-        }
-        if site.isPythonSource {
+        } else if site.isPythonSource {
             let src = try await loadPythonSource(for: site)
-            if let detailed = try await pythonHost.detailContent(site: site, scriptSource: src, ids: [video.id]) {
-                return mergeVideoFallback(primary: detailed, fallback: video)
+            if let parsed = try await pythonHost.detailContent(site: site, scriptSource: src, ids: [video.id]) {
+                detailed = mergeVideoFallback(primary: parsed, fallback: video)
+            } else {
+                detailed = video
             }
-            return video
-        }
-        if site.isCspRuleEngine {
-            return try await CspRuleEngines.detailContent(site: site, video: video, fetchText: makeTextFetcher())
-        }
-        if site.isWoggNetdiskSource {
-            return try await WoggNetdiskSource.detailContent(site: site, video: video, fetchText: makeTextFetcher())
-        }
-        if site.hasQuickJsAdapter {
-            let detailed: CmsVideo?
+        } else if site.isCspRuleEngine {
+            detailed = try await CspRuleEngines.detailContent(site: site, video: video, fetchText: makeTextFetcher())
+        } else if site.isWoggSource {
+            detailed = try await woggSource.detailContent(
+                site: site,
+                video: video,
+                fetchText: makeTextFetcher(),
+                fetchBytes: makeBytesFetcher(),
+                expandShares: false
+            )
+        } else if site.isWoggNetdiskSource {
+            detailed = try await woggNetdiskSource.detailContent(site: site, video: video)
+        } else if site.isCspBridgeBuiltin {
+            detailed = try await cspBridge.detailContent(site: site, video: video)
+        } else if site.hasQuickJsAdapter {
+            let parsed: CmsVideo?
             switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): detailed = try await host.detailContent(ids: [video.id])
-            case .drpy(let host): detailed = try await host.detailContent(ids: [video.id])
+            case .js(let host): parsed = try await host.detailContent(ids: [video.id])
+            case .drpy(let host): parsed = try await host.detailContent(ids: [video.id])
             }
-            if let detailed = detailed {
-                return mergeVideoFallback(primary: detailed, fallback: video)
+            if let parsed = parsed {
+                detailed = mergeVideoFallback(primary: parsed, fallback: video)
+            } else {
+                detailed = video
             }
-            return video
-        }
-        if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
+        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
                 site: site,
                 action: "detail",
                 params: ["ids": [video.id]]
             )
-            if let detailed = try CmsParser.parseListing(raw).videos.first {
-                return mergeVideoFallback(primary: detailed, fallback: video)
+            if let parsed = try CmsParser.parseListing(raw).videos.first {
+                detailed = mergeVideoFallback(primary: parsed, fallback: video)
+            } else {
+                detailed = video
             }
-            return video
+        } else {
+            guard site.supported else { throw MarcoError.unsupportedSite(site.unsupportedReason) }
+            if site.type == 4 {
+                let body = try await fetchT4Text(site: site, params: ["ids": video.id])
+                if let parsed = try CmsParser.parseListing(body).videos.first {
+                    detailed = mergeVideoFallback(primary: parsed, fallback: video)
+                } else {
+                    detailed = video
+                }
+            } else {
+                let primaryAc = (site.type == 0) ? "videolist" : "detail"
+                let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+                var resolvedDetail: CmsVideo?
+                for ac in [primaryAc, secondaryAc] {
+                    if let body = try? await fetchText(from: appendQuery(site.api, params: ["ac": ac, "ids": video.id]), headers: site.headers),
+                       let parsed = try? CmsParser.parseListing(body).videos.first
+                    {
+                        resolvedDetail = mergeVideoFallback(primary: parsed, fallback: video)
+                        if !parsed.lines.isEmpty || ac == secondaryAc {
+                            break
+                        }
+                    }
+                }
+                detailed = resolvedDetail ?? video
+            }
         }
 
-        guard site.supported else { throw MarcoError.unsupportedSite(site.unsupportedReason) }
-
-        let params: [String: String] = (site.type == 4)
-            ? ["ids": video.id]
-            : ["ac": "detail", "ids": video.id]
-        let body = try await fetchText(from: appendQuery(site.api, params: params), headers: site.headers)
-        if let detailed = try CmsParser.parseListing(body).videos.first {
-            return mergeVideoFallback(primary: detailed, fallback: video)
+        // Unified 5-drive cloud-share expansion pipeline across ALL engines!
+        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage)
+        let sorted = sortDetailLines(expanded, storage: storage)
+        if !video.id.isEmpty {
+            storeDetailCache(siteKey: site.key, videoId: video.id, video: sorted, hadTransientShareError: hadTransientShareError)
         }
-        return video
+        return sorted
+    }
+
+    /// Expands any `mmshare://` or raw 5-drive share URLs found in ANY engine's `CmsVideo.lines`
+    /// concurrently into full multi-episode `CmsEpisode` lists, sorted by `netdiskDriveOrder`.
+    public func expandMmShareLines(
+        _ video: CmsVideo,
+        storage: IOSStorageManager? = nil
+    ) async -> (video: CmsVideo, hadTransientError: Bool) {
+        let hasShareEpisode = video.lines.contains { line in
+            line.episodes.contains { ep in
+                let trimmed = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lower = trimmed.lowercased()
+                return lower.hasPrefix("mmshare://")
+                    || lower.hasPrefix("push://")
+                    || CloudShareUrlNormalizer.cloudProviderForShare(trimmed) != nil
+            }
+        }
+        guard hasShareEpisode else {
+            return (video, false)
+        }
+
+        let prefs = storage?.preferences() ?? PlaybackPreferences()
+        let driveOrder = prefs.netdiskDriveOrder.isEmpty
+            ? NetdiskProvider.defaultOrder.map(\.rawValue)
+            : prefs.netdiskDriveOrder
+        let loggedIn = Set(storage?.loggedInNetdiskDrives() ?? [])
+
+        struct ShareTarget: Hashable, Sendable {
+            let canonicalUrl: String
+            let provider: String
+        }
+
+        var uniqueShares: [ShareTarget] = []
+        var seenShares = Set<String>()
+        for line in video.lines {
+            for ep in line.episodes {
+                let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw, strictClipboard: false)) ?? nil,
+                      let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized)
+                else { continue }
+                if seenShares.insert(normalized).inserted {
+                    uniqueShares.append(ShareTarget(canonicalUrl: normalized, provider: provider))
+                }
+            }
+        }
+        guard !uniqueShares.isEmpty else {
+            return (video, false)
+        }
+
+        // Prioritize logged-in drives and user drive order before capping to 10 shares.
+        uniqueShares.sort { a, b in
+            let aLogged = prefs.prioritizeLoggedInDrives && loggedIn.contains(a.provider)
+            let bLogged = prefs.prioritizeLoggedInDrives && loggedIn.contains(b.provider)
+            if aLogged != bLogged { return aLogged && !bLogged }
+            let aIdx = driveOrder.firstIndex(of: a.provider) ?? 99
+            let bIdx = driveOrder.firstIndex(of: b.provider) ?? 99
+            return aIdx < bIdx
+        }
+        let cappedShares = Array(uniqueShares.prefix(Self.maxExpandedSharesPerDetail))
+
+        enum ShareExpansionOutcome: Sendable {
+            case expanded(url: String, episodes: [CmsEpisode], warnings: [String])
+            case withdrawn(url: String, reason: String)
+            case transientError(url: String, reason: String)
+        }
+
+        let shareClient = self.cloudShareClient
+        let cookieLookup: (@Sendable (String) -> String?)? = storage.map { st in
+            { driveKey in
+                let cred = st.netdiskCredential(for: driveKey)
+                return cred.isEmpty ? nil : cred
+            }
+        }
+
+        var expandedByUrl: [String: [CmsEpisode]] = [:]
+        var warnings = video.sourceWarnings
+        var hadTransient = false
+
+        await withTaskGroup(of: ShareExpansionOutcome.self) { group in
+            var nextIndex = 0
+            func enqueueOne() {
+                guard nextIndex < cappedShares.count else { return }
+                let target = cappedShares[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    do {
+                        let listed = try await Self.withTimeout(seconds: Self.shareExpansionTimeoutSeconds) {
+                            try await shareClient.listShare(rawUrl: target.canonicalUrl, cookieProvider: cookieLookup)
+                        }
+                        let eps = shareClient.toEpisodes(listed)
+                        if eps.isEmpty {
+                            return .withdrawn(url: target.canonicalUrl, reason: "网盘分享内未发现可播放视频文件")
+                        }
+                        return .expanded(url: target.canonicalUrl, episodes: eps, warnings: listed.warnings)
+                    } catch {
+                        let msg = error.localizedDescription
+                        let lower = msg.lowercased()
+                        let isWithdrawn = lower.contains("失效")
+                            || lower.contains("取消")
+                            || lower.contains("不存在")
+                            || lower.contains("已删除")
+                            || lower.contains("压缩包")
+                            || lower.contains("404")
+                        if isWithdrawn {
+                            return .withdrawn(url: target.canonicalUrl, reason: msg)
+                        }
+                        return .transientError(url: target.canonicalUrl, reason: msg)
+                    }
+                }
+            }
+
+            for _ in 0..<min(Self.maxShareExpansionConcurrency, cappedShares.count) {
+                enqueueOne()
+            }
+
+            for await outcome in group {
+                switch outcome {
+                case .expanded(let url, let episodes, let shareWarnings):
+                    expandedByUrl[url] = episodes
+                    detailCacheLock.lock()
+                    detailShareEpisodeCache[url] = episodes
+                    detailCacheLock.unlock()
+                    for w in shareWarnings where !w.isEmpty && !warnings.contains(w) {
+                        warnings.append(w)
+                    }
+                case .withdrawn(_, let reason):
+                    if !reason.isEmpty && !warnings.contains(reason) {
+                        warnings.append(reason)
+                    }
+                case .transientError(let url, let reason):
+                    hadTransient = true
+                    detailCacheLock.lock()
+                    let previous = detailShareEpisodeCache[url]
+                    detailCacheLock.unlock()
+                    if let previous = previous, !previous.isEmpty {
+                        expandedByUrl[url] = previous
+                    }
+                    if !reason.isEmpty && !warnings.contains(reason) {
+                        warnings.append(reason)
+                    }
+                }
+                enqueueOne()
+            }
+        }
+
+        var outputLines: [CmsLine] = []
+        for line in video.lines {
+            var directEpisodes: [CmsEpisode] = []
+            var shareEntries: [(ep: CmsEpisode, canonical: String, provider: String)] = []
+            for ep in line.episodes {
+                let raw = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw, strictClipboard: false)) ?? nil,
+                   let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized)
+                {
+                    shareEntries.append((ep, normalized, provider))
+                } else {
+                    directEpisodes.append(ep)
+                }
+            }
+            if !directEpisodes.isEmpty {
+                outputLines.append(CmsLine(id: line.id, name: line.name, episodes: directEpisodes))
+            }
+            if shareEntries.isEmpty { continue }
+
+            var emittedCount = 0
+            for entry in shareEntries {
+                if let expandedEps = expandedByUrl[entry.canonical], !expandedEps.isEmpty {
+                    emittedCount += 1
+                    let baseLabel: String = {
+                        let clean = line.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty { return clean }
+                        return NetdiskProvider.fromKey(entry.provider)?.displayName ?? "网盘线路"
+                    }()
+                    let finalName = shareEntries.count > 1 ? "\(baseLabel) \(emittedCount)" : baseLabel
+                    let finalId = "\(line.id)|\(entry.canonical)"
+                    outputLines.append(CmsLine(id: finalId, name: finalName, episodes: expandedEps))
+                }
+            }
+        }
+
+        // If all shares transiently failed and outputLines is empty, retain original lines so user can still tap/retry
+        let finalLines = outputLines.isEmpty && hadTransient ? video.lines : outputLines
+        var updated = video
+        updated.lines = finalLines
+        updated.sourceWarnings = warnings
+        return (updated, hadTransient)
+    }
+
+    private func sortDetailLines(_ video: CmsVideo, storage: IOSStorageManager?) -> CmsVideo {
+        guard video.lines.count > 1 else { return video }
+        let prefs = storage?.preferences() ?? PlaybackPreferences()
+        let loggedIn = Set(storage?.loggedInNetdiskDrives() ?? [])
+        var copy = video
+        copy.lines = Self.sortLinesByNetdiskPreference(
+            video.lines,
+            driveOrder: prefs.netdiskDriveOrder,
+            loggedInDrives: loggedIn,
+            prioritizeLoggedIn: prefs.prioritizeLoggedInDrives,
+            preferredQuality: prefs.preferredQuality
+        )
+        return copy
+    }
+
+    public static func sortLinesByNetdiskPreference(
+        _ lines: [CmsLine],
+        driveOrder: [String],
+        loggedInDrives: Set<String>,
+        prioritizeLoggedIn: Bool = true,
+        preferredQuality: String = "auto"
+    ) -> [CmsLine] {
+        guard lines.count > 1 else { return lines }
+        let normPref = preferredQuality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normPref == "default" {
+            return lines
+        }
+        let indexed = Array(lines.enumerated())
+        let sorted = indexed.sorted { a, b in
+            let aDrive = a.element.netdiskDriveKey
+            let bDrive = b.element.netdiskDriveKey
+            let aIsNetdisk = aDrive != nil || a.element.isNetdiskLine
+            let bIsNetdisk = bDrive != nil || b.element.isNetdiskLine
+
+            if normPref == "1080p_direct" || normPref == "1080p" {
+                if aIsNetdisk != bIsNetdisk { return !aIsNetdisk && bIsNetdisk }
+            } else if normPref == "4k_netdisk" || normPref == "4k_hdr" {
+                if aIsNetdisk != bIsNetdisk { return aIsNetdisk && !bIsNetdisk }
+            }
+
+            if aIsNetdisk && bIsNetdisk {
+                let aLogged = prioritizeLoggedIn && aDrive.map { loggedInDrives.contains($0) } == true
+                let bLogged = prioritizeLoggedIn && bDrive.map { loggedInDrives.contains($0) } == true
+                if aLogged != bLogged { return aLogged && !bLogged }
+                let aRank = aDrive.flatMap { driveOrder.firstIndex(of: $0) } ?? 99
+                let bRank = bDrive.flatMap { driveOrder.firstIndex(of: $0) } ?? 99
+                if aRank != bRank { return aRank < bRank }
+            }
+            return a.offset < b.offset
+        }
+        return sorted.map(\.element)
+    }
+
+    private static func withTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(max(1.0, seconds) * 1_000_000_000))
+                throw MarcoError.networkFailure("网盘目录展开超时（\(Int(seconds))s）")
+            }
+            guard let first = try await group.next() else {
+                throw MarcoError.networkFailure("操作超时")
+            }
+            group.cancelAll()
+            return first
+        }
     }
 
     public static func isGenericPlaceholderVodId(_ rawId: String) -> Bool {
         let lower = rawId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower.isEmpty || lower == "msearch" || lower == "search" || lower == "vod_search"
+        return lower.isEmpty || lower == "msearch" || lower.hasPrefix("msearch:") || lower == "search" || lower == "vod_search"
     }
 
     public func fetchDetailWithSameSiteRecovery(
@@ -1042,9 +1543,6 @@ public final class CmsClient: @unchecked Sendable {
         let primaryError: Error?
         do {
             let detailed = try await fetchDetail(site: site, video: video, storage: storage)
-            if !detailed.lines.isEmpty && !Self.isGenericPlaceholderVodId(detailed.id) {
-                return detailed
-            }
             if !detailed.lines.isEmpty && detailed.lines.contains(where: { !$0.episodes.isEmpty }) {
                 return detailed
             }
@@ -1053,23 +1551,22 @@ public final class CmsClient: @unchecked Sendable {
             primaryError = error
         }
 
-        let cleanTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = CspBridge.searchTitleForVideo(video)
         guard !cleanTitle.isEmpty, site.searchable else {
             if let err = primaryError { throw err }
             return video
         }
 
+        let targetIdentity = WorkAggregationService.extractIdentity(from: video)
         if let candidates = try? await search(site: site, keyword: cleanTitle, page: 1, storage: storage),
            !candidates.isEmpty
         {
-            let normTarget = Self.normalizeTitleForMatch(cleanTitle)
-            let exactMatches = candidates.filter {
-                !Self.isGenericPlaceholderVodId($0.id)
-                    && Self.normalizeTitleForMatch($0.title) == normTarget
+            let strictMatches = candidates.filter { cand in
+                guard !Self.isGenericPlaceholderVodId(cand.id), cand.id != video.id else { return false }
+                let candIdentity = WorkAggregationService.extractIdentity(from: cand)
+                return WorkAggregationService.isSameWorkIdentity(targetIdentity, candIdentity)
             }
-            let bestCandidate = exactMatches.first
-                ?? candidates.first(where: { !Self.isGenericPlaceholderVodId($0.id) })
-            if let matched = bestCandidate, matched.id != video.id {
+            if let matched = strictMatches.first {
                 if let recovered = try? await fetchDetail(site: site, video: matched, storage: storage),
                    !recovered.lines.isEmpty
                 {
@@ -1082,19 +1579,72 @@ public final class CmsClient: @unchecked Sendable {
         return video
     }
 
-    private static func normalizeTitleForMatch(_ title: String) -> String {
-        title
-            .lowercased()
-            .components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-            .joined()
+    /// Resolves a Douban (`msearch:`) or virtual curated video across the user's enabled playable sites.
+    public func fetchPlayableDetailAcrossSites(
+        video: CmsVideo,
+        sites: [CmsSite],
+        storage: IOSStorageManager? = nil
+    ) async -> (site: CmsSite, detail: CmsVideo)? {
+        let query = CspBridge.searchTitleForVideo(video)
+        guard !query.isEmpty else { return nil }
+        let targetIdentity = WorkAggregationService.extractIdentity(from: video)
+        let searchableSites = sites.filter {
+            $0.supported
+                && $0.searchable
+                && !$0.isBannerNoticeSite
+                && !$0.isPickerHiddenUtilitySite
+                && !$0.isDoubanSearchUtilitySite
+                && !CuratedDiscoveryService.isCuratedSite($0)
+        }
+        guard !searchableSites.isEmpty else { return nil }
+
+        let candidates = await withTaskGroup(of: [(CmsSite, CmsVideo)].self) { group -> [(CmsSite, CmsVideo)] in
+            var idx = 0
+            let maxConcurrency = 4
+            let cappedSites = Array(searchableSites.prefix(12))
+            func enqueue() {
+                guard idx < cappedSites.count else { return }
+                let site = cappedSites[idx]
+                idx += 1
+                group.addTask { [weak self] in
+                    guard let self = self else { return [] }
+                    guard let hits = try? await self.search(site: site, keyword: query, page: 1, storage: storage) else {
+                        return []
+                    }
+                    return hits.compactMap { hit -> (CmsSite, CmsVideo)? in
+                        let candId = WorkAggregationService.extractIdentity(from: hit)
+                        guard WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) else { return nil }
+                        return (site, hit)
+                    }
+                }
+            }
+            for _ in 0..<min(maxConcurrency, cappedSites.count) { enqueue() }
+            var collected: [(CmsSite, CmsVideo)] = []
+            for await batch in group {
+                collected.append(contentsOf: batch)
+                enqueue()
+            }
+            return collected
+        }
+
+        for (site, hit) in candidates.prefix(6) {
+            if let detail = try? await fetchDetail(site: site, video: hit, storage: storage),
+               detail.lines.contains(where: { !$0.episodes.isEmpty })
+            {
+                let merged = mergeVideoFallback(primary: detail, fallback: video)
+                return (site, merged)
+            }
+        }
+        return nil
     }
 
     public func search(
-        site: CmsSite,
+        site rawSite: CmsSite,
         keyword: String,
         page: Int = 1,
         storage: IOSStorageManager? = nil
     ) async throws -> [CmsVideo] {
+        let site = materializeEffectiveSite(rawSite)
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -1129,8 +1679,20 @@ public final class CmsClient: @unchecked Sendable {
         if site.isCspRuleEngine {
             return try await CspRuleEngines.searchContent(site: site, keyword: trimmed, page: page, fetchText: makeTextFetcher())
         }
+        if site.isWoggSource {
+            return try await woggSource.searchContent(
+                site: site,
+                keyword: trimmed,
+                page: page,
+                fetchText: makeTextFetcher(),
+                fetchBytes: makeBytesFetcher()
+            )
+        }
         if site.isWoggNetdiskSource {
-            return try await WoggNetdiskSource.searchContent(site: site, keyword: trimmed, page: page, fetchText: makeTextFetcher())
+            return try await woggNetdiskSource.searchContent(site: site, keyword: trimmed, page: page).videos
+        }
+        if site.isCspBridgeBuiltin {
+            return try await cspBridge.searchContent(site: site, keyword: trimmed, page: page).videos
         }
         if site.hasQuickJsAdapter {
             switch try await getOrCreateScriptHost(for: site) {
@@ -1138,7 +1700,7 @@ public final class CmsClient: @unchecked Sendable {
             case .drpy(let host): return try await host.searchContent(keyword: trimmed, quick: false, page: page)
             }
         }
-        if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
+        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
                 site: site,
@@ -1151,26 +1713,63 @@ public final class CmsClient: @unchecked Sendable {
         guard site.supported else { return [] }
 
         if site.type == 4 {
-            let url = appendQuery(site.api, params: ["wd": trimmed, "pg": "\(max(1, page))"])
-            let body = try await fetchText(from: url, headers: site.headers)
+            let body = try await fetchT4Text(site: site, params: ["wd": trimmed, "pg": "\(max(1, page))"])
             return try CmsParser.parseListing(body).videos
         }
 
-        let detailSearchUrl = appendQuery(site.api, params: ["ac": "detail", "wd": trimmed, "pg": "\(max(1, page))"])
-        if let detailBody = try? await fetchText(from: detailSearchUrl, headers: site.headers),
-           let parsed = try? CmsParser.parseListing(detailBody),
-           !parsed.videos.isEmpty
-        {
-            return parsed.videos
+        let acOrder = (site.type == 0) ? ["videolist", "detail", "list"] : ["detail", "videolist", "list"]
+        for ac in acOrder {
+            let url = appendQuery(site.api, params: ["ac": ac, "wd": trimmed, "pg": "\(max(1, page))"])
+            if let body = try? await fetchText(from: url, headers: site.headers),
+               let parsed = try? CmsParser.parseListing(body),
+               !parsed.videos.isEmpty
+            {
+                return parsed.videos
+            }
         }
-        let listSearchUrl = appendQuery(site.api, params: ["ac": "list", "wd": trimmed, "pg": "\(max(1, page))"])
-        let body = try await fetchText(from: listSearchUrl, headers: site.headers)
-        return try CmsParser.parseListing(body).videos
+        return []
+    }
+
+    private func fetchT4Text(site: CmsSite, params: [String: String]) async throws -> String {
+        var mergedParams = params
+        let rawExt = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawExt.isEmpty && mergedParams["ext"] == nil {
+            if rawExt.lowercased().hasPrefix("http://") || rawExt.lowercased().hasPrefix("https://"),
+               let fetchedExt = try? await fetchText(from: rawExt, headers: site.headers)
+            {
+                mergedParams["ext"] = fetchedExt
+            } else {
+                mergedParams["ext"] = rawExt
+            }
+        }
+        if let extVal = mergedParams["ext"], extVal.count > 1000 {
+            let baseUrl = appendQuery(site.api, params: mergedParams.filter { $0.key != "ext" })
+            var formParts: [String] = []
+            for (k, v) in mergedParams {
+                let encK = k.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? k
+                let encV = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v
+                formParts.append("\(encK)=\(encV)")
+            }
+            var headers = site.headers
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            let (data, http) = try await fetchRawData(
+                from: baseUrl,
+                headers: headers,
+                method: "POST",
+                body: Data(formParts.joined(separator: "&").utf8)
+            )
+            return ConfigDecoder.decodeText(data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+        }
+        return try await fetchText(from: appendQuery(site.api, params: mergedParams), headers: site.headers)
     }
 
     public func fetchLiveGroups(source: LiveSource) async throws -> [LiveGroup] {
+        return try await fetchLivePlaylistWithMetadata(source: source).groups
+    }
+
+    public func fetchLivePlaylistWithMetadata(source: LiveSource) async throws -> ParsedLivePlaylist {
         if !source.inlineContent.isEmpty {
-            return try CmsParser.parseLivePlaylist(source.inlineContent, origin: source.origin, headers: source.headers)
+            return try CmsParser.parseLivePlaylistWithMetadata(source.inlineContent, origin: source.origin, headers: source.headers)
         }
         let rawUrl = source.url.trimmingCharacters(in: .whitespacesAndNewlines)
         if rawUrl.lowercased().hasPrefix("data:"),
@@ -1180,17 +1779,83 @@ public final class CmsClient: @unchecked Sendable {
             guard let data = Data(base64Encoded: b64) else {
                 throw MarcoError.invalidFormat("无效的 Base64 直播列表")
             }
-            let text = String(decoding: data, as: UTF8.self)
-            return try CmsParser.parseLivePlaylist(text, origin: source.origin, headers: source.headers)
+            let text = ConfigDecoder.decodeText(data)
+            return try CmsParser.parseLivePlaylistWithMetadata(text, origin: source.origin, headers: source.headers)
         }
         let text = try await fetchText(from: rawUrl, headers: source.headers, maxBytes: LiveCatalogParser.maxBytes)
-        return try CmsParser.parseLivePlaylist(text, origin: rawUrl, headers: source.headers)
+        return try CmsParser.parseLivePlaylistWithMetadata(text, origin: rawUrl, headers: source.headers)
+    }
+
+    // MARK: - Interactive Manual Source Verification (Never Auto-Bypasses CAPTCHA)
+
+    public func fetchSourceVerificationChallenge(
+        site: CmsSite,
+        storage: IOSStorageManager? = nil
+    ) async throws -> SourceVerificationChallenge {
+        let raw = try await catpawHost.callEndpoint(
+            path: "/verify",
+            body: ["site": sitePayloadDict(site), "operation": "challenge"],
+            storage: storage
+        )
+        guard let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            throw MarcoError.invalidFormat("片源未返回有效的验证码图片，请切换其他片源")
+        }
+        let id = (obj["id"] as? String) ?? (obj["challengeId"] as? String) ?? UUID().uuidString
+        let mime = (obj["mime"] as? String) ?? "image/png"
+        let b64 = (obj["imageBase64"] as? String) ?? (obj["image"] as? String) ?? ""
+        let cleanB64 = b64.components(separatedBy: ",").last ?? b64
+        guard let imgData = Data(base64Encoded: cleanB64), !imgData.isEmpty else {
+            throw MarcoError.invalidFormat("验证码图片加载失败，请刷新或切换其他片源")
+        }
+        let hint = (obj["hint"] as? String) ?? (obj["message"] as? String) ?? ""
+        return SourceVerificationChallenge(id: id, mime: mime, imageData: imgData, hint: hint)
+    }
+
+    public func submitSourceVerificationAnswer(
+        site: CmsSite,
+        challengeId: String,
+        answer: String,
+        storage: IOSStorageManager? = nil
+    ) async throws -> Bool {
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let raw = try await catpawHost.callEndpoint(
+            path: "/verify",
+            body: [
+                "site": sitePayloadDict(site),
+                "operation": "verify",
+                "challengeId": challengeId,
+                "answer": trimmed,
+            ],
+            storage: storage
+        )
+        guard let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return false
+        }
+        if let ok = obj["verified"] as? Bool { return ok }
+        if let ok = obj["ok"] as? Bool { return ok }
+        return false
+    }
+
+    public func resetSourceVerification(
+        site: CmsSite,
+        storage: IOSStorageManager? = nil
+    ) async {
+        _ = try? await catpawHost.callEndpoint(
+            path: "/verify",
+            body: ["site": sitePayloadDict(site), "operation": "reset"],
+            storage: storage
+        )
     }
 
     // MARK: - Playback Resolution
 
     public func resolvePlayableStream(
-        site: CmsSite,
+        site rawSite: CmsSite,
         lineName: String,
         episode: CmsEpisode,
         parses: [CmsParse] = [],
@@ -1198,6 +1863,7 @@ public final class CmsClient: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer? = nil,
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) async throws -> ResolvedPlayback {
+        let site = materializeEffectiveSite(rawSite)
         if site.isExternalMediaLibrary || episode.isExternalLibraryUrl, let storage = storage {
             let resolvedEp = try await ExternalMediaLibraryDispatcher.resolve(
                 site: site,
@@ -1219,13 +1885,31 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         var urlStr = episode.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        var effectiveFlag = lineName
+        if urlStr.hasPrefix("mmjs://play?") || urlStr.hasPrefix("mmpy://play?") || urlStr.hasPrefix("mmt4://play?") || urlStr.hasPrefix("mmgw://play?"),
+           let comps = URLComponents(string: urlStr),
+           let items = comps.queryItems
+        {
+            if let f = items.first(where: { $0.name == "flag" })?.value, !f.isEmpty {
+                effectiveFlag = f
+            }
+            if let idVal = items.first(where: { $0.name == "id" })?.value, !idVal.isEmpty {
+                urlStr = idVal
+            }
+        }
+
         var mergedHeaders = LiveCatalogParser.mergeHeaders([site.headers, episode.headers])
         var forceParseOrSniff = false
 
-        if site.isCatPaw {
+        if site.isCspBridgeBuiltin,
+           let bridgeResolved = try await cspBridge.resolvePlayUrl(site: site, episodeUrl: urlStr)
+        {
+            urlStr = bridgeResolved.url
+            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, bridgeResolved.headers])
+        } else if site.isCatPaw {
             let raw = try await catpawHost.callEndpoint(
                 path: "/play",
-                body: ["site": sitePayloadDict(site), "flag": lineName, "id": urlStr],
+                body: ["site": sitePayloadDict(site), "flag": effectiveFlag, "id": urlStr],
                 storage: storage
             )
             if let data = raw.data(using: .utf8),
@@ -1244,7 +1928,7 @@ public final class CmsClient: @unchecked Sendable {
             }
         } else if site.isPythonSource {
             let src = try await loadPythonSource(for: site)
-            let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: lineName, id: urlStr)
+            let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: effectiveFlag, id: urlStr)
             if !resolved.url.isEmpty { urlStr = resolved.url }
             if resolved.parse != 0 { forceParseOrSniff = true }
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
@@ -1255,18 +1939,18 @@ public final class CmsClient: @unchecked Sendable {
         } else if site.hasQuickJsAdapter && (!episode.isDirectPlayable || episode.isScriptEpisode) {
             let resolved: JsResolvedPlayStream
             switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): resolved = try await host.playerContent(flag: lineName, id: urlStr)
-            case .drpy(let host): resolved = try await host.playerContent(flag: lineName, id: urlStr)
+            case .js(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
+            case .drpy(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
             }
             if !resolved.url.isEmpty { urlStr = resolved.url }
-            if resolved.parse != 0 { forceParseOrSniff = true }
+            if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
-        } else if !site.supported, let storage = storage, storage.spiderGatewayConfig().isActive {
+        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
                 site: site,
                 action: "play",
-                params: ["flag": lineName, "id": urlStr]
+                params: ["flag": effectiveFlag, "id": urlStr]
             )
             if let data = raw.data(using: .utf8),
                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -1284,20 +1968,27 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
-        if let storage = storage,
-           NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil
-        {
-            let prefs = storage.preferences()
-            let resolvedNetdisk = try await netdiskResolver.resolvePlayback(
-                rawUrl: urlStr,
-                lineName: lineName,
-                extraHeaders: mergedHeaders,
-                qualityPreference: prefs.netdiskQuality,
-                playerKernel: prefs.playerKernel,
-                storage: storage,
-                rangeProxy: rangeProxy,
-                headerProxy: headerProxy
-            )
+        if NetdiskShareResolver.detectDriveKey(for: urlStr, lineName: lineName) != nil {
+            let prefs = storage?.preferences() ?? PlaybackPreferences()
+            let resolvedNetdisk: ResolvedPlayback
+            if let storage = storage {
+                resolvedNetdisk = try await netdiskResolver.resolvePlayback(
+                    rawUrl: urlStr,
+                    lineName: lineName,
+                    extraHeaders: mergedHeaders,
+                    qualityPreference: prefs.netdiskQuality,
+                    playerKernel: prefs.playerKernel,
+                    storage: storage,
+                    rangeProxy: rangeProxy,
+                    headerProxy: headerProxy
+                )
+            } else {
+                resolvedNetdisk = try await cloudShareClient.resolvePlayback(
+                    rawUrl: urlStr,
+                    storage: nil,
+                    preferredQuality: prefs.netdiskQuality
+                )
+            }
             if BlurayIsoLease.isIsoTarget(resolvedNetdisk.originalUrl)
                 || BlurayIsoLease.isIsoTarget(resolvedNetdisk.playableUrl.absoluteString)
                 || BlurayIsoLease.isIsoTarget(episode.name)
@@ -1599,6 +2290,18 @@ public final class CmsClient: @unchecked Sendable {
         }
     }
 
+    private func makeBytesFetcher() -> WoggSource.BytesFetcher {
+        return { [weak self] url, headers in
+            guard let self = self else { throw MarcoError.cancelled }
+            let (data, _) = try await self.fetchRawData(
+                from: url,
+                headers: headers,
+                maxBytes: GuardPluginExtractor.maxArtifactBytes
+            )
+            return data
+        }
+    }
+
     private func sitePayloadDict(_ site: CmsSite) -> [String: Any] {
         [
             "key": site.sourceKey,
@@ -1834,10 +2537,15 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     private func mergeVideoFallback(primary: CmsVideo, fallback: CmsVideo) -> CmsVideo {
-        CmsVideo(
-            id: primary.id.isEmpty ? fallback.id : primary.id,
+        let trimmedPrimaryId = primary.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPlaceholderId = trimmedPrimaryId.isEmpty || trimmedPrimaryId == "0" || trimmedPrimaryId == "1"
+        let resolvedId = isPlaceholderId && !fallback.id.isEmpty ? fallback.id : (trimmedPrimaryId.isEmpty ? fallback.id : primary.id)
+        let primaryPosterUsable = !primary.poster.isEmpty && !CmsParser.isBrokenPosterUrl(primary.poster)
+        let resolvedPoster = primaryPosterUsable ? primary.poster : (fallback.poster.isEmpty ? primary.poster : fallback.poster)
+        return CmsVideo(
+            id: resolvedId,
             title: primary.title.isEmpty ? fallback.title : primary.title,
-            poster: primary.poster.isEmpty ? fallback.poster : primary.poster,
+            poster: resolvedPoster,
             remarks: primary.remarks.isEmpty ? fallback.remarks : primary.remarks,
             year: primary.year.isEmpty ? fallback.year : primary.year,
             area: primary.area.isEmpty ? fallback.area : primary.area,

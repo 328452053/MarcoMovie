@@ -1,18 +1,566 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Unified Library Hub (Favorites, History, Grouped Downloads, 5 Personal Netdisks, Media Libraries)
+// Marco Movie iOS — Unified Library Hub (Favorites, History Poster Wall + Undo, Collapsible Download Groups, Personal Resource Library)
 
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Download Row Cell
+// MARK: - Formatting & Grouping Helpers
 
-private final class DownloadGroupRowCell: UICollectionViewCell {
-    static let reuseIdentifier = "DownloadGroupRowCell"
+private func formatHistoryClock(_ ms: Int) -> String {
+    let total = max(0, ms) / 1000
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let s = total % 60
+    if h > 0 {
+        return String(format: "%d:%02d:%02d", h, m, s)
+    }
+    return String(format: "%d:%02d", m, s)
+}
+
+private func historyCardSubtitle(_ item: WatchHistoryItem) -> String {
+    let epTrim = item.episode.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ep = epTrim.isEmpty ? "第 \(item.index + 1) 集" : epTrim
+    if item.complete {
+        return "\(ep) · 已看完"
+    }
+    if item.position > 0 {
+        return "\(ep) · 看到 \(formatHistoryClock(item.position))"
+    }
+    return ep
+}
+
+private struct LibraryDownloadGroup: Hashable {
+    let key: String
+    let title: String
+    let poster: String
+    let siteName: String
+    let isPrivate: Bool
+    let tasks: [DownloadTask]
+
+    var episodeCount: Int { tasks.count }
+    var completedCount: Int { tasks.filter { $0.status == .completed }.count }
+    var downloadingCount: Int { tasks.filter { $0.status == .downloading }.count }
+    var queuedCount: Int { tasks.filter { $0.status == .queued }.count }
+    var pausedCount: Int { tasks.filter { $0.status == .paused }.count }
+    var failedCount: Int { tasks.filter { $0.status == .failed }.count }
+    var hasActive: Bool { downloadingCount + queuedCount > 0 }
+    var allCompleted: Bool { !tasks.isEmpty && completedCount == tasks.count }
+
+    var lineNames: [String] {
+        var seen: [String] = []
+        for t in tasks {
+            let clean = t.lineName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty && !seen.contains(clean) {
+                seen.append(clean)
+            }
+        }
+        return seen
+    }
+
+    var meanProgress: Double {
+        guard !tasks.isEmpty else { return 0 }
+        let total = tasks.reduce(0.0) { acc, t in
+            acc + (t.status == .completed ? 1.0 : min(max(t.progress, 0), 1))
+        }
+        return min(max(total / Double(tasks.count), 0), 1)
+    }
+
+    var completedBytes: Int64 {
+        tasks
+            .filter { $0.status == .completed }
+            .reduce(0) { $0 + max($1.totalBytes, $1.receivedBytes) }
+    }
+
+    var aggregateStatusText: String {
+        let total = episodeCount
+        let done = completedCount
+        if allCompleted {
+            if completedBytes > 0 {
+                let sz = ByteCountFormatter.string(fromByteCount: completedBytes, countStyle: .file)
+                return "已完成 \(done)/\(total) 集 · \(sz)"
+            }
+            return "已完成 \(done)/\(total) 集 · 可离线播放"
+        }
+        let pct = Int((meanProgress * 100).rounded())
+        var parts: [String] = []
+        if downloadingCount > 0 {
+            parts.append("下载中")
+        } else if queuedCount > 0 {
+            parts.append("等待中")
+        } else if pausedCount > 0 {
+            parts.append("已暂停")
+        }
+        parts.append("已完成 \(done)/\(total) 集")
+        parts.append("\(pct)%")
+        if failedCount > 0 {
+            parts.append("\(failedCount) 集失败")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func buildGroups(from tasks: [DownloadTask]) -> [LibraryDownloadGroup] {
+        var order: [String] = []
+        var buckets: [String: [DownloadTask]] = [:]
+
+        for task in tasks {
+            let groupKey = identityKey(for: task)
+            if buckets[groupKey] == nil {
+                order.append(groupKey)
+                buckets[groupKey] = [task]
+            } else {
+                buckets[groupKey]?.append(task)
+            }
+        }
+
+        return order.compactMap { key -> LibraryDownloadGroup? in
+            guard let rawTasks = buckets[key], !rawTasks.isEmpty else { return nil }
+            let sorted = rawTasks.sorted { a, b in
+                if a.lineName != b.lineName { return a.lineName < b.lineName }
+                if a.episodeIndex != b.episodeIndex { return a.episodeIndex < b.episodeIndex }
+                return a.createdAt < b.createdAt
+            }
+            let lead = sorted[0]
+            let isPriv = sorted.contains(where: { $0.isPrivate })
+            let poster = isPriv ? "" : (sorted.first(where: { !$0.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.poster ?? "")
+            return LibraryDownloadGroup(
+                key: key,
+                title: lead.title.isEmpty ? "未命名影片" : lead.title,
+                poster: poster,
+                siteName: lead.siteName,
+                isPrivate: isPriv,
+                tasks: sorted
+            )
+        }
+    }
+
+    private static func identityKey(for task: DownloadTask) -> String {
+        let priv = task.isPrivate ? "priv" : "pub"
+        let subId = task.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let siteKey = task.sourceKey.isEmpty ? task.siteKey : task.sourceKey
+        let siteApi = task.sourceApi.isEmpty ? task.siteApi : task.sourceApi
+        let vid = task.videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !vid.isEmpty {
+            return "v|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(vid)"
+        }
+        let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            return "t|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(title)"
+        }
+        return "u|\(task.id)"
+    }
+}
+
+// MARK: - History 2:3 Poster Wall Cell (1:1 Port of IosHistoryPosterWall)
+
+private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "HistoryPosterWallCell"
+
+    private let posterContainer = UIView()
+    private let posterImageView = UIImageView()
+    private let placeholderIcon = UIImageView()
+    private let scrimLayer = CAGradientLayer()
+    private let episodeBadgeLabel = UILabel()
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    private var progressWidthConstraint: NSLayoutConstraint?
+
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+
+    private var imageToken: PosterImageLoadToken?
+
+    var zoomSourceView: UIView { posterContainer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        posterContainer.translatesAutoresizingMaskIntoConstraints = false
+        posterContainer.backgroundColor = MarcoColors.posterPlaceholderBase
+        posterContainer.applyContinuousCorners(MarcoRadii.poster)
+        posterContainer.applyHairlineBorder()
+        contentView.addSubview(posterContainer)
+
+        posterImageView.translatesAutoresizingMaskIntoConstraints = false
+        posterImageView.contentMode = .scaleAspectFill
+        posterImageView.clipsToBounds = true
+        posterContainer.addSubview(posterImageView)
+
+        placeholderIcon.translatesAutoresizingMaskIntoConstraints = false
+        placeholderIcon.image = MarcoSymbols.image("film", pointSize: 24, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
+        placeholderIcon.contentMode = .scaleAspectFit
+        posterContainer.addSubview(placeholderIcon)
+
+        scrimLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.72).cgColor,
+        ]
+        scrimLayer.locations = [0.42, 1.0]
+        posterContainer.layer.addSublayer(scrimLayer)
+
+        episodeBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        episodeBadgeLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        episodeBadgeLabel.textColor = UIColor(white: 1.0, alpha: 0.94)
+        episodeBadgeLabel.lineBreakMode = .byTruncatingTail
+        posterContainer.addSubview(episodeBadgeLabel)
+
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor(white: 1.0, alpha: 0.30)
+        progressTrack.applyContinuousCorners(1.75)
+        posterContainer.addSubview(progressTrack)
+
+        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.backgroundColor = UIColor(white: 1.0, alpha: 0.95)
+        progressFill.applyContinuousCorners(1.75)
+        progressTrack.addSubview(progressFill)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        contentView.addSubview(titleLabel)
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        contentView.addSubview(subtitleLabel)
+
+        let aspect = posterContainer.heightAnchor.constraint(equalTo: posterContainer.widthAnchor, multiplier: 1.5)
+        aspect.priority = .defaultHigh
+        let fillW = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.05)
+        progressWidthConstraint = fillW
+
+        NSLayoutConstraint.activate([
+            posterContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
+            posterContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            posterContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            aspect,
+
+            posterImageView.topAnchor.constraint(equalTo: posterContainer.topAnchor),
+            posterImageView.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor),
+            posterImageView.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor),
+            posterImageView.bottomAnchor.constraint(equalTo: posterContainer.bottomAnchor),
+
+            placeholderIcon.centerXAnchor.constraint(equalTo: posterContainer.centerXAnchor),
+            placeholderIcon.centerYAnchor.constraint(equalTo: posterContainer.centerYAnchor),
+
+            progressTrack.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor, constant: 8),
+            progressTrack.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor, constant: -8),
+            progressTrack.bottomAnchor.constraint(equalTo: posterContainer.bottomAnchor, constant: -8),
+            progressTrack.heightAnchor.constraint(equalToConstant: 3.5),
+
+            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
+            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
+            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
+            fillW,
+
+            episodeBadgeLabel.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor, constant: 8),
+            episodeBadgeLabel.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor, constant: -8),
+            episodeBadgeLabel.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -4),
+
+            titleLabel.topAnchor.constraint(equalTo: posterContainer.bottomAnchor, constant: 7),
+            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
+            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+        ])
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scrimLayer.frame = posterContainer.bounds
+        CATransaction.commit()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageToken?.cancel()
+        imageToken = nil
+        posterImageView.image = nil
+        placeholderIcon.isHidden = false
+    }
+
+    func configure(item: WatchHistoryItem, isPrivate: Bool) {
+        titleLabel.text = item.title
+        subtitleLabel.text = historyCardSubtitle(item)
+
+        let epTrim = item.episode.trimmingCharacters(in: .whitespacesAndNewlines)
+        episodeBadgeLabel.text = epTrim.isEmpty ? "第 \(item.index + 1) 集" : epTrim
+
+        let fraction = item.complete ? 1.0 : min(max(item.progressFraction, 0.0), 1.0)
+        let showBar = item.duration > 0 && fraction > 0
+        progressTrack.isHidden = !showBar
+        if showBar {
+            progressWidthConstraint?.isActive = false
+            let next = progressFill.widthAnchor.constraint(
+                equalTo: progressTrack.widthAnchor,
+                multiplier: CGFloat(max(fraction, 0.04))
+            )
+            next.isActive = true
+            progressWidthConstraint = next
+        }
+
+        imageToken?.cancel()
+        imageToken = nil
+        placeholderIcon.isHidden = true
+        posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
+            title: item.title,
+            subtitle: item.episode,
+            seed: item.key,
+            aspectRatio: 2.0 / 3.0,
+            includeText: false
+        )
+
+        if !item.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            imageToken = PosterImageLoader.shared.loadImage(urlString: item.poster, isPrivate: isPrivate) { [weak self] img in
+                guard let self = self, let img = img else { return }
+                self.posterImageView.image = img
+            }
+        }
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: posterContainer)))
+    }
+}
+
+// MARK: - Collapsible Download Series Header Cell (1:1 Port of IosDownloadGroupsView)
+
+private final class DownloadSeriesHeaderCell: UICollectionViewCell {
+    static let reuseIdentifier = "DownloadSeriesHeaderCell"
+
+    private let card = UIView()
+    private let posterImageView = UIImageView()
+    private let countBadgeLabel = UILabel()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let progressBar = UIProgressView(progressViewStyle: .default)
+    private let statusLabel = UILabel()
+    private let toggleAllButton = UIButton(type: .system)
+    private let deleteAllButton = UIButton(type: .system)
+    private let chevronView = UIImageView()
+    private var imageToken: PosterImageLoadToken?
+
+    var onToggleAll: (() -> Void)?
+    var onDeleteAll: (() -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.backgroundColor = MarcoColors.cardSurface
+        card.applyContinuousCorners(MarcoRadii.card)
+        card.applyHairlineBorder()
+        contentView.addSubview(card)
+
+        posterImageView.translatesAutoresizingMaskIntoConstraints = false
+        posterImageView.backgroundColor = MarcoColors.posterPlaceholderBase
+        posterImageView.contentMode = .scaleAspectFill
+        posterImageView.applyContinuousCorners(8)
+        card.addSubview(posterImageView)
+
+        countBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        countBadgeLabel.font = UIFont.systemFont(ofSize: 10, weight: .bold)
+        countBadgeLabel.textColor = .white
+        countBadgeLabel.backgroundColor = MarcoColors.accentTint
+        countBadgeLabel.textAlignment = .center
+        countBadgeLabel.applyContinuousCorners(8)
+        countBadgeLabel.layer.borderWidth = 1.5
+        countBadgeLabel.layer.borderColor = MarcoColors.cardSurface.cgColor
+        card.addSubview(countBadgeLabel)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = MarcoTypography.bodySemibold
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        card.addSubview(titleLabel)
+
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+        metaLabel.font = MarcoTypography.caption
+        metaLabel.textColor = MarcoColors.secondaryText
+        metaLabel.numberOfLines = 1
+        card.addSubview(metaLabel)
+
+        progressBar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar.trackTintColor = MarcoColors.subtleFill
+        card.addSubview(progressBar)
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = MarcoTypography.badge
+        statusLabel.numberOfLines = 1
+        card.addSubview(statusLabel)
+
+        toggleAllButton.translatesAutoresizingMaskIntoConstraints = false
+        toggleAllButton.addTarget(self, action: #selector(handleToggleAll), for: .touchUpInside)
+        card.addSubview(toggleAllButton)
+
+        deleteAllButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteAllButton.setImage(
+            MarcoSymbols.image("trash", pointSize: 15, weight: .medium, hierarchicalColor: MarcoColors.tertiaryText),
+            for: .normal
+        )
+        deleteAllButton.accessibilityLabel = "删除整部剧集"
+        deleteAllButton.addTarget(self, action: #selector(handleDeleteAll), for: .touchUpInside)
+        card.addSubview(deleteAllButton)
+
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.image = MarcoSymbols.image(
+            "chevron.right",
+            pointSize: 13,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.tertiaryText
+        )
+        chevronView.contentMode = .scaleAspectFit
+        card.addSubview(chevronView)
+
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            posterImageView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            posterImageView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            posterImageView.widthAnchor.constraint(equalToConstant: 44),
+            posterImageView.heightAnchor.constraint(equalToConstant: 62),
+
+            countBadgeLabel.trailingAnchor.constraint(equalTo: posterImageView.trailingAnchor, constant: 4),
+            countBadgeLabel.bottomAnchor.constraint(equalTo: posterImageView.bottomAnchor, constant: 4),
+            countBadgeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 20),
+            countBadgeLabel.heightAnchor.constraint(equalToConstant: 16),
+
+            chevronView.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            chevronView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            chevronView.widthAnchor.constraint(equalToConstant: 14),
+            chevronView.heightAnchor.constraint(equalToConstant: 14),
+
+            deleteAllButton.trailingAnchor.constraint(equalTo: chevronView.leadingAnchor, constant: -4),
+            deleteAllButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            deleteAllButton.widthAnchor.constraint(equalToConstant: 32),
+            deleteAllButton.heightAnchor.constraint(equalToConstant: 32),
+
+            toggleAllButton.trailingAnchor.constraint(equalTo: deleteAllButton.leadingAnchor, constant: -2),
+            toggleAllButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            toggleAllButton.widthAnchor.constraint(equalToConstant: 34),
+            toggleAllButton.heightAnchor.constraint(equalToConstant: 34),
+
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: posterImageView.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleAllButton.leadingAnchor, constant: -8),
+
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleAllButton.leadingAnchor, constant: -8),
+
+            progressBar.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 8),
+            progressBar.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            progressBar.trailingAnchor.constraint(equalTo: toggleAllButton.leadingAnchor, constant: -10),
+
+            statusLabel.topAnchor.constraint(equalTo: progressBar.bottomAnchor, constant: 5),
+            statusLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleAllButton.leadingAnchor, constant: -8),
+            statusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
+        ])
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        imageToken?.cancel()
+        imageToken = nil
+        posterImageView.image = nil
+    }
+
+    func configure(group: LibraryDownloadGroup, expanded: Bool) {
+        titleLabel.text = group.title
+        countBadgeLabel.text = " \(group.episodeCount) "
+
+        var metaParts = group.lineNames
+        metaParts.append("共 \(group.episodeCount) 集")
+        if group.isPrivate { metaParts.append("隐私隔离") }
+        metaLabel.text = metaParts.joined(separator: " · ")
+
+        let failedOnly = group.failedCount > 0 && !group.hasActive
+        let tint: UIColor = group.allCompleted
+            ? MarcoColors.success
+            : (failedOnly ? MarcoColors.destructive : MarcoColors.accentTint)
+        progressBar.progressTintColor = tint
+        progressBar.setProgress(Float(group.meanProgress), animated: false)
+
+        statusLabel.text = group.aggregateStatusText
+        statusLabel.textColor = group.allCompleted ? MarcoColors.success : (failedOnly ? MarcoColors.destructive : MarcoColors.secondaryText)
+
+        toggleAllButton.isHidden = group.allCompleted
+        if !group.allCompleted {
+            let sym = group.hasActive ? "pause.circle.fill" : "arrow.clockwise.circle.fill"
+            toggleAllButton.setImage(
+                MarcoSymbols.image(sym, pointSize: 22, weight: .medium, hierarchicalColor: MarcoColors.accentTint),
+                for: .normal
+            )
+            toggleAllButton.accessibilityLabel = group.hasActive ? "全部暂停" : "全部继续"
+        }
+
+        chevronView.transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+
+        imageToken?.cancel()
+        imageToken = nil
+        posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
+            title: group.title,
+            subtitle: group.siteName,
+            seed: group.key,
+            aspectRatio: 2.0 / 3.0,
+            includeText: false
+        )
+        if !group.poster.isEmpty {
+            imageToken = PosterImageLoader.shared.loadImage(urlString: group.poster, isPrivate: group.isPrivate) { [weak self] img in
+                guard let self = self, let img = img else { return }
+                self.posterImageView.image = img
+            }
+        }
+    }
+
+    @objc private func handleToggleAll() {
+        MarcoHaptics.selection()
+        onToggleAll?()
+    }
+
+    @objc private func handleDeleteAll() {
+        MarcoHaptics.warning()
+        onDeleteAll?()
+    }
+}
+
+// MARK: - Expanded Individual Episode Download Row Cell
+
+private final class DownloadEpisodeRowCell: UICollectionViewCell {
+    static let reuseIdentifier = "DownloadEpisodeRowCell"
 
     private let card = UIView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private let privacyPill = UILabel()
     private let progressBar = UIProgressView(progressViewStyle: .default)
     private let actionButton = UIButton(type: .system)
     private let deleteButton = UIButton(type: .system)
@@ -22,9 +570,18 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.backgroundColor = MarcoColors.cardSurface
-        card.applyContinuousCorners(MarcoRadii.card)
+        card.backgroundColor = MarcoColors.elevatedSurface
+        card.applyContinuousCorners(12)
         card.applyHairlineBorder()
         contentView.addSubview(card)
 
@@ -36,89 +593,80 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
 
-        privacyPill.translatesAutoresizingMaskIntoConstraints = false
-        privacyPill.font = MarcoTypography.badge
-        privacyPill.textColor = MarcoColors.ratingGold
-        privacyPill.text = "隐私隔离"
-        privacyPill.isHidden = true
-
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         progressBar.progressTintColor = MarcoColors.accentTint
         progressBar.trackTintColor = MarcoColors.subtleFill
 
         actionButton.translatesAutoresizingMaskIntoConstraints = false
-        actionButton.titleLabel?.font = MarcoTypography.caption
+        actionButton.titleLabel?.font = MarcoTypography.badge
         actionButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        actionButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        actionButton.applyContinuousCorners(8)
+        actionButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
         actionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         actionButton.addTarget(self, action: #selector(handleAction), for: .touchUpInside)
 
         deleteButton.translatesAutoresizingMaskIntoConstraints = false
         deleteButton.setImage(
-            MarcoSymbols.image("trash", pointSize: 14, weight: .medium, hierarchicalColor: MarcoColors.destructive),
+            MarcoSymbols.image("trash", pointSize: 13.5, weight: .medium, hierarchicalColor: MarcoColors.destructive),
             for: .normal
         )
-        deleteButton.accessibilityLabel = "删除下载"
-        deleteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
 
         card.addSubview(titleLabel)
         card.addSubview(subtitleLabel)
-        card.addSubview(privacyPill)
         card.addSubview(progressBar)
         card.addSubview(actionButton)
         card.addSubview(deleteButton)
 
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
-            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: privacyPill.leadingAnchor, constant: -8),
-
-            privacyPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            privacyPill.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -10),
-
             deleteButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            deleteButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            deleteButton.widthAnchor.constraint(equalToConstant: 30),
-            deleteButton.heightAnchor.constraint(equalToConstant: 30),
+            deleteButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
+            deleteButton.widthAnchor.constraint(equalToConstant: 28),
+            deleteButton.heightAnchor.constraint(equalToConstant: 28),
 
             actionButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             actionButton.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -6),
 
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -10),
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -8),
 
-            progressBar.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -8),
+
+            progressBar.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 7),
             progressBar.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            progressBar.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -14),
-            progressBar.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            progressBar.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -10),
+            progressBar.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
         ])
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
     func configure(task: DownloadTask) {
-        titleLabel.text = "\(task.title) · \(task.episodeName)"
-        privacyPill.isHidden = !task.isPrivate
+        titleLabel.text = task.episodeName.isEmpty ? task.title : task.episodeName
+        let pct = Int((min(max(task.progress, 0), 1) * 100).rounded())
         progressBar.setProgress(Float(min(max(task.progress, 0), 1)), animated: false)
+        progressBar.progressTintColor = task.status == .completed
+            ? MarcoColors.success
+            : (task.status == .failed ? MarcoColors.destructive : MarcoColors.accentTint)
 
-        let pct = Int((task.progress * 100).rounded())
+        let bytes = max(task.receivedBytes, task.totalBytes)
+        let sizeSuffix = bytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))" : ""
+
         let statusText: String
         let buttonTitle: String
         switch task.status {
         case .completed:
-            statusText = "已完成 · 可离线播放"
-            buttonTitle = "播放"
+            statusText = "已完成\(sizeSuffix)"
+            buttonTitle = "离线播放"
         case .downloading:
-            statusText = "缓存中 \(pct)%"
+            statusText = "缓存中 \(pct)%\(sizeSuffix)"
             buttonTitle = "暂停"
         case .queued:
             statusText = "排队等待中"
@@ -130,7 +678,7 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
             statusText = task.error.isEmpty ? "下载失败" : task.error
             buttonTitle = "重试"
         }
-        subtitleLabel.text = "\(task.siteName) · \(statusText)"
+        subtitleLabel.text = statusText
         actionButton.setTitle(buttonTitle, for: .normal)
     }
 
@@ -145,20 +693,31 @@ private final class DownloadGroupRowCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Provider / Media Library Tile Cell
+// MARK: - Personal Resource Library Tile Cell
 
-private final class HubTileCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "HubTileCardCell"
+private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteractionDelegate {
+    static let reuseIdentifier = "ResourceHubTileCell"
 
     private let card = UIView()
     private let iconBadge = UIView()
+    private let iconGradient = CAGradientLayer()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private let badgeLabel = UILabel()
+    private let statusPill = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        setup()
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
         card.translatesAutoresizingMaskIntoConstraints = false
         card.backgroundColor = MarcoColors.cardSurface
         card.applyContinuousCorners(MarcoRadii.card)
@@ -166,9 +725,13 @@ private final class HubTileCardCell: UICollectionViewCell, UIPointerInteractionD
         contentView.addSubview(card)
 
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.backgroundColor = MarcoColors.subtleFill
         iconBadge.applyContinuousCorners(12)
+        iconBadge.clipsToBounds = true
         card.addSubview(iconBadge)
+
+        iconGradient.startPoint = CGPoint(x: 0, y: 0)
+        iconGradient.endPoint = CGPoint(x: 1, y: 1)
+        iconBadge.layer.addSublayer(iconGradient)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.contentMode = .scaleAspectFit
@@ -183,13 +746,15 @@ private final class HubTileCardCell: UICollectionViewCell, UIPointerInteractionD
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
 
-        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        badgeLabel.font = MarcoTypography.badge
-        badgeLabel.textAlignment = .right
+        statusPill.translatesAutoresizingMaskIntoConstraints = false
+        statusPill.font = MarcoTypography.badge
+        statusPill.textAlignment = .center
+        statusPill.applyContinuousCorners(8)
+        statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         card.addSubview(titleLabel)
         card.addSubview(subtitleLabel)
-        card.addSubview(badgeLabel)
+        card.addSubview(statusPill)
 
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -199,42 +764,59 @@ private final class HubTileCardCell: UICollectionViewCell, UIPointerInteractionD
 
             iconBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
             iconBadge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            iconBadge.widthAnchor.constraint(equalToConstant: 44),
-            iconBadge.heightAnchor.constraint(equalToConstant: 44),
+            iconBadge.widthAnchor.constraint(equalToConstant: 42),
+            iconBadge.heightAnchor.constraint(equalToConstant: 42),
 
             iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
 
+            statusPill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            statusPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            statusPill.heightAnchor.constraint(equalToConstant: 20),
+
             titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
             titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: badgeLabel.leadingAnchor, constant: -8),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -8),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-
-            badgeLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            badgeLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
         ])
-        addInteraction(UIPointerInteraction(delegate: self))
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconGradient.frame = iconBadge.bounds
+        CATransaction.commit()
     }
 
-    func configure(title: String, subtitle: String, symbol: String, statusText: String, active: Bool) {
+    func configure(
+        title: String,
+        subtitle: String,
+        symbol: String,
+        colorStart: UIColor,
+        colorEnd: UIColor,
+        statusText: String,
+        active: Bool,
+        isDashedAddCard: Bool = false
+    ) {
         titleLabel.text = title
         subtitleLabel.text = subtitle
-        badgeLabel.text = statusText
-        badgeLabel.textColor = active ? MarcoColors.success : MarcoColors.tertiaryText
-        iconView.image = MarcoSymbols.image(
-            symbol,
-            pointSize: 20,
-            weight: .semibold,
-            hierarchicalColor: active ? MarcoColors.accentTint : MarcoColors.secondaryText
-        )
+        iconGradient.colors = [colorStart.cgColor, colorEnd.cgColor]
+        iconView.image = MarcoSymbols.image(symbol, pointSize: 19, weight: .semibold, hierarchicalColor: .white)
+
+        statusPill.text = "  \(statusText)  "
+        if isDashedAddCard {
+            card.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.08)
+            statusPill.textColor = MarcoColors.accentTint
+            statusPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        } else {
+            card.backgroundColor = MarcoColors.cardSurface
+            statusPill.textColor = active ? MarcoColors.success : MarcoColors.tertiaryText
+            statusPill.backgroundColor = active ? MarcoColors.success.withAlphaComponent(0.14) : MarcoColors.subtleFill
+        }
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -242,50 +824,98 @@ private final class HubTileCardCell: UICollectionViewCell, UIPointerInteractionD
     }
 }
 
-// MARK: - Unified Library Hub View Controller
+// MARK: - Unified Library View Controller (FULL REWRITE)
 
 public final class LibraryViewController: UIViewController, UICollectionViewDelegate {
-    private enum HubTab: Int, CaseIterable {
+    private enum LibrarySegment: Int, CaseIterable {
         case favorites = 0
         case history = 1
         case downloads = 2
-        case netdisks = 3
-        case mediaServers = 4
+        case personalLibrary = 3
 
         var title: String {
             switch self {
-            case .favorites: return "收藏"
-            case .history: return "历史"
-            case .downloads: return "下载"
-            case .netdisks: return "网盘"
-            case .mediaServers: return "媒体库"
+            case .favorites: return "收藏片单"
+            case .history: return "观看历史"
+            case .downloads: return "离线下载"
+            case .personalLibrary: return "个人资源库"
             }
         }
     }
 
     private enum SectionKind: Hashable {
-        case main
-        case downloadSeries(String)
+        case favorites
+        case history
+        case downloads
+        case personalNetdisks
+        case mediaServers
+        case quickAdd
     }
 
-    private enum HubItem: Hashable {
+    private enum LibraryItem: Hashable {
         case favorite(FavoriteItem)
         case history(WatchHistoryItem)
-        case download(DownloadTask)
+        case downloadSeriesHeader(LibraryDownloadGroup, Bool)
+        case downloadEpisode(DownloadTask)
         case netdisk(NetdiskProvider)
         case emby(EmbyAccount)
         case mediaAccount(MediaLibraryAccount)
-        case blurayInfo
+        case quickAddResource
     }
 
-    private let segmentContainer = UIView()
-    private let segmentedControl = UISegmentedControl(items: HubTab.allCases.map(\.title))
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<SectionKind, HubItem>!
+    private let store: AppStateStore
 
-    private var activeTab: HubTab = .favorites
+    private let segmentContainer = UIView()
+    private let segmentedControl = UISegmentedControl(items: LibrarySegment.allCases.map(\.title))
+    private var collectionView: UICollectionView!
+    private var dataSource: UICollectionViewDiffableDataSource<SectionKind, LibraryItem>!
+
+    // Floating Undo Toast Bar for deleted Watch History
+    private let undoToastGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
+    private let undoToastLabel = UILabel()
+    private let undoToastButton = UIButton(type: .system)
+    private var undoToastBottomConstraint: NSLayoutConstraint?
+    private var lastDeletedHistory: WatchHistoryItem?
+    private var undoHideTask: Task<Void, Never>?
+
+    private var activeSegment: LibrarySegment = .favorites
     private var cachedDownloads: [DownloadTask] = []
-    private var netdiskQrPollTask: Task<Void, Never>?
+    private var expandedSeriesKeys: Set<String> = []
+
+    public init(store: AppStateStore = .shared) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        undoHideTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    // MARK: - Locked Public API
+
+    public func selectSegment(_ index: Int) {
+        let clamped = min(max(index, 0), LibrarySegment.allCases.count - 1)
+        let target = LibrarySegment(rawValue: clamped) ?? .favorites
+        activeSegment = target
+        if isViewLoaded {
+            segmentedControl.selectedSegmentIndex = clamped
+            collectionView.collectionViewLayout.invalidateLayout()
+            reloadData()
+        }
+    }
+
+    public func presentAddResourceLibrary() {
+        MarcoHaptics.selection()
+        AddResourceLibraryViewController.presentSheet(from: self, store: store)
+    }
+
+    // MARK: - Lifecycle
 
     public override func viewDidLoad() {
         super.viewDidLoad()
@@ -294,22 +924,39 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
         setupSegmentHeader()
         setupCollectionView()
+        setupUndoToastBar()
         configureDataSource()
         observeUpdates()
+        applyCompactBottomInset()
+
+        segmentedControl.selectedSegmentIndex = activeSegment.rawValue
         reloadData()
     }
 
-    deinit {
-        netdiskQrPollTask?.cancel()
-        NotificationCenter.default.removeObserver(self)
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            applyCompactBottomInset()
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
     }
+
+    private func applyCompactBottomInset() {
+        let isCompact = traitCollection.horizontalSizeClass == .compact
+        let bottomInset: CGFloat = isCompact ? 112 : 28
+        collectionView.contentInset.bottom = bottomInset
+        collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        undoToastBottomConstraint?.constant = isCompact ? -116 : -22
+    }
+
+    // MARK: - View Setup
 
     private func setupSegmentHeader() {
         segmentContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(segmentContainer)
 
         segmentedControl.translatesAutoresizingMaskIntoConstraints = false
-        segmentedControl.selectedSegmentIndex = 0
+        segmentedControl.selectedSegmentIndex = activeSegment.rawValue
         segmentedControl.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
         segmentContainer.addSubview(segmentedControl)
 
@@ -323,7 +970,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             prefW,
             segmentContainer.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 16),
             segmentContainer.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
-            segmentContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            segmentContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
             segmentContainer.heightAnchor.constraint(equalToConstant: 36),
 
             segmentedControl.topAnchor.constraint(equalTo: segmentContainer.topAnchor),
@@ -334,18 +981,25 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     }
 
     private func setupCollectionView() {
-        let layout = UICollectionViewCompositionalLayout { [weak self] _, env in
+        let layout = UICollectionViewCompositionalLayout { [weak self] sectionIdx, env in
             guard let self = self else { return nil }
+            let sections = self.dataSource.snapshot().sectionIdentifiers
+            guard sectionIdx < sections.count else { return nil }
+            let sectionKind = sections[sectionIdx]
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let availW = max(env.container.effectiveContentSize.width - margin * 2, 300)
 
-            switch self.activeTab {
-            case .favorites:
-                let cols = isRegular ? max(4, min(6, Int(availW / 168))) : 3
+            switch sectionKind {
+            case .favorites, .history:
+                let density = self.store.storage.preferences().gridDensity
+                let baseCompactCols = density == "comfortable" ? 2 : 3
+                let baseRegularCols = density == "compact" ? 6 : (density == "comfortable" ? 4 : 5)
+                let cols = isRegular ? max(4, min(6, Int(availW / 162), baseRegularCols)) : baseCompactCols
                 let spacing: CGFloat = isRegular ? 16 : 12
                 let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-                let itemH = itemW * 1.5 + 58
+                let itemH = itemW * 1.5 + (sectionKind == .history ? 46 : 56)
+
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
                 )
@@ -357,50 +1011,24 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 group.interItemSpacing = .fixed(spacing)
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.interGroupSpacing = 18
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 28, trailing: margin)
-                return sec
-
-            case .history:
-                let cols = isRegular ? max(2, min(3, Int(availW / 270))) : 1
-                let spacing: CGFloat = 14
-                let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-                let itemH = itemW * (9.0 / 16.0) + 56
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemH)),
-                    subitem: item,
-                    count: cols
-                )
-                group.interItemSpacing = .fixed(spacing)
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = 16
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 28, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 20, trailing: margin)
                 return sec
 
             case .downloads:
                 let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(82))
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(88))
                 )
                 let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(82)),
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(88)),
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.interGroupSpacing = 10
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 20, trailing: margin)
-                sec.boundarySupplementaryItems = [
-                    NSCollectionLayoutBoundarySupplementaryItem(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(38)),
-                        elementKind: ShelfHeaderReusableView.elementKind,
-                        alignment: .top
-                    ),
-                ]
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 20, trailing: margin)
                 return sec
 
-            case .netdisks, .mediaServers:
-                let cols = isRegular ? 2 : 1
+            case .personalNetdisks, .mediaServers, .quickAdd:
+                let cols = (sectionKind == .quickAdd) ? 1 : (isRegular ? 2 : 1)
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(74))
                 )
@@ -409,10 +1037,19 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                     subitem: item,
                     count: cols
                 )
-                group.interItemSpacing = .fixed(14)
+                group.interItemSpacing = .fixed(12)
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = 12
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 28, trailing: margin)
+                sec.interGroupSpacing = 10
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 16, trailing: margin)
+                if sectionKind != .quickAdd {
+                    sec.boundarySupplementaryItems = [
+                        NSCollectionLayoutBoundarySupplementaryItem(
+                            layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(38)),
+                            elementKind: ShelfHeaderReusableView.elementKind,
+                            alignment: .top
+                        ),
+                    ]
+                }
                 return sec
             }
         }
@@ -422,9 +1059,10 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         collectionView.backgroundColor = .clear
         collectionView.delegate = self
         collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
-        collectionView.register(LandscapeCardCell.self, forCellWithReuseIdentifier: LandscapeCardCell.reuseIdentifier)
-        collectionView.register(DownloadGroupRowCell.self, forCellWithReuseIdentifier: DownloadGroupRowCell.reuseIdentifier)
-        collectionView.register(HubTileCardCell.self, forCellWithReuseIdentifier: HubTileCardCell.reuseIdentifier)
+        collectionView.register(HistoryPosterWallCell.self, forCellWithReuseIdentifier: HistoryPosterWallCell.reuseIdentifier)
+        collectionView.register(DownloadSeriesHeaderCell.self, forCellWithReuseIdentifier: DownloadSeriesHeaderCell.reuseIdentifier)
+        collectionView.register(DownloadEpisodeRowCell.self, forCellWithReuseIdentifier: DownloadEpisodeRowCell.reuseIdentifier)
+        collectionView.register(ResourceHubTileCell.self, forCellWithReuseIdentifier: ResourceHubTileCell.reuseIdentifier)
         collectionView.register(
             ShelfHeaderReusableView.self,
             forSupplementaryViewOfKind: ShelfHeaderReusableView.elementKind,
@@ -440,92 +1078,143 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         ])
     }
 
+    private func setupUndoToastBar() {
+        undoToastGlass.translatesAutoresizingMaskIntoConstraints = false
+        undoToastGlass.isHidden = true
+        undoToastGlass.alpha = 0
+        view.addSubview(undoToastGlass)
+
+        undoToastLabel.translatesAutoresizingMaskIntoConstraints = false
+        undoToastLabel.font = MarcoTypography.cardTitle
+        undoToastLabel.textColor = MarcoColors.primaryText
+        undoToastLabel.numberOfLines = 1
+        undoToastGlass.contentView.addSubview(undoToastLabel)
+
+        undoToastButton.translatesAutoresizingMaskIntoConstraints = false
+        undoToastButton.setTitle("撤销删除", for: .normal)
+        undoToastButton.titleLabel?.font = MarcoTypography.bodySemibold
+        undoToastButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        undoToastButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        undoToastButton.addTarget(self, action: #selector(handleUndoDeleteHistory), for: .touchUpInside)
+        undoToastGlass.contentView.addSubview(undoToastButton)
+
+        let guide = view.safeAreaLayoutGuide
+        let bottomC = undoToastGlass.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -116)
+        undoToastBottomConstraint = bottomC
+
+        NSLayoutConstraint.activate([
+            undoToastGlass.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            undoToastGlass.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 18),
+            undoToastGlass.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -18),
+            undoToastGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            undoToastGlass.heightAnchor.constraint(equalToConstant: 48),
+            bottomC,
+
+            undoToastLabel.leadingAnchor.constraint(equalTo: undoToastGlass.contentView.leadingAnchor, constant: 16),
+            undoToastLabel.centerYAnchor.constraint(equalTo: undoToastGlass.contentView.centerYAnchor),
+            undoToastLabel.trailingAnchor.constraint(lessThanOrEqualTo: undoToastButton.leadingAnchor, constant: -12),
+
+            undoToastButton.trailingAnchor.constraint(equalTo: undoToastGlass.contentView.trailingAnchor, constant: -16),
+            undoToastButton.centerYAnchor.constraint(equalTo: undoToastGlass.contentView.centerYAnchor),
+        ])
+    }
+
+    // MARK: - DataSource
+
     private func configureDataSource() {
-        dataSource = UICollectionViewDiffableDataSource<SectionKind, HubItem>(
+        dataSource = UICollectionViewDiffableDataSource<SectionKind, LibraryItem>(
             collectionView: collectionView
         ) { [weak self] cv, ip, item in
             guard let self = self else { return nil }
-            let store = AppStateStore.shared
+            let store = self.store
 
             switch item {
             case .favorite(let fav):
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCardCell.reuseIdentifier, for: ip) as! PosterCardCell
+                let isPriv = store.config.isPrivateSiteKey(fav.site)
                 cell.configure(with: PosterCardModel(
                     id: fav.key,
                     title: fav.title,
                     subtitle: fav.remarks.isEmpty ? nil : fav.remarks,
-                    badge: store.isPrivacySpaceUnlocked && store.config.isPrivateSiteKey(fav.site) ? "私密" : nil,
+                    badge: store.isPrivacySpaceUnlocked && isPriv ? "私密" : nil,
                     posterURL: fav.poster,
-                    isPrivate: store.config.isPrivateSiteKey(fav.site)
+                    isPrivate: isPriv
                 ))
                 return cell
 
             case .history(let hist):
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: LandscapeCardCell.reuseIdentifier, for: ip) as! LandscapeCardCell
-                cell.configure(
-                    with: PosterCardModel(
-                        id: hist.key,
-                        title: hist.title,
-                        subtitle: hist.episode.isEmpty ? "上次观看" : "续播 · \(hist.episode)",
-                        badge: hist.line.isEmpty ? nil : hist.line,
-                        posterURL: hist.poster,
-                        isPrivate: store.config.isPrivateSiteKey(hist.site),
-                        progressFraction: max(hist.progressFraction, 0.06)
-                    ),
-                    showPlayGlyph: true
-                )
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: HistoryPosterWallCell.reuseIdentifier, for: ip) as! HistoryPosterWallCell
+                cell.configure(item: hist, isPrivate: store.config.isPrivateSiteKey(hist.site))
                 return cell
 
-            case .download(let task):
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadGroupRowCell.reuseIdentifier, for: ip) as! DownloadGroupRowCell
+            case .downloadSeriesHeader(let group, let expanded):
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadSeriesHeaderCell.reuseIdentifier, for: ip) as! DownloadSeriesHeaderCell
+                cell.configure(group: group, expanded: expanded)
+                cell.onToggleAll = { [weak self] in self?.toggleDownloadGroup(group) }
+                cell.onDeleteAll = { [weak self] in self?.confirmDeleteDownloadGroup(group) }
+                return cell
+
+            case .downloadEpisode(let task):
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadEpisodeRowCell.reuseIdentifier, for: ip) as! DownloadEpisodeRowCell
                 cell.configure(task: task)
                 cell.onActionTapped = { [weak self] in self?.handleDownloadAction(task) }
-                cell.onDeleteTapped = { [weak self] in self?.confirmDeleteDownload(task) }
+                cell.onDeleteTapped = { [weak self] in self?.confirmDeleteSingleDownload(task) }
                 return cell
 
             case .netdisk(let provider):
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: HubTileCardCell.reuseIdentifier, for: ip) as! HubTileCardCell
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: ResourceHubTileCell.reuseIdentifier, for: ip) as! ResourceHubTileCell
+                let brand = NetdiskBrandStyle.style(for: provider)
                 let loggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
                 cell.configure(
                     title: provider.displayName,
-                    subtitle: loggedIn ? "已授权 · 点击浏览个人云盘目录树" : "未登录 · 点击打开原生网页登录",
-                    symbol: "externaldrive.fill.badge.icloud",
+                    subtitle: loggedIn ? "已登录 · 轻点直接浏览云盘目录树" : "未授权 · 轻点打开配置中心扫码或网页登录",
+                    symbol: brand.symbolName,
+                    colorStart: brand.colorStart,
+                    colorEnd: brand.colorEnd,
                     statusText: loggedIn ? "已登录" : "去登录",
                     active: loggedIn
                 )
                 return cell
 
             case .emby(let acc):
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: HubTileCardCell.reuseIdentifier, for: ip) as! HubTileCardCell
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: ResourceHubTileCell.reuseIdentifier, for: ip) as! ResourceHubTileCell
                 cell.configure(
-                    title: acc.label.isEmpty ? "Emby 服务器" : acc.label,
+                    title: acc.label.isEmpty ? "Emby 媒体服务器" : acc.label,
                     subtitle: acc.baseUrl,
-                    symbol: "server.rack",
+                    symbol: "play.square.stack.fill",
+                    colorStart: LiveHealthVisual.color(argb: 0xFF52B54B),
+                    colorEnd: LiveHealthVisual.color(argb: 0xFF2B7A29),
                     statusText: "Emby",
                     active: true
                 )
                 return cell
 
             case .mediaAccount(let acc):
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: HubTileCardCell.reuseIdentifier, for: ip) as! HubTileCardCell
-                let target = acc.baseUrl.isEmpty ? acc.host : acc.baseUrl
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: ResourceHubTileCell.reuseIdentifier, for: ip) as! ResourceHubTileCell
+                let addr = acc.baseUrl.isEmpty ? (acc.host.isEmpty ? acc.path : "\(acc.host)/\(acc.shareName)") : acc.baseUrl
+                let colors = Self.colors(for: acc.kind)
                 cell.configure(
                     title: acc.label.isEmpty ? acc.kind.displayName : acc.label,
-                    subtitle: target.isEmpty ? acc.path : target,
+                    subtitle: addr.isEmpty ? acc.kind.displayName : addr,
                     symbol: Self.symbol(for: acc.kind),
+                    colorStart: colors.0,
+                    colorEnd: colors.1,
                     statusText: acc.kind.displayName,
                     active: true
                 )
                 return cell
 
-            case .blurayInfo:
-                let cell = cv.dequeueReusableCell(withReuseIdentifier: HubTileCardCell.reuseIdentifier, for: ip) as! HubTileCardCell
+            case .quickAddResource:
+                let cell = cv.dequeueReusableCell(withReuseIdentifier: ResourceHubTileCell.reuseIdentifier, for: ip) as! ResourceHubTileCell
                 cell.configure(
-                    title: "蓝光 ISO / 局域网原盘",
-                    subtitle: "连接 SMB2 / WebDAV / Emby 后自动识别 BDMV 与 ISO 蓝光原盘",
-                    symbol: "opticaldisc.fill",
-                    statusText: "已就绪",
-                    active: true
+                    title: "添加资源库",
+                    subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList / 5大网盘 / 订阅",
+                    symbol: "plus",
+                    colorStart: MarcoColors.accentTint,
+                    colorEnd: MarcoColors.accentTint.withAlphaComponent(0.75),
+                    statusText: "添加",
+                    active: true,
+                    isDashedAddCard: true
                 )
                 return cell
             }
@@ -541,8 +1230,27 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                   ) as? ShelfHeaderReusableView
             else { return nil }
             let sections = self.dataSource.snapshot().sectionIdentifiers
-            if ip.section < sections.count, case .downloadSeries(let seriesTitle) = sections[ip.section] {
-                header.configure(title: seriesTitle)
+            guard ip.section < sections.count else { return header }
+            switch sections[ip.section] {
+            case .personalNetdisks:
+                let loggedCount = NetdiskProvider.allCases.filter { self.store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+                header.configure(
+                    title: "个人网盘（\(loggedCount)/5）",
+                    actionTitle: "配置中心",
+                    onAction: { [weak self] in
+                        guard let self = self else { return }
+                        ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                    }
+                )
+            case .mediaServers:
+                let count = self.store.storage.embyAccounts().count + self.store.storage.mediaLibraryAccounts().count
+                header.configure(
+                    title: "媒体服务器与局域网（\(count)）",
+                    actionTitle: "+ 添加",
+                    onAction: { [weak self] in self?.presentAddResourceLibrary() }
+                )
+            default:
+                header.configure(title: "")
             }
             return header
         }
@@ -550,14 +1258,31 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
     private static func symbol(for kind: MediaLibraryKind) -> String {
         switch kind {
-        case .emby, .jellyfin, .plex: return "server.rack"
+        case .emby: return "play.square.stack.fill"
+        case .jellyfin: return "sparkles.tv.fill"
+        case .plex: return "chevron.right.square.fill"
         case .webdav: return "globe"
         case .alist: return "folder.badge.gearshape"
-        case .smb2: return "externaldrive.connected.to.line.below"
+        case .smb2: return "externaldrive.connected.to.line.below.fill"
         case .local: return "folder.fill"
         case .personalCloud: return "icloud.fill"
         }
     }
+
+    private static func colors(for kind: MediaLibraryKind) -> (UIColor, UIColor) {
+        switch kind {
+        case .emby: return (LiveHealthVisual.color(argb: 0xFF52B54B), LiveHealthVisual.color(argb: 0xFF2B7A29))
+        case .jellyfin: return (LiveHealthVisual.color(argb: 0xFF9155FD), LiveHealthVisual.color(argb: 0xFF5B35C6))
+        case .plex: return (LiveHealthVisual.color(argb: 0xFFE5A00D), LiveHealthVisual.color(argb: 0xFFB87400))
+        case .webdav: return (LiveHealthVisual.color(argb: 0xFF0A84FF), LiveHealthVisual.color(argb: 0xFF0051C7))
+        case .alist: return (LiveHealthVisual.color(argb: 0xFF0EA5E9), LiveHealthVisual.color(argb: 0xFF0369A1))
+        case .smb2: return (LiveHealthVisual.color(argb: 0xFF2563EB), LiveHealthVisual.color(argb: 0xFF1D4ED8))
+        case .local: return (LiveHealthVisual.color(argb: 0xFF64748B), LiveHealthVisual.color(argb: 0xFF334155))
+        case .personalCloud: return (LiveHealthVisual.color(argb: 0xFF3D6BF8), LiveHealthVisual.color(argb: 0xFF5A3CE0))
+        }
+    }
+
+    // MARK: - Observation & Reload
 
     private func observeUpdates() {
         let nc = NotificationCenter.default
@@ -572,32 +1297,31 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
     @objc private func segmentChanged() {
         MarcoHaptics.selection()
-        activeTab = HubTab(rawValue: segmentedControl.selectedSegmentIndex) ?? .favorites
+        activeSegment = LibrarySegment(rawValue: segmentedControl.selectedSegmentIndex) ?? .favorites
         collectionView.collectionViewLayout.invalidateLayout()
         reloadData()
     }
 
     private func reloadData() {
-        let store = AppStateStore.shared
-        Task {
+        Task { [weak self] in
+            guard let self = self else { return }
             #if DEBUG || targetEnvironment(simulator)
-            if store.isSimulatorDemoMode {
-                cachedDownloads = SimulatorDemoFixtures.downloads
-                applySnapshot()
+            if self.store.isSimulatorDemoMode {
+                self.cachedDownloads = SimulatorDemoFixtures.downloads
+                self.applySnapshot()
                 return
             }
             #endif
-            cachedDownloads = await store.downloadManager.allTasks(includePrivate: store.isPrivacySpaceUnlocked)
-            applySnapshot()
+            self.cachedDownloads = await self.store.downloadManager.allTasks(includePrivate: self.store.isPrivacySpaceUnlocked)
+            self.applySnapshot()
         }
     }
 
     private func applySnapshot() {
-        let store = AppStateStore.shared
-        var snapshot = NSDiffableDataSourceSnapshot<SectionKind, HubItem>()
-        var isCurrentTabEmpty = false
+        var snapshot = NSDiffableDataSourceSnapshot<SectionKind, LibraryItem>()
+        var isCurrentEmpty = false
 
-        switch activeTab {
+        switch activeSegment {
         case .favorites:
             let items: [FavoriteItem]
             #if DEBUG || targetEnvironment(simulator)
@@ -615,55 +1339,77 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 items = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }
             }
             #endif
-            isCurrentTabEmpty = items.isEmpty
-            snapshot.appendSections([.main])
-            snapshot.appendItems(items.map { .favorite($0) }, toSection: .main)
+            isCurrentEmpty = items.isEmpty
+            snapshot.appendSections([.favorites])
+            snapshot.appendItems(items.map { .favorite($0) }, toSection: .favorites)
 
         case .history:
             let items = store.visibleWatchHistory()
-            isCurrentTabEmpty = items.isEmpty
-            snapshot.appendSections([.main])
-            snapshot.appendItems(items.map { .history($0) }, toSection: .main)
+            isCurrentEmpty = items.isEmpty
+            snapshot.appendSections([.history])
+            snapshot.appendItems(items.map { .history($0) }, toSection: .history)
 
         case .downloads:
-            isCurrentTabEmpty = cachedDownloads.isEmpty
-            let grouped = Dictionary(grouping: cachedDownloads, by: { $0.title.isEmpty ? "未命名缓存" : $0.title })
-            for seriesTitle in grouped.keys.sorted() {
-                let sec = SectionKind.downloadSeries(seriesTitle)
-                snapshot.appendSections([sec])
-                let tasks = (grouped[seriesTitle] ?? []).sorted { $0.episodeIndex < $1.episodeIndex }
-                snapshot.appendItems(tasks.map { .download($0) }, toSection: sec)
+            let groups = LibraryDownloadGroup.buildGroups(from: cachedDownloads)
+            isCurrentEmpty = groups.isEmpty
+            snapshot.appendSections([.downloads])
+            var dlItems: [LibraryItem] = []
+            for group in groups {
+                let expanded = expandedSeriesKeys.contains(group.key)
+                dlItems.append(.downloadSeriesHeader(group, expanded))
+                if expanded {
+                    dlItems.append(contentsOf: group.tasks.map { .downloadEpisode($0) })
+                }
             }
+            snapshot.appendItems(dlItems, toSection: .downloads)
 
-        case .netdisks:
-            snapshot.appendSections([.main])
-            snapshot.appendItems(NetdiskProvider.defaultOrder.map { .netdisk($0) }, toSection: .main)
+        case .personalLibrary:
+            snapshot.appendSections([.personalNetdisks, .mediaServers, .quickAdd])
+            let drives: [NetdiskProvider] = [.quark, .uc, .ali, .baidu, .drive115]
+            snapshot.appendItems(drives.map { .netdisk($0) }, toSection: .personalNetdisks)
 
-        case .mediaServers:
-            snapshot.appendSections([.main])
-            var items: [HubItem] = store.storage.embyAccounts().map { .emby($0) }
-            items.append(contentsOf: store.storage.mediaLibraryAccounts().map { .mediaAccount($0) })
-            items.append(.blurayInfo)
-            snapshot.appendItems(items, toSection: .main)
+            var serverItems: [LibraryItem] = store.storage.embyAccounts().map { .emby($0) }
+            serverItems.append(contentsOf: store.storage.mediaLibraryAccounts().map { .mediaAccount($0) })
+            snapshot.appendItems(serverItems, toSection: .mediaServers)
+            snapshot.appendItems([.quickAddResource], toSection: .quickAdd)
         }
 
         dataSource.apply(snapshot, animatingDifferences: false)
-        updateNavigationButtons(historyNonEmpty: activeTab == .history && !isCurrentTabEmpty && !store.isSimulatorDemoMode)
-        updateEmptyState(isEmpty: isCurrentTabEmpty)
+        updateNavigationBarItems(historyNonEmpty: activeSegment == .history && !isCurrentEmpty && !store.isSimulatorDemoMode)
+        updateEmptyState(isEmpty: isCurrentEmpty)
     }
 
-    private func updateNavigationButtons(historyNonEmpty: Bool) {
+    private func updateNavigationBarItems(historyNonEmpty: Bool) {
+        let addBtn = UIButton(type: .system)
+        addBtn.setTitle(" 添加资源库", for: .normal)
+        addBtn.titleLabel?.font = MarcoTypography.caption
+        addBtn.setTitleColor(MarcoColors.primaryActionForeground, for: .normal)
+        addBtn.setImage(
+            MarcoSymbols.image("plus", pointSize: 12, weight: .bold, hierarchicalColor: MarcoColors.primaryActionForeground),
+            for: .normal
+        )
+        addBtn.backgroundColor = MarcoColors.primaryActionFill
+        addBtn.applyContinuousCorners(15)
+        addBtn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
+        addBtn.addTarget(self, action: #selector(handleAddResourceLibraryTapped), for: .touchUpInside)
+        let addItem = UIBarButtonItem(customView: addBtn)
+
         if historyNonEmpty {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(
-                title: "清空记录",
+            let clearItem = UIBarButtonItem(
+                title: "清空",
                 style: .plain,
                 target: self,
                 action: #selector(confirmClearWatchHistory)
             )
-            navigationItem.rightBarButtonItem?.tintColor = MarcoColors.destructive
+            clearItem.tintColor = MarcoColors.destructive
+            navigationItem.rightBarButtonItems = [addItem, clearItem]
         } else {
-            navigationItem.rightBarButtonItem = nil
+            navigationItem.rightBarButtonItems = [addItem]
         }
+    }
+
+    @objc private func handleAddResourceLibraryTapped() {
+        presentAddResourceLibrary()
     }
 
     private func updateEmptyState(isEmpty: Bool) {
@@ -671,31 +1417,31 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             collectionView.backgroundView = nil
             return
         }
-        switch activeTab {
+        switch activeSegment {
         case .favorites:
-            collectionView.backgroundView = makeEmptyStateView(
+            collectionView.backgroundView = makeEmptyView(
                 symbol: "heart.slash",
-                title: "暂无收藏影片",
-                subtitle: "在影片详情页轻点「收藏」，您喜爱的影视作品将在此集中展示。"
+                title: "暂无收藏片单",
+                subtitle: "在影片详情页轻点「收藏」，您喜爱的影视作品将在此以海报墙展示。"
             )
         case .history:
-            collectionView.backgroundView = makeEmptyStateView(
+            collectionView.backgroundView = makeEmptyView(
                 symbol: "clock",
-                title: "暂无观看记录",
+                title: "暂无观看历史",
                 subtitle: "播放任意影片后，观看进度与续播断点将自动记录在这里。"
             )
         case .downloads:
-            collectionView.backgroundView = makeEmptyStateView(
+            collectionView.backgroundView = makeEmptyView(
                 symbol: "arrow.down.circle",
-                title: "暂无离线缓存",
-                subtitle: "在影片详情页轻点「离线」选择剧集，即可将视频缓存至本地离线观看。"
+                title: "暂无离线下载",
+                subtitle: "在影片详情页选择剧集离线缓存，同一剧集将自动折叠归组管理。"
             )
-        case .netdisks, .mediaServers:
+        case .personalLibrary:
             collectionView.backgroundView = nil
         }
     }
 
-    private func makeEmptyStateView(symbol: String, title: String, subtitle: String) -> UIView {
+    private func makeEmptyView(symbol: String, title: String, subtitle: String) -> UIView {
         let container = UIView()
         let stack = UIStackView()
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -730,7 +1476,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         container.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -24),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -36),
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 32),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -32),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
@@ -738,23 +1484,74 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         return container
     }
 
+    // MARK: - History Deletion + Floating Undo Toast
+
+    private func deleteHistoryWithUndo(_ hist: WatchHistoryItem) {
+        lastDeletedHistory = hist
+        store.storage.removeWatchHistory(site: hist.site, id: hist.id)
+        store.notifyMutatedPublicData()
+        reloadData()
+        showUndoToast(for: hist.title)
+    }
+
+    private func showUndoToast(for title: String) {
+        undoHideTask?.cancel()
+        undoToastLabel.text = "已删除《\(title)》观看记录"
+        undoToastGlass.isHidden = false
+        undoToastGlass.transform = CGAffineTransform(translationX: 0, y: 14)
+        UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.undoToastGlass.alpha = 1
+            self.undoToastGlass.transform = .identity
+        }
+        undoHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.hideUndoToast()
+        }
+    }
+
+    private func hideUndoToast() {
+        undoHideTask?.cancel()
+        UIView.animate(
+            withDuration: 0.20,
+            animations: {
+                self.undoToastGlass.alpha = 0
+                self.undoToastGlass.transform = CGAffineTransform(translationX: 0, y: 10)
+            },
+            completion: { _ in
+                self.undoToastGlass.isHidden = true
+                self.undoToastGlass.transform = .identity
+            }
+        )
+    }
+
+    @objc private func handleUndoDeleteHistory() {
+        guard let item = lastDeletedHistory else { return }
+        MarcoHaptics.success()
+        lastDeletedHistory = nil
+        hideUndoToast()
+        store.storage.upsertWatchHistory(item)
+        store.notifyMutatedPublicData()
+        reloadData()
+    }
+
     @objc private func confirmClearWatchHistory() {
         let alert = UIAlertController(
-            title: "清空观看记录",
-            message: "确认清空所有观看历史与续播进度？此操作不可撤销。",
+            title: "清空观看历史",
+            message: "确认清空所有观看记录与续播进度？此操作不可撤销。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
-            let store = AppStateStore.shared
-            store.storage.clearWatchHistory()
-            store.notifyMutatedPublicData()
-            self?.reloadData()
+            guard let self = self else { return }
+            self.store.storage.clearWatchHistory()
+            self.store.notifyMutatedPublicData()
+            self.reloadData()
         })
         present(alert, animated: true)
     }
 
-    // MARK: - Context Menus (Favorites / History / Downloads)
+    // MARK: - Context Menus
 
     public func collectionView(
         _ collectionView: UICollectionView,
@@ -766,13 +1563,10 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         case .favorite(let fav):
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let openAction = UIAction(title: "查看详情", image: UIImage(systemName: "info.circle")) { _ in
-                    self?.openFavorite(fav, sourceView: (collectionView.cellForItem(at: indexPath) as? PosterCardCell)?.zoomSourceView)
+                    let cell = collectionView.cellForItem(at: indexPath) as? PosterCardCell
+                    self?.openFavorite(fav, sourceView: cell?.zoomSourceView)
                 }
-                let removeAction = UIAction(
-                    title: "取消收藏",
-                    image: UIImage(systemName: "heart.slash"),
-                    attributes: .destructive
-                ) { _ in
+                let removeAction = UIAction(title: "取消收藏", image: UIImage(systemName: "heart.slash"), attributes: .destructive) { _ in
                     self?.removeFavoriteItem(fav)
                 }
                 return UIMenu(title: fav.title, children: [openAction, removeAction])
@@ -780,119 +1574,96 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
         case .history(let hist):
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                let resumeAction = UIAction(title: "继续观看", image: UIImage(systemName: "play.fill")) { _ in
-                    self?.openHistory(hist)
+                let cell = collectionView.cellForItem(at: indexPath) as? HistoryPosterWallCell
+                let resumeAction = UIAction(title: "继续播放", image: UIImage(systemName: "play.fill")) { _ in
+                    self?.openHistory(hist, autoResume: true, sourceView: cell?.zoomSourceView)
                 }
-                let deleteAction = UIAction(
-                    title: "删除此条记录",
-                    image: UIImage(systemName: "trash"),
-                    attributes: .destructive
-                ) { _ in
-                    let store = AppStateStore.shared
-                    store.storage.removeWatchHistory(site: hist.site, id: hist.id)
-                    store.notifyMutatedPublicData()
-                    self?.reloadData()
+                let detailAction = UIAction(title: "查看详情", image: UIImage(systemName: "info.circle")) { _ in
+                    self?.openHistory(hist, autoResume: false, sourceView: cell?.zoomSourceView)
                 }
-                return UIMenu(title: hist.title, children: [resumeAction, deleteAction])
+                let deleteAction = UIAction(title: "删除记录", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    self?.deleteHistoryWithUndo(hist)
+                }
+                return UIMenu(title: hist.title, children: [resumeAction, detailAction, deleteAction])
             }
 
-        case .download(let task):
+        case .downloadSeriesHeader(let group, _):
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                let primaryTitle: String
-                let primaryIcon: String
-                switch task.status {
-                case .completed: primaryTitle = "离线播放"; primaryIcon = "play.fill"
-                case .downloading, .queued: primaryTitle = "暂停下载"; primaryIcon = "pause.fill"
-                case .paused, .failed: primaryTitle = "继续下载"; primaryIcon = "arrow.clockwise"
+                var actions: [UIAction] = []
+                if !group.allCompleted {
+                    let batchTitle = group.hasActive ? "全部暂停" : "全部继续"
+                    let batchIcon = group.hasActive ? "pause.circle" : "arrow.clockwise.circle"
+                    actions.append(UIAction(title: batchTitle, image: UIImage(systemName: batchIcon)) { _ in
+                        self?.toggleDownloadGroup(group)
+                    })
                 }
-                let primaryAction = UIAction(title: primaryTitle, image: UIImage(systemName: primaryIcon)) { _ in
+                actions.append(UIAction(title: "删除整部缓存", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    self?.confirmDeleteDownloadGroup(group)
+                })
+                return UIMenu(title: group.title, children: actions)
+            }
+
+        case .downloadEpisode(let task):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let label: String
+                let sym: String
+                switch task.status {
+                case .completed: label = "离线播放"; sym = "play.fill"
+                case .downloading, .queued: label = "暂停下载"; sym = "pause.fill"
+                case .paused, .failed: label = "继续下载"; sym = "arrow.clockwise"
+                }
+                let act = UIAction(title: label, image: UIImage(systemName: sym)) { _ in
                     self?.handleDownloadAction(task)
                 }
-                let deleteAction = UIAction(
-                    title: "删除缓存与本地文件",
-                    image: UIImage(systemName: "trash"),
-                    attributes: .destructive
-                ) { _ in
-                    self?.confirmDeleteDownload(task)
+                let del = UIAction(title: "删除此集缓存", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    self?.confirmDeleteSingleDownload(task)
                 }
-                return UIMenu(title: "\(task.title) · \(task.episodeName)", children: [primaryAction, deleteAction])
+                return UIMenu(title: "\(task.title) · \(task.episodeName)", children: [act, del])
             }
 
-        default:
+        case .netdisk(let provider):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let configAction = UIAction(title: "在配置中心管理", image: UIImage(systemName: "slider.horizontal.3")) { _ in
+                    guard let self = self else { return }
+                    ConfigCenterViewController.presentSheet(from: self, store: self.store, initialDriveFilter: provider)
+                }
+                return UIMenu(title: provider.displayName, children: [configAction])
+            }
+
+        case .emby(let acc):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let del = UIAction(title: "移除 Emby 服务器", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    guard let self = self else { return }
+                    let next = self.store.storage.embyAccounts().filter { $0.key != acc.key }
+                    self.store.storage.saveEmbyAccounts(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                    self.reloadData()
+                }
+                return UIMenu(title: acc.label, children: [del])
+            }
+
+        case .mediaAccount(let acc):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let del = UIAction(title: "移除媒体库", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                    guard let self = self else { return }
+                    let next = self.store.storage.mediaLibraryAccounts().filter { $0.id != acc.id }
+                    self.store.storage.saveMediaLibraryAccounts(next)
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                    self.reloadData()
+                }
+                return UIMenu(title: acc.label, children: [del])
+            }
+
+        case .quickAddResource:
             return nil
         }
     }
 
-    private func removeFavoriteItem(_ fav: FavoriteItem) {
-        let store = AppStateStore.shared
-        let privFavs = store.storage.privateFavorites()
-        if privFavs.contains(where: { $0.key == fav.key }) {
-            let filtered = privFavs.filter { $0.key != fav.key }
-            store.storage.savePrivateFavorites(filtered)
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        } else {
-            store.storage.removeFavorite(site: fav.site, id: fav.id)
-            store.notifyMutatedPublicData()
-        }
-        reloadData()
-    }
-
-    private func confirmDeleteDownload(_ task: DownloadTask) {
-        let alert = UIAlertController(
-            title: "删除离线缓存",
-            message: "将移除《\(task.title)》\(task.episodeName) 的下载记录及本地媒体文件，确认删除？",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
-            Task { [weak self] in
-                await AppStateStore.shared.downloadManager.delete(taskId: task.id, removeFiles: true)
-                await MainActor.run {
-                    self?.reloadData()
-                }
-            }
-        })
-        present(alert, animated: true)
-    }
-
-    private func openFavorite(_ fav: FavoriteItem, sourceView: UIView?) {
-        let store = AppStateStore.shared
-        let site = store.storage.resolveSite(matching: fav.site, in: store.visibleAvailableSites())
-            ?? AppStateStore.makeSyntheticPlaybackSite(key: fav.site, name: "收藏片源")
-        var video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode,
-           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == fav.id })
-        {
-            video = demoVideo
-        }
-        #endif
-        let detail = VideoDetailViewController(video: video, site: site)
-        MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak sourceView] in sourceView })
-    }
-
-    private func openHistory(_ hist: WatchHistoryItem) {
-        let store = AppStateStore.shared
-        let site = store.storage.resolveSite(matching: hist.site, in: store.visibleAvailableSites())
-            ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
-        var video = CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode,
-           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == hist.id })
-        {
-            video = demoVideo
-        }
-        #endif
-        let detail = VideoDetailViewController(video: video, site: site, autoResumeHistory: hist)
-        navigationController?.pushViewController(detail, animated: true)
-    }
-
-    // MARK: - Selection & Actions
+    // MARK: - Selection Handling
 
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         MarcoHaptics.selection()
-        let store = AppStateStore.shared
 
         switch item {
         case .favorite(let fav):
@@ -900,20 +1671,33 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             openFavorite(fav, sourceView: cell?.zoomSourceView)
 
         case .history(let hist):
-            openHistory(hist)
+            let cell = collectionView.cellForItem(at: indexPath) as? HistoryPosterWallCell
+            openHistory(hist, autoResume: true, sourceView: cell?.zoomSourceView)
 
-        case .download(let task):
+        case .downloadSeriesHeader(let group, _):
+            if expandedSeriesKeys.contains(group.key) {
+                expandedSeriesKeys.remove(group.key)
+            } else {
+                expandedSeriesKeys.insert(group.key)
+            }
+            applySnapshot()
+
+        case .downloadEpisode(let task):
             handleDownloadAction(task)
 
         case .netdisk(let provider):
             if store.storage.isNetdiskLoggedIn(provider.rawValue) {
-                let browser = NetdiskAndMediaBrowserViewController(mode: .personalNetdisk(provider: provider, folderId: provider.rootFolderId, driveId: "", title: provider.displayName))
+                let browser = NetdiskAndMediaBrowserViewController(
+                    mode: .personalNetdisk(
+                        provider: provider,
+                        folderId: provider.rootFolderId,
+                        driveId: "",
+                        title: provider.displayName
+                    )
+                )
                 navigationController?.pushViewController(browser, animated: true)
-            } else if let kind = NetdiskDriveKind(identifier: provider.rawValue) {
-                NetdiskWebAuthViewController.present(from: self, drive: kind) { [weak self] result in
-                    guard let self = self, let result = result else { return }
-                    self.handleNetdiskAuthResult(result, for: provider)
-                }
+            } else {
+                ConfigCenterViewController.presentSheet(from: self, store: store, initialDriveFilter: provider)
             }
 
         case .emby(let acc):
@@ -946,100 +1730,118 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             let browser = NetdiskAndMediaBrowserViewController(mode: .mediaLibrary(site: site, categoryId: nil, title: site.name))
             navigationController?.pushViewController(browser, animated: true)
 
-        case .blurayInfo:
-            showAlert(
-                title: "蓝光 ISO 与原盘播放",
-                message: "前往「设置 → 媒体库与局域网」添加 SMB2 / WebDAV / Emby 后，即可直接浏览与播放 BDMV / ISO 蓝光原盘。"
-            )
+        case .quickAddResource:
+            presentAddResourceLibrary()
         }
     }
 
-    private func handleNetdiskAuthResult(_ result: NetdiskAuthWebResult, for provider: NetdiskProvider) {
-        switch result {
-        case .credential(let raw):
-            let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: provider.rawValue, rawCredential: raw)
-            do {
-                try AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-                reloadData()
-            } catch {
-                showAlert(title: "凭据保存失败", message: error.localizedDescription)
+    // MARK: - Helpers
+
+    private func removeFavoriteItem(_ fav: FavoriteItem) {
+        let privFavs = store.storage.privateFavorites()
+        if privFavs.contains(where: { $0.key == fav.key }) {
+            store.storage.savePrivateFavorites(privFavs.filter { $0.key != fav.key })
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        } else {
+            store.storage.removeFavorite(site: fav.site, id: fav.id)
+            store.notifyMutatedPublicData()
+        }
+        reloadData()
+    }
+
+    private func openFavorite(_ fav: FavoriteItem, sourceView: UIView?) {
+        let site = store.storage.resolveSite(matching: fav.site, in: store.visibleAvailableSites())
+            ?? AppStateStore.makeSyntheticPlaybackSite(key: fav.site, name: "收藏片源")
+        var video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode,
+           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == fav.id })
+        {
+            video = demoVideo
+        }
+        #endif
+        let detail = VideoDetailViewController(store: store, site: site, video: video, autoResumeHistory: nil)
+        MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak sourceView] in sourceView })
+    }
+
+    private func openHistory(_ hist: WatchHistoryItem, autoResume: Bool, sourceView: UIView?) {
+        let site = store.storage.resolveSite(matching: hist.site, in: store.visibleAvailableSites())
+            ?? AppStateStore.makeSyntheticPlaybackSite(key: hist.site, name: "续播片源")
+        var video = CmsVideo(id: hist.id, title: hist.title, poster: hist.poster)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode,
+           let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == hist.id })
+        {
+            video = demoVideo
+        }
+        #endif
+        let detail = VideoDetailViewController(
+            store: store,
+            site: site,
+            video: video,
+            autoResumeHistory: autoResume ? hist : nil
+        )
+        MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak sourceView] in sourceView })
+    }
+
+    private func toggleDownloadGroup(_ group: LibraryDownloadGroup) {
+        let shouldPause = group.hasActive
+        Task { [weak self] in
+            guard let self = self else { return }
+            for task in group.tasks {
+                if shouldPause {
+                    if task.isActive {
+                        await self.store.downloadManager.pause(taskId: task.id)
+                    }
+                } else {
+                    if task.status == .paused || task.status == .failed {
+                        await self.store.downloadManager.resume(taskId: task.id)
+                    }
+                }
             }
-        case .bizExt(let b64):
-            guard let rt = NetdiskService.extractAliRefreshTokenFromBizExt(b64) else {
-                showAlert(title: "授权解析失败", message: "未能从阿里云盘回调中解析刷新令牌，请重试或改用扫码登录。")
-                return
-            }
-            let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: provider.rawValue, rawCredential: "ali_token=\(rt)")
-            do {
-                try AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-                reloadData()
-            } catch {
-                showAlert(title: "凭据保存失败", message: error.localizedDescription)
-            }
-        case .openScanApp:
-            launchNetdiskQrLogin(for: provider)
+            self.reloadData()
         }
     }
 
-    private func launchNetdiskQrLogin(for provider: NetdiskProvider) {
-        netdiskQrPollTask?.cancel()
-        let alert = UIAlertController(title: "\(provider.displayName) 扫码登录", message: "正在获取登录二维码…", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.netdiskQrPollTask?.cancel()
+    private func confirmDeleteDownloadGroup(_ group: LibraryDownloadGroup) {
+        let alert = UIAlertController(
+            title: "删除整部离线缓存",
+            message: "将删除《\(group.title)》全部 \(group.episodeCount) 集缓存记录及本地媒体文件，确认删除？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除整部", style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            self.expandedSeriesKeys.remove(group.key)
+            Task { [weak self] in
+                guard let self = self else { return }
+                for task in group.tasks {
+                    await self.store.downloadManager.delete(taskId: task.id, removeFiles: true)
+                }
+                self.reloadData()
+            }
         })
         present(alert, animated: true)
+    }
 
-        netdiskQrPollTask = Task { [weak self, weak alert] in
-            guard let self = self else { return }
-            do {
-                let session = try await AppStateStore.shared.netdiskService.startQrSession(driveKey: provider.rawValue)
-                if let qrImg = MarcoQrCodeGenerator.image(for: session.qrUrl, size: CGSize(width: 200, height: 200)) {
-                    let imgVC = UIViewController()
-                    let iv = UIImageView(image: qrImg)
-                    iv.contentMode = .scaleAspectFit
-                    iv.translatesAutoresizingMaskIntoConstraints = false
-                    imgVC.view.addSubview(iv)
-                    NSLayoutConstraint.activate([
-                        iv.centerXAnchor.constraint(equalTo: imgVC.view.centerXAnchor),
-                        iv.topAnchor.constraint(equalTo: imgVC.view.topAnchor, constant: 8),
-                        iv.bottomAnchor.constraint(equalTo: imgVC.view.bottomAnchor, constant: -8),
-                        iv.widthAnchor.constraint(equalToConstant: 184),
-                        iv.heightAnchor.constraint(equalToConstant: 184),
-                    ])
-                    alert?.setValue(imgVC, forKey: "contentViewController")
-                }
-                alert?.message = "请使用对应网盘 App 扫描二维码并确认登录"
-
-                for _ in 0..<60 {
-                    if Task.isCancelled { return }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    let poll = await AppStateStore.shared.netdiskService.pollQrSession(session)
-                    alert?.message = poll.message
-                    if poll.state == .confirmed && !poll.credential.isEmpty {
-                        let normalized = NetdiskSessionValidator.normalizeCredential(
-                            driveKey: provider.rawValue,
-                            rawCredential: poll.credential
-                        )
-                        try? AppStateStore.shared.storage.setNetdiskCredential(normalized, for: provider.rawValue)
-                        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
-                        alert?.dismiss(animated: true)
-                        self.reloadData()
-                        return
-                    }
-                    if poll.state == .expired {
-                        return
-                    }
-                }
-            } catch {
-                alert?.message = error.localizedDescription
+    private func confirmDeleteSingleDownload(_ task: DownloadTask) {
+        let alert = UIAlertController(
+            title: "删除单集缓存",
+            message: "将移除《\(task.title)》\(task.episodeName) 的下载记录与本地文件，确认删除？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            Task { [weak self] in
+                guard let self = self else { return }
+                await self.store.downloadManager.delete(taskId: task.id, removeFiles: true)
+                self.reloadData()
             }
-        }
+        })
+        present(alert, animated: true)
     }
 
     private func handleDownloadAction(_ task: DownloadTask) {
-        let store = AppStateStore.shared
         switch task.status {
         case .completed:
             let ep = CmsEpisode(name: task.episodeName, url: task.filePath.isEmpty ? task.sourceUrl : task.filePath, headers: task.headers)
@@ -1048,21 +1850,17 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             let site = task.sourceSite ?? AppStateStore.makeSyntheticPlaybackSite(key: task.siteKey, name: task.siteName, isPrivate: task.isPrivate)
             store.presentPlayer(from: self, video: video, site: site, lines: [line])
         case .downloading, .queued:
-            Task {
-                await store.downloadManager.pause(taskId: task.id)
-                reloadData()
+            Task { [weak self] in
+                guard let self = self else { return }
+                await self.store.downloadManager.pause(taskId: task.id)
+                self.reloadData()
             }
         case .paused, .failed:
-            Task {
-                await store.downloadManager.resume(taskId: task.id)
-                reloadData()
+            Task { [weak self] in
+                guard let self = self else { return }
+                await self.store.downloadManager.resume(taskId: task.id)
+                self.reloadData()
             }
         }
-    }
-
-    private func showAlert(title: String, message: String) {
-        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好的", style: .default))
-        present(alert, animated: true)
     }
 }

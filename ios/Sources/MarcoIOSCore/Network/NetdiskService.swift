@@ -241,6 +241,8 @@ public enum NetdiskSessionValidator {
             token = String(token.dropFirst("ali_token=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard token.count >= 16,
+              token.count <= 16_384,
+              !token.contains("="),
               !token.contains(" "),
               !token.contains(";"),
               !token.contains("\""),
@@ -251,7 +253,25 @@ public enum NetdiskSessionValidator {
         else { return nil }
         let lower = token.lowercased()
         if placeholderPrefixes.contains(where: { lower.hasPrefix($0) }) { return nil }
+        if isLegacyAliBizExtEnvelope(token) { return nil }
         return token
+    }
+
+    private static func isLegacyAliBizExtEnvelope(_ token: String) -> Bool {
+        var b64 = token
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64.append("=") }
+        guard let rawBytes = Data(base64Encoded: b64), !rawBytes.isEmpty else {
+            return false
+        }
+        let decodedString = NetdiskService.decodeAliBizExtBytes(rawBytes)
+        guard let jsonData = decodedString.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any]
+        else {
+            return false
+        }
+        return obj["pds_login_result"] != nil
     }
 
     public static func parseCookiePairs(_ header: String) -> [String: String] {
@@ -267,7 +287,7 @@ public enum NetdiskSessionValidator {
     }
 }
 
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -302,6 +322,108 @@ public final class NetdiskService: @unchecked Sendable {
             return c
         }()
         self.session = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
+    }
+
+    public static func buildNativeAppDeepLinks(
+        driveKey: String,
+        qrContent: String,
+        isTablet: Bool = false
+    ) -> [String] {
+        let trimmed = qrContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parsed = URLComponents(string: trimmed)
+        let token = parsed?.queryItems?.first(where: { $0.name == "token" })?.value ?? ""
+
+        let targetUrl: String
+        if key == "quark" && !token.isEmpty {
+            targetUrl = "https://su.quark.cn/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=\(Self.staticQueryEncode(token))&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400"
+        } else if key == "uc" && !token.isEmpty {
+            targetUrl = "https://su.uc.cn/1_n0ZCv?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=\(Self.staticQueryEncode(token))&client_id=381&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix"
+        } else {
+            targetUrl = trimmed
+        }
+
+        let encoded = Self.staticComponentEncode(targetUrl)
+        switch key {
+        case "quark":
+            let phoneLink = "qklink://www.uc.cn/656bdcddd4758b39206a8181c91a7d14?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
+            let padLink = "qklink://www.uc.cn/e7d506280d7f0140e2ee4ba5b030d82d?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
+            let cloudLink = "qkcloudlink://www.uc.cn/ca7b1fad21e741b3a4aa4284ce58d686?src_ch=default&action=open_url&url=\(encoded)"
+            return isTablet ? [padLink, phoneLink, cloudLink] : [phoneLink, padLink, cloudLink]
+        case "uc":
+            let phoneLink = "uclink://www.uc.cn/f11f7cb5d16fa0969d670c1eccc6053d?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
+            let padLink = "uclink://www.uc.cn/3898f2889dfc4651a3726ffbc5d1e198?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
+            let liteLink = "ucliteioslink://www.uc.cn/8c09be3332aa631fcbad0c5834ef68fd?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
+            return isTablet ? [padLink, phoneLink, liteLink] : [phoneLink, padLink, liteLink]
+        case "baidu":
+            return [
+                "baiduboxapp://easybrowse?openurl=\(Self.staticComponentEncode(trimmed))&opentype=0&isla=0&append=0&minver=5.3.0.0",
+            ]
+        default:
+            return []
+        }
+    }
+
+    public static func buildNativeAppDeepLink(
+        driveKey: String,
+        qrContent: String,
+        isTablet: Bool = false
+    ) -> String? {
+        buildNativeAppDeepLinks(driveKey: driveKey, qrContent: qrContent, isTablet: isTablet).first
+    }
+
+    public static func buildNativeWebAuthUrl(driveKey: String, qrContent: String = "") -> String {
+        switch driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "baidu":
+            return "https://wappass.baidu.com/passport/?login&tpl=netdisk&authsite=1&overseas=1&smsLoginLink=1&display=mobile&realName=1&force=true&u=https%3A%2F%2Fwww.baidu.com"
+        case "ali":
+            return "https://auth.aliyundrive.com/v2/oauth/authorize?client_id=25dzX3vbYqktVxyX&redirect_uri=https%3A%2F%2Fwww.aliyundrive.com%2Fsign%2Fcallback&response_type=code&login_type=custom&state=%7B%22origin%22%3A%22https%3A%2F%2Fwww.aliyundrive.com%22%7D#/nestedlogin?keepLogin=true&hidePhoneCode=true&isMobile=true"
+        case "quark":
+            return "https://pan.quark.cn/"
+        case "uc":
+            return "https://drive.uc.cn/"
+        case "115":
+            return "https://115.com/"
+        default:
+            return qrContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// Validates a Quark session cookie against `/1/clouddrive/member` and absorbs rotated `__puus`.
+    public func validateQuarkSessionCookie(_ rawCookie: String) async throws -> String {
+        let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: rawCookie)
+        guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: clean) else {
+            throw MarcoError.unsupportedSite("夸克 Cookie 格式无效，请重新扫码登录")
+        }
+        let memberUrl = "https://drive-pc.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true"
+        let (memberData, memberResp) = try await sendRequest(
+            urlString: memberUrl,
+            headers: [
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/json",
+                "Referer": "https://pan.quark.cn/",
+                "Cookie": clean,
+            ]
+        )
+        if let http = memberResp, http.statusCode != 200 {
+            throw MarcoError.unsupportedSite("夸克账号验证失败（HTTP \(http.statusCode)），请重新登录")
+        }
+        let root = try parseJsonObject(memberData)
+        guard intValue(root["status"]) == 200,
+              intValue(root["code"]) == 0,
+              let dataObj = root["data"] as? [String: Any],
+              (dataObj["member_type"] is String || dataObj["total_capacity"] is NSNumber)
+        else {
+            throw MarcoError.unsupportedSite("夸克账号授权已失效或响应无效，请重新登录")
+        }
+        var merged = NetdiskSessionValidator.parseCookiePairs(clean)
+        let originalPus = merged["__pus"]
+        for (k, v) in extractSetCookies(from: memberResp, for: URL(string: "https://drive-pc.quark.cn")!) {
+            if k == "__pus", let orig = originalPus, !orig.isEmpty, orig != v { continue }
+            if !v.isEmpty { merged[k] = v }
+        }
+        return formatCookieHeader(merged)
     }
 
     public func startQrSession(driveKey: String) async throws -> NetdiskQrSession {
@@ -398,20 +520,14 @@ public final class NetdiskService: @unchecked Sendable {
                 if !puus.isEmpty { mergedCookies["__puus"] = puus }
             }
 
-            if mergedCookies["__puus"] == nil, mergedCookies["__pus"] != nil {
-                if let (_, touchResp) = try? await sendRequest(
-                    urlString: "https://drive-pc.quark.cn/1/clouddrive/config?pr=ucpro&fr=pc",
-                    headers: ["Referer": "https://pan.quark.cn/", "Cookie": formatCookieHeader(mergedCookies)]
-                ) {
-                    for (k, v) in extractSetCookies(from: touchResp, for: URL(string: "https://drive-pc.quark.cn")!) { mergedCookies[k] = v }
-                }
-            }
-
-            let credential = formatCookieHeader(mergedCookies)
-            guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: credential) else {
+            let rawCredential = formatCookieHeader(mergedCookies)
+            guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: rawCredential) else {
                 return NetdiskPollResult(state: .error, message: "夸克登录未返回有效会话 Cookie（__pus / __puus）")
             }
-            return NetdiskPollResult(state: .confirmed, message: "夸克网盘已登录", credential: credential)
+
+            // Validate exchanged Quark session against official /1/clouddrive/member and absorb rotated __puus
+            let verifiedCredential = try await validateQuarkSessionCookie(rawCredential)
+            return NetdiskPollResult(state: .confirmed, message: "夸克网盘已登录", credential: verifiedCredential)
         } catch {
             return NetdiskPollResult(state: .error, message: "夸克扫码轮询异常：\(error.localizedDescription)")
         }
@@ -735,6 +851,36 @@ public final class NetdiskService: @unchecked Sendable {
         }
     }
 
+    public static func decodeAliBizExtBytes(_ rawBytes: Data) -> String {
+        if let utf8 = String(data: rawBytes, encoding: .utf8) {
+            return utf8
+        }
+        let bytes = [UInt8](rawBytes)
+        var asciiSafe: [UInt8] = []
+        asciiSafe.reserveCapacity(bytes.count)
+        var idx = 0
+        while idx < bytes.count {
+            let b0 = bytes[idx]
+            if b0 < 0x80 {
+                asciiSafe.append(b0)
+                idx += 1
+            } else if b0 >= 0x81 && b0 <= 0xFE && idx + 1 < bytes.count {
+                let b1 = bytes[idx + 1]
+                if b1 >= 0x40 && b1 <= 0xFE && b1 != 0x7F {
+                    asciiSafe.append(0x3F)
+                    idx += 2
+                    continue
+                }
+                asciiSafe.append(0x3F)
+                idx += 1
+            } else {
+                asciiSafe.append(0x3F)
+                idx += 1
+            }
+        }
+        return String(decoding: asciiSafe, as: UTF8.self)
+    }
+
     public static func extractAliRefreshTokenFromBizExt(_ bizExtBase64: String) -> String? {
         var b64 = bizExtBase64.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "-", with: "+")
@@ -743,35 +889,7 @@ public final class NetdiskService: @unchecked Sendable {
         while b64.count % 4 != 0 { b64.append("=") }
         guard let rawBytes = Data(base64Encoded: b64), !rawBytes.isEmpty else { return nil }
 
-        let decodedString: String
-        if let utf8 = String(data: rawBytes, encoding: .utf8) {
-            decodedString = utf8
-        } else {
-            let bytes = [UInt8](rawBytes)
-            var asciiSafe: [UInt8] = []
-            asciiSafe.reserveCapacity(bytes.count)
-            var idx = 0
-            while idx < bytes.count {
-                let b0 = bytes[idx]
-                if b0 < 0x80 {
-                    asciiSafe.append(b0)
-                    idx += 1
-                } else if b0 >= 0x81 && b0 <= 0xFE && idx + 1 < bytes.count {
-                    let b1 = bytes[idx + 1]
-                    if b1 >= 0x40 && b1 <= 0xFE && b1 != 0x7F {
-                        asciiSafe.append(0x3F)
-                        idx += 2
-                        continue
-                    }
-                    asciiSafe.append(0x3F)
-                    idx += 1
-                } else {
-                    asciiSafe.append(0x3F)
-                    idx += 1
-                }
-            }
-            decodedString = String(decoding: asciiSafe, as: UTF8.self)
-        }
+        let decodedString = decodeAliBizExtBytes(rawBytes)
 
         if let jsonData = decodedString.data(using: .utf8),
            let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any]
@@ -789,6 +907,18 @@ public final class NetdiskService: @unchecked Sendable {
             return String(decodedString[range]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return nil
+    }
+
+    private static func staticQueryEncode(_ s: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private static func staticComponentEncode(_ s: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
     // MARK: - Internal Transport & Parsing Helpers

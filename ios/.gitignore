@@ -21,6 +21,7 @@ Sources/MarcoIOSCore/Resources/js-host/
 Sources/MarcoIOSCore/Resources/catpaw/
 Sources/MarcoIOSCore/Resources/shaders/
 Sources/MarcoIOSCore/Resources/python-app/
+Sources/MarcoIOSCore/Resources/ui-spec/
 
 # Packaged/signed artifacts
 *.ipa

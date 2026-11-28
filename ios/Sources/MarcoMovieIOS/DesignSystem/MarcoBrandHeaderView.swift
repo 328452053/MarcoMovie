@@ -1,0 +1,313 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+// Marco Movie iOS — Non-Button Brand Header with Silent 5-Tap Privacy Gesture & Unlocked Exit Pill
+
+import MarcoIOSCore
+import UIKit
+
+/// Renders the static `BrandLogoMark` + dual-weight `"Marco Movie"` wordmark strictly without any
+/// button chrome, backdrop, border, pointer lift, or press-highlight feedback.
+///
+/// Taps 1..4 on the logo produce zero visual or haptic feedback; the 5th tap within 1.8s triggers
+/// `AppStateStore.shared.recordLogoTap(from:)` to unlock/lock Privacy Space via PIN / Biometrics.
+/// When Privacy Space is unlocked, an adjacent violet gradient pill (`隐私 · 退出`) appears to the right.
+public final class MarcoBrandHeaderView: UIView {
+    public var forceLightInk: Bool = false {
+        didSet {
+            if oldValue != forceLightInk {
+                applyInkAppearance()
+            }
+        }
+    }
+
+    public var compact: Bool = false {
+        didSet {
+            if oldValue != compact {
+                applySizeMetrics()
+                refreshState()
+            }
+        }
+    }
+
+    /// Optional override to hide the wordmark (e.g. when width is ultra-narrow).
+    public var showsWordmark: Bool = true {
+        didSet {
+            if oldValue != showsWordmark {
+                refreshState()
+            }
+        }
+    }
+
+    public weak var presenter: UIViewController?
+    public var onExitPrivacyTapped: (() -> Void)?
+
+    private let rootStack = UIStackView()
+    private let logoContainer = UIView()
+    private let logoStack = UIStackView()
+    private let logoImageView = UIImageView()
+    private let wordmarkLabel = UILabel()
+
+    private let privacyPillView = UIView()
+    private let privacyGradientLayer = CAGradientLayer()
+    private let privacyStack = UIStackView()
+    private let privacyIconView = UIImageView()
+    private let privacyLabel = UILabel()
+
+    private var logoWidthConstraint: NSLayoutConstraint!
+    private var logoHeightConstraint: NSLayoutConstraint!
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupHierarchy()
+        observeNotifications()
+        applySizeMetrics()
+        applyInkAppearance()
+        refreshState()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func setupHierarchy() {
+        backgroundColor = .clear
+        isOpaque = false
+        accessibilityIdentifier = "marco.brand.header"
+
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.axis = .horizontal
+        rootStack.spacing = 8
+        rootStack.alignment = .center
+        addSubview(rootStack)
+
+        // Static non-button logo container: strictly NO backdrop, NO border, NO UIButton, NO pointer lift.
+        logoContainer.translatesAutoresizingMaskIntoConstraints = false
+        logoContainer.backgroundColor = .clear
+        logoContainer.isOpaque = false
+        logoContainer.isUserInteractionEnabled = true
+        logoContainer.isAccessibilityElement = true
+        logoContainer.accessibilityTraits = [.header, .staticText]
+        logoContainer.accessibilityLabel = "Marco Movie"
+        logoContainer.accessibilityIdentifier = "marco.brand.logo"
+
+        let silentTap = UITapGestureRecognizer(target: self, action: #selector(handleSilentLogoTap))
+        silentTap.cancelsTouchesInView = false
+        logoContainer.addGestureRecognizer(silentTap)
+
+        logoStack.translatesAutoresizingMaskIntoConstraints = false
+        logoStack.axis = .horizontal
+        logoStack.spacing = 8
+        logoStack.alignment = .center
+        logoStack.isUserInteractionEnabled = false
+        logoContainer.addSubview(logoStack)
+
+        logoImageView.translatesAutoresizingMaskIntoConstraints = false
+        logoImageView.image = UIImage(named: "BrandLogoMark")
+            ?? MarcoSymbols.image("film.stack.fill", pointSize: 24, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+        logoImageView.contentMode = .scaleAspectFit
+        logoImageView.clipsToBounds = false
+        logoImageView.isUserInteractionEnabled = false
+        logoWidthConstraint = logoImageView.widthAnchor.constraint(equalToConstant: 36)
+        logoHeightConstraint = logoImageView.heightAnchor.constraint(equalToConstant: 36)
+
+        wordmarkLabel.translatesAutoresizingMaskIntoConstraints = false
+        wordmarkLabel.numberOfLines = 1
+        wordmarkLabel.lineBreakMode = .byTruncatingTail
+        wordmarkLabel.isUserInteractionEnabled = false
+        wordmarkLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        logoStack.addArrangedSubview(logoImageView)
+        logoStack.addArrangedSubview(wordmarkLabel)
+
+        // Privacy Space unlocked exit pill (#7C3AED -> #4F46E5) — hidden unless unlocked.
+        privacyPillView.translatesAutoresizingMaskIntoConstraints = false
+        privacyPillView.isHidden = true
+        privacyPillView.clipsToBounds = true
+        privacyPillView.layer.cornerCurve = .continuous
+        privacyPillView.layer.borderColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 0.53).cgColor
+        privacyPillView.layer.borderWidth = 0.6
+        privacyPillView.isUserInteractionEnabled = true
+        privacyPillView.isAccessibilityElement = true
+        privacyPillView.accessibilityTraits = .button
+        privacyPillView.accessibilityLabel = "退出隐私空间"
+        privacyPillView.accessibilityIdentifier = "marco.brand.exit_privacy"
+
+        privacyGradientLayer.colors = [
+            UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0).cgColor, // #7C3AED
+            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 1.0).cgColor, // #4F46E5
+        ]
+        privacyGradientLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        privacyGradientLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+        privacyPillView.layer.insertSublayer(privacyGradientLayer, at: 0)
+
+        let exitTap = UITapGestureRecognizer(target: self, action: #selector(handleExitPrivacyTap))
+        privacyPillView.addGestureRecognizer(exitTap)
+
+        privacyStack.translatesAutoresizingMaskIntoConstraints = false
+        privacyStack.axis = .horizontal
+        privacyStack.spacing = 4
+        privacyStack.alignment = .center
+        privacyStack.isUserInteractionEnabled = false
+        privacyPillView.addSubview(privacyStack)
+
+        privacyIconView.translatesAutoresizingMaskIntoConstraints = false
+        privacyIconView.image = MarcoSymbols.image(
+            "eye.slash.fill",
+            pointSize: 11.5,
+            weight: .semibold,
+            hierarchicalColor: .white
+        )
+        privacyIconView.contentMode = .scaleAspectFit
+        privacyIconView.tintColor = .white
+
+        privacyLabel.translatesAutoresizingMaskIntoConstraints = false
+        privacyLabel.text = "隐私 · 退出"
+        privacyLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        privacyLabel.textColor = .white
+        privacyLabel.numberOfLines = 1
+
+        privacyStack.addArrangedSubview(privacyIconView)
+        privacyStack.addArrangedSubview(privacyLabel)
+
+        rootStack.addArrangedSubview(logoContainer)
+        rootStack.addArrangedSubview(privacyPillView)
+
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: topAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            logoContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            logoStack.topAnchor.constraint(greaterThanOrEqualTo: logoContainer.topAnchor),
+            logoStack.bottomAnchor.constraint(lessThanOrEqualTo: logoContainer.bottomAnchor),
+            logoStack.centerYAnchor.constraint(equalTo: logoContainer.centerYAnchor),
+            logoStack.leadingAnchor.constraint(equalTo: logoContainer.leadingAnchor),
+            logoStack.trailingAnchor.constraint(equalTo: logoContainer.trailingAnchor),
+
+            logoWidthConstraint,
+            logoHeightConstraint,
+
+            privacyIconView.widthAnchor.constraint(equalToConstant: 12),
+            privacyIconView.heightAnchor.constraint(equalToConstant: 12),
+
+            privacyStack.topAnchor.constraint(equalTo: privacyPillView.topAnchor, constant: 5),
+            privacyStack.bottomAnchor.constraint(equalTo: privacyPillView.bottomAnchor, constant: -5),
+            privacyStack.leadingAnchor.constraint(equalTo: privacyPillView.leadingAnchor, constant: 9),
+            privacyStack.trailingAnchor.constraint(equalTo: privacyPillView.trailingAnchor, constant: -9),
+        ])
+    }
+
+    private func observeNotifications() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handlePrivacyChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleThemeChanged), name: .marcoThemeDidChange, object: nil)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        privacyGradientLayer.frame = privacyPillView.bounds
+        privacyPillView.layer.cornerRadius = privacyPillView.bounds.height * 0.5
+        CATransaction.commit()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            applyInkAppearance()
+        }
+    }
+
+    public func refreshState() {
+        let unlocked = AppStateStore.shared.isPrivacySpaceUnlocked
+        privacyPillView.isHidden = !unlocked
+        // In compact mode when Privacy Space is unlocked, keep wordmark hidden so the pill stays crisp.
+        wordmarkLabel.isHidden = !showsWordmark || (compact && unlocked)
+        applyInkAppearance()
+        invalidateIntrinsicContentSize()
+    }
+
+    private func applySizeMetrics() {
+        let iconDimension: CGFloat = compact ? 32 : 36
+        logoWidthConstraint.constant = iconDimension
+        logoHeightConstraint.constant = iconDimension
+        applyInkAppearance()
+    }
+
+    private func applyInkAppearance() {
+        let useLight = forceLightInk || traitCollection.userInterfaceStyle == .dark
+        let fontSize: CGFloat = compact ? 16.5 : 18.0
+        let primaryColor = useLight
+            ? UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)
+            : UIColor(red: 0.067, green: 0.067, blue: 0.078, alpha: 1.0)
+        let secondaryColor = useLight
+            ? UIColor(red: 0.847, green: 0.878, blue: 0.933, alpha: 1.0)
+            : UIColor(red: 0.388, green: 0.388, blue: 0.424, alpha: 1.0)
+
+        var shadowAttrs: [NSAttributedString.Key: Any] = [:]
+        if forceLightInk {
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(0.55)
+            shadow.shadowBlurRadius = 8
+            shadow.shadowOffset = CGSize(width: 0, height: 1)
+            shadowAttrs[.shadow] = shadow
+        }
+
+        let attributed = NSMutableAttributedString()
+        var marcoAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: primaryColor,
+            .kern: -0.4,
+        ]
+        var movieAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: .regular),
+            .foregroundColor: secondaryColor,
+            .kern: -0.3,
+        ]
+        for (k, v) in shadowAttrs {
+            marcoAttrs[k] = v
+            movieAttrs[k] = v
+        }
+        attributed.append(NSAttributedString(string: "Marco", attributes: marcoAttrs))
+        attributed.append(NSAttributedString(string: " Movie", attributes: movieAttrs))
+        wordmarkLabel.attributedText = attributed
+    }
+
+    @objc private func handleSilentLogoTap() {
+        // Strictly silent on taps 1..4: zero visual press feedback, zero highlight, zero premature haptic.
+        guard let host = presenter ?? resolveOwningViewController() else { return }
+        AppStateStore.shared.recordLogoTap(from: host)
+    }
+
+    @objc private func handleExitPrivacyTap() {
+        MarcoHaptics.light()
+        AppStateStore.shared.lockPrivacySpace()
+        refreshState()
+        onExitPrivacyTapped?()
+    }
+
+    @objc private func handlePrivacyChanged() {
+        refreshState()
+    }
+
+    @objc private func handleThemeChanged() {
+        applyInkAppearance()
+    }
+
+    private func resolveOwningViewController() -> UIViewController? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let vc = current as? UIViewController {
+                return vc
+            }
+            responder = current.next
+        }
+        return nil
+    }
+}

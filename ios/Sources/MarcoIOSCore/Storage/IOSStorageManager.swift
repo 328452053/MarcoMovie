@@ -933,9 +933,10 @@ public final class IOSStorageManager: @unchecked Sendable {
             return "iOS 订阅源"
         }()
 
+        let effectiveOrigin = !effectiveActiveDepotUrl.isEmpty ? effectiveActiveDepotUrl : cleanUrl
         let parsed = try CmsParser.parseConfig(
             rawContent,
-            origin: cleanUrl,
+            origin: effectiveOrigin,
             defaultGroup: effectiveGroup,
             isPrivate: effectivePrivate,
             subscriptionId: subId,
@@ -1017,8 +1018,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         if effectiveEnabled,
            !effectivePrivate,
            preferencesCache.selectedSiteKey.isEmpty,
-           let firstAvail = parsed.publicAvailableSites.first(where: { !$0.isBannerNoticeSite })
-               ?? parsed.publicAvailableSites.first
+           let firstAvail = CspBridge.selectDefaultSite(from: parsed.publicAvailableSites)
         {
             preferencesCache.selectedSiteKey = CmsSite.canonicalScopedKey(
                 rawKey: firstAvail.rawKey,
@@ -1112,10 +1112,13 @@ public final class IOSStorageManager: @unchecked Sendable {
                 }
             }
 
+            let subOrigin = !sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? sub.activeDepotUrl
+                : sub.url
             guard !sub.rawContent.isEmpty,
                   let cfg = try? CmsParser.parseConfig(
                       sub.rawContent,
-                      origin: sub.url,
+                      origin: subOrigin,
                       defaultGroup: sub.group,
                       isPrivate: subPriv,
                       subscriptionId: sub.id,
@@ -1944,6 +1947,20 @@ public final class IOSStorageManager: @unchecked Sendable {
             if searchHistoryCache.count > 24 {
                 searchHistoryCache = Array(searchHistoryCache.prefix(24))
             }
+            writeCodableAtomically(searchHistoryCache, to: file("search_history.json"))
+        }
+    }
+
+    public func removeSearchKeyword(_ keyword: String, isPrivateSpace: Bool = false) {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if isPrivateSpace {
+            privateSearchHistoryCache.removeAll { $0 == trimmed }
+            writeCodableAtomically(privateSearchHistoryCache, to: file("private_search_history.json"))
+        } else {
+            searchHistoryCache.removeAll { $0 == trimmed }
             writeCodableAtomically(searchHistoryCache, to: file("search_history.json"))
         }
     }

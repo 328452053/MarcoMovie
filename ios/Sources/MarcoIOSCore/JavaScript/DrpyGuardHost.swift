@@ -326,9 +326,7 @@ public final class DrpySourceHost: @unchecked Sendable {
         if trimmed.isEmpty || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
             return false
         }
-        let hasRuleDecl = trimmed.range(of: #"\b(?:var|let|const)\s+rule\s*="#, options: .regularExpression) != nil
-        let hasModuleExport = trimmed.contains("export default") || trimmed.contains("module.exports") || trimmed.contains("__jsEvalReturn")
-        return hasRuleDecl && !hasModuleExport
+        return JsSourceSyntax.inspect(source).hasDrpyRule
     }
 
     private func loadDrpyRuntime() throws {

@@ -33,17 +33,30 @@ CQUICKJS_INCLUDE_DIR = CQUICKJS_DST_DIR / "include"
 SHARED_JS_HOST_DIR = REPO_ROOT / "shared" / "script-host" / "js-host"
 SHARED_CATPAW_DIR = REPO_ROOT / "shared" / "catpaw"
 SHARED_SHADERS_DIR = REPO_ROOT / "flutter" / "assets" / "shaders" / "anime4k"
+SHARED_UI_SPEC_DIR = REPO_ROOT / "shared" / "ui-spec"
 
 IOS_JS_HOST_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "js-host"
 IOS_CATPAW_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw"
 IOS_SHADERS_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "shaders" / "anime4k"
+IOS_UI_SPEC_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "ui-spec"
 
 REQUIRED_SHARED_JS_HOST_FILES = (
     "crypto-js.js",
     "catvod.mjs",
+    "cat-lib.mjs",
+    "utils-lib.mjs",
+    "lodash-shim.mjs",
+    "cheerio-bridge.mjs",
+    "jsonpath.mjs",
+    "jsonpath.LICENSE",
+    "http-shim.mjs",
     "module-interop.js",
     "bootstrap.js",
     "crypto.LICENSE",
+)
+
+REQUIRED_UI_SPEC_FILES = (
+    "badge-rules.json",
 )
 
 REQUIRED_CATPAW_JS_HOST_FILES = (
@@ -572,6 +585,26 @@ def sync_shader_assets(
 
     if not any(p.suffix == ".glsl" for p in copied):
         raise FileNotFoundError(f"No .glsl shaders found in {shared_shaders_dir}")
+    return copied
+
+
+def sync_ui_spec_assets(
+    shared_ui_spec_dir: Path = SHARED_UI_SPEC_DIR,
+    dst_dir: Path = IOS_UI_SPEC_DST_DIR,
+) -> list[Path]:
+    """Sync shared UI spec JSON files (e.g., badge-rules.json) into MarcoIOSCore Resources."""
+    if not shared_ui_spec_dir.is_dir():
+        raise FileNotFoundError(f"UI spec source directory missing: {shared_ui_spec_dir}")
+
+    _clear_directory(dst_dir)
+    copied: list[Path] = []
+    for name in REQUIRED_UI_SPEC_FILES:
+        src = shared_ui_spec_dir / name
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing required UI spec file: {src}")
+        dst = dst_dir / name
+        shutil.copy2(src, dst)
+        copied.append(dst)
     return copied
 
 
@@ -1179,16 +1212,30 @@ def generate_xcodeproj(
             "sourceTree": "<group>",
         },
     )
+    ui_spec_root = IOS_UI_SPEC_DST_DIR
+    ui_spec_fref = put(
+        _pbx_id("fref:ui-spec"),
+        {
+            "isa": "PBXFileReference",
+            "lastKnownFileType": "folder",
+            "name": "ui-spec",
+            "path": rel_to_runner(ui_spec_root),
+            "sourceTree": "<group>",
+        },
+    )
 
     assets_bfile = put(_pbx_id("bfile:Assets.xcassets"), {"isa": "PBXBuildFile", "fileRef": assets_fref})
     launch_bfile = put(_pbx_id("bfile:LaunchScreen.storyboard"), {"isa": "PBXBuildFile", "fileRef": launch_fref})
     jshost_bfile = put(_pbx_id("bfile:js-host"), {"isa": "PBXBuildFile", "fileRef": jshost_fref})
     catpaw_bfile = put(_pbx_id("bfile:catpaw"), {"isa": "PBXBuildFile", "fileRef": catpaw_fref})
     shaders_bfile = put(_pbx_id("bfile:shaders"), {"isa": "PBXBuildFile", "fileRef": shaders_fref})
+    ui_spec_bfile = put(_pbx_id("bfile:ui-spec"), {"isa": "PBXBuildFile", "fileRef": ui_spec_fref})
 
     app_resource_bfiles = [assets_bfile, launch_bfile, jshost_bfile, catpaw_bfile]
     if shaders_root.is_dir():
         app_resource_bfiles.append(shaders_bfile)
+    if ui_spec_root.is_dir():
+        app_resource_bfiles.append(ui_spec_bfile)
 
     # Product references
     cquickjs_prod_ref = put(
@@ -1324,7 +1371,7 @@ def generate_xcodeproj(
         _pbx_id("grp:MarcoMovieIOS"),
         {
             "isa": "PBXGroup",
-            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, info_fref],
+            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, info_fref],
             "name": "MarcoMovieIOS",
             "sourceTree": "<group>",
         },
@@ -1925,6 +1972,7 @@ def prepare_all(
     copied_js = sync_js_host_assets()
     copied_catpaw = sync_catpaw_assets()
     copied_shaders = sync_shader_assets()
+    copied_ui_spec = sync_ui_spec_assets()
     generate_ios_xcassets()
     launch_storyboard = generate_launch_storyboard()
     info_plist = generate_info_plist(min_ios=effective_min_ios)
@@ -1969,6 +2017,7 @@ def prepare_all(
         "js_host_files": len(copied_js),
         "catpaw_files": len(copied_catpaw),
         "shader_files": len(copied_shaders),
+        "ui_spec_files": len(copied_ui_spec),
         "launch_storyboard": str(launch_storyboard),
         "info_plist": str(info_plist),
         "pbxproj": str(pbxproj),

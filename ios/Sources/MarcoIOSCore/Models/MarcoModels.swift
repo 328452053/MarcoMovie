@@ -927,12 +927,21 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             "csp_xpath", "csp_xpathguard",
             "csp_xpathfilter", "csp_xpathfilterguard",
             "csp_xpathmac", "csp_xpathmacfilter",
+            "csp_xbiubiu", "csp_biubiu", "csp_xbiubiuguard",
         ]
         return engines.contains(lower) && !ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    public var isWoggSource: Bool {
+        WoggSource.supports(self)
+    }
+
     public var isWoggNetdiskSource: Bool {
-        WoggNetdiskSource.supports(self)
+        WoggNetdiskSource.supports(self) || WoggSource.supports(self)
+    }
+
+    public var isCspBridgeBuiltin: Bool {
+        CspBridge.hasBuiltinAdapter(self)
     }
 
     public var guardAdapterKey: String? {
@@ -963,6 +972,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         "csp_jpys": "jpys-v1",
         "csp_jpjguard": "jpj-v1",
         "csp_jpj": "jpj-v1",
+        "csp_jianpianguard": "wexjianpian-v1",
+        "csp_jianpian": "wexjianpian-v1",
         "csp_nmyswvguard": "nmyswv-v1",
         "csp_nmyswv": "nmyswv-v1",
         "csp_hmysguard": "hmys-v1",
@@ -1108,8 +1119,12 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     public var isNetdiskSite: Bool {
         let lower = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let netdiskPrefixes = [
-            "csp_wogg", "csp_ali", "csp_alipan", "csp_quark", "csp_uc",
+            "csp_wogg", "csp_wobg", "csp_ali", "csp_alipan", "csp_quark", "csp_uc",
             "csp_baidu", "csp_pan", "csp_tudou", "csp_wanou", "csp_mogg", "csp_115",
+            "csp_muou", "csp_zhizhen", "csp_mihdr", "csp_shandian", "csp_xiaomi",
+            "csp_erxiao", "csp_ouge", "csp_labi", "csp_duoduo", "csp_huban",
+            "csp_huajuan", "csp_xiaopan", "csp_kuaiying", "csp_qingying", "csp_woniu",
+            "csp_zhinan", "csp_yidong", "csp_fengye", "csp_ainew",
         ]
         return netdiskPrefixes.contains { lower.hasPrefix($0) }
     }
@@ -1126,9 +1141,6 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isExtTooLarge {
             return Self.statusExtTooLarge
         }
-        if key == "mydrive" {
-            return Self.statusUnsupportedType
-        }
         if isExternalMediaLibrary {
             return Self.statusOk
         }
@@ -1138,7 +1150,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isPythonSource {
             return MarcoBuildCapabilities.hasCPython ? Self.statusOk : Self.statusPythonRuntimeRequired
         }
-        if isCspRuleEngine || isWoggNetdiskSource {
+        if isCspRuleEngine || isWoggNetdiskSource || isCspBridgeBuiltin {
             return Self.statusOk
         }
         if (type == 3 || isScriptOrJarApi) && hasQuickJsAdapter {
@@ -1146,6 +1158,12 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         }
         if isM3uVodApi || (type == 4 && isHttpApi) {
             return Self.statusOk
+        }
+        if SpiderPluginRegistry.shared.hasPluginOrGatewaySupport(for: self) {
+            return Self.statusOk
+        }
+        if key == "mydrive" {
+            return Self.statusUnsupportedType
         }
         if (type == 3 || isScriptOrJarApi) && isNetdiskSite {
             return Self.statusAdapterMissing
@@ -1196,17 +1214,19 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var isBannerNoticeSite: Bool {
-        let n = name.lowercased()
-        return n.contains("免费分享")
-            || n.contains("更新日期")
-            || n.contains("防失联")
-            || n.contains("公众号")
-            || n.contains("发布页")
-            || n.contains("网址发布")
-            || n.contains("谨防")
-            || n.contains("禁商用")
-            || n.contains("仅供学习")
-            || (n.contains("请先点击") && n.contains("配置"))
+        CspBridge.isBannerNoticeSite(self)
+    }
+
+    public var isPickerHiddenUtilitySite: Bool {
+        CspBridge.isPickerHiddenUtilitySite(self)
+    }
+
+    public var isDoubanSearchUtilitySite: Bool {
+        CspBridge.isDoubanSearchUtilitySite(self)
+    }
+
+    public var isPrimaryPlayableVodSite: Bool {
+        CspBridge.isPrimaryPlayableVodSite(self)
     }
 }
 
@@ -1254,15 +1274,50 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     public var url: String
     public var headers: [String: String]
+    public var originalFileName: String
+    public var directoryPath: String
+    public var nameIsGenerated: Bool
+    public var subtitleUrls: [String]
 
-    public init(name: String, url: String, headers: [String: String] = [:]) {
+    private enum CodingKeys: String, CodingKey {
+        case name, url, headers, originalFileName, directoryPath, nameIsGenerated, subtitleUrls
+    }
+
+    public init(
+        name: String,
+        url: String,
+        headers: [String: String] = [:],
+        originalFileName: String = "",
+        directoryPath: String = "",
+        nameIsGenerated: Bool = false,
+        subtitleUrls: [String] = []
+    ) {
         self.name = name
         self.url = url
         self.headers = headers
+        self.originalFileName = originalFileName
+        self.directoryPath = directoryPath
+        self.nameIsGenerated = nameIsGenerated
+        self.subtitleUrls = subtitleUrls
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.url = try c.decode(String.self, forKey: .url)
+        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.originalFileName = try c.decodeIfPresent(String.self, forKey: .originalFileName) ?? ""
+        self.directoryPath = try c.decodeIfPresent(String.self, forKey: .directoryPath) ?? ""
+        self.nameIsGenerated = try c.decodeIfPresent(Bool.self, forKey: .nameIsGenerated) ?? false
+        self.subtitleUrls = try c.decodeIfPresent([String].self, forKey: .subtitleUrls) ?? []
     }
 
     public var isScriptEpisode: Bool {
-        url.hasPrefix("mmjs://play?") || url.hasPrefix("mmpy://play?") || url.hasPrefix("mmcsp://play?")
+        url.hasPrefix("mmjs://play?")
+            || url.hasPrefix("mmpy://play?")
+            || url.hasPrefix("mmcsp://play?")
+            || url.hasPrefix("mmt4://play?")
+            || url.hasPrefix("mmgw://play?")
     }
 
     public var isExternalLibraryUrl: Bool {
@@ -1284,15 +1339,18 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
             || lower.hasPrefix("mmcloud://")
             || lower.hasPrefix("mmshare://")
             || lower.hasPrefix("mm115://")
+            || lower.hasPrefix("push://")
         {
             return true
         }
         let sharePatterns = [
             "pan.quark.cn/s/",
             "drive.uc.cn/s/",
+            "fast.uc.cn/s/",
             "pan.baidu.com/s/",
-            "www.alipan.com/s/",
-            "www.aliyundrive.com/s/",
+            "pan.baidu.com/share/init",
+            "alipan.com/s/",
+            "aliyundrive.com/s/",
             "115.com/s/",
             "115cdn.com/s/",
             "anxia.com/s/",
@@ -1316,11 +1374,12 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         else {
             return false
         }
+        // These endpoints return HTML or JSON wrappers and MUST pass through CspBridge/CmsClient play resolution.
         if lower.contains("tuxiaobei.com/play/")
             || lower.contains("youlai.cn/jijiu/article/")
             || lower.contains("api.bilibili.com/x/player/playurl")
         {
-            return true
+            return false
         }
         let noFragment = lower.components(separatedBy: "#").first ?? lower
         let pathOnly = noFragment.components(separatedBy: "?").first ?? noFragment
@@ -1368,32 +1427,33 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
     public var netdiskDriveKey: String? {
         let lowerName = name.lowercased()
         let firstUrl = episodes.first?.url.lowercased() ?? ""
-        if lowerName.contains("夸父") || lowerName.contains("夸克") || lowerName.contains("quark")
-            || firstUrl.contains("quark.cn") || firstUrl.hasPrefix("mmquark://") || firstUrl.hasPrefix("mmwogg://quark")
+        if firstUrl.hasPrefix("mmquark://") || firstUrl.hasPrefix("mmwogg://quark") || firstUrl.hasPrefix("mmcloud://quark")
+            || firstUrl.contains("quark.cn")
+            || lowerName.contains("夸父") || lowerName.contains("夸克") || lowerName.contains("quark")
         {
             return "quark"
         }
-        if lowerName.contains("优汐") || lowerName.contains("uc网盘") || lowerName.contains("uc原画")
-            || firstUrl.contains("drive.uc.cn") || firstUrl.hasPrefix("mmwogg://uc")
+        if firstUrl.hasPrefix("mmwogg://uc") || firstUrl.hasPrefix("mmcloud://uc")
+            || firstUrl.contains("drive.uc.cn") || firstUrl.contains("fast.uc.cn")
+            || lowerName.contains("优汐") || lowerName.contains("uc网盘") || lowerName.contains("uc原画") || lowerName.contains("uc ") || lowerName == "uc"
         {
             return "uc"
         }
-        if lowerName.contains("嘟嘟") || lowerName.contains("百度") || lowerName.contains("baidu")
-            || firstUrl.contains("pan.baidu.com") || firstUrl.hasPrefix("mmwogg://baidu")
+        if firstUrl.hasPrefix("mmwogg://baidu") || firstUrl.hasPrefix("mmcloud://baidu")
+            || firstUrl.contains("pan.baidu.com")
+            || lowerName.contains("嘟嘟") || lowerName.contains("百度") || lowerName.contains("baidu")
         {
             return "baidu"
         }
-        if lowerName.contains("阿狸") || lowerName.contains("阿里") || lowerName.contains("alipan") || lowerName.contains("aliyundrive")
-            || firstUrl.contains("alipan.com") || firstUrl.contains("aliyundrive.com") || firstUrl.hasPrefix("mmwogg://ali")
+        if firstUrl.hasPrefix("mmwogg://ali") || firstUrl.hasPrefix("mmcloud://ali")
+            || firstUrl.contains("alipan.com") || firstUrl.contains("aliyundrive.com")
+            || lowerName.contains("阿狸") || lowerName.contains("阿里") || lowerName.contains("alipan") || lowerName.contains("aliyundrive")
         {
             return "ali"
         }
-        if lowerName.contains("115")
-            || firstUrl.contains("115.com/s/")
-            || firstUrl.contains("115cdn.com/s/")
-            || firstUrl.contains("anxia.com/s/")
-            || firstUrl.hasPrefix("mm115://")
-            || firstUrl.hasPrefix("mmwogg://115")
+        if firstUrl.hasPrefix("mm115://") || firstUrl.hasPrefix("mmwogg://115") || firstUrl.hasPrefix("mmcloud://115")
+            || firstUrl.contains("115.com/s/") || firstUrl.contains("115cdn.com/s/") || firstUrl.contains("anxia.com/s/")
+            || lowerName.contains("115")
         {
             return "115"
         }
@@ -1402,6 +1462,31 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
 
     public var isNetdiskLine: Bool {
         netdiskDriveKey != nil || (episodes.first?.isNetdiskUrl ?? false)
+    }
+}
+
+public struct SourceVerificationChallenge: Hashable, Sendable {
+    public var id: String
+    public var mime: String
+    public var imageData: Data
+    public var hint: String
+
+    public init(id: String, mime: String = "image/png", imageData: Data, hint: String = "") {
+        self.id = id
+        self.mime = mime
+        self.imageData = imageData
+        self.hint = hint
+    }
+}
+
+public enum SourceVerificationError: LocalizedError, Equatable, Sendable {
+    case required(siteKey: String, siteName: String, message: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .required(_, let siteName, let message):
+            return message.isEmpty ? "「\(siteName)」需要完成人机验证后继续" : message
+        }
     }
 }
 
@@ -1517,8 +1602,30 @@ public struct CmsListing: Codable, Hashable, Sendable {
 public enum LiveStreamHealth: String, Codable, Hashable, Sendable {
     case unknown
     case reachable
+    case fast
+    case smooth
+    case slow
     case unreachable
     case checking
+
+    public var isReachable: Bool {
+        switch self {
+        case .reachable, .fast, .smooth, .slow:
+            return true
+        case .unknown, .unreachable, .checking:
+            return false
+        }
+    }
+
+    public var sortRank: Int {
+        switch self {
+        case .fast: return 0
+        case .smooth, .reachable: return 1
+        case .slow: return 2
+        case .unknown, .checking: return 3
+        case .unreachable: return 4
+        }
+    }
 }
 
 public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
@@ -1656,9 +1763,14 @@ public struct LiveChannel: Codable, Hashable, Identifiable, Sendable {
     public var health: LiveStreamHealth
     public var latencyMs: Int?
     public var reachableCount: Int?
+    public var tvgId: String
+    public var tvgName: String
+    public var qualityBadge: String
+    public var catchupSource: String
 
     private enum CodingKeys: String, CodingKey {
         case name, group, urls, logo, streams, health, latencyMs, reachableCount
+        case tvgId, tvgName, qualityBadge, catchupSource
     }
 
     public init(
@@ -1669,7 +1781,11 @@ public struct LiveChannel: Codable, Hashable, Identifiable, Sendable {
         streams: [CmsEpisode] = [],
         health: LiveStreamHealth = .unknown,
         latencyMs: Int? = nil,
-        reachableCount: Int? = nil
+        reachableCount: Int? = nil,
+        tvgId: String = "",
+        tvgName: String = "",
+        qualityBadge: String = "",
+        catchupSource: String = ""
     ) {
         self.name = name
         self.group = group
@@ -1679,6 +1795,10 @@ public struct LiveChannel: Codable, Hashable, Identifiable, Sendable {
         self.health = health
         self.latencyMs = latencyMs
         self.reachableCount = reachableCount
+        self.tvgId = tvgId
+        self.tvgName = tvgName
+        self.qualityBadge = qualityBadge
+        self.catchupSource = catchupSource
     }
 
     public init(from decoder: Decoder) throws {
@@ -1691,6 +1811,10 @@ public struct LiveChannel: Codable, Hashable, Identifiable, Sendable {
         self.health = try c.decodeIfPresent(LiveStreamHealth.self, forKey: .health) ?? .unknown
         self.latencyMs = try c.decodeIfPresent(Int.self, forKey: .latencyMs)
         self.reachableCount = try c.decodeIfPresent(Int.self, forKey: .reachableCount)
+        self.tvgId = try c.decodeIfPresent(String.self, forKey: .tvgId) ?? ""
+        self.tvgName = try c.decodeIfPresent(String.self, forKey: .tvgName) ?? ""
+        self.qualityBadge = try c.decodeIfPresent(String.self, forKey: .qualityBadge) ?? ""
+        self.catchupSource = try c.decodeIfPresent(String.self, forKey: .catchupSource) ?? ""
     }
 
     public var episodes: [CmsEpisode] {

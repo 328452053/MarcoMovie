@@ -1,23 +1,26 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Live TV (iPad Left Group Tree + Multi-Column Logo/EPG Grid + Mini PiP Bar & Width-Bounded Controls)
+// Marco Movie iOS — Live TV (LiveChannelOrganizer, 5-Tier LiveStreamProber, LiveEpgService 24h Schedule, LiveStationBadgeView & Real Inline AVPlayer + PiP Mini-Preview)
 
+import AVKit
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Channel Logo / EPG Card Cell
+// MARK: - Channel Card Cell (LiveStationBadgeView + Quality + 5-Tier Latency Pill + Live EPG Progress)
 
 private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "LiveChannelCardCell"
 
     private let card = UIView()
-    private let crestView = UIView()
-    private let crestImageView = UIImageView()
-    private let crestInitialLabel = UILabel()
+    private let stationBadge = LiveStationBadgeView(cornerRadius: 12)
     private let nameLabel = UILabel()
+    private let qualityPill = UILabel()
+    private let healthPill = UILabel()
     private let epgLabel = UILabel()
+    private let epgProgressTrack = UIView()
+    private let epgProgressFill = UIView()
+    private var epgProgressWidthConstraint: NSLayoutConstraint?
     private let statusDot = UIView()
-    private let latencyLabel = UILabel()
-    private var imageToken: PosterImageLoadToken?
+    private let metaLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -37,21 +40,8 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
         card.applyHairlineBorder()
         contentView.addSubview(card)
 
-        crestView.translatesAutoresizingMaskIntoConstraints = false
-        crestView.backgroundColor = MarcoColors.subtleFill
-        crestView.applyContinuousCorners(12)
-        card.addSubview(crestView)
-
-        crestImageView.translatesAutoresizingMaskIntoConstraints = false
-        crestImageView.contentMode = .scaleAspectFit
-        crestImageView.clipsToBounds = true
-        crestView.addSubview(crestImageView)
-
-        crestInitialLabel.translatesAutoresizingMaskIntoConstraints = false
-        crestInitialLabel.font = MarcoTypography.sectionHeader
-        crestInitialLabel.textColor = MarcoColors.accentTint
-        crestInitialLabel.textAlignment = .center
-        crestView.addSubview(crestInitialLabel)
+        stationBadge.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stationBadge)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.font = MarcoTypography.cardTitle
@@ -59,20 +49,52 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
         nameLabel.numberOfLines = 1
         card.addSubview(nameLabel)
 
+        qualityPill.translatesAutoresizingMaskIntoConstraints = false
+        qualityPill.font = UIFont.systemFont(ofSize: 9.5, weight: .bold)
+        qualityPill.textColor = MarcoColors.ratingGold
+        qualityPill.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.16)
+        qualityPill.applyContinuousCorners(5)
+        qualityPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        qualityPill.isHidden = true
+        card.addSubview(qualityPill)
+
+        healthPill.translatesAutoresizingMaskIntoConstraints = false
+        healthPill.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .semibold, textStyle: .caption2)
+        healthPill.textAlignment = .center
+        healthPill.applyContinuousCorners(6)
+        healthPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        healthPill.isHidden = true
+        card.addSubview(healthPill)
+
         epgLabel.translatesAutoresizingMaskIntoConstraints = false
         epgLabel.font = MarcoTypography.caption
         epgLabel.textColor = MarcoColors.secondaryText
         epgLabel.numberOfLines = 1
         card.addSubview(epgLabel)
 
+        epgProgressTrack.translatesAutoresizingMaskIntoConstraints = false
+        epgProgressTrack.backgroundColor = MarcoColors.subtleFill
+        epgProgressTrack.applyContinuousCorners(1.5)
+        epgProgressTrack.isHidden = true
+        card.addSubview(epgProgressTrack)
+
+        epgProgressFill.translatesAutoresizingMaskIntoConstraints = false
+        epgProgressFill.backgroundColor = MarcoColors.accentTint
+        epgProgressFill.applyContinuousCorners(1.5)
+        epgProgressTrack.addSubview(epgProgressFill)
+
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.applyContinuousCorners(3.5)
         card.addSubview(statusDot)
 
-        latencyLabel.translatesAutoresizingMaskIntoConstraints = false
-        latencyLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .medium, textStyle: .caption2)
-        latencyLabel.textColor = MarcoColors.tertiaryText
-        card.addSubview(latencyLabel)
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+        metaLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .medium, textStyle: .caption2)
+        metaLabel.textColor = MarcoColors.tertiaryText
+        metaLabel.numberOfLines = 1
+        card.addSubview(metaLabel)
+
+        let epgFillW = epgProgressFill.widthAnchor.constraint(equalTo: epgProgressTrack.widthAnchor, multiplier: 0.05)
+        epgProgressWidthConstraint = epgFillW
 
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -80,88 +102,106 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            crestView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            crestView.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            crestView.widthAnchor.constraint(equalToConstant: 48),
-            crestView.heightAnchor.constraint(equalToConstant: 48),
+            stationBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
+            stationBadge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+            stationBadge.widthAnchor.constraint(equalToConstant: 48),
+            stationBadge.heightAnchor.constraint(equalToConstant: 48),
 
-            crestImageView.topAnchor.constraint(equalTo: crestView.topAnchor, constant: 4),
-            crestImageView.leadingAnchor.constraint(equalTo: crestView.leadingAnchor, constant: 4),
-            crestImageView.trailingAnchor.constraint(equalTo: crestView.trailingAnchor, constant: -4),
-            crestImageView.bottomAnchor.constraint(equalTo: crestView.bottomAnchor, constant: -4),
+            healthPill.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            healthPill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            healthPill.heightAnchor.constraint(equalToConstant: 19),
 
-            crestInitialLabel.centerXAnchor.constraint(equalTo: crestView.centerXAnchor),
-            crestInitialLabel.centerYAnchor.constraint(equalTo: crestView.centerYAnchor),
+            qualityPill.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            qualityPill.trailingAnchor.constraint(lessThanOrEqualTo: healthPill.leadingAnchor, constant: -6),
+            qualityPill.heightAnchor.constraint(equalToConstant: 17),
 
-            nameLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
-            nameLabel.leadingAnchor.constraint(equalTo: crestView.trailingAnchor, constant: 12),
-            nameLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            nameLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            nameLabel.leadingAnchor.constraint(equalTo: stationBadge.trailingAnchor, constant: 12),
+            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: qualityPill.leadingAnchor, constant: -6),
 
-            epgLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 3),
+            epgLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
             epgLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
             epgLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
 
+            epgProgressTrack.topAnchor.constraint(equalTo: epgLabel.bottomAnchor, constant: 5),
+            epgProgressTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            epgProgressTrack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            epgProgressTrack.heightAnchor.constraint(equalToConstant: 3),
+
+            epgProgressFill.topAnchor.constraint(equalTo: epgProgressTrack.topAnchor),
+            epgProgressFill.leadingAnchor.constraint(equalTo: epgProgressTrack.leadingAnchor),
+            epgProgressFill.bottomAnchor.constraint(equalTo: epgProgressTrack.bottomAnchor),
+            epgFillW,
+
             statusDot.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            statusDot.topAnchor.constraint(equalTo: epgLabel.bottomAnchor, constant: 7),
+            statusDot.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
             statusDot.widthAnchor.constraint(equalToConstant: 7),
             statusDot.heightAnchor.constraint(equalToConstant: 7),
 
-            latencyLabel.centerYAnchor.constraint(equalTo: statusDot.centerYAnchor),
-            latencyLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
-            latencyLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+            metaLabel.centerYAnchor.constraint(equalTo: statusDot.centerYAnchor),
+            metaLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
+            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
         ])
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        crestImageView.image = nil
-        crestInitialLabel.isHidden = false
+        stationBadge.prepareForReuse()
     }
 
-    func configure(channel: LiveChannel, isSelected: Bool) {
+    func configure(channel: LiveChannel, schedule: EpgChannelSchedule?, isSelected: Bool) {
+        stationBadge.configure(channel: channel)
+
         nameLabel.text = channel.name
         nameLabel.textColor = isSelected ? MarcoColors.accentTint : MarcoColors.primaryText
-        epgLabel.text = "\(channel.group) · \(max(1, channel.episodes.count)) 条线路"
+        card.backgroundColor = isSelected
+            ? MarcoColors.accentTint.withAlphaComponent(0.10)
+            : MarcoColors.cardSurface
 
-        switch channel.health {
-        case .reachable:
-            let slow = (channel.latencyMs ?? 0) >= 600
-            statusDot.backgroundColor = slow ? MarcoColors.ratingGold : MarcoColors.success
-        case .checking:
-            statusDot.backgroundColor = MarcoColors.ratingGold
-        case .unreachable:
-            statusDot.backgroundColor = MarcoColors.destructive
-        case .unknown:
-            statusDot.backgroundColor = MarcoColors.accentTint
-        }
-        switch channel.health {
-        case .reachable:
-            if let ms = channel.latencyMs {
-                latencyLabel.text = ms >= 600 ? "\(ms) ms · 较慢" : "\(ms) ms · 在线"
-            } else {
-                latencyLabel.text = "在线"
-            }
-        case .checking:
-            latencyLabel.text = "测速中…"
-        case .unreachable:
-            latencyLabel.text = "不可达"
-        case .unknown:
-            latencyLabel.text = isSelected ? "当前预览" : "实时直播"
+        let qBadge = channel.qualityBadge.trimmingCharacters(in: .whitespacesAndNewlines)
+        if qBadge.isEmpty {
+            qualityPill.isHidden = true
+            qualityPill.text = nil
+        } else {
+            qualityPill.isHidden = false
+            qualityPill.text = " \(qBadge) "
         }
 
-        crestInitialLabel.text = String(channel.name.prefix(2))
-        crestImageView.image = nil
-        crestInitialLabel.isHidden = false
+        let healthColor = LiveHealthVisual.dotColor(for: channel.health)
+        statusDot.backgroundColor = healthColor
 
-        if !channel.logo.isEmpty {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: channel.logo) { [weak self] img in
-                guard let self = self, let img = img else { return }
-                self.crestImageView.image = img
-                self.crestInitialLabel.isHidden = true
-            }
+        if let badge = LiveHealthVisual.badgeText(for: channel) {
+            healthPill.isHidden = false
+            healthPill.text = "  \(badge)  "
+            healthPill.textColor = healthColor
+            healthPill.backgroundColor = LiveHealthVisual.pillBackgroundColor(for: channel.health)
+        } else {
+            healthPill.isHidden = true
+            healthPill.text = nil
         }
+
+        if let cur = schedule?.currentProgramme() {
+            let nextPart: String = {
+                if let nxt = schedule?.nextProgramme() {
+                    return " · 稍后：\(nxt.title)"
+                }
+                return ""
+            }()
+            epgLabel.text = "正在播出：\(cur.title)\(nextPart)"
+            epgProgressTrack.isHidden = false
+            let frac = max(0.03, min(1.0, cur.progress()))
+            epgProgressWidthConstraint?.isActive = false
+            let nextC = epgProgressFill.widthAnchor.constraint(equalTo: epgProgressTrack.widthAnchor, multiplier: CGFloat(frac))
+            nextC.isActive = true
+            epgProgressWidthConstraint = nextC
+        } else {
+            epgLabel.text = "\(channel.group) · \(max(1, channel.episodes.count)) 条线路"
+            epgProgressTrack.isHidden = true
+        }
+
+        let healthDesc = LiveHealthVisual.statusDescription(for: channel, isSelected: isSelected)
+        let lineSummary = channel.episodes.count > 1 ? " · \(channel.episodes.count) 线" : ""
+        metaLabel.text = "\(healthDesc)\(lineSummary)"
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -169,13 +209,156 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
     }
 }
 
+// MARK: - 24-Hour EPG Programme Schedule Sheet
+
+private final class LiveEpgScheduleSheetViewController: UITableViewController {
+    private let channel: LiveChannel
+    private let epgUrls: [String]
+    private var schedule: EpgChannelSchedule?
+    private var isLoading = false
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    init(channel: LiveChannel, epgUrls: [String], initialSchedule: EpgChannelSchedule?) {
+        self.channel = channel
+        self.epgUrls = epgUrls
+        self.schedule = initialSchedule
+        super.init(style: .insetGrouped)
+        self.title = "\(channel.name) · 节目单"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = MarcoColors.canvasBackground
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "关闭",
+            style: .done,
+            target: self,
+            action: #selector(closeTapped)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: MarcoSymbols.image("arrow.clockwise", pointSize: 15, weight: .medium),
+            style: .plain,
+            target: self,
+            action: #selector(refreshEpgTapped)
+        )
+
+        if schedule == nil {
+            loadSchedule(forceRefresh: false)
+        } else {
+            scrollToCurrentProgramme()
+        }
+    }
+
+    @objc private func closeTapped() {
+        dismiss(animated: true)
+    }
+
+    @objc private func refreshEpgTapped() {
+        MarcoHaptics.selection()
+        loadSchedule(forceRefresh: true)
+    }
+
+    private func loadSchedule(forceRefresh: Bool) {
+        guard !isLoading else { return }
+        isLoading = true
+        tableView.reloadData()
+        Task { [weak self] in
+            guard let self = self else { return }
+            if forceRefresh && !self.epgUrls.isEmpty {
+                await LiveEpgService.shared.loadEpgSources(self.epgUrls, forceRefresh: true)
+            }
+            let loaded = await LiveEpgService.shared.schedule(for: self.channel, epgUrls: self.epgUrls)
+            self.isLoading = false
+            self.schedule = loaded
+            self.tableView.reloadData()
+            self.scrollToCurrentProgramme()
+        }
+    }
+
+    private func scrollToCurrentProgramme() {
+        guard let progs = schedule?.programmes,
+              let curIdx = progs.firstIndex(where: { $0.isActive() })
+        else { return }
+        let ip = IndexPath(row: curIdx, section: 0)
+        DispatchQueue.main.async { [weak self] in
+            self?.tableView.scrollToRow(at: ip, at: .middle, animated: false)
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        if isLoading { return "正在加载 24 小时电子节目单…" }
+        let count = schedule?.programmes.count ?? 0
+        return count > 0 ? "今日节目单（共 \(count) 档）" : "电子节目单（EPG）"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        max(schedule?.programmes.count ?? 0, 1)
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        guard let progs = schedule?.programmes, !progs.isEmpty else {
+            let empty = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            empty.backgroundColor = MarcoColors.cardSurface
+            empty.selectionStyle = .none
+            empty.textLabel?.font = MarcoTypography.cardTitle
+            empty.textLabel?.textColor = MarcoColors.primaryText
+            empty.detailTextLabel?.font = MarcoTypography.caption
+            empty.detailTextLabel?.textColor = MarcoColors.secondaryText
+            empty.detailTextLabel?.numberOfLines = 0
+            if isLoading {
+                empty.textLabel?.text = "正在获取节目单…"
+                empty.detailTextLabel?.text = "正在解析 XMLTV / DIYP EPG 数据源"
+            } else {
+                empty.textLabel?.text = "暂无该频道的节目单数据"
+                empty.detailTextLabel?.text = epgUrls.isEmpty
+                    ? "当前直播源 M3U 头未声明 url-tvg / x-tvg-url 节目单地址。"
+                    : "EPG 数据源中未匹配到该频道（tvg-id / 频道名）。"
+            }
+            return empty
+        }
+
+        let prog = progs[indexPath.row]
+        let isLive = prog.isActive()
+        let startStr = Self.timeFormatter.string(from: prog.start)
+        let endStr = Self.timeFormatter.string(from: prog.end)
+
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        cell.backgroundColor = isLive ? MarcoColors.accentTint.withAlphaComponent(0.12) : MarcoColors.cardSurface
+        cell.textLabel?.text = isLive ? "● \(prog.title)" : prog.title
+        cell.textLabel?.font = isLive ? MarcoTypography.bodySemibold : MarcoTypography.cardTitle
+        cell.textLabel?.textColor = isLive ? MarcoColors.accentTint : MarcoColors.primaryText
+
+        let pctPart = isLive ? " · 正在播出 \(Int((prog.progress() * 100).rounded()))%" : ""
+        let descPart = prog.description.isEmpty ? "" : "\n\(prog.description)"
+        cell.detailTextLabel?.text = "\(startStr) – \(endStr)\(pctPart)\(descPart)"
+        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+        cell.detailTextLabel?.numberOfLines = 3
+        return cell
+    }
+}
+
 // MARK: - Standalone Live Source Manager (Add / Edit / Toggle / Delete)
 
 private final class StandaloneLiveManagerViewController: UITableViewController {
+    private let store: AppStateStore
     private var entries: [StandaloneLiveSource] = []
     private let onMutated: () -> Void
 
-    init(onMutated: @escaping () -> Void) {
+    init(store: AppStateStore, onMutated: @escaping () -> Void) {
+        self.store = store
         self.onMutated = onMutated
         super.init(style: .insetGrouped)
     }
@@ -206,13 +389,13 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
     }
 
     private func reloadEntries() {
-        entries = AppStateStore.shared.storage.standaloneLiveSources()
+        entries = store.storage.standaloneLiveSources()
         tableView.reloadData()
     }
 
     private func persistAndNotify() {
-        AppStateStore.shared.storage.saveStandaloneLiveSources(entries)
-        AppStateStore.shared.reloadConfig()
+        store.storage.saveStandaloneLiveSources(entries)
+        store.reloadConfig()
         onMutated()
         tableView.reloadData()
     }
@@ -237,28 +420,38 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
             $0.text = existing?.name
         }
         alert.addTextField {
-            $0.placeholder = "https:// 直播源地址"
+            $0.placeholder = "https://iptv.example/playlist.m3u"
             $0.text = existing?.url
+            $0.keyboardType = .URL
+            $0.autocapitalizationType = .none
+            $0.autocorrectionType = .no
+        }
+        alert.addTextField {
+            $0.placeholder = "自定义台标模板（选填，如 https://logo.example/{name}.png）"
+            $0.text = existing?.logoTemplate
             $0.keyboardType = .URL
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
-            guard let self = self else { return }
-            let name = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let url = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !url.isEmpty else { return }
+            guard let self = self, let fields = alert?.textFields, fields.count >= 2 else { return }
+            let name = fields[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let url = fields[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let logoTpl = fields.count >= 3 ? (fields[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
+            guard !url.isEmpty || !(existing?.inlineContent.isEmpty ?? true) else { return }
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             if let idx = existingIndex, idx < self.entries.count {
                 self.entries[idx].name = name.isEmpty ? "自建直播源" : name
                 self.entries[idx].url = url
+                self.entries[idx].logoTemplate = logoTpl
                 self.entries[idx].updatedAt = nowMs
             } else {
                 self.entries.append(StandaloneLiveSource(
                     id: UUID().uuidString,
                     name: name.isEmpty ? "自建直播源" : name,
                     url: url,
+                    logoTemplate: logoTpl,
                     enabled: true,
                     updatedAt: nowMs
                 ))
@@ -269,7 +462,7 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        "独立直播源（\(entries.count)）· 轻点编辑名称/地址，左滑删除"
+        "独立直播源（\(entries.count)）· 轻点编辑名称/地址/台标模板，左滑删除"
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -331,17 +524,27 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
     }
 }
 
-// MARK: - Live TV View Controller
+// MARK: - Live TV View Controller (UPGRADED)
 
-public final class LiveTvViewController: UIViewController, UICollectionViewDelegate, UISearchBarDelegate {
+public final class LiveTvViewController: UIViewController,
+    UICollectionViewDelegate,
+    UISearchBarDelegate,
+    MarcoAvPlayerEngineDelegate {
+
     private enum GroupSection: Int { case groups }
     private enum ChannelSection: Int { case channels }
 
-    /// Strictly width-bounded (`340...420pt`) search & live source control bar on iPad.
+    private let store: AppStateStore
+
+    /// Width-bounded (`<= 420pt`) search, live source & probe progress bar.
     private let topBarWrapper = UIView()
     private let searchBar = UISearchBar()
     private let sourceSegment = UISegmentedControl(items: ["默认直播源"])
     private let sourcePickerButton = UIButton(type: .system)
+    private let probeProgressBanner = UIView()
+    private let probeProgressLabel = UILabel()
+    private let probeProgressBar = UIProgressView(progressViewStyle: .default)
+    private var probeBannerHeightConstraint: NSLayoutConstraint?
 
     /// Compact-only horizontal group strip; Regular-only left sidebar group tree.
     private let compactGroupScroll = UIScrollView()
@@ -353,13 +556,27 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
     private var channelsCollectionView: UICollectionView!
     private var channelsDataSource: UICollectionViewDiffableDataSource<ChannelSection, LiveChannel>!
 
-    /// Floating PiP-capable mini preview banner (visible on iPad / when a channel is active).
+    /// Real inline AVPlayer + AVPictureInPictureController floating mini-preview card.
     private let miniPreviewGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
-    private let miniLiveDot = UIView()
+    private let miniPlayerHost = UIView()
+    private let miniPlayerLayerView = MarcoAvPlayerLayerView()
+    private let miniStationFallbackBadge = LiveStationBadgeView(cornerRadius: 8)
     private let miniTitleLabel = UILabel()
     private let miniSubtitleLabel = UILabel()
-    private let miniFullscreenButton = MarcoPrimaryButton(title: "全屏播放", symbolName: "play.fill")
+    private let miniNoticeLabel = UILabel()
+    private let miniPlayPauseButton = UIButton(type: .system)
+    private let miniPipButton = UIButton(type: .system)
+    private let miniEpgButton = UIButton(type: .system)
+    private let miniFullscreenButton = UIButton(type: .system)
     private let miniCloseButton = UIButton(type: .system)
+    private var miniPreviewBottomConstraint: NSLayoutConstraint?
+
+    private let miniAvEngine = MarcoAvPlayerEngine()
+    private var isMiniPlaying = false
+    private var isMiniPipActive = false
+    private var isMiniPipPossible = false
+    private var miniPreviewNeedsMpv = false
+    private var miniPreviewFallbackReason: String?
 
     private var compactLayoutConstraints: [NSLayoutConstraint] = []
     private var regularLayoutConstraints: [NSLayoutConstraint] = []
@@ -368,25 +585,77 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
     private var sources: [LiveSource] = []
     private var selectedSourceIndex = 0
     private var groups: [LiveGroup] = []
+    private var activeEpgUrls: [String] = []
+    private var epgSchedulesByChannelId: [String: EpgChannelSchedule] = [:]
     private var selectedGroupName: String = ""
     private var filterText: String = ""
     private var activePreviewChannel: LiveChannel?
     private var loadTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
+    private var epgLoadTask: Task<Void, Never>?
     private var isProbingChannels = false
+
+    public init(store: AppStateStore = .shared) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        loadTask?.cancel()
+        probeTask?.cancel()
+        epgLoadTask?.cancel()
+        miniAvEngine.stop()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    // MARK: - Locked Public API
+
+    public func presentImportLiveSource() {
+        addStandaloneLiveSourceTapped()
+    }
+
+    public func presentManageLiveSources() {
+        openStandaloneLiveManager()
+    }
+
+    public func refreshActiveLivePlaylist() {
+        MarcoHaptics.selection()
+        loadChannelsForActiveSource()
+    }
+
+    public func toggleHideUnreachable() {
+        MarcoHaptics.selection()
+        store.storage.updatePreferences { prefs in
+            prefs.liveHideUnreachable.toggle()
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        rebuildNavigationItems()
+        applyGroupsAndChannels()
+    }
+
+    // MARK: - Lifecycle
 
     public override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "电视直播"
         view.backgroundColor = MarcoColors.canvasBackground
 
-        rebuildNavigationItems()
+        miniAvEngine.delegate = self
+        miniAvEngine.attach(to: miniPlayerLayerView)
+        miniAvEngine.setAspectMode(.fill)
 
+        rebuildNavigationItems()
         setupBoundedTopControls()
         setupGroupViews()
         setupChannelsGrid()
         setupMiniPreviewBanner()
         applyAdaptiveLayout(for: traitCollection)
+        applyCompactBottomInsets()
 
         NotificationCenter.default.addObserver(
             self,
@@ -397,32 +666,69 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         reloadSourcesAndChannels()
     }
 
-    deinit {
-        loadTask?.cancel()
-        probeTask?.cancel()
-        NotificationCenter.default.removeObserver(self)
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // Pause inline preview when leaving the Live tab unless Picture-in-Picture is actively floating.
+        if !isMiniPipActive {
+            miniAvEngine.pause()
+            isMiniPlaying = false
+            updateMiniPreviewControls()
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             applyAdaptiveLayout(for: traitCollection)
+            applyCompactBottomInsets()
             channelsCollectionView.collectionViewLayout.invalidateLayout()
         }
     }
 
+    private func applyCompactBottomInsets() {
+        let isCompact = traitCollection.horizontalSizeClass == .compact
+        let miniVisible = !miniPreviewGlass.isHidden
+        let bottomInset: CGFloat = isCompact ? (miniVisible ? 226 : 112) : (miniVisible ? 132 : 28)
+        channelsCollectionView.contentInset.bottom = bottomInset
+        channelsCollectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        miniPreviewBottomConstraint?.constant = isCompact ? -112 : -14
+    }
+
+    // MARK: - Navigation Bar Menu
+
     private func rebuildNavigationItems() {
-        let manageMenu = UIMenu(title: "独立直播源", children: [
+        let prefs = store.storage.preferences()
+        let manageMenu = UIMenu(title: "直播源与分组选项", children: [
             UIAction(title: "添加独立直播源", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
-                self?.addStandaloneLiveSourceTapped()
+                self?.presentImportLiveSource()
             },
             UIAction(title: "管理独立直播源（编辑 / 启停 / 删除）", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
-                self?.openStandaloneLiveManager()
+                self?.presentManageLiveSources()
+            },
+            UIAction(title: "刷新当前直播列表", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in
+                self?.refreshActiveLivePlaylist()
+            },
+            UIAction(
+                title: "智能频道归类（13 大标准分组）",
+                image: UIImage(systemName: "sparkles"),
+                state: prefs.liveAutoCategorize ? .on : .off
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.updatePreferences { $0.liveAutoCategorize.toggle() }
+                self.rebuildNavigationItems()
+                self.loadChannelsForActiveSource()
+            },
+            UIAction(
+                title: "隐藏失效频道",
+                image: UIImage(systemName: "eye.slash"),
+                state: prefs.liveHideUnreachable ? .on : .off
+            ) { [weak self] _ in
+                self?.toggleHideUnreachable()
             },
         ])
         let manageItem = UIBarButtonItem(
             title: nil,
-            image: MarcoSymbols.image("plus.circle", pointSize: 17, weight: .medium),
+            image: MarcoSymbols.image("ellipsis.circle", pointSize: 17, weight: .medium),
             primaryAction: nil,
             menu: manageMenu
         )
@@ -442,7 +748,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
                 target: self,
                 action: #selector(toggleChannelProbeTapped)
             )
-            probeItem.accessibilityLabel = "频道并发测速"
+            probeItem.accessibilityLabel = "五档测速并智能排序"
         }
 
         navigationItem.rightBarButtonItems = [manageItem, probeItem]
@@ -456,7 +762,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
 
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         searchBar.searchBarStyle = .minimal
-        searchBar.placeholder = "筛选频道名称或分组"
+        searchBar.placeholder = "筛选频道名称、分组或节目名"
         searchBar.delegate = self
         topBarWrapper.addSubview(searchBar)
 
@@ -474,6 +780,25 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         sourcePickerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         sourcePickerButton.isHidden = true
         topBarWrapper.addSubview(sourcePickerButton)
+
+        probeProgressBanner.translatesAutoresizingMaskIntoConstraints = false
+        probeProgressBanner.backgroundColor = MarcoColors.subtleFill
+        probeProgressBanner.applyContinuousCorners(10)
+        probeProgressBanner.clipsToBounds = true
+        topBarWrapper.addSubview(probeProgressBanner)
+
+        probeProgressLabel.translatesAutoresizingMaskIntoConstraints = false
+        probeProgressLabel.font = MarcoTypography.badge
+        probeProgressLabel.textColor = MarcoColors.secondaryText
+        probeProgressBanner.addSubview(probeProgressLabel)
+
+        probeProgressBar.translatesAutoresizingMaskIntoConstraints = false
+        probeProgressBar.progressTintColor = MarcoColors.accentTint
+        probeProgressBar.trackTintColor = MarcoColors.separator
+        probeProgressBanner.addSubview(probeProgressBar)
+
+        let probeH = probeProgressBanner.heightAnchor.constraint(equalToConstant: 0)
+        probeBannerHeightConstraint = probeH
 
         let guide = view.safeAreaLayoutGuide
         let prefWidth = topBarWrapper.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -32)
@@ -495,12 +820,25 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             sourceSegment.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
             sourceSegment.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
             sourceSegment.heightAnchor.constraint(equalToConstant: 32),
-            sourceSegment.bottomAnchor.constraint(equalTo: topBarWrapper.bottomAnchor),
 
             sourcePickerButton.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
             sourcePickerButton.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
             sourcePickerButton.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
             sourcePickerButton.heightAnchor.constraint(equalToConstant: 32),
+
+            probeProgressBanner.topAnchor.constraint(equalTo: sourceSegment.bottomAnchor, constant: 6),
+            probeProgressBanner.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
+            probeProgressBanner.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
+            probeH,
+            probeProgressBanner.bottomAnchor.constraint(equalTo: topBarWrapper.bottomAnchor),
+
+            probeProgressLabel.topAnchor.constraint(equalTo: probeProgressBanner.topAnchor, constant: 6),
+            probeProgressLabel.leadingAnchor.constraint(equalTo: probeProgressBanner.leadingAnchor, constant: 10),
+            probeProgressLabel.trailingAnchor.constraint(equalTo: probeProgressBanner.trailingAnchor, constant: -10),
+
+            probeProgressBar.topAnchor.constraint(equalTo: probeProgressLabel.bottomAnchor, constant: 5),
+            probeProgressBar.leadingAnchor.constraint(equalTo: probeProgressLabel.leadingAnchor),
+            probeProgressBar.trailingAnchor.constraint(equalTo: probeProgressLabel.trailingAnchor),
         ])
     }
 
@@ -540,7 +878,13 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             content.textProperties.font = MarcoTypography.cardTitle
             content.secondaryTextProperties.font = MarcoTypography.caption
             content.secondaryTextProperties.color = MarcoColors.secondaryText
-            content.image = MarcoSymbols.image("tv", pointSize: 14, weight: .medium, hierarchicalColor: MarcoColors.accentTint)
+            let isFailed = name == LiveChannelOrganizer.failedGroupName
+            content.image = MarcoSymbols.image(
+                isFailed ? "exclamationmark.triangle" : "tv",
+                pointSize: 14,
+                weight: .medium,
+                hierarchicalColor: isFailed ? MarcoColors.destructive : MarcoColors.accentTint
+            )
             cell.contentConfiguration = content
         }
         groupTreeDataSource = UICollectionViewDiffableDataSource<GroupSection, String>(
@@ -558,22 +902,22 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         let layout = UICollectionViewCompositionalLayout { _, env in
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let availW = max(env.container.effectiveContentSize.width - 32, 280)
-            let cols: Int = isRegular ? max(2, min(3, Int(availW / 240))) : 1
+            let cols: Int = isRegular ? max(2, min(3, Int(availW / 260))) : 1
             let spacing: CGFloat = 12
 
             let item = NSCollectionLayoutItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(82))
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(92))
             )
             let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(82)),
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(92)),
                 subitem: item,
                 count: cols
             )
             group.interItemSpacing = .fixed(spacing)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 12
-            section.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 100, trailing: 16)
+            section.interGroupSpacing = 10
+            section.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 20, trailing: 16)
             return section
         }
 
@@ -591,7 +935,12 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
                 withReuseIdentifier: LiveChannelCardCell.reuseIdentifier,
                 for: ip
             ) as! LiveChannelCardCell
-            cell.configure(channel: channel, isSelected: self?.activePreviewChannel?.id == channel.id)
+            let sched = self?.epgSchedulesByChannelId[channel.id]
+            cell.configure(
+                channel: channel,
+                schedule: sched,
+                isSelected: self?.activePreviewChannel?.id == channel.id
+            )
             return cell
         }
     }
@@ -601,67 +950,146 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         miniPreviewGlass.isHidden = true
         view.addSubview(miniPreviewGlass)
 
-        miniLiveDot.translatesAutoresizingMaskIntoConstraints = false
-        miniLiveDot.backgroundColor = MarcoColors.success
-        miniLiveDot.applyContinuousCorners(4)
-        miniPreviewGlass.contentView.addSubview(miniLiveDot)
+        // Real 16:9 AVPlayerLayer host thumbnail with station badge fallback underneath
+        miniPlayerHost.translatesAutoresizingMaskIntoConstraints = false
+        miniPlayerHost.backgroundColor = .black
+        miniPlayerHost.applyContinuousCorners(10)
+        miniPlayerHost.clipsToBounds = true
+        let previewTap = UITapGestureRecognizer(target: self, action: #selector(openActivePreviewFullscreen))
+        miniPlayerHost.addGestureRecognizer(previewTap)
+        miniPreviewGlass.contentView.addSubview(miniPlayerHost)
+
+        miniStationFallbackBadge.translatesAutoresizingMaskIntoConstraints = false
+        miniPlayerHost.addSubview(miniStationFallbackBadge)
+
+        miniPlayerLayerView.translatesAutoresizingMaskIntoConstraints = false
+        miniPlayerLayerView.backgroundColor = .clear
+        miniPlayerHost.addSubview(miniPlayerLayerView)
 
         miniTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         miniTitleLabel.font = MarcoTypography.cardTitle
         miniTitleLabel.textColor = MarcoColors.primaryText
+        miniTitleLabel.numberOfLines = 1
 
         miniSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         miniSubtitleLabel.font = MarcoTypography.caption
         miniSubtitleLabel.textColor = MarcoColors.secondaryText
+        miniSubtitleLabel.numberOfLines = 1
 
-        let textStack = UIStackView(arrangedSubviews: [miniTitleLabel, miniSubtitleLabel])
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.axis = .vertical
-        textStack.spacing = 2
-        miniPreviewGlass.contentView.addSubview(textStack)
+        miniNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        miniNoticeLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .medium)
+        miniNoticeLabel.textColor = MarcoColors.ratingGold
+        miniNoticeLabel.numberOfLines = 2
+        miniNoticeLabel.isHidden = true
 
+        let infoStack = UIStackView(arrangedSubviews: [miniTitleLabel, miniSubtitleLabel, miniNoticeLabel])
+        infoStack.translatesAutoresizingMaskIntoConstraints = false
+        infoStack.axis = .vertical
+        infoStack.spacing = 2
+        miniPreviewGlass.contentView.addSubview(infoStack)
+
+        configureMiniControlButton(miniPlayPauseButton, symbol: "pause.fill", tint: MarcoColors.primaryText, bg: MarcoColors.subtleFill)
+        miniPlayPauseButton.addTarget(self, action: #selector(toggleMiniPlayPauseTapped), for: .touchUpInside)
+
+        configureMiniControlButton(miniPipButton, symbol: "pip.enter", tint: MarcoColors.accentTint, bg: MarcoColors.accentTint.withAlphaComponent(0.14))
+        miniPipButton.accessibilityLabel = "开启画中画"
+        miniPipButton.addTarget(self, action: #selector(startMiniPipTapped), for: .touchUpInside)
+
+        miniEpgButton.translatesAutoresizingMaskIntoConstraints = false
+        miniEpgButton.setTitle("节目单", for: .normal)
+        miniEpgButton.titleLabel?.font = MarcoTypography.badge
+        miniEpgButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        miniEpgButton.backgroundColor = MarcoColors.subtleFill
+        miniEpgButton.applyContinuousCorners(9)
+        miniEpgButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        miniEpgButton.addTarget(self, action: #selector(openActiveChannelEpgTapped), for: .touchUpInside)
+
+        miniFullscreenButton.translatesAutoresizingMaskIntoConstraints = false
+        miniFullscreenButton.setTitle("全屏", for: .normal)
+        miniFullscreenButton.titleLabel?.font = MarcoTypography.badge
+        miniFullscreenButton.setTitleColor(MarcoColors.primaryActionForeground, for: .normal)
+        miniFullscreenButton.backgroundColor = MarcoColors.primaryActionFill
+        miniFullscreenButton.applyContinuousCorners(9)
+        miniFullscreenButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
         miniFullscreenButton.addTarget(self, action: #selector(openActivePreviewFullscreen), for: .touchUpInside)
-        miniPreviewGlass.contentView.addSubview(miniFullscreenButton)
 
         miniCloseButton.translatesAutoresizingMaskIntoConstraints = false
         miniCloseButton.setImage(
-            MarcoSymbols.image("xmark.circle.fill", pointSize: 20, weight: .medium, hierarchicalColor: MarcoColors.secondaryText),
+            MarcoSymbols.image("xmark.circle.fill", pointSize: 19, weight: .medium, hierarchicalColor: MarcoColors.tertiaryText),
             for: .normal
         )
         miniCloseButton.addTarget(self, action: #selector(dismissMiniPreview), for: .touchUpInside)
+
+        let controlsRow = UIStackView(arrangedSubviews: [miniPlayPauseButton, miniPipButton, miniEpgButton, miniFullscreenButton])
+        controlsRow.translatesAutoresizingMaskIntoConstraints = false
+        controlsRow.axis = .horizontal
+        controlsRow.spacing = 6
+        controlsRow.alignment = .center
+        miniPreviewGlass.contentView.addSubview(controlsRow)
         miniPreviewGlass.contentView.addSubview(miniCloseButton)
 
         let guide = view.safeAreaLayoutGuide
-        let widthPref = miniPreviewGlass.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -32)
+        let widthPref = miniPreviewGlass.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -24)
         widthPref.priority = .defaultHigh
+        let bottomC = miniPreviewGlass.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -14)
+        miniPreviewBottomConstraint = bottomC
+
+        let topBelowInfoPref = controlsRow.topAnchor.constraint(equalTo: infoStack.bottomAnchor, constant: 8)
+        topBelowInfoPref.priority = .defaultHigh
+        let topBelowPlayerPref = controlsRow.topAnchor.constraint(equalTo: miniPlayerHost.bottomAnchor, constant: 8)
+        topBelowPlayerPref.priority = .defaultLow
 
         NSLayoutConstraint.activate([
-            miniPreviewGlass.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -14),
+            bottomC,
             miniPreviewGlass.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
             widthPref,
-            miniPreviewGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
-            miniPreviewGlass.heightAnchor.constraint(equalToConstant: 66),
+            miniPreviewGlass.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 12),
+            miniPreviewGlass.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -12),
+            miniPreviewGlass.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
 
-            miniLiveDot.leadingAnchor.constraint(equalTo: miniPreviewGlass.contentView.leadingAnchor, constant: 14),
-            miniLiveDot.centerYAnchor.constraint(equalTo: miniPreviewGlass.contentView.centerYAnchor),
-            miniLiveDot.widthAnchor.constraint(equalToConstant: 8),
-            miniLiveDot.heightAnchor.constraint(equalToConstant: 8),
+            miniPlayerHost.topAnchor.constraint(equalTo: miniPreviewGlass.contentView.topAnchor, constant: 10),
+            miniPlayerHost.leadingAnchor.constraint(equalTo: miniPreviewGlass.contentView.leadingAnchor, constant: 10),
+            miniPlayerHost.widthAnchor.constraint(equalToConstant: 96),
+            miniPlayerHost.heightAnchor.constraint(equalToConstant: 54),
 
-            textStack.leadingAnchor.constraint(equalTo: miniLiveDot.trailingAnchor, constant: 10),
-            textStack.centerYAnchor.constraint(equalTo: miniPreviewGlass.contentView.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: miniFullscreenButton.leadingAnchor, constant: -10),
+            miniStationFallbackBadge.centerXAnchor.constraint(equalTo: miniPlayerHost.centerXAnchor),
+            miniStationFallbackBadge.centerYAnchor.constraint(equalTo: miniPlayerHost.centerYAnchor),
+            miniStationFallbackBadge.widthAnchor.constraint(equalToConstant: 42),
+            miniStationFallbackBadge.heightAnchor.constraint(equalToConstant: 42),
 
-            miniCloseButton.trailingAnchor.constraint(equalTo: miniPreviewGlass.contentView.trailingAnchor, constant: -10),
-            miniCloseButton.centerYAnchor.constraint(equalTo: miniPreviewGlass.contentView.centerYAnchor),
+            miniPlayerLayerView.topAnchor.constraint(equalTo: miniPlayerHost.topAnchor),
+            miniPlayerLayerView.leadingAnchor.constraint(equalTo: miniPlayerHost.leadingAnchor),
+            miniPlayerLayerView.trailingAnchor.constraint(equalTo: miniPlayerHost.trailingAnchor),
+            miniPlayerLayerView.bottomAnchor.constraint(equalTo: miniPlayerHost.bottomAnchor),
 
-            miniFullscreenButton.trailingAnchor.constraint(equalTo: miniCloseButton.leadingAnchor, constant: -8),
-            miniFullscreenButton.centerYAnchor.constraint(equalTo: miniPreviewGlass.contentView.centerYAnchor),
-            miniFullscreenButton.heightAnchor.constraint(equalToConstant: 36),
+            miniCloseButton.topAnchor.constraint(equalTo: miniPreviewGlass.contentView.topAnchor, constant: 8),
+            miniCloseButton.trailingAnchor.constraint(equalTo: miniPreviewGlass.contentView.trailingAnchor, constant: -8),
+            miniCloseButton.widthAnchor.constraint(equalToConstant: 26),
+            miniCloseButton.heightAnchor.constraint(equalToConstant: 26),
+
+            infoStack.topAnchor.constraint(equalTo: miniPreviewGlass.contentView.topAnchor, constant: 10),
+            infoStack.leadingAnchor.constraint(equalTo: miniPlayerHost.trailingAnchor, constant: 10),
+            infoStack.trailingAnchor.constraint(equalTo: miniCloseButton.leadingAnchor, constant: -6),
+
+            controlsRow.topAnchor.constraint(greaterThanOrEqualTo: infoStack.bottomAnchor, constant: 8),
+            controlsRow.topAnchor.constraint(greaterThanOrEqualTo: miniPlayerHost.bottomAnchor, constant: 8),
+            topBelowInfoPref,
+            topBelowPlayerPref,
+            controlsRow.leadingAnchor.constraint(equalTo: miniPlayerHost.leadingAnchor),
+            controlsRow.trailingAnchor.constraint(lessThanOrEqualTo: miniPreviewGlass.contentView.trailingAnchor, constant: -10),
+            controlsRow.bottomAnchor.constraint(equalTo: miniPreviewGlass.contentView.bottomAnchor, constant: -10),
+
+            miniPlayPauseButton.widthAnchor.constraint(equalToConstant: 32),
+            miniPlayPauseButton.heightAnchor.constraint(equalToConstant: 28),
+            miniPipButton.widthAnchor.constraint(equalToConstant: 32),
+            miniPipButton.heightAnchor.constraint(equalToConstant: 28),
+            miniEpgButton.heightAnchor.constraint(equalToConstant: 28),
+            miniFullscreenButton.heightAnchor.constraint(equalToConstant: 28),
         ])
 
         let pixelW = 1.0 / max(UIScreen.main.scale, 1.0)
         compactLayoutConstraints = [
-            compactGroupScroll.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 10),
+            compactGroupScroll.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 8),
             compactGroupScroll.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             compactGroupScroll.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             compactGroupScroll.heightAnchor.constraint(equalToConstant: 34),
@@ -673,21 +1101,28 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         ]
 
         regularLayoutConstraints = [
-            groupTreeCollectionView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 10),
+            groupTreeCollectionView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 8),
             groupTreeCollectionView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             groupTreeCollectionView.widthAnchor.constraint(equalToConstant: 224),
             groupTreeCollectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            dividerView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 10),
+            dividerView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 8),
             dividerView.leadingAnchor.constraint(equalTo: groupTreeCollectionView.trailingAnchor),
             dividerView.widthAnchor.constraint(equalToConstant: pixelW),
             dividerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            channelsCollectionView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 10),
+            channelsCollectionView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 8),
             channelsCollectionView.leadingAnchor.constraint(equalTo: dividerView.trailingAnchor),
             channelsCollectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             channelsCollectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
+    }
+
+    private func configureMiniControlButton(_ btn: UIButton, symbol: String, tint: UIColor, bg: UIColor) {
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.setImage(MarcoSymbols.image(symbol, pointSize: 13, weight: .semibold, hierarchicalColor: tint), for: .normal)
+        btn.backgroundColor = bg
+        btn.applyContinuousCorners(9)
     }
 
     private func applyAdaptiveLayout(for traits: UITraitCollection) {
@@ -703,7 +1138,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         dividerView.isHidden = !isRegular
     }
 
-    // MARK: - Data Loading
+    // MARK: - Data Loading, LiveChannelOrganizer & LiveEpgService
 
     @objc private func handleStateChanged() {
         reloadSourcesAndChannels()
@@ -717,10 +1152,12 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
 
     private func reloadSourcesAndChannels() {
         probeTask?.cancel()
+        epgLoadTask?.cancel()
         isProbingChannels = false
+        hideProbeProgressBanner()
         rebuildNavigationItems()
 
-        sources = AppStateStore.shared.visibleLiveSources()
+        sources = store.visibleLiveSources()
         sourceSegment.removeAllSegments()
         if sources.isEmpty {
             sourceSegment.isHidden = false
@@ -729,6 +1166,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             sourceSegment.selectedSegmentIndex = 0
             sourceSegment.isEnabled = false
             groups = []
+            activeEpgUrls = []
             applyGroupsAndChannels()
             return
         }
@@ -744,7 +1182,6 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             }
             sourceSegment.selectedSegmentIndex = selectedSourceIndex
         } else {
-            // Unbounded source picker menu when > 4 live sources are configured (never truncating at 4).
             sourceSegment.isHidden = true
             sourcePickerButton.isHidden = false
             rebuildSourcePickerMenu()
@@ -760,10 +1197,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             title: "切换直播源（共 \(sources.count) 个）",
             children: sources.enumerated().map { idx, src in
                 let label = src.group.isEmpty ? src.name : "\(src.name) · \(src.group)"
-                return UIAction(
-                    title: label,
-                    state: idx == selectedSourceIndex ? .on : .off
-                ) { [weak self] _ in
+                return UIAction(title: label, state: idx == selectedSourceIndex ? .on : .off) { [weak self] _ in
                     guard let self = self else { return }
                     MarcoHaptics.selection()
                     self.selectedSourceIndex = idx
@@ -774,21 +1208,35 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         )
     }
 
+    private func activeStandaloneLogoTemplate(for source: LiveSource) -> String {
+        guard source.subscriptionId.hasPrefix("standalone_live:") else { return "" }
+        let id = String(source.subscriptionId.dropFirst("standalone_live:".count))
+        return store.storage.standaloneLiveSources().first(where: { $0.id == id })?.logoTemplate ?? ""
+    }
+
     private func loadChannelsForActiveSource() {
         loadTask?.cancel()
         probeTask?.cancel()
+        epgLoadTask?.cancel()
         isProbingChannels = false
+        hideProbeProgressBanner()
         rebuildNavigationItems()
 
-        let store = AppStateStore.shared
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
-            groups = SimulatorDemoFixtures.liveGroups
+            let organized = LiveChannelOrganizer.organize(
+                SimulatorDemoFixtures.liveGroups,
+                autoCategorize: store.storage.preferences().liveAutoCategorize,
+                mergeDuplicates: true
+            )
+            groups = organized
+            activeEpgUrls = []
             if selectedGroupName.isEmpty || !groups.contains(where: { $0.name == selectedGroupName }) {
                 selectedGroupName = groups.first?.name ?? ""
             }
-            if activePreviewChannel == nil {
-                activePreviewChannel = groups.first?.channels.first
+            if activePreviewChannel == nil, let first = groups.first?.channels.first {
+                activePreviewChannel = first
+                miniPlayerLayerView.isHidden = true
                 updateMiniPreviewBanner()
             }
             applyGroupsAndChannels()
@@ -798,181 +1246,164 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
 
         guard selectedSourceIndex < sources.count else {
             groups = []
+            activeEpgUrls = []
             applyGroupsAndChannels()
             return
         }
         let source = sources[selectedSourceIndex]
+        let logoTemplate = activeStandaloneLogoTemplate(for: source)
+        let autoCategorize = store.storage.preferences().liveAutoCategorize
+
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let loaded = try await store.cmsClient.fetchLiveGroups(source: source)
+                let parsed = try await self.store.cmsClient.fetchLivePlaylistWithMetadata(source: source)
                 guard !Task.isCancelled else { return }
-                self.groups = loaded
-                if self.selectedGroupName.isEmpty || !loaded.contains(where: { $0.name == self.selectedGroupName }) {
-                    self.selectedGroupName = loaded.first?.name ?? ""
+                let organized = LiveChannelOrganizer.organize(
+                    parsed.groups,
+                    autoCategorize: autoCategorize,
+                    mergeDuplicates: true,
+                    logoTemplate: logoTemplate
+                )
+                self.groups = organized
+                self.activeEpgUrls = parsed.epgUrls
+                self.epgSchedulesByChannelId = [:]
+                if self.selectedGroupName.isEmpty || !organized.contains(where: { $0.name == self.selectedGroupName }) {
+                    self.selectedGroupName = organized.first?.name ?? ""
                 }
                 self.applyGroupsAndChannels()
+                self.preloadEpgForVisibleGroup()
             } catch {
+                guard !Task.isCancelled else { return }
                 self.groups = []
+                self.activeEpgUrls = []
                 self.applyGroupsAndChannels()
             }
         }
     }
 
-    // MARK: - Real Concurrent Channel Reachability & Latency Probing
+    private func preloadEpgForVisibleGroup() {
+        epgLoadTask?.cancel()
+        guard !activeEpgUrls.isEmpty else { return }
+        let epgUrls = activeEpgUrls
+        let visibleChannels = groups.first(where: { $0.name == selectedGroupName })?.channels ?? []
+        guard !visibleChannels.isEmpty else { return }
+
+        epgLoadTask = Task { [weak self] in
+            await LiveEpgService.shared.loadEpgSources(epgUrls)
+            guard !Task.isCancelled, let self = self else { return }
+            var loadedMap: [String: EpgChannelSchedule] = [:]
+            for ch in visibleChannels.prefix(40) {
+                if Task.isCancelled { return }
+                if let sched = await LiveEpgService.shared.schedule(for: ch, epgUrls: epgUrls) {
+                    loadedMap[ch.id] = sched
+                }
+            }
+            guard !Task.isCancelled, !loadedMap.isEmpty else { return }
+            for (k, v) in loadedMap {
+                self.epgSchedulesByChannelId[k] = v
+            }
+            self.applyGroupsAndChannels()
+            self.updateMiniPreviewBanner()
+        }
+    }
+
+    // MARK: - 5-Tier LiveStreamProber
 
     @objc private func toggleChannelProbeTapped() {
         MarcoHaptics.selection()
         if isProbingChannels {
             probeTask?.cancel()
             isProbingChannels = false
+            hideProbeProgressBanner()
             rebuildNavigationItems()
             return
         }
-        startConcurrentChannelProbe()
+        startFiveTierProbe()
     }
 
-    private func startConcurrentChannelProbe() {
-        guard !groups.isEmpty else { return }
-        let targetGroupIndex = groups.firstIndex(where: { $0.name == selectedGroupName }) ?? 0
-        guard targetGroupIndex < groups.count else { return }
-        let targetGroupName = groups[targetGroupIndex].name
-        let channelsToProbe = groups[targetGroupIndex].channels
-        guard !channelsToProbe.isEmpty else { return }
+    private func showProbeProgressBanner(text: String, fraction: Float) {
+        probeProgressLabel.text = text
+        probeProgressBar.setProgress(fraction, animated: true)
+        if probeBannerHeightConstraint?.constant != 38 {
+            probeBannerHeightConstraint?.constant = 38
+            UIView.animate(withDuration: 0.2) { self.view.layoutIfNeeded() }
+        }
+    }
 
+    private func hideProbeProgressBanner() {
+        probeBannerHeightConstraint?.constant = 0
+        probeProgressBar.setProgress(0, animated: false)
+    }
+
+    private func startFiveTierProbe() {
+        guard !groups.isEmpty else { return }
         probeTask?.cancel()
         isProbingChannels = true
         rebuildNavigationItems()
 
-        // Mark channels in current group as checking
-        for idx in groups[targetGroupIndex].channels.indices {
-            groups[targetGroupIndex].channels[idx].health = .checking
-            groups[targetGroupIndex].channels[idx].latencyMs = nil
+        let currentGroups = groups
+        let autoCategorize = store.storage.preferences().liveAutoCategorize
+        let logoTpl = selectedSourceIndex < sources.count ? activeStandaloneLogoTemplate(for: sources[selectedSourceIndex]) : ""
+        let totalCount = currentGroups.reduce(0) { $0 + $1.channels.count }
+
+        // Mark channels as checking visually before probe completes
+        for gIdx in groups.indices {
+            for cIdx in groups[gIdx].channels.indices {
+                groups[gIdx].channels[cIdx].health = .checking
+            }
         }
         applyGroupsAndChannels()
-
-        let probeCfg = URLSessionConfiguration.ephemeral
-        probeCfg.timeoutIntervalForRequest = 3.0
-        probeCfg.timeoutIntervalForResource = 3.5
-        probeCfg.httpShouldSetCookies = false
-        let probeSession = URLSession(configuration: probeCfg)
+        showProbeProgressBanner(text: "五档并发测速中 0/\(totalCount)…", fraction: 0.02)
 
         probeTask = Task { [weak self] in
             guard let self = self else { return }
-            defer {
-                Task { @MainActor [weak self] in
-                    guard let self = self else { return }
-                    self.isProbingChannels = false
-                    self.rebuildNavigationItems()
-                }
-            }
-
-            let maxConcurrency = 6
-            await withTaskGroup(of: (channelId: String, health: LiveStreamHealth, latencyMs: Int?).self) { group in
-                var nextIdx = 0
-                let total = channelsToProbe.count
-
-                func enqueueOne() {
-                    guard nextIdx < total else { return }
-                    let ch = channelsToProbe[nextIdx]
-                    nextIdx += 1
-                    let probeUrlStr = ch.episodes.first?.url ?? ch.urls.first ?? ""
-                    let probeHeaders = ch.episodes.first?.headers ?? [:]
-                    let chId = ch.id
-                    group.addTask {
-                        let outcome = await Self.probeSingleChannel(
-                            urlString: probeUrlStr,
-                            headers: probeHeaders,
-                            session: probeSession
+            let organized = await LiveStreamProber.probeAndOrganize(
+                currentGroups,
+                concurrency: 8,
+                timeout: 3.2,
+                maxLinesPerChannel: 4,
+                autoCategorize: autoCategorize,
+                logoTemplate: logoTpl,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.isProbingChannels else { return }
+                        self.showProbeProgressBanner(
+                            text: "测速 \(progress.completedChannels)/\(progress.totalChannels) · 可用 \(progress.reachableChannels) · 失效 \(progress.unreachableChannels)",
+                            fraction: Float(progress.fraction)
                         )
-                        return (channelId: chId, health: outcome.health, latencyMs: outcome.latencyMs)
                     }
                 }
-
-                for _ in 0..<min(maxConcurrency, total) {
-                    enqueueOne()
-                }
-
-                for await result in group {
-                    if Task.isCancelled { break }
-                    await MainActor.run { [weak self] in
-                        guard let self = self,
-                              let gIdx = self.groups.firstIndex(where: { $0.name == targetGroupName }),
-                              let cIdx = self.groups[gIdx].channels.firstIndex(where: { $0.id == result.channelId })
-                        else { return }
-                        self.groups[gIdx].channels[cIdx].health = result.health
-                        self.groups[gIdx].channels[cIdx].latencyMs = result.latencyMs
-                        self.applyGroupsAndChannels()
-                    }
-                    enqueueOne()
-                }
+            )
+            guard !Task.isCancelled else { return }
+            self.groups = organized
+            if !organized.contains(where: { $0.name == self.selectedGroupName }) {
+                self.selectedGroupName = organized.first?.name ?? ""
             }
+            self.isProbingChannels = false
+            self.hideProbeProgressBanner()
+            self.rebuildNavigationItems()
+            self.applyGroupsAndChannels()
+            MarcoHaptics.success()
         }
     }
 
-    private static func probeSingleChannel(
-        urlString: String,
-        headers: [String: String],
-        session: URLSession
-    ) async -> (health: LiveStreamHealth, latencyMs: Int?) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https"
-        else {
-            return (.unreachable, nil)
-        }
-
-        func makeReq(method: String, rangeHeader: String? = nil) -> URLRequest {
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.0)
-            req.httpMethod = method
-            req.httpShouldHandleCookies = false
-            req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
-            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-            if let r = rangeHeader {
-                req.setValue(r, forHTTPHeaderField: "Range")
-            }
-            for (k, v) in headers {
-                req.setValue(v, forHTTPHeaderField: k)
-            }
-            return req
-        }
-
-        let startHead = Date()
-        do {
-            let (_, resp) = try await session.marcoData(for: makeReq(method: "HEAD"))
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...399).contains(code) {
-                let ms = max(1, Int(Date().timeIntervalSince(startHead) * 1000))
-                return (.reachable, ms)
-            }
-            // Retry with short ranged GET if server rejects HEAD (403/405/501/400).
-            if ![400, 403, 405, 501].contains(code) {
-                return (.unreachable, nil)
-            }
-        } catch {
-            if Task.isCancelled { return (.unknown, nil) }
-        }
-
-        let startGet = Date()
-        do {
-            let (_, resp) = try await session.marcoData(for: makeReq(method: "GET", rangeHeader: "bytes=0-1023"))
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...399).contains(code) {
-                let ms = max(1, Int(Date().timeIntervalSince(startGet) * 1000))
-                return (.reachable, ms)
-            }
-            return (.unreachable, nil)
-        } catch {
-            return (.unreachable, nil)
-        }
-    }
+    // MARK: - Snapshot & Groups
 
     private func applyGroupsAndChannels() {
-        // Update sidebar tree
+        let hideUnreachable = store.storage.preferences().liveHideUnreachable
+        let displayGroups = hideUnreachable
+            ? groups.filter { $0.name != LiveChannelOrganizer.failedGroupName }
+            : groups
+
+        if !displayGroups.isEmpty && !displayGroups.contains(where: { $0.name == selectedGroupName }) {
+            selectedGroupName = displayGroups.first?.name ?? ""
+        }
+
+        // Update regular sidebar tree
         var gSnap = NSDiffableDataSourceSnapshot<GroupSection, String>()
         gSnap.appendSections([.groups])
-        gSnap.appendItems(groups.map(\.name), toSection: .groups)
+        gSnap.appendItems(displayGroups.map(\.name), toSection: .groups)
         groupTreeDataSource.apply(gSnap, animatingDifferences: false) { [weak self] in
             guard let self = self,
                   let ip = self.groupTreeDataSource.indexPath(for: self.selectedGroupName)
@@ -980,12 +1411,12 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             self.groupTreeCollectionView.selectItem(at: ip, animated: false, scrollPosition: [])
         }
 
-        // Update compact group chips
+        // Update compact group pills
         for v in compactGroupStack.arrangedSubviews {
             compactGroupStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
-        for grp in groups {
+        for grp in displayGroups {
             let selected = grp.name == selectedGroupName
             let btn = UIButton(type: .system)
             btn.setTitle("\(grp.name) (\(grp.channels.count))", for: .normal)
@@ -995,22 +1426,31 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             btn.applyContinuousCorners(14)
             btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
             btn.addAction(UIAction { [weak self] _ in
+                MarcoHaptics.selection()
                 self?.selectedGroupName = grp.name
                 self?.applyGroupsAndChannels()
+                self?.preloadEpgForVisibleGroup()
             }, for: .touchUpInside)
             compactGroupStack.addArrangedSubview(btn)
         }
 
         // Filter channels
-        let hideUnreachable = AppStateStore.shared.storage.preferences().liveHideUnreachable
         var baseChannels: [LiveChannel]
         if !filterText.isEmpty {
             let lower = filterText.lowercased()
-            baseChannels = groups.flatMap(\.channels).filter {
-                $0.name.lowercased().contains(lower) || $0.group.lowercased().contains(lower)
+            baseChannels = displayGroups.flatMap(\.channels).filter { ch in
+                if ch.name.lowercased().contains(lower) || ch.group.lowercased().contains(lower) {
+                    return true
+                }
+                if let prog = epgSchedulesByChannelId[ch.id]?.currentProgramme()?.title.lowercased(),
+                   prog.contains(lower)
+                {
+                    return true
+                }
+                return false
             }
         } else {
-            baseChannels = groups.first(where: { $0.name == selectedGroupName })?.channels ?? []
+            baseChannels = displayGroups.first(where: { $0.name == selectedGroupName })?.channels ?? []
         }
         if hideUnreachable {
             baseChannels = baseChannels.filter { $0.health != .unreachable }
@@ -1023,7 +1463,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
 
         if baseChannels.isEmpty && groups.isEmpty {
             let empty = UILabel()
-            empty.text = "暂无直播源。点击右上角「+」添加您自有的 M3U / TXT 直播源地址，或导入包含直播的订阅源。"
+            empty.text = "暂无直播源。点击右上角「···」添加您自有的 M3U / TXT 直播源地址，或导入包含直播的订阅源。"
             empty.font = MarcoTypography.body
             empty.textColor = MarcoColors.secondaryText
             empty.textAlignment = .center
@@ -1034,17 +1474,168 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         }
     }
 
+    // MARK: - Inline Real MarcoAvPlayerEngine & Honest libmpv Notice
+
+    private static func isAvPlayerCompatible(urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            return false
+        }
+        let pathLower = url.path.lowercased()
+        let unsupportedExts = [".flv", ".mkv", ".avi", ".rmvb", ".wmv"]
+        if unsupportedExts.contains(where: { pathLower.hasSuffix($0) }) {
+            return false
+        }
+        return true
+    }
+
+    private func startInlineMiniPreview(for channel: LiveChannel) {
+        activePreviewChannel = channel
+        miniPreviewNeedsMpv = false
+        miniPreviewFallbackReason = nil
+        isMiniPlaying = false
+        isMiniPipPossible = false
+
+        miniStationFallbackBadge.configure(channel: channel)
+
+        let firstEp = channel.episodes.first
+        let rawUrl = firstEp?.url ?? channel.urls.first ?? ""
+        let headers = firstEp?.headers ?? [:]
+
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode || rawUrl.hasPrefix("demo://") {
+            miniAvEngine.stop()
+            miniPlayerLayerView.isHidden = true
+            miniPreviewNeedsMpv = false
+            updateMiniPreviewBanner()
+            return
+        }
+        #endif
+
+        if Self.isAvPlayerCompatible(urlString: rawUrl), let streamURL = URL(string: rawUrl) {
+            miniPlayerLayerView.isHidden = false
+            miniAvEngine.attach(to: miniPlayerLayerView)
+            miniAvEngine.open(
+                url: streamURL,
+                headers: headers,
+                startPositionMs: 0,
+                isLive: true,
+                title: channel.name,
+                subtitle: channel.group,
+                autoPlay: true
+            )
+            isMiniPlaying = true
+        } else {
+            miniAvEngine.stop()
+            miniPlayerLayerView.isHidden = true
+            miniPreviewNeedsMpv = true
+            miniPreviewFallbackReason = "此频道流需使用 libmpv 全屏解码；iOS 原生画中画仅支持 AVPlayer / HLS 流。"
+        }
+
+        updateMiniPreviewBanner()
+
+        // Fetch EPG on demand for the active channel if not loaded yet
+        if epgSchedulesByChannelId[channel.id] == nil && !activeEpgUrls.isEmpty {
+            let epgUrls = activeEpgUrls
+            Task { [weak self] in
+                guard let self = self else { return }
+                if let sched = await LiveEpgService.shared.schedule(for: channel, epgUrls: epgUrls) {
+                    self.epgSchedulesByChannelId[channel.id] = sched
+                    self.updateMiniPreviewBanner()
+                    self.applyGroupsAndChannels()
+                }
+            }
+        }
+    }
+
     private func updateMiniPreviewBanner() {
         guard let ch = activePreviewChannel else {
             miniPreviewGlass.isHidden = true
+            applyCompactBottomInsets()
             return
         }
         miniPreviewGlass.isHidden = false
+        miniStationFallbackBadge.configure(channel: ch)
         miniTitleLabel.text = ch.name
-        miniSubtitleLabel.text = "\(ch.group) · 支持画中画 (PiP) 与多线切换"
+
+        if let cur = epgSchedulesByChannelId[ch.id]?.currentProgramme() {
+            miniSubtitleLabel.text = "正在播出：\(cur.title)"
+        } else {
+            miniSubtitleLabel.text = "\(ch.group) · \(max(1, ch.episodes.count)) 条线路"
+        }
+
+        if miniPreviewNeedsMpv {
+            miniNoticeLabel.isHidden = false
+            miniNoticeLabel.text = miniPreviewFallbackReason ?? "此流需使用 libmpv 解码，iOS 原生画中画仅支持 AVPlayer / HLS。"
+        } else {
+            miniNoticeLabel.isHidden = true
+            miniNoticeLabel.text = nil
+        }
+
+        updateMiniPreviewControls()
+        applyCompactBottomInsets()
     }
 
-    // MARK: - Search & Selection
+    private func updateMiniPreviewControls() {
+        let playSym = isMiniPlaying ? "pause.fill" : "play.fill"
+        miniPlayPauseButton.setImage(
+            MarcoSymbols.image(playSym, pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.primaryText),
+            for: .normal
+        )
+        miniPlayPauseButton.isEnabled = !miniPreviewNeedsMpv
+        miniPlayPauseButton.alpha = miniPreviewNeedsMpv ? 0.45 : 1.0
+
+        let pipSym = isMiniPipActive ? "pip.exit" : "pip.enter"
+        let pipTint: UIColor = miniPreviewNeedsMpv ? MarcoColors.tertiaryText : MarcoColors.accentTint
+        miniPipButton.setImage(
+            MarcoSymbols.image(pipSym, pointSize: 13, weight: .semibold, hierarchicalColor: pipTint),
+            for: .normal
+        )
+        miniPipButton.alpha = miniPreviewNeedsMpv ? 0.45 : 1.0
+
+        miniFullscreenButton.setTitle(miniPreviewNeedsMpv ? "全屏 (mpv)" : "全屏", for: .normal)
+    }
+
+    // MARK: - MarcoAvPlayerEngineDelegate
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPositionUpdate positionMs: Int64, durationMs: Int64, bufferedMs: Int64) {}
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {}
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
+        isMiniPlaying = state.isPlaying
+        isMiniPipActive = state.isPipActive
+        isMiniPipPossible = state.isPipPossible
+        updateMiniPreviewControls()
+    }
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTracksUpdated audioTracks: [MarcoMediaTrack], subtitleTracks: [MarcoMediaTrack]) {}
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {}
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPipStateChanged isActive: Bool, isPossible: Bool, phase: String, error: String?) {
+        isMiniPipActive = isActive
+        isMiniPipPossible = isPossible
+        updateMiniPreviewControls()
+    }
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onAirPlayChanged isActive: Bool, deviceName: String) {}
+
+    public func avPlayerEngineDidComplete(_ engine: MarcoAvPlayerEngine) {}
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
+        miniAvEngine.stop()
+        miniPlayerLayerView.isHidden = true
+        isMiniPlaying = false
+        miniPreviewNeedsMpv = true
+        miniPreviewFallbackReason = "当前频道流需 libmpv 全屏解码（\(reason)）；iOS 原生画中画仅支持 AVPlayer / HLS。"
+        updateMiniPreviewBanner()
+    }
+
+    // MARK: - Search, Context Menu & Selection
 
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         filterText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1055,33 +1646,129 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         searchBar.resignFirstResponder()
     }
 
+    public func collectionView(
+        _ collectionView: UICollectionView,
+        contextMenuConfigurationForItemAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard collectionView === channelsCollectionView,
+              let channel = channelsDataSource.itemIdentifier(for: indexPath)
+        else { return nil }
+
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let playAction = UIAction(title: "全屏播放", image: UIImage(systemName: "play.fill")) { _ in
+                self?.playLiveChannelFullscreen(channel)
+            }
+            let previewAction = UIAction(title: "小窗实时预览", image: UIImage(systemName: "pip")) { _ in
+                self?.startInlineMiniPreview(for: channel)
+                self?.applyGroupsAndChannels()
+            }
+            let epgAction = UIAction(title: "查看 24 小时节目单", image: UIImage(systemName: "list.bullet.rectangle")) { _ in
+                self?.presentEpgSheet(for: channel)
+            }
+            return UIMenu(title: channel.name, children: [playAction, previewAction, epgAction])
+        }
+    }
+
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         MarcoHaptics.selection()
         if collectionView === groupTreeCollectionView {
             guard let name = groupTreeDataSource.itemIdentifier(for: indexPath) else { return }
             selectedGroupName = name
             applyGroupsAndChannels()
+            preloadEpgForVisibleGroup()
             return
         }
         guard let channel = channelsDataSource.itemIdentifier(for: indexPath) else { return }
-        activePreviewChannel = channel
-        updateMiniPreviewBanner()
-        applyGroupsAndChannels()
-        playLiveChannel(channel)
+        if activePreviewChannel?.id == channel.id {
+            playLiveChannelFullscreen(channel)
+        } else {
+            startInlineMiniPreview(for: channel)
+            applyGroupsAndChannels()
+        }
+    }
+
+    @objc private func toggleMiniPlayPauseTapped() {
+        guard !miniPreviewNeedsMpv else { return }
+        MarcoHaptics.selection()
+        miniAvEngine.togglePlayPause()
+    }
+
+    @objc private func startMiniPipTapped() {
+        MarcoHaptics.selection()
+        if miniPreviewNeedsMpv {
+            let alert = UIAlertController(
+                title: "画中画仅支持 AVPlayer / HLS",
+                message: "当前频道流协议或编码需要 libmpv 全屏解码，iOS 系统原生画中画仅支持 AVPlayer 兼容流。请轻点「全屏 (mpv)」观看。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "全屏播放", style: .default) { [weak self] _ in
+                self?.openActivePreviewFullscreen()
+            })
+            alert.addAction(UIAlertAction(title: "好的", style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+
+        if isMiniPipActive {
+            miniAvEngine.stopPictureInPicture()
+            return
+        }
+        let started = miniAvEngine.startPictureInPicture()
+        if !started {
+            let alert = UIAlertController(
+                title: "暂无法开启画中画",
+                message: AVPictureInPictureController.isPictureInPictureSupported()
+                    ? "请等待小窗视频画面缓冲就绪后再轻点画中画，或确认流为标准 HLS / MP4。"
+                    : "当前设备环境不支持系统画中画。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "好的", style: .default))
+            present(alert, animated: true)
+        }
+    }
+
+    @objc private func openActiveChannelEpgTapped() {
+        guard let ch = activePreviewChannel else { return }
+        MarcoHaptics.selection()
+        presentEpgSheet(for: ch)
+    }
+
+    private func presentEpgSheet(for channel: LiveChannel) {
+        let vc = LiveEpgScheduleSheetViewController(
+            channel: channel,
+            epgUrls: activeEpgUrls,
+            initialSchedule: epgSchedulesByChannelId[channel.id]
+        )
+        let options = MarcoModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 480, height: 600),
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(vc, from: self, options: options)
     }
 
     @objc private func openActivePreviewFullscreen() {
         guard let ch = activePreviewChannel else { return }
-        playLiveChannel(ch)
+        playLiveChannelFullscreen(ch)
     }
 
     @objc private func dismissMiniPreview() {
+        MarcoHaptics.light()
+        miniAvEngine.stop()
+        isMiniPlaying = false
+        isMiniPipActive = false
         activePreviewChannel = nil
         updateMiniPreviewBanner()
         applyGroupsAndChannels()
     }
 
-    private func playLiveChannel(_ channel: LiveChannel) {
+    private func playLiveChannelFullscreen(_ channel: LiveChannel) {
+        // Stop inline preview before presenting full-screen cinema player to prevent dual audio streams.
+        miniAvEngine.stop()
+        isMiniPlaying = false
+        updateMiniPreviewControls()
+
         let line = CmsLine(id: channel.id, name: channel.name, episodes: channel.episodes)
         let video = CmsVideo(
             id: channel.id,
@@ -1091,7 +1778,7 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
             lines: [line]
         )
         let site = AppStateStore.makeSyntheticPlaybackSite(key: "live_tv", name: "电视直播")
-        AppStateStore.shared.presentPlayer(
+        store.presentPlayer(
             from: self,
             video: video,
             site: site,
@@ -1104,6 +1791,8 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         )
     }
 
+    // MARK: - Standalone Live Source Management
+
     @objc private func addStandaloneLiveSourceTapped() {
         let alert = UIAlertController(
             title: "添加独立直播源",
@@ -1112,32 +1801,33 @@ public final class LiveTvViewController: UIViewController, UICollectionViewDeleg
         )
         alert.addTextField { $0.placeholder = "直播源名称（例如：客厅电视源）" }
         alert.addTextField {
-            $0.placeholder = "https:// 直播源地址"
+            $0.placeholder = "https://iptv.example/live.m3u"
             $0.keyboardType = .URL
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
             let name = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let url = alert?.textFields?.last?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !url.isEmpty else { return }
-            var list = AppStateStore.shared.storage.standaloneLiveSources()
+            var list = self.store.storage.standaloneLiveSources()
             list.append(StandaloneLiveSource(
                 id: UUID().uuidString,
                 name: name.isEmpty ? "自建直播源" : name,
                 url: url,
                 updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
             ))
-            AppStateStore.shared.storage.saveStandaloneLiveSources(list)
-            AppStateStore.shared.reloadConfig()
-            self?.reloadSourcesAndChannels()
+            self.store.storage.saveStandaloneLiveSources(list)
+            self.store.reloadConfig()
+            self.reloadSourcesAndChannels()
         })
         present(alert, animated: true)
     }
 
     private func openStandaloneLiveManager() {
-        let manager = StandaloneLiveManagerViewController { [weak self] in
+        let manager = StandaloneLiveManagerViewController(store: store) { [weak self] in
             self?.reloadSourcesAndChannels()
         }
         let options = MarcoModalOptions(
