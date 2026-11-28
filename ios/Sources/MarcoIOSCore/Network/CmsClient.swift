@@ -368,6 +368,7 @@ public final class CmsClient: @unchecked Sendable {
 
         // Bounded recursive multi-depot walk with cycle detection & sibling fallback
         final class WalkState {
+            let rootOrigin: String
             var visited = Set<String>()
             var discoveredOrder: [String] = []
             var discoveredByUrl: [String: CmsDepot] = [:]
@@ -390,6 +391,7 @@ public final class CmsClient: @unchecked Sendable {
                 subscriptionId: String,
                 defaultName: String
             ) {
+                self.rootOrigin = rootOrigin
                 if !rootOrigin.isEmpty {
                     self.visited.insert(rootOrigin)
                 }
@@ -404,6 +406,7 @@ public final class CmsClient: @unchecked Sendable {
 
             func registerDepots(_ list: [CmsDepot], parentPrefix: String) {
                 for d in list {
+                    if !rootOrigin.isEmpty && d.url == rootOrigin { continue }
                     let labeledName = parentPrefix.isEmpty ? d.name : "\(parentPrefix) / \(d.name)"
                     if discoveredByUrl[d.url] == nil {
                         discoveredOrder.append(d.url)
