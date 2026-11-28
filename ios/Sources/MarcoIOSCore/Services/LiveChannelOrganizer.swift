@@ -168,7 +168,7 @@ public enum LiveChannelOrganizer {
         options: []
     )
     private static let cctvDigitRe = try! NSRegularExpression(
-        pattern: #"CCTV[-\s]*(\d+)(\+)?"#,
+        pattern: #"CCTV[-\s]*(\d+)(\+)?(?![Kk])"#,
         options: [.caseInsensitive]
     )
     private static let cctvAnyRe = try! NSRegularExpression(
