@@ -268,48 +268,104 @@ public final class AppStateStore {
         NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
     }
 
+    /// Returns all currently enabled & visible subscriptions that contain a multi-depot warehouse directory.
+    public func multiDepotSubscriptions() -> [SubscriptionEntry] {
+        storage.subscriptions().filter { sub in
+            sub.enabled
+                && (isPrivacySpaceUnlocked || !sub.isEffectivelyPrivate)
+                && !sub.depots.isEmpty
+        }
+    }
+
+    private func focusFirstAvailableSite(inSubscriptionId subId: String) {
+        let pool = visibleAvailableSites()
+        let subSites = pool.filter { $0.subscriptionId == subId }
+        if let target = subSites.first(where: { !$0.isBannerNoticeSite }) ?? subSites.first {
+            selectSite(target)
+        }
+    }
+
     public func addSubscriptionFromUrl(
         _ rawUrl: String,
         name: String = "",
         group: String = "默认分组",
         isPrivate: Bool = false
     ) async throws -> SubscriptionEntry {
-        let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
-        let fetched = try await cmsClient.fetchConfig(
-            from: normalized,
+        let resolved = try await cmsClient.resolveSubscriptionInput(
+            urlInput: rawUrl,
             defaultGroup: group,
             isPrivate: isPrivate,
             defaultName: name
         )
-        let resolvedName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (URL(string: normalized)?.host ?? "订阅源")
-            : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCustom = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String = {
+            if !trimmedCustom.isEmpty { return trimmedCustom }
+            if !resolved.depots.isEmpty {
+                let host = URL(string: resolved.warehouseUrl.isEmpty ? resolved.origin : resolved.warehouseUrl)?.host ?? ""
+                if !host.isEmpty { return "\(host) 多仓" }
+                if !resolved.activeDepotName.isEmpty { return resolved.activeDepotName }
+                return "多仓订阅"
+            }
+            if let host = URL(string: resolved.origin)?.host, !host.isEmpty { return host }
+            if resolved.config.sites.count == 1 { return resolved.config.sites[0].name }
+            return "订阅源"
+        }()
 
-        let saved: (entry: SubscriptionEntry, config: CmsConfig)
-        if fetched.config.isMultiDepotOnly, let firstDepot = fetched.config.depots.first {
-            let depotFetched = try await cmsClient.fetchDepotConfig(firstDepot)
-            saved = try storage.upsertSubscription(
-                name: resolvedName.isEmpty ? firstDepot.name : resolvedName,
-                url: firstDepot.url,
-                rawContent: depotFetched.rawContent,
-                group: group,
-                isPrivate: isPrivate,
-                warehouseUrl: normalized,
-                activeDepotUrl: firstDepot.url,
-                activeDepotName: firstDepot.name,
-                depots: fetched.config.depots
-            )
-        } else {
-            saved = try storage.upsertSubscription(
-                name: resolvedName,
-                url: normalized,
-                rawContent: fetched.rawContent,
-                group: group,
-                isPrivate: isPrivate,
-                depots: fetched.config.depots
-            )
-        }
+        let saved = try storage.upsertSubscription(
+            name: displayName,
+            url: resolved.origin,
+            rawContent: resolved.rawContent,
+            group: group,
+            isPrivate: isPrivate,
+            warehouseUrl: resolved.warehouseUrl,
+            activeDepotUrl: resolved.activeDepotUrl,
+            activeDepotName: resolved.activeDepotName,
+            depots: resolved.depots
+        )
         reloadConfig()
+        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
+        if !saved.entry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        return saved.entry
+    }
+
+    /// Async raw-text import supporting pasted multi-depot JSON (`urls`/`storeHouse`/`depots`),
+    /// single-repo JSON/JSONC, Base64/Hex-AES, M3U/TXT, or pasted remote URLs.
+    public func addSubscriptionFromRawInput(
+        _ rawInput: String,
+        name: String,
+        group: String = "默认分组",
+        isPrivate: Bool = false
+    ) async throws -> SubscriptionEntry {
+        let resolved = try await cmsClient.resolveSubscriptionInput(
+            rawTextInput: rawInput,
+            defaultGroup: group,
+            isPrivate: isPrivate,
+            defaultName: name
+        )
+        let trimmedCustom = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String = {
+            if !trimmedCustom.isEmpty { return trimmedCustom }
+            if !resolved.depots.isEmpty {
+                if !resolved.activeDepotName.isEmpty { return "\(resolved.activeDepotName) 多仓" }
+                return "本地多仓订阅"
+            }
+            return "本地 JSON 订阅"
+        }()
+        let saved = try storage.upsertSubscription(
+            name: displayName,
+            url: resolved.origin,
+            rawContent: resolved.rawContent,
+            group: group,
+            isPrivate: isPrivate,
+            warehouseUrl: resolved.warehouseUrl,
+            activeDepotUrl: resolved.activeDepotUrl,
+            activeDepotName: resolved.activeDepotName,
+            depots: resolved.depots
+        )
+        reloadConfig()
+        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
         if !saved.entry.isEffectivelyPrivate {
             scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
         }
@@ -345,25 +401,77 @@ public final class AppStateStore {
         return saved.entry
     }
 
-    public func switchDepot(_ depot: CmsDepot, for subscription: SubscriptionEntry) async throws {
-        let fetched = try await cmsClient.fetchDepotConfig(depot)
-        _ = try storage.upsertSubscription(
+    @discardableResult
+    public func switchDepot(_ depot: CmsDepot, for subscription: SubscriptionEntry) async throws -> SubscriptionEntry {
+        let effectiveWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? subscription.url
+            : subscription.warehouseUrl
+        let resolved = try await cmsClient.resolveDepotSwitch(
+            depot,
+            existingDepots: subscription.depots,
+            warehouseUrl: effectiveWarehouse,
+            defaultGroup: subscription.group,
+            isPrivate: subscription.isEffectivelyPrivate,
+            subscriptionId: subscription.id
+        )
+        let saved = try storage.upsertSubscription(
             id: subscription.id,
             name: subscription.name,
-            url: subscription.url,
-            rawContent: fetched.rawContent,
+            url: resolved.origin,
+            rawContent: resolved.rawContent,
             group: subscription.group,
             isPrivate: subscription.isPrivate,
             enabled: subscription.enabled,
-            warehouseUrl: subscription.warehouseUrl.isEmpty ? subscription.url : subscription.warehouseUrl,
-            activeDepotUrl: depot.url,
-            activeDepotName: depot.name,
-            depots: subscription.depots
+            warehouseUrl: resolved.warehouseUrl,
+            activeDepotUrl: resolved.activeDepotUrl,
+            activeDepotName: resolved.activeDepotName,
+            depots: resolved.depots
         )
         reloadConfig()
-        if !subscription.isEffectivelyPrivate {
+        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
+        if !saved.entry.isEffectivelyPrivate {
             scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
         }
+        return saved.entry
+    }
+
+    /// Merges multiple selected sub-depots into a single auto-grouped subscription while keeping
+    /// the original warehouse URL and full sub-depot directory intact for future switching.
+    @discardableResult
+    public func mergeDepots(
+        _ selectedDepots: [CmsDepot],
+        for subscription: SubscriptionEntry
+    ) async throws -> SubscriptionEntry {
+        let effectiveWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? subscription.url
+            : subscription.warehouseUrl
+        let resolved = try await cmsClient.mergeDepots(
+            selectedDepots,
+            allDepots: subscription.depots,
+            warehouseUrl: effectiveWarehouse,
+            defaultGroup: subscription.group,
+            isPrivate: subscription.isEffectivelyPrivate,
+            subscriptionId: subscription.id
+        )
+        let saved = try storage.upsertSubscription(
+            id: subscription.id,
+            name: subscription.name,
+            url: resolved.origin,
+            rawContent: resolved.rawContent,
+            group: subscription.group,
+            isPrivate: subscription.isPrivate,
+            enabled: subscription.enabled,
+            warehouseUrl: resolved.warehouseUrl,
+            activeDepotUrl: resolved.activeDepotUrl,
+            activeDepotName: resolved.activeDepotName,
+            depots: resolved.depots
+        )
+        reloadConfig()
+        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
+        if !saved.entry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        return saved.entry
     }
 
     /// Re-fetches a remote URL or multi-depot warehouse subscription and updates local content/depots in place.
@@ -383,23 +491,42 @@ public final class AppStateStore {
                 defaultName: subscription.name
             )
             let updatedDepots = whFetched.config.depots.isEmpty ? subscription.depots : whFetched.config.depots
-            let chosenDepot = updatedDepots.first(where: { $0.url == cleanActiveDepot })
-                ?? updatedDepots.first(where: { $0.name == subscription.activeDepotName })
-                ?? updatedDepots.first
-            if let depot = chosenDepot {
-                let depotFetched = try await cmsClient.fetchDepotConfig(depot)
+            if whFetched.config.isMultiDepotOnly, !updatedDepots.isEmpty {
+                let preferred = updatedDepots.first(where: { $0.url == cleanActiveDepot })
+                    ?? updatedDepots.first(where: { $0.name == subscription.activeDepotName })
+                let resolved: ResolvedSubscriptionInput
+                if let chosen = preferred,
+                   let directSwitch = try? await cmsClient.resolveDepotSwitch(
+                       chosen,
+                       existingDepots: updatedDepots,
+                       warehouseUrl: cleanWarehouse,
+                       defaultGroup: subscription.group,
+                       isPrivate: subscription.isEffectivelyPrivate,
+                       subscriptionId: subscription.id
+                   )
+                {
+                    resolved = directSwitch
+                } else {
+                    resolved = try await cmsClient.resolveSubscriptionInput(
+                        urlInput: cleanWarehouse,
+                        defaultGroup: subscription.group,
+                        isPrivate: subscription.isEffectivelyPrivate,
+                        subscriptionId: subscription.id,
+                        defaultName: subscription.name
+                    )
+                }
                 saved = try storage.upsertSubscription(
                     id: subscription.id,
                     name: subscription.name,
-                    url: depot.url,
-                    rawContent: depotFetched.rawContent,
+                    url: resolved.origin,
+                    rawContent: resolved.rawContent,
                     group: subscription.group,
                     isPrivate: subscription.isPrivate,
                     enabled: subscription.enabled,
                     warehouseUrl: cleanWarehouse,
-                    activeDepotUrl: depot.url,
-                    activeDepotName: depot.name,
-                    depots: updatedDepots
+                    activeDepotUrl: resolved.activeDepotUrl,
+                    activeDepotName: resolved.activeDepotName,
+                    depots: resolved.depots.isEmpty ? updatedDepots : resolved.depots
                 )
             } else {
                 saved = try storage.upsertSubscription(
@@ -419,43 +546,26 @@ public final class AppStateStore {
             guard !targetUrl.isEmpty else {
                 throw MarcoError.invalidFormat("本地 JSON 订阅不含远程地址，无法在线刷新")
             }
-            let fetched = try await cmsClient.fetchConfig(
-                from: targetUrl,
+            let resolved = try await cmsClient.resolveSubscriptionInput(
+                urlInput: targetUrl,
                 defaultGroup: subscription.group,
                 isPrivate: subscription.isEffectivelyPrivate,
                 subscriptionId: subscription.id,
                 defaultName: subscription.name
             )
-            if fetched.config.isMultiDepotOnly, let firstDepot = fetched.config.depots.first {
-                let depotFetched = try await cmsClient.fetchDepotConfig(firstDepot)
-                saved = try storage.upsertSubscription(
-                    id: subscription.id,
-                    name: subscription.name,
-                    url: firstDepot.url,
-                    rawContent: depotFetched.rawContent,
-                    group: subscription.group,
-                    isPrivate: subscription.isPrivate,
-                    enabled: subscription.enabled,
-                    warehouseUrl: targetUrl,
-                    activeDepotUrl: firstDepot.url,
-                    activeDepotName: firstDepot.name,
-                    depots: fetched.config.depots
-                )
-            } else {
-                saved = try storage.upsertSubscription(
-                    id: subscription.id,
-                    name: subscription.name,
-                    url: targetUrl,
-                    rawContent: fetched.rawContent,
-                    group: subscription.group,
-                    isPrivate: subscription.isPrivate,
-                    enabled: subscription.enabled,
-                    warehouseUrl: subscription.warehouseUrl,
-                    activeDepotUrl: subscription.activeDepotUrl,
-                    activeDepotName: subscription.activeDepotName,
-                    depots: fetched.config.depots.isEmpty ? subscription.depots : fetched.config.depots
-                )
-            }
+            saved = try storage.upsertSubscription(
+                id: subscription.id,
+                name: subscription.name,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: subscription.group,
+                isPrivate: subscription.isPrivate,
+                enabled: subscription.enabled,
+                warehouseUrl: resolved.warehouseUrl.isEmpty ? subscription.warehouseUrl : resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl.isEmpty ? subscription.activeDepotUrl : resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName.isEmpty ? subscription.activeDepotName : resolved.activeDepotName,
+                depots: resolved.depots.isEmpty ? subscription.depots : resolved.depots
+            )
         }
 
         reloadConfig()

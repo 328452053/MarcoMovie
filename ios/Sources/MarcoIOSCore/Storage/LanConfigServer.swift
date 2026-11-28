@@ -485,60 +485,46 @@ public final class LanConfigServer: @unchecked Sendable {
                     return
                 }
 
-                if !rawConfig.isEmpty {
-                    let (_, cfg) = try self.storage.upsertSubscription(
-                        name: customName,
-                        url: subUrl,
-                        rawContent: rawConfig
+                if !rawConfig.isEmpty || !subUrl.isEmpty {
+                    let resolved = try await self.cmsClient.resolveSubscriptionInput(
+                        urlInput: subUrl,
+                        rawTextInput: rawConfig,
+                        defaultName: customName
                     )
+                    let resolvedDisplayName: String = {
+                        if !customName.isEmpty { return customName }
+                        if !resolved.depots.isEmpty {
+                            let host = URL(string: resolved.warehouseUrl.isEmpty ? resolved.origin : resolved.warehouseUrl)?.host ?? ""
+                            if !host.isEmpty { return "\(host) 多仓" }
+                            if !resolved.activeDepotName.isEmpty { return resolved.activeDepotName }
+                            return "多仓订阅"
+                        }
+                        return ""
+                    }()
+                    let (_, cfg) = try self.storage.upsertSubscription(
+                        name: resolvedDisplayName,
+                        url: resolved.origin,
+                        rawContent: resolved.rawContent,
+                        warehouseUrl: resolved.warehouseUrl,
+                        activeDepotUrl: resolved.activeDepotUrl,
+                        activeDepotName: resolved.activeDepotName,
+                        depots: resolved.depots
+                    )
+                    let msg: String
+                    if !resolved.depots.isEmpty {
+                        let activeLabel = resolved.activeDepotName.isEmpty ? "默认仓" : resolved.activeDepotName
+                        msg = "多仓已加载（共 \(resolved.depots.count) 个子仓 · 当前：\(activeLabel)，可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                    } else {
+                        msg = "订阅源已导入（可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                    }
                     let evt = LanConfigAppliedEvent(
                         historyCount: self.storage.watchHistory().count,
                         favoriteCount: self.storage.favorites().count,
                         subscriptionCount: self.storage.subscriptions().count,
-                        message: "配置已导入（可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
+                        message: msg
                     )
                     self.onApplied?(evt)
                     self.sendJsonObject(connection: connection, status: 200, obj: ["ok": true, "message": evt.message])
-                    return
-                }
-
-                if !subUrl.isEmpty {
-                    let normalized = CmsParser.extractAndNormalizeUrl(subUrl)
-                    let (fetchedRaw, firstCfg) = try await self.cmsClient.fetchConfig(from: normalized, defaultName: customName)
-                    if firstCfg.isMultiDepotOnly, let firstDepot = firstCfg.depots.first {
-                        let (depotRaw, depotCfg) = try await self.cmsClient.fetchDepotConfig(firstDepot)
-                        _ = try self.storage.upsertSubscription(
-                            name: customName.isEmpty ? firstDepot.name : customName,
-                            url: firstDepot.url,
-                            rawContent: depotRaw,
-                            warehouseUrl: normalized,
-                            activeDepotUrl: firstDepot.url,
-                            activeDepotName: firstDepot.name,
-                            depots: firstCfg.depots
-                        )
-                        let evt = LanConfigAppliedEvent(
-                            historyCount: self.storage.watchHistory().count,
-                            favoriteCount: self.storage.favorites().count,
-                            subscriptionCount: self.storage.subscriptions().count,
-                            message: "多仓已加载（默认仓：\(firstDepot.name)，可用片源 \(depotCfg.availableSites.count)）"
-                        )
-                        self.onApplied?(evt)
-                        self.sendJsonObject(connection: connection, status: 200, obj: ["ok": true, "message": evt.message])
-                    } else {
-                        let (_, cfg) = try self.storage.upsertSubscription(
-                            name: customName,
-                            url: normalized,
-                            rawContent: fetchedRaw
-                        )
-                        let evt = LanConfigAppliedEvent(
-                            historyCount: self.storage.watchHistory().count,
-                            favoriteCount: self.storage.favorites().count,
-                            subscriptionCount: self.storage.subscriptions().count,
-                            message: "订阅源已推送（可用片源 \(cfg.availableSites.count) / 共 \(cfg.sites.count)）"
-                        )
-                        self.onApplied?(evt)
-                        self.sendJsonObject(connection: connection, status: 200, obj: ["ok": true, "message": evt.message])
-                    }
                     return
                 }
 

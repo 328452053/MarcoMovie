@@ -66,7 +66,52 @@ public enum CmsParser {
             }
             host = idnToAscii(host)
         }
-        return "\(scheme)://\(userInfo)\(host)\(port)\(rest)"
+        let candidate = "\(scheme)://\(userInfo)\(host)\(port)\(rest)"
+        if URL(string: candidate) != nil {
+            return candidate
+        }
+        let encodedRest = percentEncodeUrlTail(rest)
+        return "\(scheme)://\(userInfo)\(host)\(port)\(encodedRest)"
+    }
+
+    private static func percentEncodeUrlTail(_ tail: String) -> String {
+        let utf8 = Array(tail.utf8)
+        var out = ""
+        out.reserveCapacity(utf8.count + 16)
+        func isHex(_ b: UInt8) -> Bool {
+            (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+        }
+        func isAllowedUriAscii(_ b: UInt8) -> Bool {
+            if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) {
+                return true
+            }
+            switch b {
+            case 0x2D, 0x2E, 0x5F, 0x7E, // - . _ ~
+                 0x2F, 0x3F, 0x23, 0x5B, 0x5D, 0x40, // / ? # [ ] @
+                 0x21, 0x24, 0x26, 0x27, 0x28, 0x29, // ! $ & ' ( )
+                 0x2A, 0x2B, 0x2C, 0x3B, 0x3D, 0x3A: // * + , ; = :
+                return true
+            default:
+                return false
+            }
+        }
+        var i = 0
+        while i < utf8.count {
+            let b = utf8[i]
+            if b == 0x25, i + 2 < utf8.count, isHex(utf8[i + 1]), isHex(utf8[i + 2]) {
+                out.append(Character(UnicodeScalar(b)))
+                out.append(Character(UnicodeScalar(utf8[i + 1])))
+                out.append(Character(UnicodeScalar(utf8[i + 2])))
+                i += 3
+            } else if isAllowedUriAscii(b) {
+                out.append(Character(UnicodeScalar(b)))
+                i += 1
+            } else {
+                out.append(String(format: "%%%02X", b))
+                i += 1
+            }
+        }
+        return out
     }
 
     public static func resolveUrl(base: String, relative: String) -> String {
@@ -252,24 +297,60 @@ public enum CmsParser {
         try ConfigDecoder.decodeTextDocument(rawBytes)
     }
 
+    private static let canonicalDepotFieldNamesLower: Set<String> = [
+        "urls", "storehouse", "depots", "_marco_depots",
+    ]
+
+    private static func matchingDepotKeys(in obj: [String: Any]) -> [String] {
+        // Preserve canonical priority order first, then any case-variant keys
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for preferred in ["urls", "storeHouse", "depots", "_marco_depots"] {
+            if obj[preferred] is [Any] {
+                ordered.append(preferred)
+                seen.insert(preferred)
+            }
+        }
+        for key in obj.keys.sorted() where !seen.contains(key) {
+            if canonicalDepotFieldNamesLower.contains(key.lowercased()), obj[key] is [Any] {
+                ordered.append(key)
+                seen.insert(key)
+            }
+        }
+        return ordered
+    }
+
     private enum ConfigJsonRootShape {
         case topLevelSitesArray([Any])
+        case topLevelDepotsArray([Any])
         case singleSiteObject([String: Any])
         case standardObject([String: Any])
     }
 
     private static func classifyConfigJsonRoot(_ rawAny: Any) -> ConfigJsonRootShape? {
         if let arr = rawAny as? [Any] {
+            let dictItems = arr.compactMap { $0 as? [String: Any] }
+            if !dictItems.isEmpty {
+                let hasSiteShape = dictItems.contains { item in
+                    !isMissing(item["api"]) || !isMissing(item["key"])
+                }
+                let hasDepotShape = dictItems.contains { item in
+                    let candidateUrl = firstNonEmpty(item["url"], item["sourceUrl"], item["source_url"], item["link"])
+                    return !candidateUrl.isEmpty && looksLikeDepotUrl(candidateUrl, hasOrigin: true)
+                }
+                if hasDepotShape && !hasSiteShape {
+                    return .topLevelDepotsArray(arr)
+                }
+            }
             return .topLevelSitesArray(arr)
         }
         guard let obj = rawAny as? [String: Any] else {
             return nil
         }
+        let hasDepotKeys = !matchingDepotKeys(in: obj).isEmpty
         let isDirectVodListing = isMissing(obj["sites"])
             && isMissing(obj["lives"])
-            && isMissing(obj["urls"])
-            && isMissing(obj["storeHouse"])
-            && isMissing(obj["depots"])
+            && !hasDepotKeys
             && (obj["list"] is [Any] || obj["class"] is [Any])
         if !isDirectVodListing
             && isMissing(obj["sites"])
@@ -309,7 +390,7 @@ public enum CmsParser {
         }
 
         switch rootShape {
-        case .topLevelSitesArray(let arr):
+        case .topLevelSitesArray(let arr), .topLevelDepotsArray(let arr):
             var removedAny = false
             let filtered = arr.filter { entry in
                 guard let dict = entry as? [String: Any] else { return true }
@@ -375,7 +456,8 @@ public enum CmsParser {
                 root["lives"] = []
             }
 
-            for depotField in ["urls", "storeHouse", "depots"] {
+            let depotKeys = matchingDepotKeys(in: root)
+            for depotField in depotKeys {
                 if let rawDepots = root[depotField] as? [Any] {
                     var depotsChanged = false
                     let filteredDepots = rawDepots.filter { entry in
@@ -400,7 +482,7 @@ public enum CmsParser {
                 if let val = root["lives"], !(val is NSNull) { return 1 }
                 return 0
             }()
-            let remainingDepots = ["urls", "storeHouse", "depots"].reduce(0) { acc, field in
+            let remainingDepots = depotKeys.reduce(0) { acc, field in
                 acc + ((root[field] as? [Any])?.count ?? 0)
             }
             if remainingSites == 0 && remainingLives == 0 && remainingDepots == 0 {
@@ -537,6 +619,8 @@ public enum CmsParser {
         switch rootShape {
         case .topLevelSitesArray(let arr):
             decoded = ["sites": arr]
+        case .topLevelDepotsArray(let arr):
+            decoded = ["urls": arr]
         case .singleSiteObject(let obj):
             let sp = nonNullString(obj["spider"]).isEmpty ? nonNullString(obj["jar"]) : nonNullString(obj["spider"])
             decoded = [
@@ -547,16 +631,21 @@ public enum CmsParser {
             decoded = obj
         }
 
+        let effectiveOrigin: String = {
+            let embeddedOrigin = nonNullString(decoded["_marco_origin"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !embeddedOrigin.isEmpty { return normalizeUrl(embeddedOrigin) }
+            return origin
+        }()
+
+        let depotFields = matchingDepotKeys(in: decoded)
         if isMissing(decoded["sites"])
             && isMissing(decoded["lives"])
-            && isMissing(decoded["urls"])
-            && isMissing(decoded["storeHouse"])
-            && isMissing(decoded["depots"])
+            && depotFields.isEmpty
             && (decoded["list"] is [Any] || decoded["class"] is [Any])
         {
-            let apiUrl = origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let apiUrl = effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? ""
-                : cleanVodEndpointUrl(origin)
+                : cleanVodEndpointUrl(effectiveOrigin)
             let siteName = !defaultName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? defaultName.trimmingCharacters(in: .whitespacesAndNewlines)
                 : inferSiteNameFromUrl(apiUrl, fallback: "VOD 影视源")
@@ -577,18 +666,31 @@ public enum CmsParser {
 
         var depots: [CmsDepot] = []
         var seenDepotUrls = Set<String>()
-        for field in ["urls", "storeHouse", "depots"] {
+        let hasEffectiveOrigin = !effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        for field in depotFields {
             guard let rawDepots = decoded[field] as? [Any] else { continue }
-            for entry in rawDepots {
+            for entry in rawDepots.prefix(256) {
                 guard let item = entry as? [String: Any] else { continue }
-                let rawUrl = firstNonEmpty(item["url"], item["sourceUrl"], item["api"])
-                guard !rawUrl.isEmpty, looksLikeDepotUrl(rawUrl) else { continue }
+                let rawUrl = firstNonEmpty(
+                    item["url"],
+                    item["sourceUrl"],
+                    item["source_url"],
+                    item["api"],
+                    item["link"]
+                )
+                guard !rawUrl.isEmpty, looksLikeDepotUrl(rawUrl, hasOrigin: hasEffectiveOrigin) else { continue }
                 let normalizedInput = rawUrl.lowercased().hasPrefix("http") ? normalizeUrl(rawUrl) : rawUrl
-                let resolved = resolveUrl(base: origin, relative: normalizedInput)
+                let resolved = resolveUrl(base: effectiveOrigin, relative: normalizedInput)
                 let lowerResolved = resolved.lowercased()
                 guard lowerResolved.hasPrefix("http://") || lowerResolved.hasPrefix("https://") else { continue }
+                guard let parsedDepotUrl = URL(string: resolved),
+                      let host = parsedDepotUrl.host, !host.isEmpty,
+                      parsedDepotUrl.user == nil, parsedDepotUrl.password == nil
+                else {
+                    continue
+                }
                 guard seenDepotUrls.insert(resolved).inserted else { continue }
-                let rawName = firstNonEmpty(item["name"], item["sourceName"])
+                let rawName = firstNonEmpty(item["name"], item["sourceName"], item["source_name"], item["title"])
                 let depotName = rawName.isEmpty ? "仓库 \(depots.count + 1)" : rawName
                 let depotPrivate = parentPrivate || isPrivateChildConfigItem(item, defaultGroup: groupLabel)
                 depots.append(CmsDepot(name: depotName, url: resolved, subscriptionId: subscriptionId, isPrivate: depotPrivate))
@@ -596,7 +698,7 @@ public enum CmsParser {
         }
 
         let spiderDecl = firstNonEmpty(decoded["spider"], decoded["jar"])
-        let spider = normalizeJarDeclaration(origin: origin, declaration: spiderDecl)
+        let spider = normalizeJarDeclaration(origin: effectiveOrigin, declaration: spiderDecl)
 
         var parses: [CmsParse] = []
         var defaultJsonParseUrl = ""
@@ -655,7 +757,7 @@ public enum CmsParser {
                 let rawName = nonNullString(item["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = rawName.isEmpty ? key : rawName
                 var type = asInt(item["type"], fallback: -1)
-                let api = resolveUrl(base: origin, relative: nonNullString(item["api"]))
+                let api = resolveUrl(base: effectiveOrigin, relative: nonNullString(item["api"]))
                 if key.isEmpty || api.isEmpty { continue }
 
                 let lowerApi = api.lowercased()
@@ -670,14 +772,14 @@ public enum CmsParser {
 
                 var rawItemExt = item["ext"]
                 if let extMap = rawItemExt as? [String: Any],
-                   !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                   !effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
                     var normalizedMap = extMap
                     for field in ["json", "url", "rule"] {
                         if let val = normalizedMap[field] as? String {
                             let trimmedVal = val.trimmingCharacters(in: .whitespacesAndNewlines)
                             if trimmedVal.hasPrefix("./") || trimmedVal.hasPrefix("../") {
-                                normalizedMap[field] = resolveUrl(base: origin, relative: trimmedVal)
+                                normalizedMap[field] = resolveUrl(base: effectiveOrigin, relative: trimmedVal)
                             }
                         }
                     }
@@ -690,11 +792,11 @@ public enum CmsParser {
                    !ConfigDecoder.looksLikeScript(extStr),
                    !extStr.drop(while: { $0.isWhitespace }).hasPrefix("{")
                 {
-                    extStr = resolveUrl(base: origin, relative: extStr)
+                    extStr = resolveUrl(base: effectiveOrigin, relative: extStr)
                 } else if (extStr.hasPrefix("./") || extStr.hasPrefix("../"))
-                    && !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !effectiveOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
-                    extStr = resolveUrl(base: origin, relative: extStr)
+                    extStr = resolveUrl(base: effectiveOrigin, relative: extStr)
                 }
 
                 let itemGroup = nonNullString(item["group"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -725,7 +827,7 @@ public enum CmsParser {
                         extTooLarge: extTooLarge,
                         requiresParser: requiresParser,
                         rawExtension: item["ext"] as? String,
-                        jar: normalizeJarDeclaration(origin: origin, declaration: nonNullString(item["jar"])),
+                        jar: normalizeJarDeclaration(origin: effectiveOrigin, declaration: nonNullString(item["jar"])),
                         spider: spider,
                         headers: itemHeaders,
                         ua: itemUa,
@@ -766,17 +868,17 @@ public enum CmsParser {
             if !api.isEmpty {
                 let rawExtVal = item["ext"]
                 var extResolved = stringifyExt(rawExtVal)
-                if (extResolved.hasPrefix("./") || extResolved.hasPrefix("../")) && !origin.isEmpty {
-                    extResolved = resolveUrl(base: origin, relative: extResolved)
+                if (extResolved.hasPrefix("./") || extResolved.hasPrefix("../")) && !effectiveOrigin.isEmpty {
+                    extResolved = resolveUrl(base: effectiveOrigin, relative: extResolved)
                 }
                 plugin = CmsSite(
-                    key: "live-plugin:\(shortHash("\(origin)|\(index)|\(api)"))",
+                    key: "live-plugin:\(shortHash("\(effectiveOrigin)|\(index)|\(api)"))",
                     name: name,
                     type: 3,
-                    api: resolveUrl(base: origin, relative: api),
+                    api: resolveUrl(base: effectiveOrigin, relative: api),
                     ext: extResolved,
                     rawExtension: rawExtVal as? String,
-                    jar: normalizeJarDeclaration(origin: origin, declaration: nonNullString(item["jar"])),
+                    jar: normalizeJarDeclaration(origin: effectiveOrigin, declaration: nonNullString(item["jar"])),
                     spider: spider,
                     headers: headers,
                     group: group,
@@ -799,10 +901,10 @@ public enum CmsParser {
             let resolvedUrl: String
             if plugin != nil {
                 resolvedUrl = rawUrl
-            } else if let dirUrl = LiveCatalogParser.directoryUrl(rawUrl, origin: origin) {
+            } else if let dirUrl = LiveCatalogParser.directoryUrl(rawUrl, origin: effectiveOrigin) {
                 resolvedUrl = dirUrl
             } else {
-                resolvedUrl = resolveUrl(base: origin, relative: rawUrl)
+                resolvedUrl = resolveUrl(base: effectiveOrigin, relative: rawUrl)
             }
 
             let lowerResolved = resolvedUrl.lowercased()
@@ -821,7 +923,7 @@ public enum CmsParser {
                         group: group,
                         isPrivate: hidden,
                         subscriptionId: subscriptionId,
-                        origin: origin,
+                        origin: effectiveOrigin,
                         inlineContent: inlineContent,
                         plugin: plugin
                     )
@@ -832,7 +934,7 @@ public enum CmsParser {
         if sites.isEmpty && lives.isEmpty && depots.isEmpty {
             if let liveCatalogCfg = tryParseM3uOrTxtConfig(
                 cleaned,
-                origin: origin,
+                origin: effectiveOrigin,
                 groupLabel: groupLabel,
                 isPrivate: parentPrivate,
                 subscriptionId: subscriptionId,
@@ -1554,18 +1656,27 @@ public enum CmsParser {
         return host
     }
 
-    private static func looksLikeDepotUrl(_ rawUrl: String) -> Bool {
-        let lower = rawUrl.lowercased()
+    private static func looksLikeDepotUrl(_ rawUrl: String, hasOrigin: Bool = false) -> Bool {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
         if lower.hasPrefix("http://") || lower.hasPrefix("https://")
-            || rawUrl.hasPrefix("//")
-            || rawUrl.hasPrefix("/")
-            || rawUrl.hasPrefix("./")
-            || rawUrl.hasPrefix("../")
+            || trimmed.hasPrefix("//")
+            || trimmed.hasPrefix("/")
+            || trimmed.hasPrefix("./")
+            || trimmed.hasPrefix("../")
         {
             return true
         }
         if let regex = try? NSRegularExpression(pattern: #"^[^\s]+\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$"#) {
-            return regex.firstMatch(in: rawUrl, range: NSRange(rawUrl.startIndex..., in: rawUrl)) != nil
+            if regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
+                return true
+            }
+        }
+        if hasOrigin,
+           let relPathRegex = try? NSRegularExpression(pattern: #"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._/%?=&+-]+$"#)
+        {
+            return relPathRegex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
         }
         return false
     }

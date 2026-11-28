@@ -190,13 +190,27 @@ public enum ConfigDecoder {
         while i < chars.count {
             let c = chars[i]
             if inString {
-                out.append(c)
                 if escaped {
+                    out.append(c)
                     escaped = false
                 } else if c == "\\" {
+                    out.append(c)
                     escaped = true
                 } else if c == "\"" {
+                    out.append(c)
                     inString = false
+                } else if c == "\r\n" {
+                    out.append(contentsOf: ["\\", "r", "\\", "n"])
+                } else if c == "\n" {
+                    out.append(contentsOf: ["\\", "n"])
+                } else if c == "\r" {
+                    out.append(contentsOf: ["\\", "r"])
+                } else if c == "\t" {
+                    out.append(contentsOf: ["\\", "t"])
+                } else if c.unicodeScalars.count == 1, let scalar = c.unicodeScalars.first, scalar.value < 0x20 {
+                    out.append(contentsOf: String(format: "\\u%04x", scalar.value))
+                } else {
+                    out.append(c)
                 }
                 i += 1
                 continue
@@ -211,7 +225,7 @@ public enum ConfigDecoder {
                 let next = chars[i + 1]
                 if next == "/" {
                     i += 2
-                    while i < chars.count && chars[i] != "\n" {
+                    while i < chars.count && chars[i] != "\n" && chars[i] != "\r\n" {
                         i += 1
                     }
                     if i < chars.count {
@@ -400,8 +414,15 @@ public enum ConfigDecoder {
         if text.hasPrefix("#EXTM3U") || text.contains("#EXTINF:") || text.contains(",#genre#") {
             return text
         }
+        let commentStripped = stripJsonComments(text)
+        if commentStripped.hasPrefix("{") || commentStripped.hasPrefix("[") {
+            return commentStripped
+        }
         if let openBrace = text.firstIndex(of: "{") {
             return String(text[openBrace...])
+        }
+        if let openBracket = text.firstIndex(of: "[") {
+            return String(text[openBracket...])
         }
         return text
     }

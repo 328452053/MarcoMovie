@@ -73,6 +73,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
 
     private enum SidebarItem: Hashable {
         case nav(AppSection)
+        case multiDepot(subId: String, title: String, count: Int)
         case site(key: String, title: String, isSelected: Bool)
         case privacyStatus(unlocked: Bool)
     }
@@ -82,10 +83,12 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
 
     var selectedSection: AppSection = .home
     var onSelectSection: ((AppSection) -> Void)?
+    var onSelectMultiDepot: ((SubscriptionEntry) -> Void)?
     var onSelectSite: ((CmsSite) -> Void)?
     var onPrivacyTapped: (() -> Void)?
 
     private var sitesSnapshot: [CmsSite] = []
+    private var multiDepotsSnapshot: [SubscriptionEntry] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -152,6 +155,16 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
                     weight: .medium,
                     hierarchicalColor: MarcoColors.accentTint
                 )
+            case .multiDepot(_, let title, let count):
+                content.text = "\(title)（\(count) 仓）"
+                content.textProperties.font = MarcoTypography.cardTitle
+                content.textProperties.color = MarcoColors.accentTint
+                content.image = MarcoSymbols.image(
+                    "folder.badge.gearshape",
+                    pointSize: 15,
+                    weight: .medium,
+                    hierarchicalColor: MarcoColors.accentTint
+                )
             case .site(_, let title, let isSelected):
                 content.text = title
                 content.textProperties.font = isSelected ? MarcoTypography.cardTitle : MarcoTypography.cardSubtitle
@@ -190,6 +203,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
     func reloadSidebar() {
         guard isViewLoaded, let dataSource = dataSource else { return }
         let store = AppStateStore.shared
+        multiDepotsSnapshot = store.multiDepotSubscriptions()
         sitesSnapshot = Array(store.visibleAvailableSites().prefix(6))
         let activeKey = store.activeSite?.key
 
@@ -203,12 +217,16 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
             .nav(.library),
         ], toSection: .main)
 
-        if !sitesSnapshot.isEmpty {
+        if !multiDepotsSnapshot.isEmpty || !sitesSnapshot.isEmpty {
             snapshot.appendSections([.quickSites])
-            snapshot.appendItems(
-                sitesSnapshot.map { .site(key: $0.key, title: $0.name, isSelected: $0.key == activeKey) },
-                toSection: .quickSites
-            )
+            var quickItems: [SidebarItem] = multiDepotsSnapshot.map { sub in
+                let label = sub.activeDepotName.isEmpty ? "多仓切换" : sub.activeDepotName
+                return .multiDepot(subId: sub.id, title: label, count: sub.depots.count)
+            }
+            quickItems.append(contentsOf: sitesSnapshot.map {
+                .site(key: $0.key, title: $0.name, isSelected: $0.key == activeKey)
+            })
+            snapshot.appendItems(quickItems, toSection: .quickSites)
         }
 
         snapshot.appendSections([.system])
@@ -243,6 +261,11 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
         case .nav(let section):
             selectedSection = section
             onSelectSection?(section)
+        case .multiDepot(let subId, _, _):
+            collectionView.deselectItem(at: indexPath, animated: true)
+            if let sub = multiDepotsSnapshot.first(where: { $0.id == subId }) {
+                onSelectMultiDepot?(sub)
+            }
         case .site(let key, _, _):
             if let site = sitesSnapshot.first(where: { $0.key == key }) {
                 onSelectSite?(site)
@@ -513,6 +536,12 @@ public final class RootNavigationCoordinator: UIViewController, UITabBarControll
         sidebar.selectedSection = activeSection
         sidebar.onSelectSection = { [weak self] section in
             self?.navigate(to: section)
+        }
+        sidebar.onSelectMultiDepot = { [weak self] sub in
+            guard let self = self else { return }
+            MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
+                self?.navigate(to: .home)
+            }
         }
         sidebar.onSelectSite = { site in
             AppStateStore.shared.selectSite(site)

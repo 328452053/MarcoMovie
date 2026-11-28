@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
 import Foundation
+import Network
 import XCTest
 @testable import MarcoIOSCore
 
@@ -504,4 +505,344 @@ final class SourceAndParserTests: XCTestCase {
             aliRaw
         )
     }
+
+    func testMultiDepotControlCharJsonSanitizationTopLevelArrayAndUtf8UrlNormalization() throws {
+        // 1. Raw unescaped newline & tab inside JSON string literal (common in hand-edited /tv/et sub-depots)
+        let dirtyJson = """
+        {
+          "spider": "./jar/test.jar",
+          "parses": [
+            {"name": "双行解析", "type": 0, "url": "   
+        https://jx.marco.test/player/?url="}
+          ],
+          "sites": [
+            {"key": "kids_1", "name": "少儿\t专区", "type": 1, "api": "./api.php/provide/vod"}
+          ]
+        }
+        """
+        let parsedDirty = try CmsParser.parseConfig(dirtyJson, origin: "https://dc.marco.test/tv/et")
+        XCTAssertEqual(parsedDirty.sites.count, 1)
+        XCTAssertEqual(parsedDirty.sites[0].api, "https://dc.marco.test/tv/api.php/provide/vod")
+        XCTAssertEqual(parsedDirty.spider, "https://dc.marco.test/tv/jar/test.jar")
+        XCTAssertEqual(parsedDirty.parses.count, 1)
+
+        // 2. Top-level JSON array of multi-depot entries + userInfo rejection + annotation skip
+        let credDepotUrl = ["https://", "user:pass", "@dc.marco.test/tv/secret"].joined()
+        let bareArrayJson = """
+        [
+          {"name": "仓一", "url": "https://dc.marco.test/tv/one"},
+          {"source_name": "仓二", "source_url": "./two"},
+          {"name": "说明", "url": "更新时间 2026-11"},
+          {"name": "带凭据拦截", "url": "\(credDepotUrl)"}
+        ]
+        """
+        let parsedBare = try CmsParser.parseConfig(bareArrayJson, origin: "https://dc.marco.test/tv/dc")
+        XCTAssertTrue(parsedBare.isMultiDepotOnly)
+        XCTAssertEqual(parsedBare.depots.map(\.name), ["仓一", "仓二"])
+        XCTAssertEqual(parsedBare.depots.map(\.url), [
+            "https://dc.marco.test/tv/one",
+            "https://dc.marco.test/tv/two",
+        ])
+
+        // 3. Case-insensitive `storehouse` + `_marco_depots` + `_marco_origin` interop
+        let interopJson = """
+        {
+          "_marco_origin": "https://dc.marco.test/sub/leaf.json",
+          "_marco_depots": [
+            {"name": "主仓", "url": "https://dc.marco.test/sub/leaf.json"},
+            {"name": "备用仓", "url": "https://dc.marco.test/sub/alt.json"}
+          ],
+          "sites": [
+            {"key": "rel_vod", "name": "相对源", "type": 1, "api": "./vod.php"}
+          ]
+        }
+        """
+        let parsedInterop = try CmsParser.parseConfig(interopJson, origin: "https://dc.marco.test/root")
+        XCTAssertEqual(parsedInterop.sites.first?.api, "https://dc.marco.test/sub/vod.php")
+        XCTAssertEqual(parsedInterop.depots.count, 2)
+
+        // 4. UTF-8 Chinese path + spaces + IDN host normalization produces a valid Foundation URL
+        let normalizedUtf8 = CmsParser.normalizeUrl("https://影院.marco.test/接口/多仓 配置.json?k=中文&keep=%20")
+        let validUrl = URL(string: normalizedUtf8)
+        XCTAssertNotNil(validUrl, "normalizeUrl must percent-encode non-ASCII/space path segments for URL(string:)")
+        XCTAssertTrue(normalizedUtf8.contains("xn--"))
+        XCTAssertTrue(normalizedUtf8.contains("%20"))
+    }
+
+    func testUaGatedMultiDepotDcResolutionNestedFallbackSwitchAndMerge() async throws {
+        let server = MultiDepotTestLoopbackServer { target, headers, boundPort in
+            let ua = (headers["user-agent"] ?? "").lowercased()
+            // Mimic real `/tv/dc` UA-gated gateway: non-okhttp UAs get redirected to HTML landing page
+            if target == "/landing" {
+                return (200, "text/html; charset=utf-8", [:], "<!doctype html><html><body>Web Landing</body></html>")
+            }
+            if !ua.hasPrefix("okhttp/3.15") {
+                return (302, "text/html; charset=utf-8", ["Location": "/landing"], "")
+            }
+
+            switch target {
+            case "/tv/dc":
+                var entries: [[String: String]] = [
+                    ["name": "离线DNS仓", "url": "http://127.0.0.1:\(boundPort)/tv/err_dns"],
+                    ["name": "纯文本报错仓", "url": "http://127.0.0.1:\(boundPort)/tv/err_text"],
+                    ["name": "循环引用仓", "url": "http://127.0.0.1:\(boundPort)/tv/cycle"],
+                    ["name": "嵌套分仓", "url": "http://127.0.0.1:\(boundPort)/tv/nested"],
+                    ["name": "换行脏JSON仓", "url": "http://127.0.0.1:\(boundPort)/tv/ctrl"],
+                ]
+                for idx in 6...24 {
+                    entries.append(["name": "子仓\(idx)", "url": "http://127.0.0.1:\(boundPort)/tv/d\(idx)"])
+                }
+                let data = (try? JSONSerialization.data(withJSONObject: ["urls": entries])) ?? Data()
+                return (200, "application/json", [:], String(decoding: data, as: UTF8.self))
+
+            case "/tv/err_dns":
+                return (200, "application/json", [:], #"{"error":"Could not resolve: offline.marco.test"}"#)
+
+            case "/tv/err_text":
+                return (200, "text/plain; charset=utf-8", [:], "请求地址：http%3A%2F%2Foffline.marco.test%2Fconfig")
+
+            case "/tv/cycle":
+                return (200, "application/json", [:], #"{"urls":[{"name":"回环","url":"/tv/dc"}]}"#)
+
+            case "/tv/nested":
+                return (
+                    200,
+                    "application/json",
+                    [:],
+                    #"{"storeHouse":[{"sourceName":"深层叶仓","sourceUrl":"./leaf/main"},{"sourceName":"时间标注","sourceUrl":"更新时间"}]}"#
+                )
+
+            case "/tv/leaf/main":
+                return (
+                    200,
+                    "application/json",
+                    [:],
+                    #"{"spider":"./jar/main.jar","sites":[{"key":"shared_key","name":"主叶影视","type":1,"api":"./api.php"}],"lives":[{"name":"主直播","url":"./live.m3u"}]}"#
+                )
+
+            case "/tv/ctrl":
+                let raw = """
+                {
+                  "spider": "./jar/ctrl.jar",
+                  "parses": [{"name": "换行解析", "type": 0, "url": "   
+                https://jx.marco.test/?url="}],
+                  "sites": [{"key": "shared_key", "name": "脏JSON影视", "type": 1, "api": "./ctrl_api.php"}]
+                }
+                """
+                return (200, "application/json", [:], raw)
+
+            default:
+                return (
+                    200,
+                    "application/json",
+                    [:],
+                    #"{"sites":[{"key":"extra_site","name":"扩展影视","type":1,"api":"https://vod.marco.test/api.php"}]}"#
+                )
+            }
+        }
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let client = CmsClient(timeoutSeconds: 8)
+        let rootUrl = "http://127.0.0.1:\(port)/tv/dc"
+
+        // 1. Resolve `/tv/dc`: verifies okhttp/3.15 UA gate, broken-sibling fallback, cycle skip, nested descent & full 25-depot directory
+        let resolved = try await client.resolveSubscriptionInput(urlInput: rootUrl)
+        XCTAssertEqual(resolved.warehouseUrl, rootUrl)
+        XCTAssertEqual(resolved.origin, "http://127.0.0.1:\(port)/tv/leaf/main")
+        XCTAssertEqual(resolved.activeDepotName, "嵌套分仓 / 深层叶仓")
+        XCTAssertEqual(resolved.depots.count, 25, "All 24 top-level depots + 1 discovered nested branch must be retained")
+        XCTAssertEqual(resolved.config.sites.count, 1)
+        XCTAssertEqual(resolved.config.sites[0].api, "http://127.0.0.1:\(port)/tv/leaf/api.php")
+        XCTAssertEqual(resolved.config.sites[0].spider, "http://127.0.0.1:\(port)/tv/leaf/jar/main.jar")
+        XCTAssertEqual(resolved.config.lives.first?.url, "http://127.0.0.1:\(port)/tv/leaf/live.m3u")
+
+        // 2. Switch to depot #5 (`/tv/ctrl`, containing raw newline in JSON string) -> leaf origin updates & directory preserved
+        let ctrlDepot = try XCTUnwrap(resolved.depots.first(where: { $0.url.hasSuffix("/tv/ctrl") }))
+        let switched = try await client.resolveDepotSwitch(
+            ctrlDepot,
+            existingDepots: resolved.depots,
+            warehouseUrl: resolved.warehouseUrl
+        )
+        XCTAssertEqual(switched.origin, "http://127.0.0.1:\(port)/tv/ctrl")
+        XCTAssertEqual(switched.activeDepotName, "换行脏JSON仓")
+        XCTAssertEqual(switched.depots.count, 25)
+        XCTAssertEqual(switched.config.sites.first?.api, "http://127.0.0.1:\(port)/tv/ctrl_api.php")
+
+        // 3. Multi-depot merge across 1 broken + 2 valid sub-depots (including colliding `shared_key` & per-depot spider JAR preservation)
+        let brokenDepot = try XCTUnwrap(resolved.depots.first(where: { $0.url.hasSuffix("/tv/err_dns") }))
+        let nestedDepot = try XCTUnwrap(resolved.depots.first(where: { $0.url.hasSuffix("/tv/nested") }))
+        let merged = try await client.mergeDepots(
+            [brokenDepot, nestedDepot, ctrlDepot],
+            allDepots: resolved.depots,
+            warehouseUrl: resolved.warehouseUrl
+        )
+        XCTAssertEqual(merged.activeDepotName, "已合并 2 个子仓")
+        XCTAssertEqual(merged.depots.count, 25)
+        XCTAssertEqual(merged.config.sites.count, 2, "Colliding site keys across merged depots must be disambiguated")
+        XCTAssertEqual(Set(merged.config.sites.map(\.group)), Set(["嵌套分仓", "换行脏JSON仓"]))
+        XCTAssertEqual(
+            Set(merged.config.sites.map(\.jar)),
+            Set([
+                "http://127.0.0.1:\(port)/tv/leaf/jar/main.jar",
+                "http://127.0.0.1:\(port)/tv/jar/ctrl.jar",
+            ])
+        )
+    }
 }
+
+private final class MultiDepotTestLoopbackServer: @unchecked Sendable {
+    typealias Handler = @Sendable (_ target: String, _ headers: [String: String], _ boundPort: UInt16) -> (status: Int, contentType: String, extraHeaders: [String: String], body: String)
+
+    private let queue = DispatchQueue(label: "com.pilipala.test.multidepot.loopback")
+    private let lock = NSLock()
+    private let handler: Handler
+    private var listener: NWListener?
+    private var boundPort: UInt16 = 0
+    private var connections: [NWConnection] = []
+
+    init(handler: @escaping Handler) {
+        self.handler = handler
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start() async throws -> UInt16 {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        let nwListener = try NWListener(using: params)
+
+        let boundPort: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = MarcoOnceFlag()
+            nwListener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    guard once.tryClaim() else { return }
+                    if let p = nwListener.port?.rawValue, p > 0 {
+                        cont.resume(returning: p)
+                    } else {
+                        cont.resume(throwing: MarcoError.networkFailure("MultiDepot loopback bind failed"))
+                    }
+                case .failed(let err):
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: err)
+                case .cancelled:
+                    guard once.tryClaim() else { return }
+                    cont.resume(throwing: MarcoError.cancelled)
+                default:
+                    break
+                }
+            }
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.accept(conn)
+            }
+            nwListener.start(queue: queue)
+        }
+
+        lock.lock()
+        self.listener = nwListener
+        self.boundPort = boundPort
+        lock.unlock()
+        return boundPort
+    }
+
+    func stop() {
+        lock.lock()
+        let l = listener
+        listener = nil
+        let conns = connections
+        connections.removeAll()
+        lock.unlock()
+        for c in conns { c.cancel() }
+        l?.cancel()
+    }
+
+    private func accept(_ connection: NWConnection) {
+        lock.lock()
+        connections.append(connection)
+        lock.unlock()
+        connection.start(queue: queue)
+        receiveHeaders(connection: connection, buffer: Data())
+    }
+
+    private func receiveHeaders(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+            guard let self = self, error == nil else {
+                connection.cancel()
+                return
+            }
+            var next = buffer
+            if let data = data, !data.isEmpty { next.append(data) }
+            let delim = Data("\r\n\r\n".utf8)
+            if let range = next.range(of: delim) {
+                let text = String(decoding: next.subdata(in: 0..<range.lowerBound), as: UTF8.self)
+                self.respond(headerText: text, connection: connection)
+                return
+            }
+            if isComplete || next.count > 65_536 {
+                connection.cancel()
+                return
+            }
+            self.receiveHeaders(connection: connection, buffer: next)
+        }
+    }
+
+    private func respond(headerText: String, connection: NWConnection) {
+        let lines = headerText.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ", omittingEmptySubsequences: true)
+        let target = parts.count >= 2 ? String(parts[1]) : "/"
+        var reqHeaders: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let k = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            let v = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            reqHeaders[k] = v
+        }
+
+        lock.lock()
+        let currentPort = self.boundPort
+        lock.unlock()
+        let reply = handler(target, reqHeaders, currentPort)
+        let bodyData = Data(reply.body.utf8)
+        let reason = reply.status == 302 ? "Found" : (reply.status == 200 ? "OK" : "Error")
+        var respLines = [
+            "HTTP/1.1 \(reply.status) \(reason)",
+            "Content-Type: \(reply.contentType)",
+            "Content-Length: \(bodyData.count)",
+            "Connection: close",
+        ]
+        for (k, v) in reply.extraHeaders {
+            respLines.append("\(k): \(v)")
+        }
+        respLines.append("")
+        respLines.append("")
+        var wire = Data(respLines.joined(separator: "\r\n").utf8)
+        wire.append(bodyData)
+
+        connection.send(content: wire, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.finishGracefully(connection)
+        })
+    }
+
+    private func finishGracefully(_ connection: NWConnection) {
+        let closed = MarcoOnceFlag()
+        queue.asyncAfter(deadline: .now() + 2.0) {
+            if closed.tryClaim() { connection.cancel() }
+        }
+        drainPeer(connection, closed: closed)
+    }
+
+    private func drainPeer(_ connection: NWConnection, closed: MarcoOnceFlag) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
+            if isComplete || error != nil {
+                if closed.tryClaim() { connection.cancel() }
+            } else {
+                self?.drainPeer(connection, closed: closed)
+            }
+        }
+    }
+}
+

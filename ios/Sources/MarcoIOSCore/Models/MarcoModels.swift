@@ -1561,7 +1561,7 @@ public struct LiveSource: Codable, Hashable, Identifiable, Sendable {
 
     public var supported: Bool {
         if !inlineContent.isEmpty { return true }
-        if let plugin = plugin { return plugin.hasQuickJsAdapter }
+        if let plugin = plugin { return plugin.hasQuickJsAdapter || plugin.isPythonSource }
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
         if u.isEmpty { return false }
         if u.hasPrefix("data:") { return u.contains("base64,") }

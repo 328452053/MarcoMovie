@@ -12,6 +12,34 @@ public struct SiteHomePayload: Sendable {
     }
 }
 
+public struct ResolvedSubscriptionInput: Sendable {
+    public var rawContent: String
+    public var origin: String
+    public var warehouseUrl: String
+    public var activeDepotUrl: String
+    public var activeDepotName: String
+    public var depots: [CmsDepot]
+    public var config: CmsConfig
+
+    public init(
+        rawContent: String,
+        origin: String,
+        warehouseUrl: String = "",
+        activeDepotUrl: String = "",
+        activeDepotName: String = "",
+        depots: [CmsDepot] = [],
+        config: CmsConfig
+    ) {
+        self.rawContent = rawContent
+        self.origin = origin
+        self.warehouseUrl = warehouseUrl
+        self.activeDepotUrl = activeDepotUrl
+        self.activeDepotName = activeDepotName
+        self.depots = depots
+        self.config = config
+    }
+}
+
 public typealias WebSnifferCallback = @Sendable (
     _ url: String,
     _ headers: [String: String],
@@ -34,9 +62,11 @@ public final class CmsClient: @unchecked Sendable {
         _ timeoutMs: Int
     ) async -> (url: String, headers: [String: String])?
 
+    /// Canonical TVBox Android client User-Agent required by UA-gated multi-depot gateways (e.g. `/dc`).
+    public static let tvBoxUserAgent = "okhttp/3.15"
+    public static let fallbackOkHttpUserAgent = "okhttp/4.12.0"
     public static let defaultSafariUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-    public static let fallbackOkHttpUserAgent = "okhttp/4.12.0"
 
     private let session: URLSession
     private let timeoutSeconds: TimeInterval
@@ -165,6 +195,34 @@ public final class CmsClient: @unchecked Sendable {
         return try ConfigDecoder.decodeTextDocument(data)
     }
 
+    private static func looksLikeHtmlLandingPage(_ decoded: String) -> Bool {
+        let head = decoded.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64).lowercased()
+        return head.hasPrefix("<!doctype html") || head.hasPrefix("<html")
+    }
+
+    public func fetchRawConfigText(from rawUrl: String) async throws -> String {
+        let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
+        guard !normalized.isEmpty else {
+            throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
+        }
+        let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
+        var lastError: Error?
+        for ua in uaCandidates {
+            do {
+                let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
+                let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                if Self.looksLikeHtmlLandingPage(decoded) {
+                    lastError = MarcoError.invalidFormat("服务器返回了网页而非配置内容")
+                    continue
+                }
+                return decoded
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? MarcoError.networkFailure("无法读取配置地址")
+    }
+
     public func fetchConfig(
         from rawUrl: String,
         defaultGroup: String = "默认分组",
@@ -173,31 +231,33 @@ public final class CmsClient: @unchecked Sendable {
         defaultName: String = ""
     ) async throws -> (rawContent: String, config: CmsConfig) {
         let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
-        do {
-            let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": Self.fallbackOkHttpUserAgent])
-            let decoded = try ConfigDecoder.decodeConfigDocument(data)
-            let config = try CmsParser.parseConfig(
-                decoded,
-                origin: normalized,
-                defaultGroup: defaultGroup,
-                isPrivate: isPrivate,
-                subscriptionId: subscriptionId,
-                defaultName: defaultName
-            )
-            return (decoded, config)
-        } catch {
-            let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": Self.defaultSafariUserAgent])
-            let decoded = try ConfigDecoder.decodeConfigDocument(data)
-            let config = try CmsParser.parseConfig(
-                decoded,
-                origin: normalized,
-                defaultGroup: defaultGroup,
-                isPrivate: isPrivate,
-                subscriptionId: subscriptionId,
-                defaultName: defaultName
-            )
-            return (decoded, config)
+        guard !normalized.isEmpty else {
+            throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
         }
+        let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
+        var lastError: Error?
+        for ua in uaCandidates {
+            do {
+                let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
+                let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                if Self.looksLikeHtmlLandingPage(decoded) {
+                    lastError = MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置")
+                    continue
+                }
+                let config = try CmsParser.parseConfig(
+                    decoded,
+                    origin: normalized,
+                    defaultGroup: defaultGroup,
+                    isPrivate: isPrivate,
+                    subscriptionId: subscriptionId,
+                    defaultName: defaultName
+                )
+                return (decoded, config)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? MarcoError.networkFailure("无法连接配置地址")
     }
 
     public func fetchDepotConfig(_ depot: CmsDepot) async throws -> (rawContent: String, config: CmsConfig) {
@@ -206,6 +266,531 @@ public final class CmsClient: @unchecked Sendable {
             isPrivate: depot.isPrivate,
             subscriptionId: depot.subscriptionId,
             defaultName: depot.name
+        )
+    }
+
+    /// Resolves a remote URL, multi-depot catalog (`urls` / `storeHouse` / `depots`, including
+    /// nested multi-depot trees & UA-gated `/dc` endpoints), or raw pasted JSON/Base64/M3U/Script
+    /// into a ready-to-persist `ResolvedSubscriptionInput`.
+    ///
+    /// Guarantees bounded traversal (`maxDepth <= 6`, `maxRequests <= 32`, deadline budget, cycle guard),
+    /// automatic sibling fallback when leading sub-depots are offline or malformed, and retention of
+    /// every discovered branch in deterministic order.
+    public func resolveSubscriptionInput(
+        urlInput: String = "",
+        rawTextInput: String = "",
+        defaultGroup: String = "默认分组",
+        isPrivate: Bool = false,
+        subscriptionId: String = "",
+        defaultName: String = "",
+        maxDepth: Int = 6,
+        maxRequests: Int = 32,
+        totalTimeoutSeconds: TimeInterval = 60
+    ) async throws -> ResolvedSubscriptionInput {
+        var trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmedText = rawTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Gracefully handle pasted JSON/M3U/XML/script in the URL field or a URL in the JSON field
+        let strippedUrl = ConfigDecoder.stripJsonComments(trimmedUrl)
+        let strippedText = ConfigDecoder.stripJsonComments(trimmedText)
+        if trimmedText.isEmpty && (
+            ConfigDecoder.looksLikeScript(trimmedUrl)
+                || trimmedUrl.hasPrefix("{")
+                || trimmedUrl.hasPrefix("[")
+                || strippedUrl.hasPrefix("{")
+                || strippedUrl.hasPrefix("[")
+                || trimmedUrl.hasPrefix("<")
+                || trimmedUrl.hasPrefix("#EXTM3U")
+                || trimmedUrl.contains("#EXTINF")
+                || trimmedUrl.contains(",#genre#")
+        ) {
+            trimmedText = trimmedUrl
+            trimmedUrl = ""
+        } else if trimmedUrl.isEmpty
+            && !trimmedText.isEmpty
+            && !ConfigDecoder.looksLikeScript(trimmedText)
+            && !trimmedText.hasPrefix("{")
+            && !trimmedText.hasPrefix("[")
+            && !strippedText.hasPrefix("{")
+            && !strippedText.hasPrefix("[")
+            && !trimmedText.hasPrefix("<")
+            && !trimmedText.hasPrefix("#EXTM3U")
+            && !trimmedText.contains("#EXTINF")
+            && !trimmedText.contains(",#genre#")
+            && !trimmedText.contains("\n")
+            && (trimmedText.lowercased().hasPrefix("http://") || trimmedText.lowercased().hasPrefix("https://"))
+        {
+            trimmedUrl = trimmedText
+            trimmedText = ""
+        }
+
+        let rootOrigin: String
+        let rootRaw: String
+        let initial: CmsConfig
+        if !trimmedText.isEmpty {
+            rootOrigin = CmsParser.extractAndNormalizeUrl(trimmedUrl)
+            rootRaw = ConfigDecoder.unpackConfigText(trimmedText)
+            initial = try CmsParser.parseConfig(
+                rootRaw,
+                origin: rootOrigin,
+                defaultGroup: defaultGroup,
+                isPrivate: isPrivate,
+                subscriptionId: subscriptionId,
+                defaultName: defaultName
+            )
+        } else {
+            rootOrigin = CmsParser.extractAndNormalizeUrl(trimmedUrl)
+            guard !rootOrigin.isEmpty else {
+                throw MarcoError.invalidFormat("请输入配置地址 (HTTP/HTTPS) 或粘贴配置内容")
+            }
+            let fetched = try await fetchConfig(
+                from: rootOrigin,
+                defaultGroup: defaultGroup,
+                isPrivate: isPrivate,
+                subscriptionId: subscriptionId,
+                defaultName: defaultName
+            )
+            rootRaw = fetched.rawContent
+            initial = fetched.config
+        }
+
+        if !initial.isMultiDepotOnly {
+            return ResolvedSubscriptionInput(
+                rawContent: rootRaw,
+                origin: rootOrigin,
+                warehouseUrl: initial.depots.isEmpty ? "" : rootOrigin,
+                activeDepotUrl: initial.depots.isEmpty ? "" : rootOrigin,
+                activeDepotName: "",
+                depots: initial.depots,
+                config: initial
+            )
+        }
+
+        // Bounded recursive multi-depot walk with cycle detection & sibling fallback
+        final class WalkState {
+            var visited = Set<String>()
+            var discoveredOrder: [String] = []
+            var discoveredByUrl: [String: CmsDepot] = [:]
+            var requestCount = 0
+            let deadline: Date
+            let maxDepth: Int
+            let maxRequests: Int
+            let defaultGroup: String
+            let isPrivate: Bool
+            let subscriptionId: String
+            let defaultName: String
+
+            init(
+                rootOrigin: String,
+                maxDepth: Int,
+                maxRequests: Int,
+                deadline: Date,
+                defaultGroup: String,
+                isPrivate: Bool,
+                subscriptionId: String,
+                defaultName: String
+            ) {
+                if !rootOrigin.isEmpty {
+                    self.visited.insert(rootOrigin)
+                }
+                self.maxDepth = maxDepth
+                self.maxRequests = maxRequests
+                self.deadline = deadline
+                self.defaultGroup = defaultGroup
+                self.isPrivate = isPrivate
+                self.subscriptionId = subscriptionId
+                self.defaultName = defaultName
+            }
+
+            func registerDepots(_ list: [CmsDepot], parentPrefix: String) {
+                for d in list {
+                    let labeledName = parentPrefix.isEmpty ? d.name : "\(parentPrefix) / \(d.name)"
+                    if discoveredByUrl[d.url] == nil {
+                        discoveredOrder.append(d.url)
+                        discoveredByUrl[d.url] = CmsDepot(
+                            name: labeledName,
+                            url: d.url,
+                            subscriptionId: subscriptionId.isEmpty ? d.subscriptionId : subscriptionId,
+                            isPrivate: isPrivate || d.isPrivate
+                        )
+                    }
+                }
+            }
+
+            func walk(
+                client: CmsClient,
+                catalog: CmsConfig,
+                depth: Int,
+                parentPrefix: String
+            ) async throws -> (raw: String, origin: String, activeName: String, config: CmsConfig) {
+                if depth >= maxDepth {
+                    throw MarcoError.invalidFormat("多仓嵌套超过 \(maxDepth) 层")
+                }
+                registerDepots(catalog.depots, parentPrefix: parentPrefix)
+
+                var lastError: Error?
+                for depot in catalog.depots {
+                    try Task.checkCancellation()
+                    if requestCount >= maxRequests || Date() >= deadline {
+                        break
+                    }
+                    guard visited.insert(depot.url).inserted else { continue }
+                    requestCount += 1
+                    let label = discoveredByUrl[depot.url]?.name ?? depot.name
+                    do {
+                        let fetched = try await client.fetchConfig(
+                            from: depot.url,
+                            defaultGroup: defaultGroup,
+                            isPrivate: isPrivate || depot.isPrivate,
+                            subscriptionId: subscriptionId,
+                            defaultName: defaultName.isEmpty ? depot.name : defaultName
+                        )
+                        if fetched.config.isMultiDepotOnly {
+                            return try await walk(
+                                client: client,
+                                catalog: fetched.config,
+                                depth: depth + 1,
+                                parentPrefix: label
+                            )
+                        }
+                        return (fetched.rawContent, depot.url, label, fetched.config)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                    }
+                }
+
+                if let err = lastError {
+                    throw MarcoError.networkFailure("多仓子仓库均无法读取（\(err.localizedDescription)）")
+                }
+                throw MarcoError.invalidFormat("多仓没有可读取的子仓库，地址失效或存在循环引用")
+            }
+        }
+
+        let state = WalkState(
+            rootOrigin: rootOrigin,
+            maxDepth: maxDepth,
+            maxRequests: maxRequests,
+            deadline: Date().addingTimeInterval(max(10, totalTimeoutSeconds)),
+            defaultGroup: defaultGroup,
+            isPrivate: isPrivate,
+            subscriptionId: subscriptionId,
+            defaultName: defaultName
+        )
+        let leaf = try await state.walk(client: self, catalog: initial, depth: 0, parentPrefix: "")
+        let allDepots = state.discoveredOrder.compactMap { state.discoveredByUrl[$0] }
+        let mergedLeafConfig = CmsConfig(
+            sites: leaf.config.sites,
+            lives: leaf.config.lives,
+            depots: allDepots,
+            parses: leaf.config.parses,
+            rules: leaf.config.rules,
+            ads: leaf.config.ads,
+            spider: leaf.config.spider
+        )
+        return ResolvedSubscriptionInput(
+            rawContent: leaf.raw,
+            origin: leaf.origin,
+            warehouseUrl: rootOrigin,
+            activeDepotUrl: leaf.origin,
+            activeDepotName: leaf.activeName,
+            depots: allDepots,
+            config: mergedLeafConfig
+        )
+    }
+
+    /// Resolves a user-selected sub-depot (including nested multi-depot branches) and merges
+    /// any newly discovered child branches into the preserved warehouse directory.
+    public func resolveDepotSwitch(
+        _ depot: CmsDepot,
+        existingDepots: [CmsDepot],
+        warehouseUrl: String = "",
+        defaultGroup: String = "默认分组",
+        isPrivate: Bool = false,
+        subscriptionId: String = ""
+    ) async throws -> ResolvedSubscriptionInput {
+        let resolved = try await resolveSubscriptionInput(
+            urlInput: depot.url,
+            defaultGroup: defaultGroup,
+            isPrivate: isPrivate || depot.isPrivate,
+            subscriptionId: subscriptionId,
+            defaultName: depot.name
+        )
+        var order: [String] = []
+        var byUrl: [String: CmsDepot] = [:]
+        for item in existingDepots + resolved.depots {
+            if byUrl[item.url] == nil {
+                order.append(item.url)
+            }
+            byUrl[item.url] = CmsDepot(
+                name: item.name,
+                url: item.url,
+                subscriptionId: subscriptionId.isEmpty ? item.subscriptionId : subscriptionId,
+                isPrivate: isPrivate || item.isPrivate
+            )
+        }
+        let mergedDepots = order.compactMap { byUrl[$0] }
+        let activeName = resolved.activeDepotName.isEmpty ? depot.name : resolved.activeDepotName
+        let finalWarehouse = !warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? warehouseUrl
+            : resolved.warehouseUrl
+        let mergedConfig = CmsConfig(
+            sites: resolved.config.sites,
+            lives: resolved.config.lives,
+            depots: mergedDepots,
+            parses: resolved.config.parses,
+            rules: resolved.config.rules,
+            ads: resolved.config.ads,
+            spider: resolved.config.spider
+        )
+        return ResolvedSubscriptionInput(
+            rawContent: resolved.rawContent,
+            origin: resolved.origin,
+            warehouseUrl: finalWarehouse,
+            activeDepotUrl: resolved.origin,
+            activeDepotName: activeName,
+            depots: mergedDepots,
+            config: mergedConfig
+        )
+    }
+
+    /// Resolves and merges 2+ selected sub-depots into a single unified JSON config with
+    /// automatic per-depot site grouping, per-depot `spider` JAR preservation, relative URL
+    /// normalization, and graceful tolerance of individually offline sub-depots.
+    public func mergeDepots(
+        _ selectedDepots: [CmsDepot],
+        allDepots: [CmsDepot],
+        warehouseUrl: String = "",
+        defaultGroup: String = "默认分组",
+        isPrivate: Bool = false,
+        subscriptionId: String = ""
+    ) async throws -> ResolvedSubscriptionInput {
+        guard !selectedDepots.isEmpty else {
+            throw MarcoError.invalidFormat("请至少选择一个子仓库")
+        }
+
+        var mergedSiteMaps: [[String: Any]] = []
+        var mergedLiveMaps: [Any] = []
+        var mergedParseMaps: [[String: Any]] = []
+        var mergedRuleMaps: [[String: Any]] = []
+        var mergedAds: [String] = []
+        var seenSiteKeys = Set<String>()
+        var seenLiveKeys = Set<String>()
+        var seenParseUrls = Set<String>()
+        var seenAds = Set<String>()
+
+        var directoryOrder: [String] = []
+        var directoryByUrl: [String: CmsDepot] = [:]
+        for d in allDepots {
+            if directoryByUrl[d.url] == nil { directoryOrder.append(d.url) }
+            directoryByUrl[d.url] = d
+        }
+
+        var succeededNames: [String] = []
+        var lastError: Error?
+
+        for depot in selectedDepots {
+            try Task.checkCancellation()
+            do {
+                let resolved = try await resolveSubscriptionInput(
+                    urlInput: depot.url,
+                    defaultGroup: depot.name.isEmpty ? defaultGroup : depot.name,
+                    isPrivate: isPrivate || depot.isPrivate,
+                    subscriptionId: subscriptionId,
+                    defaultName: depot.name
+                )
+                for discovered in resolved.depots {
+                    if directoryByUrl[discovered.url] == nil { directoryOrder.append(discovered.url) }
+                    directoryByUrl[discovered.url] = discovered
+                }
+
+                let depotLabel = depot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? (resolved.activeDepotName.isEmpty ? "子仓 \(succeededNames.count + 1)" : resolved.activeDepotName)
+                    : depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let cleaned = ConfigDecoder.stripJsonComments(ConfigDecoder.unpackConfigText(resolved.rawContent))
+                if let data = cleaned.data(using: .utf8),
+                   let rawAny = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+                   let rootObj = rawAny as? [String: Any]
+                {
+                    let leafSpiderRaw = (rootObj["spider"] as? String) ?? (rootObj["jar"] as? String) ?? ""
+                    let leafSpider = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: leafSpiderRaw)
+
+                    if let rawSites = rootObj["sites"] as? [Any] {
+                        for (idx, entry) in rawSites.enumerated() {
+                            guard var siteObj = entry as? [String: Any] else { continue }
+                            let rawApi = (siteObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            guard !rawApi.isEmpty else { continue }
+                            siteObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                            let rawKey = ((siteObj["key"] as? String) ?? (siteObj["name"] as? String) ?? "site-\(idx)")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            var uniqueKey = rawKey.isEmpty ? "site-\(idx)" : rawKey
+                            if !seenSiteKeys.insert(uniqueKey).inserted {
+                                uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)_\(idx)"
+                                seenSiteKeys.insert(uniqueKey)
+                            }
+                            siteObj["key"] = uniqueKey
+                            let existingGroup = (siteObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if existingGroup.isEmpty {
+                                siteObj["group"] = depotLabel
+                            }
+                            let existingJar = (siteObj["jar"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !existingJar.isEmpty {
+                                siteObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: existingJar)
+                            } else if !leafSpider.isEmpty {
+                                siteObj["jar"] = leafSpider
+                            }
+                            if let extStr = siteObj["ext"] as? String {
+                                let t = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if t.hasPrefix("./") || t.hasPrefix("../") {
+                                    siteObj["ext"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                                }
+                            } else if var extMap = siteObj["ext"] as? [String: Any] {
+                                for field in ["json", "url", "rule"] {
+                                    if let val = extMap[field] as? String {
+                                        let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if t.hasPrefix("./") || t.hasPrefix("../") {
+                                            extMap[field] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                                        }
+                                    }
+                                }
+                                siteObj["ext"] = extMap
+                            }
+                            mergedSiteMaps.append(siteObj)
+                        }
+                    }
+
+                    let rawLives: [Any] = {
+                        if let arr = rootObj["lives"] as? [Any] { return arr }
+                        if let single = rootObj["lives"], !(single is NSNull) { return [single] }
+                        return []
+                    }()
+                    for entry in rawLives {
+                        if let urlStr = entry as? String {
+                            let resolvedLive = CmsParser.resolveUrl(base: resolved.origin, relative: urlStr)
+                            if seenLiveKeys.insert(resolvedLive.lowercased()).inserted {
+                                mergedLiveMaps.append(["name": depotLabel, "url": resolvedLive, "group": depotLabel])
+                            }
+                        } else if var liveObj = entry as? [String: Any] {
+                            let rawUrl = (liveObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            let resolvedLive = rawUrl.isEmpty ? "" : CmsParser.resolveUrl(base: resolved.origin, relative: rawUrl)
+                            if !resolvedLive.isEmpty { liveObj["url"] = resolvedLive }
+                            let rawApi = (liveObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !rawApi.isEmpty {
+                                liveObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                            }
+                            let existingGroup = (liveObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if existingGroup.isEmpty { liveObj["group"] = depotLabel }
+                            let dedupKey = (!resolvedLive.isEmpty ? resolvedLive : rawApi).lowercased()
+                            if dedupKey.isEmpty || seenLiveKeys.insert(dedupKey).inserted {
+                                mergedLiveMaps.append(liveObj)
+                            }
+                        }
+                    }
+
+                    if let rawParses = rootObj["parses"] as? [Any] {
+                        for entry in rawParses {
+                            guard let p = entry as? [String: Any],
+                                  let pUrl = (p["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  !pUrl.isEmpty,
+                                  seenParseUrls.insert(pUrl).inserted
+                            else { continue }
+                            mergedParseMaps.append(p)
+                        }
+                    }
+
+                    if let rawRules = rootObj["rules"] as? [Any] {
+                        for entry in rawRules {
+                            if let r = entry as? [String: Any] {
+                                mergedRuleMaps.append(r)
+                            }
+                        }
+                    }
+
+                    if let rawAds = rootObj["ads"] as? [Any] {
+                        for entry in rawAds {
+                            if let s = entry as? String {
+                                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !t.isEmpty && seenAds.insert(t.lowercased()).inserted {
+                                    mergedAds.append(t)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Fallback when a sub-depot resolved to M3U/TXT/XML/Script rather than JSON object
+                    for site in resolved.config.sites {
+                        var uniqueKey = site.rawKey
+                        if !seenSiteKeys.insert(uniqueKey).inserted {
+                            uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)"
+                            seenSiteKeys.insert(uniqueKey)
+                        }
+                        mergedSiteMaps.append([
+                            "key": uniqueKey,
+                            "name": site.name,
+                            "type": site.type,
+                            "api": site.api,
+                            "ext": site.ext,
+                            "group": depotLabel,
+                        ])
+                    }
+                    for live in resolved.config.lives {
+                        if seenLiveKeys.insert(live.url.lowercased()).inserted {
+                            mergedLiveMaps.append(["name": live.name, "url": live.url, "group": depotLabel])
+                        }
+                    }
+                }
+
+                succeededNames.append(depotLabel)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+
+        guard !succeededNames.isEmpty else {
+            throw lastError ?? MarcoError.networkFailure("所选子仓库均无法读取，合并失败")
+        }
+
+        let mergedDepots = directoryOrder.compactMap { directoryByUrl[$0] }
+        let combinedObj: [String: Any] = [
+            "sites": mergedSiteMaps,
+            "lives": mergedLiveMaps,
+            "parses": mergedParseMaps,
+            "rules": mergedRuleMaps,
+            "ads": mergedAds,
+        ]
+        let combinedData = try JSONSerialization.data(withJSONObject: combinedObj, options: [.withoutEscapingSlashes])
+        let combinedJson = String(decoding: combinedData, as: UTF8.self)
+        let parsed = try CmsParser.parseConfig(
+            combinedJson,
+            origin: warehouseUrl,
+            defaultGroup: defaultGroup,
+            isPrivate: isPrivate,
+            subscriptionId: subscriptionId
+        )
+        let summaryLabel = succeededNames.count == 1
+            ? succeededNames[0]
+            : "已合并 \(succeededNames.count) 个子仓"
+        let finalConfig = CmsConfig(
+            sites: parsed.sites,
+            lives: parsed.lives,
+            depots: mergedDepots,
+            parses: parsed.parses,
+            rules: parsed.rules,
+            ads: parsed.ads,
+            spider: parsed.spider
+        )
+        return ResolvedSubscriptionInput(
+            rawContent: combinedJson,
+            origin: warehouseUrl,
+            warehouseUrl: warehouseUrl,
+            activeDepotUrl: warehouseUrl,
+            activeDepotName: summaryLabel,
+            depots: mergedDepots,
+            config: finalConfig
         )
     }
 

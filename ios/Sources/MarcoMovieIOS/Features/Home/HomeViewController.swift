@@ -584,7 +584,29 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         let title = current?.name ?? (sites.isEmpty ? "未配置片源" : "选择片源")
         sitePickerButton.setTitle("\(title) ▾", for: .normal)
 
-        var actions: [UIAction] = sites.map { site in
+        var children: [UIMenuElement] = []
+
+        let multiSubs = store.multiDepotSubscriptions()
+        if !multiSubs.isEmpty {
+            let depotActions: [UIAction] = multiSubs.map { sub in
+                let activeLabel = sub.activeDepotName.isEmpty ? "默认仓" : sub.activeDepotName
+                let itemTitle = multiSubs.count == 1
+                    ? "切换子仓库（共 \(sub.depots.count) 仓 · \(activeLabel)）…"
+                    : "\(sub.name)（\(sub.depots.count) 仓 · \(activeLabel)）…"
+                return UIAction(
+                    title: itemTitle,
+                    image: UIImage(systemName: "folder.badge.gearshape")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
+                        self?.loadInitialData()
+                    }
+                }
+            }
+            children.append(UIMenu(title: "多仓切换", options: .displayInline, children: depotActions))
+        }
+
+        let siteActions: [UIAction] = sites.map { site in
             let label = site.group.isEmpty ? site.name : "\(site.name) · \(site.group)"
             return UIAction(
                 title: label,
@@ -594,13 +616,17 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                 AppStateStore.shared.selectSite(site)
             }
         }
-        actions.append(UIAction(
+        if !siteActions.isEmpty {
+            children.append(UIMenu(title: "片源列表", options: .displayInline, children: siteActions))
+        }
+
+        children.append(UIAction(
             title: "导入或管理订阅源…",
             image: UIImage(systemName: "plus.circle")
         ) { [weak self] _ in
             self?.handleImportSourceTapped()
         })
-        sitePickerButton.menu = UIMenu(title: "切换片源", children: actions)
+        sitePickerButton.menu = UIMenu(title: "切换片源与多仓", children: children)
         updateBrandTitleVisibility()
     }
 
@@ -1184,14 +1210,14 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     private func presentQuickImportAlert() {
         let alert = UIAlertController(
             title: "导入订阅源",
-            message: "输入您的合规 TVBox / CatVod JSON 订阅地址，工具本身不内置或托管任何内容。",
+            message: "输入合规单仓/多仓（如 /dc）地址，或直接粘贴 JSON / Base64 配置；工具本身不内置或托管任何内容。",
             preferredStyle: .alert
         )
         alert.addTextField { tf in
             tf.placeholder = "订阅名称（选填）"
         }
         alert.addTextField { tf in
-            tf.placeholder = "https:// 订阅配置地址"
+            tf.placeholder = "https:// 订阅或多仓配置地址"
             tf.keyboardType = .URL
             tf.autocorrectionType = .no
             tf.autocapitalizationType = .none
@@ -1203,8 +1229,19 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             Task { [weak self] in
                 do {
-                    _ = try await AppStateStore.shared.addSubscriptionFromUrl(url, name: name)
+                    let saved = try await AppStateStore.shared.addSubscriptionFromUrl(
+                        url,
+                        name: name,
+                        isPrivate: AppStateStore.shared.isPrivacySpaceUnlocked
+                    )
                     self?.loadInitialData()
+                    if !saved.depots.isEmpty {
+                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
+                        self?.showToastAlert(
+                            title: "多仓导入成功",
+                            message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)。点击右上角片源菜单可随时切换或合并子仓库。"
+                        )
+                    }
                 } catch {
                     self?.showToastAlert(title: "导入失败", message: error.localizedDescription)
                 }

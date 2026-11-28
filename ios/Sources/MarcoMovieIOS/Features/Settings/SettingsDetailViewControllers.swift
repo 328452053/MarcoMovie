@@ -144,7 +144,13 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
                 return cell
             }
             let sub = subscriptions[indexPath.row]
-            let depotNote = sub.activeDepotName.isEmpty ? "" : " · 仓：\(sub.activeDepotName)"
+            let depotNote: String = {
+                if !sub.depots.isEmpty {
+                    let activePart = sub.activeDepotName.isEmpty ? "" : " · 当前：\(sub.activeDepotName)"
+                    return " · 多仓(\(sub.depots.count))\(activePart)"
+                }
+                return sub.activeDepotName.isEmpty ? "" : " · 仓：\(sub.activeDepotName)"
+            }()
             let privNote = sub.isEffectivelyPrivate ? " · 隐私" : ""
             return makeSubtitleCell(
                 title: sub.name,
@@ -224,10 +230,14 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     }
 
     private func promptAddUrlSubscription() {
-        let alert = UIAlertController(title: "添加远程订阅源", message: "输入您的自有合规订阅 URL。", preferredStyle: .alert)
+        let alert = UIAlertController(
+            title: "添加远程订阅源",
+            message: "输入您的自有合规订阅 URL（支持单仓、多仓 /dc 与 Base64/隐写配置）。",
+            preferredStyle: .alert
+        )
         alert.addTextField { $0.placeholder = "名称（选填）" }
         alert.addTextField {
-            $0.placeholder = "https:// 订阅地址"
+            $0.placeholder = "https:// 订阅或多仓地址"
             $0.keyboardType = .URL
             $0.autocapitalizationType = .none
         }
@@ -238,12 +248,19 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
             guard !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             Task { [weak self] in
                 do {
-                    _ = try await AppStateStore.shared.addSubscriptionFromUrl(
+                    let saved = try await AppStateStore.shared.addSubscriptionFromUrl(
                         url,
                         name: name,
                         isPrivate: AppStateStore.shared.isPrivacySpaceUnlocked
                     )
                     self?.reloadList()
+                    if !saved.depots.isEmpty {
+                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
+                        self?.showMessage(
+                            title: "多仓导入成功",
+                            message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)（\(saved.siteCount) 站点 / \(saved.liveCount) 直播）。"
+                        )
+                    }
                 } catch {
                     self?.showMessage(title: "导入失败", message: error.localizedDescription)
                 }
@@ -253,30 +270,63 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     }
 
     private func promptAddJsonSubscription() {
-        let alert = UIAlertController(title: "导入本地 JSON 配置", message: "粘贴完整 JSON 文本内容。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "导入本地 JSON 配置", message: "粘贴完整单仓或多仓 JSON 文本内容。", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "订阅名称" }
         alert.addTextField { $0.placeholder = "粘贴 JSON 文本" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             let name = alert?.textFields?.first?.text ?? "本地订阅"
             let raw = alert?.textFields?.last?.text ?? ""
-            do {
-                _ = try AppStateStore.shared.addSubscriptionFromRawJson(
-                    raw,
-                    name: name,
-                    isPrivate: AppStateStore.shared.isPrivacySpaceUnlocked
-                )
-                self?.reloadList()
-            } catch {
-                self?.showMessage(title: "解析失败", message: error.localizedDescription)
+            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            Task { [weak self] in
+                do {
+                    let saved = try await AppStateStore.shared.addSubscriptionFromRawInput(
+                        raw,
+                        name: name,
+                        isPrivate: AppStateStore.shared.isPrivacySpaceUnlocked
+                    )
+                    self?.reloadList()
+                    if !saved.depots.isEmpty {
+                        let active = saved.activeDepotName.isEmpty ? "默认仓" : saved.activeDepotName
+                        self?.showMessage(
+                            title: "多仓导入成功",
+                            message: "已解析 \(saved.depots.count) 个子仓库，当前默认：\(active)。"
+                        )
+                    }
+                } catch {
+                    self?.showMessage(title: "解析失败", message: error.localizedDescription)
+                }
             }
         })
         present(alert, animated: true)
     }
 
     private func presentSubscriptionActions(_ sub: SubscriptionEntry, sourceView: UIView?) {
-        let sheet = UIAlertController(title: sub.name, message: sub.url.isEmpty ? "本地 JSON 配置" : sub.url, preferredStyle: .actionSheet)
+        let detailMsg: String = {
+            if !sub.warehouseUrl.isEmpty {
+                let active = sub.activeDepotName.isEmpty ? "默认仓" : sub.activeDepotName
+                return "多仓（\(sub.depots.count) 仓）· 当前：\(active)\n\(sub.warehouseUrl)"
+            }
+            return sub.url.isEmpty ? "本地 JSON 配置" : sub.url
+        }()
+        let sheet = UIAlertController(title: sub.name, message: detailMsg, preferredStyle: .actionSheet)
         anchorActionSheet(sheet, to: sourceView)
+
+        if !sub.depots.isEmpty {
+            sheet.addAction(UIAlertAction(title: "切换 / 合并子仓库（共 \(sub.depots.count) 个）…", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                let picker = MultiDepotPickerViewController(subscription: sub) { [weak self] _ in
+                    self?.reloadList()
+                }
+                if let nav = self.navigationController {
+                    nav.pushViewController(picker, animated: true)
+                } else {
+                    MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
+                        self?.reloadList()
+                    }
+                }
+            })
+        }
 
         if !sub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -286,9 +336,10 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
                     do {
                         let updated = try await AppStateStore.shared.refreshSubscription(sub)
                         self?.reloadList()
+                        let depotInfo = updated.depots.isEmpty ? "" : " · 共 \(updated.depots.count) 仓"
                         self?.showMessage(
                             title: "订阅已刷新",
-                            message: "「\(updated.name)」已更新（\(updated.siteCount) 站点 / \(updated.liveCount) 直播）。"
+                            message: "「\(updated.name)」已更新（\(updated.siteCount) 站点 / \(updated.liveCount) 直播\(depotInfo)）。"
                         )
                     } catch {
                         self?.showMessage(title: "刷新失败", message: error.localizedDescription)
@@ -297,21 +348,6 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
             })
         }
 
-        if !sub.depots.isEmpty {
-            for depot in sub.depots.prefix(8) {
-                let mark = (depot.name == sub.activeDepotName) ? "✓ " : ""
-                sheet.addAction(UIAlertAction(title: "\(mark)切换仓库：\(depot.name)", style: .default) { [weak self] _ in
-                    Task { [weak self] in
-                        do {
-                            try await AppStateStore.shared.switchDepot(depot, for: sub)
-                            self?.reloadList()
-                        } catch {
-                            self?.showMessage(title: "切仓失败", message: error.localizedDescription)
-                        }
-                    }
-                })
-            }
-        }
         sheet.addAction(UIAlertAction(title: sub.enabled ? "禁用此订阅" : "启用此订阅", style: .default) { [weak self] _ in
             var all = AppStateStore.shared.storage.subscriptions()
             if let idx = all.firstIndex(where: { $0.id == sub.id }) {
