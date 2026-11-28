@@ -338,10 +338,12 @@ public struct SiteOverride: Codable, Hashable, Sendable {
         self.ext = try c.decodeIfPresent(String.self, forKey: .ext)
         self.searchable = try c.decodeIfPresent(Bool.self, forKey: .searchable)
         self.jar = try c.decodeIfPresent(String.self, forKey: .jar)
-        self.hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
-            ?? (try lc.decodeIfPresent(Bool.self, forKey: .isHidden))
-        self.isPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
-            ?? (try lc.decodeIfPresent(Bool.self, forKey: .legacyPrivate))
+        let rawHidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
+        let legacyHidden = try lc.decodeIfPresent(Bool.self, forKey: .isHidden)
+        self.hidden = rawHidden ?? legacyHidden
+        let rawPrivate = try c.decodeIfPresent(Bool.self, forKey: .isPrivate)
+        let legacyPrivate = try lc.decodeIfPresent(Bool.self, forKey: .legacyPrivate)
+        self.isPrivate = rawPrivate ?? legacyPrivate
     }
 
     public static func fromDictionary(_ dict: [String: Any]) -> SiteOverride {
@@ -2272,9 +2274,9 @@ public struct FavoriteItem: Codable, Hashable, Identifiable, Sendable {
         self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         self.poster = try c.decodeIfPresent(String.self, forKey: .poster) ?? ""
         self.remarks = try c.decodeIfPresent(String.self, forKey: .remarks) ?? ""
-        let upd = (try c.decodeIfPresent(Int64.self, forKey: .updated))
-            ?? (try lc.decodeIfPresent(Int64.self, forKey: .addedAt))
-            ?? 0
+        let rawUpdated = try c.decodeIfPresent(Int64.self, forKey: .updated)
+        let rawAddedAt = try lc.decodeIfPresent(Int64.self, forKey: .addedAt)
+        let upd = rawUpdated ?? rawAddedAt ?? 0
         self.updated = max(0, upd)
     }
 
