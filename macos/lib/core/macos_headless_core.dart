@@ -581,6 +581,8 @@ class MacosHeadlessCoreBridge {
         return _rpcRefreshSubscriptions(args);
       case 'switchDepot':
         return _rpcSwitchDepot(args);
+      case 'mergeDepots':
+        return _rpcMergeDepots(args);
       case 'updateSubscription':
         return _rpcUpdateSubscription(args);
       case 'deleteSubscription':
@@ -1131,6 +1133,130 @@ class MacosHeadlessCoreBridge {
     return _buildAppSnapshot();
   }
 
+  Future<Map<String, dynamic>> _rpcMergeDepots(
+    Map<String, dynamic> args,
+  ) async {
+    final rawList = args['depots'];
+    if (rawList is! List || rawList.isEmpty) {
+      throw const _RpcException('invalid_args', '请至少选择一个要合并的子仓库');
+    }
+    final isPrivate = _bool(args, 'isPrivate', _privateUnlocked);
+    final specs = <({String name, String url})>[];
+    final seenUrls = <String>{};
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final rawUrl = (item['url'] ?? '').toString().trim();
+      final normalizedUrl = CmsParser.extractAndNormalizeUrl(rawUrl);
+      if (normalizedUrl.isEmpty || !seenUrls.add(normalizedUrl)) continue;
+      final rawName = (item['name'] ?? '').toString().trim();
+      specs.add((
+        name: rawName.isEmpty ? '子仓库 ${specs.length + 1}' : rawName,
+        url: normalizedUrl,
+      ));
+      if (specs.length >= 16) break;
+    }
+    if (specs.isEmpty) {
+      throw const _RpcException('invalid_args', '所选子仓库地址无效');
+    }
+
+    emitEvent('refreshProgress', <String, dynamic>{
+      'completed': 0,
+      'total': specs.length,
+      'message': '正在读取并合并 ${specs.length} 个子仓库…',
+    });
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final resolvedSlots = List<SubscriptionEntry?>.filled(specs.length, null);
+    final failedSlots = List<String?>.filled(specs.length, null);
+    var completed = 0;
+    var nextIndex = 0;
+    final workerCount = specs.length < 4 ? specs.length : 4;
+
+    Future<void> worker() async {
+      while (true) {
+        final idx = nextIndex++;
+        if (idx >= specs.length) return;
+        final spec = specs[idx];
+        final subId = 'sub_${now}_depot_$idx';
+        try {
+          final resolved = await client
+              .resolveConfigInput(
+                urlInput: spec.url,
+                defaultGroup: spec.name,
+                isPrivate: isPrivate,
+                subscriptionId: subId,
+                defaultName: spec.name,
+              )
+              .timeout(const Duration(seconds: 12));
+          final fmt = CmsParser.detectSubscriptionFormat(
+            resolved.rawConfig,
+            origin: resolved.origin,
+          );
+          if (resolved.config.sites.isEmpty &&
+              resolved.config.lives.isEmpty &&
+              resolved.depots.isEmpty) {
+            failedSlots[idx] = spec.name;
+          } else {
+            resolvedSlots[idx] = SubscriptionEntry(
+              id: subId,
+              name: spec.name,
+              url: resolved.origin,
+              warehouseUrl: resolved.depots.isEmpty ? '' : spec.url,
+              activeDepotName: resolved.activeDepotName,
+              depots: resolved.depots,
+              group: spec.name,
+              format: resolved.depots.isNotEmpty ? '多仓' : fmt,
+              isPrivate: isPrivate,
+              enabled: true,
+              rawContent: resolved.rawConfig,
+              siteCount: resolved.config.supportedSites.length,
+              liveCount: resolved.config.lives.length,
+              updatedAt: now + idx,
+            );
+          }
+        } on Object {
+          failedSlots[idx] = spec.name;
+        } finally {
+          completed++;
+          if (!_disposed) {
+            emitEvent('refreshProgress', <String, dynamic>{
+              'completed': completed,
+              'total': specs.length,
+              'message':
+                  '正在合并子仓库：$completed/${specs.length}（${spec.name}）',
+            });
+          }
+        }
+      }
+    }
+
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+
+    final imported = resolvedSlots.whereType<SubscriptionEntry>().toList();
+    final failedNames = failedSlots.whereType<String>().toList();
+    if (imported.isEmpty) {
+      throw _RpcException(
+        'merge_failed',
+        failedNames.isEmpty
+            ? '所选子仓库均无法读取，请稍后重试'
+            : '所选子仓库读取失败（${failedNames.take(3).join("、")}）',
+      );
+    }
+
+    await storage.upsertSubscriptions(imported);
+    final summaryMsg = failedNames.isEmpty
+        ? '已合并导入 ${imported.length} 个子仓库并自动分组'
+        : '已合并 ${imported.length} 个子仓库（跳过 ${failedNames.length} 个失效仓：${failedNames.take(2).join("、")}）';
+
+    return <String, dynamic>{
+      'importedCount': imported.length,
+      'failedCount': failedNames.length,
+      'failedNames': failedNames,
+      'message': summaryMsg,
+      'snapshot': await _buildAppSnapshot(),
+    };
+  }
+
   Future<Map<String, dynamic>> _rpcUpdateSubscription(
     Map<String, dynamic> args,
   ) async {
@@ -1508,7 +1634,14 @@ class MacosHeadlessCoreBridge {
         ? visible
         : visible.where((s) => requestedSiteKeys.contains(s.key)).toList();
 
-    final stream = client.searchAcrossSites(targets, keyword);
+    final searchConcurrency = targets.length >= 60
+        ? 10
+        : (targets.length >= 24 ? 8 : CmsClient.defaultSearchConcurrency);
+    final stream = client.searchAcrossSites(
+      targets,
+      keyword,
+      maxConcurrency: searchConcurrency,
+    );
     final pendingBatches = <Future<void>>[];
     late final StreamSubscription<(CmsSite, List<CmsVideo>)> sub;
     sub = stream.listen(
@@ -4026,12 +4159,28 @@ class MacosHeadlessCoreBridge {
     return all.where((s) => !s.isEffectivelyPrivate).toList(growable: false);
   }
 
+  bool _isTvBoxConfigPseudoSite(CmsSite s) => RegExp(
+        r'^csp_(?:.*config.*|mypan.*)$',
+        caseSensitive: false,
+      ).hasMatch(s.api.trim());
+
   List<CmsSite> _visibleSites() {
     final cfg = storage.loadSavedConfig();
     if (cfg == null) return const <CmsSite>[];
-    return _privateUnlocked
+    final raw = _privateUnlocked
         ? cfg.privateSupportedSites
         : cfg.publicSupportedSites;
+    final hasNonUtility =
+        raw.any((s) => !CspBridge.isPickerHiddenUtilitySite(s));
+    if (!hasNonUtility) return raw;
+    final currentKey =
+        _privateUnlocked ? _selectedPrivateSiteKey : storage.selectedSiteKey;
+    return raw
+        .where(
+          (s) =>
+              !CspBridge.isPickerHiddenUtilitySite(s) || s.key == currentKey,
+        )
+        .toList(growable: false);
   }
 
   List<LiveSource> _visibleLives() {
@@ -4067,13 +4216,56 @@ class MacosHeadlessCoreBridge {
       return candidate;
     }
     final firstSupported = visible.cast<CmsSite?>().firstWhere(
-          (s) => s != null && s.supported && !CspBridge.isBannerNoticeSite(s),
+          (s) =>
+              s != null &&
+              s.supported &&
+              !CspBridge.isPickerHiddenUtilitySite(s) &&
+              !CspBridge.isMyDriveSite(s) &&
+              !_isTvBoxConfigPseudoSite(s),
           orElse: () => visible.cast<CmsSite?>().firstWhere(
-                (s) => s != null && s.supported,
-                orElse: () => visible.first,
+                (s) =>
+                    s != null &&
+                    s.supported &&
+                    !CspBridge.isBannerNoticeSite(s),
+                orElse: () => visible.cast<CmsSite?>().firstWhere(
+                      (s) => s != null && s.supported,
+                      orElse: () => visible.first,
+                    ),
               ),
         );
     return firstSupported?.key ?? '';
+  }
+
+  ({String name, String url}) _effectiveActiveDepotInfo() {
+    final subs = _visibleSubscriptions().where((s) => s.enabled).toList();
+    final activeSite = _resolveActiveSite();
+    if (activeSite != null && activeSite.subscriptionId.isNotEmpty) {
+      for (final sub in subs) {
+        if (sub.id == activeSite.subscriptionId && sub.depots.isNotEmpty) {
+          final name = sub.activeDepotName.trim().isNotEmpty
+              ? sub.activeDepotName.trim()
+              : (sub.depots
+                      .cast<CmsDepot?>()
+                      .firstWhere((d) => d?.url == sub.url, orElse: () => null)
+                      ?.name ??
+                  '');
+          return (name: name, url: sub.url);
+        }
+      }
+    }
+    for (final sub in subs) {
+      if (sub.depots.isNotEmpty) {
+        final name = sub.activeDepotName.trim().isNotEmpty
+            ? sub.activeDepotName.trim()
+            : (sub.depots
+                    .cast<CmsDepot?>()
+                    .firstWhere((d) => d?.url == sub.url, orElse: () => null)
+                    ?.name ??
+                '');
+        return (name: name, url: sub.url);
+      }
+    }
+    return (name: _privateUnlocked ? '' : storage.activeDepotName, url: '');
   }
 
   CmsSite? _resolveActiveSite() {
@@ -4247,6 +4439,7 @@ class MacosHeadlessCoreBridge {
     final removedEntries =
         storage.getRemovedSiteEntries(privateMode: _privateUnlocked);
     final noticeState = _readOfficialNoticeState(prefs);
+    final activeDepot = _effectiveActiveDepotInfo();
 
     return <String, dynamic>{
       'appVersion': _appVersion,
@@ -4254,7 +4447,8 @@ class MacosHeadlessCoreBridge {
       'officialNoticeAckVersion': noticeState.ackVersion,
       'officialNoticeAcknowledged': noticeState.acknowledged,
       'selectedSiteKey': _effectiveSelectedSiteKey(),
-      'activeDepotName': storage.activeDepotName,
+      'activeDepotName': activeDepot.name,
+      'activeDepotUrl': activeDepot.url,
       'settings': _serializeSettings(prefs),
       'subscriptions':
           _visibleSubscriptions().map(_serializeSubscription).toList(),
@@ -4299,7 +4493,12 @@ class MacosHeadlessCoreBridge {
         'updatedAt': s.updatedAt,
         'warehouseUrl': s.warehouseUrl,
         'activeDepotName': s.activeDepotName,
-        'depots': s.depots.map(_serializeDepot).toList(),
+        'depots': [
+          for (final d in s.depots)
+            _serializeDepot(
+              CmsDepot(name: d.name, url: d.url, subscriptionId: s.id),
+            ),
+        ],
       };
 
   Map<String, dynamic> _serializeSite(CmsSite s) => <String, dynamic>{

@@ -1551,9 +1551,31 @@ class StorageService {
                 (s.warehouseUrl.isEmpty && entry.url.isNotEmpty && s.url == entry.url))),
       );
       if (existingIdx >= 0) {
-        current[existingIdx] = entry.copyWith(id: current[existingIdx].id);
+        final preservedId = current[existingIdx].id;
+        current[existingIdx] = entry.copyWith(
+          id: preservedId,
+          depots: [
+            for (final d in entry.depots)
+              CmsDepot(
+                name: d.name,
+                url: d.url,
+                subscriptionId: preservedId,
+              ),
+          ],
+        );
       } else {
-        current.add(entry);
+        current.add(
+          entry.copyWith(
+            depots: [
+              for (final d in entry.depots)
+                CmsDepot(
+                  name: d.name,
+                  url: d.url,
+                  subscriptionId: entry.id,
+                ),
+            ],
+          ),
+        );
       }
     }
     await saveSubscriptions(current);
@@ -1600,8 +1622,17 @@ class StorageService {
       final availPublic = merged.publicAvailableSites;
       if (availPublic.isNotEmpty) {
         final preferredDefault = availPublic.firstWhere(
-          (s) => !CspBridge.isBannerNoticeSite(s),
-          orElse: () => availPublic.first,
+          (s) =>
+              !CspBridge.isPickerHiddenUtilitySite(s) &&
+              !CspBridge.isMyDriveSite(s) &&
+              !RegExp(
+                r'^csp_(?:.*config.*|mypan.*)$',
+                caseSensitive: false,
+              ).hasMatch(s.api.trim()),
+          orElse: () => availPublic.firstWhere(
+            (s) => !CspBridge.isBannerNoticeSite(s),
+            orElse: () => availPublic.first,
+          ),
         );
         await _prefs.setString(
           keySelectedSite,
@@ -1666,7 +1697,20 @@ class StorageService {
           '订阅「${existing.name}」校验失败：未解析出有效片源、直播或子仓库',
         );
       }
+      final normalizedDepots = candidate.depots.isNotEmpty
+          ? [
+              for (final d in candidate.depots)
+                CmsDepot(
+                  name: d.name,
+                  url: d.url,
+                  subscriptionId: existing.id,
+                ),
+            ]
+          : existing.depots;
       final committed = existing.copyWith(
+        name: candidate.name.trim().isNotEmpty
+            ? candidate.name.trim()
+            : existing.name,
         url: candidate.url.trim().isNotEmpty ? candidate.url.trim() : existing.url,
         warehouseUrl: candidate.warehouseUrl.trim().isNotEmpty
             ? candidate.warehouseUrl.trim()
@@ -1674,7 +1718,7 @@ class StorageService {
         activeDepotName: candidate.activeDepotName.trim().isNotEmpty
             ? candidate.activeDepotName.trim()
             : existing.activeDepotName,
-        depots: candidate.depots.isNotEmpty ? candidate.depots : existing.depots,
+        depots: normalizedDepots,
         format: candidate.format.trim().isNotEmpty
             ? candidate.format.trim()
             : existing.format,

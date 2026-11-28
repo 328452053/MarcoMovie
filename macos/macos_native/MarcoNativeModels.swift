@@ -1742,6 +1742,7 @@ struct MarcoAppSnapshot: Codable {
   let officialNoticeAckVersion: String
   let selectedSiteKey: String
   let activeDepotName: String
+  let activeDepotUrl: String
   let settings: MarcoSettings
   let subscriptions: [MarcoSubscription]
   let depots: [MarcoDepot]
@@ -1767,6 +1768,7 @@ struct MarcoAppSnapshot: Codable {
     self.officialNoticeAckVersion = c.decodeString(.officialNoticeAckVersion)
     self.selectedSiteKey = c.decodeString(.selectedSiteKey)
     self.activeDepotName = c.decodeString(.activeDepotName)
+    self.activeDepotUrl = c.decodeString(.activeDepotUrl)
     self.settings = (try? c.decodeIfPresent(MarcoSettings.self, forKey: .settings)) ?? MarcoSettings()
     self.subscriptions = (try? c.decodeIfPresent([MarcoSubscription].self, forKey: .subscriptions)) ?? []
     self.depots = (try? c.decodeIfPresent([MarcoDepot].self, forKey: .depots)) ?? []

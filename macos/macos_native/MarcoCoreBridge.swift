@@ -311,6 +311,14 @@ private struct MarcoBridgeSubscriptionRefreshRes: Decodable {
   let snapshot: MarcoAppSnapshot?
 }
 
+private struct MarcoBridgeMergeDepotsRes: Decodable {
+  let importedCount: Int
+  let failedCount: Int
+  let failedNames: [String]?
+  let message: String
+  let snapshot: MarcoAppSnapshot?
+}
+
 private struct MarcoBridgeDownloadEnqueueRes: Decodable {
   let addedCount: Int?
   let downloads: [MarcoDownloadTask]
@@ -371,6 +379,8 @@ final class MarcoAppStore: ObservableObject {
   @Published var showImportConfigSheet = false
   @Published var showEmbyConnectSheet = false
   @Published var showSubscriptionManagerSheet = false
+  @Published var showMultiDepotSheet = false
+  @Published var multiDepotTargetSubId: String? = nil
   @Published var showNetdiskSheet = false
   @Published var showPrivacyPinSheet = false
   @Published var showUpdateSheet = false
@@ -386,6 +396,8 @@ final class MarcoAppStore: ObservableObject {
   @Published var subscriptions: [MarcoSubscription] = []
   @Published var depots: [MarcoDepot] = []
   @Published var activeDepotName = ""
+  @Published var activeDepotUrl = ""
+  @Published var isSwitchingDepot = false
   @Published var sites: [MarcoSite] = []
   @Published var removedSiteKeys: [String] = []
   @Published var selectedSiteKey = ""
@@ -660,6 +672,7 @@ final class MarcoAppStore: ObservableObject {
     officialNoticeAckVersion = snapshot.officialNoticeAckVersion
     selectedSiteKey = snapshot.selectedSiteKey
     activeDepotName = snapshot.activeDepotName
+    activeDepotUrl = snapshot.activeDepotUrl
     settings = snapshot.settings
     subscriptions = snapshot.subscriptions
     depots = snapshot.depots
@@ -1353,6 +1366,27 @@ final class MarcoAppStore: ObservableObject {
 
   // MARK: - Subscriptions, Import, Emby, Depots
 
+  func isDepotActive(_ depot: MarcoDepot) -> Bool {
+    if !depot.subscriptionId.isEmpty,
+       let sub = subscriptions.first(where: { $0.id == depot.subscriptionId }) {
+      if !sub.url.isEmpty && !depot.url.isEmpty {
+        return sub.url == depot.url
+      }
+      if !sub.activeDepotName.isEmpty {
+        return sub.activeDepotName == depot.name
+      }
+    }
+    if !activeDepotUrl.isEmpty && !depot.url.isEmpty {
+      return activeDepotUrl == depot.url
+    }
+    return !activeDepotName.isEmpty && activeDepotName == depot.name
+  }
+
+  func openMultiDepotManager(subscriptionId: String? = nil) {
+    multiDepotTargetSubId = subscriptionId
+    showMultiDepotSheet = true
+  }
+
   func importConfig(
     url: String = "",
     rawText: String = "",
@@ -1361,6 +1395,7 @@ final class MarcoAppStore: ObservableObject {
     isPrivate: Bool = false,
     name: String = ""
   ) async -> Bool {
+    let priorDepotCount = depots.count
     do {
       let snapshot: MarcoAppSnapshot = try await bridge.call(
         "importConfig",
@@ -1374,7 +1409,14 @@ final class MarcoAppStore: ObservableObject {
         ]
       )
       applySnapshot(snapshot)
-      showToast("配置源导入成功")
+      selectedCategoryId = ""
+      categoryVideos = []
+      if snapshot.depots.count > priorDepotCount && !snapshot.depots.isEmpty {
+        let currentLabel = snapshot.activeDepotName.isEmpty ? "默认子仓" : snapshot.activeDepotName
+        showToast("已导入多仓配置（共 \(snapshot.depots.count) 个子仓库，当前：\(currentLabel)）")
+      } else {
+        showToast("配置源导入成功")
+      }
       await loadHome(forceRefresh: true)
       return true
     } catch {
@@ -1434,7 +1476,12 @@ final class MarcoAppStore: ObservableObject {
     }
   }
 
-  func switchDepot(_ depot: MarcoDepot) async {
+  @discardableResult
+  func switchDepot(_ depot: MarcoDepot) async -> Bool {
+    guard !isSwitchingDepot else { return false }
+    isSwitchingDepot = true
+    defer { isSwitchingDepot = false }
+    showToast("正在切换子仓库：\(depot.name)…")
     do {
       let snapshot: MarcoAppSnapshot = try await bridge.call(
         "switchDepot",
@@ -1445,10 +1492,45 @@ final class MarcoAppStore: ObservableObject {
         ]
       )
       applySnapshot(snapshot)
-      showToast("已切换仓库：\(depot.name)")
+      selectedCategoryId = ""
+      categoryVideos = []
+      showToast("已切换至子仓库：\(depot.name)")
       await loadHome(forceRefresh: true)
+      return true
     } catch {
-      showToast("切换仓库失败：\(error.localizedDescription)", isError: true)
+      showToast("切换失败（已保留原线路）：\(error.localizedDescription)", isError: true)
+      return false
+    }
+  }
+
+  func mergeDepots(_ selected: [MarcoDepot], isPrivate: Bool? = nil) async -> Bool {
+    guard !selected.isEmpty, !isSwitchingDepot else { return false }
+    isSwitchingDepot = true
+    defer { isSwitchingDepot = false }
+    let items: [[String: Any]] = selected.map { d -> [String: Any] in
+      [
+        "name": d.name,
+        "url": d.url,
+        "subscriptionId": d.subscriptionId,
+      ]
+    }
+    var params: [String: Any] = ["depots": items]
+    if let priv = isPrivate {
+      params["isPrivate"] = priv
+    }
+    do {
+      let res: MarcoBridgeMergeDepotsRes = try await bridge.call("mergeDepots", params: params)
+      if let snap = res.snapshot {
+        applySnapshot(snap)
+      }
+      selectedCategoryId = ""
+      categoryVideos = []
+      showToast(res.message.isEmpty ? "已合并导入 \(res.importedCount) 个子仓库" : res.message)
+      await loadHome(forceRefresh: true)
+      return true
+    } catch {
+      showToast("合并子仓库失败：\(error.localizedDescription)", isError: true)
+      return false
     }
   }
 

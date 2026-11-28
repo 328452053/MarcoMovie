@@ -579,13 +579,25 @@ struct MarcoSubscriptionManagerSheet: View {
                 .background(Color.purple.opacity(0.14), in: Capsule())
             }
 
-            Text("\(sub.siteCount) 片源 · \(sub.liveCount) 直播")
-              .font(.caption)
+            Text(
+              sub.depots.isEmpty
+                ? "\(sub.siteCount) 片源 · \(sub.liveCount) 直播"
+                : "\(sub.depots.count) 子仓 · 当前 \(sub.siteCount) 片源 · \(sub.liveCount) 直播"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+
+          if !sub.warehouseUrl.isEmpty && sub.warehouseUrl != sub.url {
+            Text("多仓总入口：\(sub.warehouseUrl)")
+              .font(.system(size: 11, design: .monospaced))
               .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.middle)
           }
 
           if !sub.url.isEmpty {
-            Text(sub.url)
+            Text(sub.depots.isEmpty ? sub.url : "当前子仓：\(sub.url)")
               .font(.system(size: 11, design: .monospaced))
               .foregroundStyle(.secondary)
               .lineLimit(1)
@@ -615,12 +627,14 @@ struct MarcoSubscriptionManagerSheet: View {
         if !sub.depots.isEmpty {
           Menu {
             ForEach(sub.depots) { depot in
+              let isActive = (!sub.url.isEmpty && depot.url == sub.url)
+                || (sub.url.isEmpty && depot.name == sub.activeDepotName)
               Button {
                 Task { await store.switchDepot(depot) }
               } label: {
                 HStack {
                   Text(depot.name)
-                  if depot.name == sub.activeDepotName {
+                  if isActive {
                     Image(systemName: "checkmark")
                   }
                 }
@@ -628,13 +642,25 @@ struct MarcoSubscriptionManagerSheet: View {
             }
           } label: {
             Label(
-              sub.activeDepotName.isEmpty ? "切换多仓 (\(sub.depots.count))" : "当前仓：\(sub.activeDepotName)",
+              sub.activeDepotName.isEmpty ? "切换子仓 (\(sub.depots.count))" : "当前仓：\(sub.activeDepotName)",
               systemImage: "shippingbox"
             )
             .font(.caption)
           }
           .menuStyle(.button)
           .controlSize(.small)
+          .disabled(store.isSwitchingDepot)
+
+          Button {
+            dismiss()
+            store.openMultiDepotManager(subscriptionId: sub.id)
+          } label: {
+            Label("搜索/合并子仓…", systemImage: "checklist")
+              .font(.caption)
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+          .disabled(store.isSwitchingDepot)
         }
 
         Spacer()
@@ -1805,5 +1831,307 @@ struct MarcoAuthorContactSheet: View {
       .padding(14)
     }
     .frame(width: 430)
+  }
+}
+
+// MARK: - 9. Multi-Depot Explorer & Batch Merge Sheet
+
+@MainActor
+struct MarcoMultiDepotSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  var explicitSubscriptionId: String? = nil
+  @Environment(\.dismiss) private var dismiss
+
+  @State private var searchText = ""
+  @State private var selectedDepotUrls: Set<String> = []
+  @State private var switchingDepotUrl: String? = nil
+  @State private var isMerging = false
+
+  private var targetSubscriptionId: String? {
+    explicitSubscriptionId ?? store.multiDepotTargetSubId
+  }
+
+  private var targetSubscription: MarcoSubscription? {
+    if let sid = targetSubscriptionId, !sid.isEmpty {
+      return store.subscriptions.first(where: { $0.id == sid })
+    }
+    return store.subscriptions.first(where: { !$0.depots.isEmpty })
+  }
+
+  private var allCandidateDepots: [MarcoDepot] {
+    if let sub = targetSubscription, !sub.depots.isEmpty {
+      return sub.depots
+    }
+    return store.depots
+  }
+
+  private var filteredDepots: [MarcoDepot] {
+    let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.isEmpty else { return allCandidateDepots }
+    return allCandidateDepots.filter { depot in
+      depot.name.lowercased().contains(q) || depot.url.lowercased().contains(q)
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      headerBar
+
+      Divider()
+
+      toolbarFilterBar
+
+      Divider()
+
+      if filteredDepots.isEmpty {
+        VStack {
+          Spacer()
+          MarcoEmptyStateCard(
+            symbol: "shippingbox",
+            title: allCandidateDepots.isEmpty ? "暂无多仓目录" : "未找到匹配的子仓库",
+            message: allCandidateDepots.isEmpty
+              ? "请先导入包含 urls / storeHouse 的多仓配置链接。"
+              : "请尝试更换关键词，或清空搜索框查看全部 \(allCandidateDepots.count) 个子仓库。"
+          )
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(filteredDepots.enumerated()), id: \.element.id) { idx, depot in
+              depotRow(depot, index: idx + 1)
+            }
+          }
+          .padding(16)
+        }
+      }
+
+      Divider()
+
+      footerBar
+    }
+    .frame(width: 680, height: 560)
+  }
+
+  private var headerBar: some View {
+    HStack(spacing: 10) {
+      Label("多仓目录管理与合并导入", systemImage: "shippingbox.fill")
+        .font(.headline)
+
+      Text("共 \(allCandidateDepots.count) 个子仓库")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      if let sub = targetSubscription, !sub.activeDepotName.isEmpty {
+        Text("当前：\(sub.activeDepotName)")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(Color.accentColor)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 2)
+          .background(Color.accentColor.opacity(0.12), in: Capsule())
+          .lineLimit(1)
+      }
+
+      Spacer()
+
+      Button {
+        dismiss()
+      } label: {
+        Image(systemName: "xmark.circle.fill")
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding(16)
+  }
+
+  private var toolbarFilterBar: some View {
+    HStack(spacing: 10) {
+      HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass")
+          .foregroundStyle(.secondary)
+        TextField("搜索子仓库名称或链接（如：饭太硬、肥猫、多多、动漫、短剧）", text: $searchText)
+          .textFieldStyle(.plain)
+        if !searchText.isEmpty {
+          Button {
+            searchText = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .foregroundStyle(.tertiary)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 6)
+      .background(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(Color(nsColor: .controlBackgroundColor))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+      )
+
+      Button("优选前 4 仓") {
+        let top = filteredDepots.prefix(4).map(\.url)
+        for u in top {
+          selectedDepotUrls.insert(u)
+        }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(filteredDepots.isEmpty || isMerging || store.isSwitchingDepot)
+
+      Button("清空勾选") {
+        selectedDepotUrls.removeAll()
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(selectedDepotUrls.isEmpty || isMerging || store.isSwitchingDepot)
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+  }
+
+  private func depotRow(_ depot: MarcoDepot, index: Int) -> some View {
+    let isActive = store.isDepotActive(depot)
+    let isChecked = selectedDepotUrls.contains(depot.url)
+    let isRowSwitching = switchingDepotUrl == depot.url
+
+    return HStack(spacing: 12) {
+      Toggle(
+        "",
+        isOn: Binding<Bool>(
+          get: { isChecked },
+          set: { checked in
+            if checked {
+              selectedDepotUrls.insert(depot.url)
+            } else {
+              selectedDepotUrls.remove(depot.url)
+            }
+          }
+        )
+      )
+      .toggleStyle(.checkbox)
+      .labelsHidden()
+      .disabled(isMerging || store.isSwitchingDepot)
+
+      Text(String(format: "%02d", index))
+        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        .foregroundStyle(.tertiary)
+        .frame(width: 22, alignment: .trailing)
+
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(depot.name.isEmpty ? "子仓库 \(index)" : depot.name)
+            .font(.system(size: 13.5, weight: isActive ? .semibold : .medium))
+            .lineLimit(1)
+
+          if isActive {
+            Text("当前使用")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(Color.green)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(Color.green.opacity(0.14), in: Capsule())
+          }
+        }
+
+        Text(depot.url)
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+
+      Spacer(minLength: 8)
+
+      Button {
+        switchingDepotUrl = depot.url
+        Task {
+          let ok = await store.switchDepot(depot)
+          switchingDepotUrl = nil
+          if ok {
+            dismiss()
+          }
+        }
+      } label: {
+        if isRowSwitching {
+          ProgressView().controlSize(.small)
+        } else {
+          Text(isActive ? "重新载入" : "切换至此仓")
+        }
+      }
+      .buttonStyle(.bordered)
+      .controlSize(.small)
+      .disabled(store.isSwitchingDepot || isMerging)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .background(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .fill(
+          isActive
+            ? Color.accentColor.opacity(0.09)
+            : Color(nsColor: .controlBackgroundColor).opacity(0.72)
+        )
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .stroke(
+          isActive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.07),
+          lineWidth: 0.8
+        )
+    )
+  }
+
+  private var footerBar: some View {
+    HStack(spacing: 12) {
+      Text("提示：可随时点「切换至此仓」单仓浏览，也可勾选多个常用子仓一键合并并按仓名自动分组。")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+
+      Spacer(minLength: 8)
+
+      Button("关闭") {
+        dismiss()
+      }
+      .keyboardShortcut(.cancelAction)
+
+      Button {
+        let chosen = allCandidateDepots.filter { selectedDepotUrls.contains($0.url) }
+        guard !chosen.isEmpty else { return }
+        isMerging = true
+        let isPrivate = targetSubscription?.isPrivate ?? store.privacyStatus.unlocked
+        Task {
+          let ok = await store.mergeDepots(chosen, isPrivate: isPrivate)
+          isMerging = false
+          if ok {
+            selectedDepotUrls.removeAll()
+            dismiss()
+          }
+        }
+      } label: {
+        if isMerging {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("合并中…")
+          }
+        } else {
+          Text(
+            selectedDepotUrls.isEmpty
+              ? "合并导入所选子仓"
+              : "合并导入所选 (\(selectedDepotUrls.count))"
+          )
+        }
+      }
+      .buttonStyle(.borderedProminent)
+      .disabled(selectedDepotUrls.isEmpty || isMerging || store.isSwitchingDepot)
+      .keyboardShortcut(.defaultAction)
+    }
+    .padding(16)
   }
 }

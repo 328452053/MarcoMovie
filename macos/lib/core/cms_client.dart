@@ -956,14 +956,26 @@ class CmsClient {
     final visited = <String>{origin};
     final discovered = <String, CmsDepot>{};
     var requests = 0;
+    var nonUsableProbes = 0;
+    ({String raw, String origin, String name, CmsConfig config})? fallbackLeaf;
     final deadline = DateTime.now().add(const Duration(seconds: 60));
+    bool hasUsableContent(CmsConfig cfg) =>
+        cfg.availableSites.isNotEmpty || cfg.supportedLives.isNotEmpty;
     Future<({String raw, String origin, String name, CmsConfig config})> visit(
-        CmsConfig catalog, int depth, String parent) async {
+      CmsConfig catalog,
+      int depth,
+      String parent,
+    ) async {
       if (depth >= 6) throw const FormatException('多仓嵌套超过 6 层');
       for (final d in catalog.depots) {
-        discovered.putIfAbsent(d.url, () => CmsDepot(
-          name: parent.isEmpty ? d.name : '$parent / ${d.name}',
-          url: d.url, subscriptionId: subscriptionId));
+        discovered.putIfAbsent(
+          d.url,
+          () => CmsDepot(
+            name: parent.isEmpty ? d.name : '$parent / ${d.name}',
+            url: d.url,
+            subscriptionId: subscriptionId,
+          ),
+        );
       }
       Object? lastError;
       for (final depot in catalog.depots) {
@@ -972,39 +984,118 @@ class CmsClient {
         requests++;
         try {
           final remaining = deadline.difference(DateTime.now());
-          final raw = await fetchRawConfig(depot.url).timeout(remaining);
-          final parsed = CmsParser.parseConfig(raw, origin: depot.url,
-            defaultGroup: defaultGroup, isPrivate: isPrivate,
+          if (remaining <= Duration.zero) break;
+          final perDepotBudget = remaining < const Duration(seconds: 10)
+              ? remaining
+              : const Duration(seconds: 10);
+          final raw = await fetchRawConfig(depot.url).timeout(perDepotBudget);
+          final parsed = CmsParser.parseConfig(
+            raw,
+            origin: depot.url,
+            defaultGroup: defaultGroup,
+            isPrivate: isPrivate,
             subscriptionId: subscriptionId,
-            defaultName: defaultName.isEmpty ? depot.name : defaultName);
+            defaultName: defaultName.isEmpty ? depot.name : defaultName,
+          );
           if (parsed.isMultiDepotOnly) {
-            return await visit(parsed, depth + 1, discovered[depot.url]!.name);
+            final nestedLeaf =
+                await visit(parsed, depth + 1, discovered[depot.url]!.name);
+            if (hasUsableContent(nestedLeaf.config)) {
+              return nestedLeaf;
+            }
+            fallbackLeaf ??= nestedLeaf;
+            nonUsableProbes++;
+            if (nonUsableProbes >= 6) return fallbackLeaf!;
+            continue;
           }
-          return (raw: raw, origin: depot.url, name: discovered[depot.url]!.name, config: parsed);
-        } catch (e) { lastError = e; }
+          final candidate = (
+            raw: raw,
+            origin: depot.url,
+            name: discovered[depot.url]!.name,
+            config: parsed,
+          );
+          if (hasUsableContent(parsed)) {
+            return candidate;
+          }
+          fallbackLeaf ??= candidate;
+          nonUsableProbes++;
+          if (nonUsableProbes >= 6) {
+            return fallbackLeaf!;
+          }
+        } catch (e) {
+          lastError = e;
+        }
       }
-      throw FormatException(lastError == null
-        ? '多仓没有可读取的子仓库，或存在循环引用'
-        : '子仓库读取失败，请稍后重试（${lastError.runtimeType}）');
+      if (fallbackLeaf != null) {
+        return fallbackLeaf!;
+      }
+      final detail = lastError == null ? '' : CmsClient.cleanErrorMessage(lastError);
+      throw FormatException(
+        lastError == null
+            ? '多仓没有可读取的子仓库，或存在循环引用'
+            : '子仓库读取失败，请稍后重试（${detail.isEmpty ? lastError.runtimeType : detail}）',
+      );
     }
+
     final leaf = await visit(initial, 0, '');
     final depots = discovered.values.toList();
-    return (rawConfig: leaf.raw, origin: leaf.origin, activeDepotName: leaf.name,
-      depots: depots, config: CmsConfig(sites: leaf.config.sites,
-        lives: leaf.config.lives, depots: depots, parses: leaf.config.parses,
-        spider: leaf.config.spider));
+    return (
+      rawConfig: leaf.raw,
+      origin: leaf.origin,
+      activeDepotName: leaf.name,
+      depots: depots,
+      config: CmsConfig(
+        sites: leaf.config.sites,
+        lives: leaf.config.lives,
+        depots: depots,
+        parses: leaf.config.parses,
+        rules: leaf.config.rules,
+        ads: leaf.config.ads,
+        spider: leaf.config.spider,
+      ),
+    );
   }
 
-  Future<SubscriptionEntry> switchSubscriptionDepot(SubscriptionEntry owner, CmsDepot depot) async {
-    final resolved = await resolveConfigInput(urlInput: depot.url,
-      defaultGroup: owner.group, isPrivate: owner.isEffectivelyPrivate,
-      subscriptionId: owner.id);
-    final entries = <String, CmsDepot>{for (final d in owner.depots) d.url: d};
-    for (final d in resolved.depots) { entries[d.url] = d; }
-    return owner.copyWith(url: resolved.origin, rawContent: resolved.rawConfig,
-      activeDepotName: resolved.activeDepotName.isEmpty ? depot.name : resolved.activeDepotName,
-      depots: entries.values.toList(), siteCount: resolved.config.supportedSites.length,
-      liveCount: resolved.config.lives.length, updatedAt: DateTime.now().millisecondsSinceEpoch);
+  Future<SubscriptionEntry> switchSubscriptionDepot(
+    SubscriptionEntry owner,
+    CmsDepot depot,
+  ) async {
+    final resolved = await resolveConfigInput(
+      urlInput: depot.url,
+      defaultGroup: owner.group,
+      isPrivate: owner.isEffectivelyPrivate,
+      subscriptionId: owner.id,
+    );
+    final entries = <String, CmsDepot>{
+      for (final d in owner.depots)
+        d.url: CmsDepot(
+          name: d.name,
+          url: d.url,
+          subscriptionId: owner.id,
+        ),
+    };
+    for (final d in resolved.depots) {
+      entries[d.url] = CmsDepot(
+        name: d.name,
+        url: d.url,
+        subscriptionId: owner.id,
+      );
+    }
+    final nextActiveName = resolved.activeDepotName.isEmpty
+        ? depot.name
+        : resolved.activeDepotName;
+    final shouldSyncAutoTitle =
+        owner.activeDepotName.isNotEmpty && owner.name == owner.activeDepotName;
+    return owner.copyWith(
+      name: shouldSyncAutoTitle ? nextActiveName : owner.name,
+      url: resolved.origin,
+      rawContent: resolved.rawConfig,
+      activeDepotName: nextActiveName,
+      depots: entries.values.toList(),
+      siteCount: resolved.config.supportedSites.length,
+      liveCount: resolved.config.lives.length,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
   /// Resolves one or multiple subscription URLs / raw content into [SubscriptionEntry] items.

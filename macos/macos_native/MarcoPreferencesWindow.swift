@@ -921,6 +921,8 @@ struct MarcoSourcesPreferencesPane: View {
   @State private var refreshingSubId: String?
   @State private var showLocalImportSheet = false
   @State private var showLocalEmbySheet = false
+  @State private var showLocalMultiDepotSheet = false
+  @State private var localMultiDepotSubId: String?
   @State private var spiderPackUrl = ""
   @State private var isImportingSpiderPack = false
   @State private var isTestingGateway = false
@@ -946,6 +948,13 @@ struct MarcoSourcesPreferencesPane: View {
 
           Button("连接 Emby…") {
             showLocalEmbySheet = true
+          }
+
+          if !store.depots.isEmpty {
+            Button("多仓管理 (\(store.depots.count))…") {
+              localMultiDepotSubId = nil
+              showLocalMultiDepotSheet = true
+            }
           }
 
           Spacer()
@@ -980,6 +989,14 @@ struct MarcoSourcesPreferencesPane: View {
                   Text(sub.name.isEmpty ? sub.url : sub.name)
                     .font(.body.weight(.medium))
                     .lineLimit(1)
+                  if !sub.depots.isEmpty {
+                    Text("多仓 · \(sub.depots.count)")
+                      .font(.caption2)
+                      .padding(.horizontal, 5)
+                      .padding(.vertical, 1)
+                      .background(Color.accentColor.opacity(0.15), in: Capsule())
+                      .foregroundStyle(Color.accentColor)
+                  }
                   if sub.isPrivate {
                     Text("隐私")
                       .font(.caption2)
@@ -989,13 +1006,25 @@ struct MarcoSourcesPreferencesPane: View {
                       .foregroundStyle(.purple)
                   }
                 }
-                Text("\(sub.group) · \(sub.siteCount) 站点 · \(sub.liveCount) 直播 · \(sub.format)")
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
+                Text(
+                  sub.depots.isEmpty
+                    ? "\(sub.group) · \(sub.siteCount) 站点 · \(sub.liveCount) 直播 · \(sub.format)"
+                    : "\(sub.group) · 当前仓：\(sub.activeDepotName.isEmpty ? "默认" : sub.activeDepotName) · \(sub.siteCount) 站点 · \(sub.liveCount) 直播"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
               }
 
               Spacer()
+
+              if !sub.depots.isEmpty {
+                Button("切换/合并子仓…") {
+                  localMultiDepotSubId = sub.id
+                  showLocalMultiDepotSheet = true
+                }
+                .controlSize(.small)
+              }
 
               Button {
                 refreshingSubId = sub.id
@@ -1182,6 +1211,9 @@ struct MarcoSourcesPreferencesPane: View {
     }
     .sheet(isPresented: $showLocalEmbySheet) {
       MarcoEmbyConnectSheet(store: store)
+    }
+    .sheet(isPresented: $showLocalMultiDepotSheet) {
+      MarcoMultiDepotSheet(store: store, explicitSubscriptionId: localMultiDepotSubId)
     }
   }
 

@@ -40,7 +40,7 @@ class WoggNetdiskAdapter {
   WoggNetdiskAdapter(this.site, this.fetchText, {this.postJson});
 
   static final RegExp _supportedApiPattern = RegExp(
-    r'^csp_(?:wobg|wanou|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|yiso|fengye|fengye4k|fengqi4k|kaka|jike)(?:guard)?$',
+    r'^csp_(?:wobg|wanou|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|yiso|fengye|fengye4k|fengqi4k|kaka|jike|mipan|duopan|gege|fourkzn|fishcloud|kkpan)(?:guard)?$',
     caseSensitive: false,
   );
 
@@ -63,6 +63,8 @@ class WoggNetdiskAdapter {
   static const _domainKeys = {
     'siteurl',
     'siteurls',
+    'site_url',
+    'site_urls',
     'site',
     'url',
     'urls',
@@ -80,6 +82,8 @@ class WoggNetdiskAdapter {
   static const _configKeys = {
     'config',
     'configurl',
+    'commonconfig',
+    'common_config',
     'domainconfig',
     'domainurl',
   };
@@ -92,6 +96,25 @@ class WoggNetdiskAdapter {
         return jsonDecode(CmsParser.stripJsonComments(text));
       } on FormatException {
         return null;
+      }
+    }
+    final compact = text.replaceAll(RegExp(r'\s+'), '');
+    if (compact.length >= 16 &&
+        !compact.startsWith('http://') &&
+        !compact.startsWith('https://') &&
+        RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
+      var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
+      while (b64.length % 4 != 0) {
+        b64 += '=';
+      }
+      try {
+        final decodedText =
+            utf8.decode(base64Decode(b64), allowMalformed: true).trim();
+        if (decodedText.startsWith('{') || decodedText.startsWith('[')) {
+          return jsonDecode(CmsParser.stripJsonComments(decodedText));
+        }
+      } on Object {
+        // Leave non-JSON strings untouched so token splitting can inspect them.
       }
     }
     return text;
@@ -161,7 +184,7 @@ class WoggNetdiskAdapter {
           }
         }
       } else if (value is String && value.length < 256 * 1024) {
-        for (final token in value.split(RegExp(r'[\s,;|]+'))) {
+        for (final token in value.split(RegExp(r'\$\$\$|[\s,;|]+'))) {
           final uri = _domain(token);
           if (uri != null &&
               (configsOnly ? config || _configFile(uri) : !config) &&

@@ -1,0 +1,489 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:marco_movie/core/cms_client.dart';
+import 'package:marco_movie/core/cms_parser.dart';
+import 'package:marco_movie/core/macos_headless_core.dart';
+import 'package:marco_movie/core/models.dart';
+import 'package:marco_movie/core/secure_credential_store.dart';
+import 'package:marco_movie/core/storage_service.dart';
+import 'package:marco_movie/core/wogg_netdisk_adapter.dart';
+
+String _bytesToHex(List<int> bytes) {
+  final sb = StringBuffer();
+  for (final b in bytes) {
+    sb.write(b.toRadixString(16).padLeft(2, '0'));
+  }
+  return sb.toString();
+}
+
+String _encodeTvBoxHexAesPayload(String plainJson, {String key = 'nanfengkey'}) {
+  final keyBytes = Uint8List(16);
+  final rawKey = utf8.encode(key);
+  for (var i = 0; i < 16; i++) {
+    keyBytes[i] = i < rawKey.length ? rawKey[i] : 0x30;
+  }
+  const ivAscii = '1234567890123'; // 13-byte IV suffix per TVBox 2423 format
+  final ivBytes = Uint8List(16);
+  final rawIv = utf8.encode(ivAscii);
+  for (var i = 0; i < 16; i++) {
+    ivBytes[i] = i < rawIv.length ? rawIv[i] : 0x30;
+  }
+  final cipher = CmsParser.aes128CbcEncrypt(
+    Uint8List.fromList(utf8.encode(plainJson)),
+    keyBytes,
+    ivBytes,
+  );
+  final headerHex = _bytesToHex(utf8.encode('\$#$key#\$'));
+  final cipherHex = _bytesToHex(cipher);
+  final ivHex = _bytesToHex(utf8.encode(ivAscii));
+  return '$headerHex$cipherHex$ivHex';
+}
+
+Future<Map<String, dynamic>> _invokeRpc(
+  MacosHeadlessCoreBridge bridge,
+  String method, [
+  Map<String, dynamic> args = const <String, dynamic>{},
+]) async {
+  final raw = await bridge.dispatchJson(method, jsonEncode(args));
+  return jsonDecode(raw) as Map<String, dynamic>;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('macOS Pure Native Multi-Depot (/tv/dc style) Adaptation', () {
+    test(
+      'WoggNetdiskAdapter supports multi-depot 4K netdisk aliases, Base64 site_urls, commonConfig, and token delimiters',
+      () {
+        final b64Duopan = base64Encode(
+          utf8.encode(
+            jsonEncode({
+              'site_urls': [
+                'https://labi-a.example',
+                'https://labi-b.example',
+              ],
+              'url_key': 'Duopan4',
+            }),
+          ),
+        );
+        final b64Gege = base64Encode(
+          utf8.encode(
+            jsonEncode({
+              'site_urls': ['https://wogg-mirror.example'],
+              'token': '',
+            }),
+          ),
+        );
+
+        final configuredCases = <CmsSite>[
+          const CmsSite(
+            key: 'mipan_zz',
+            name: '臻臻4K',
+            type: 3,
+            api: 'csp_MIPan',
+            ext: '{"site":["https://zz4k.example"]}',
+          ),
+          CmsSite(
+            key: 'duopan_b64',
+            name: '蜡笔4K',
+            type: 3,
+            api: 'csp_Duopan',
+            ext: b64Duopan,
+          ),
+          CmsSite(
+            key: 'gege_b64',
+            name: '玩偶4K',
+            type: 3,
+            api: 'csp_Gege',
+            ext: b64Gege,
+          ),
+          const CmsSite(
+            key: 'fourkzn_tokens',
+            name: '4K指南',
+            type: 3,
+            api: 'csp_FourKZN',
+            ext:
+                r'https://cfg.example/tokenm.json$$$https://4kzn.example/$$$noproxy',
+          ),
+          const CmsSite(
+            key: 'fourkzn_common',
+            name: '4K指南配置',
+            type: 3,
+            api: 'csp_FourKZN',
+            ext: '{"commonConfig":"https://cfg.example/peizhi.json"}',
+          ),
+          const CmsSite(
+            key: 'fishcloud_muou',
+            name: '木偶4K',
+            type: 3,
+            api: 'csp_FishCloud',
+            ext: '{"site":["https://muou4k.example"]}',
+          ),
+        ];
+
+        for (final site in configuredCases) {
+          expect(
+            WoggNetdiskAdapter.supports(site),
+            isTrue,
+            reason: '${site.name} (${site.api}) should be supported',
+          );
+          expect(
+            site.supported,
+            isTrue,
+            reason: '${site.name} (${site.api}) capabilityStatus should be ok',
+          );
+        }
+
+        const unconfiguredKkPan = CmsSite(
+          key: 'kkpan_empty',
+          name: '卡卡4K',
+          type: 3,
+          api: 'csp_KKPan',
+          ext: '',
+        );
+        expect(WoggNetdiskAdapter.supports(unconfiguredKkPan), isFalse);
+        expect(unconfiguredKkPan.supported, isFalse);
+      },
+    );
+
+    test(
+      'importConfig skips dead/error/Android-only early sub-depots, parses unescaped control chars & hex AES, and supports switchDepot + mergeDepots + refresh failover',
+      () async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final storage = await StorageService.init(
+          fileStore: InMemoryStorageFileStore(),
+          secureStore: InMemorySecureCredentialStore(),
+        );
+
+        var warehouseHasExtraDepot = false;
+        var depot3Offline = false;
+
+        final b64Ext = base64Encode(
+          utf8.encode('{"site_urls":["https://duopan.example"]}'),
+        );
+
+        final hexAesSubDepot = _encodeTvBoxHexAesPayload(
+          jsonEncode({
+            'sites': [
+              {
+                'key': 'nf_vod',
+                'name': '南风秒播',
+                'type': 1,
+                'api': 'https://nf-vod.example/api.php/provide/vod',
+              },
+            ],
+          }),
+        );
+
+        final client = CmsClient(
+          client: MockClient((req) async {
+            final path = req.url.path;
+            if (path == '/tv/dc') {
+              final urls = <Map<String, String>>[
+                {'name': '坏仓404', 'url': 'https://hub.example/tv/sepd'},
+                {'name': '坏仓错误JSON', 'url': 'https://hub.example/tv/dl'},
+                {'name': '纯安卓JAR仓', 'url': 'https://hub.example/tv/jaronly'},
+                {'name': '主力多源仓', 'url': 'https://hub.example/tv/main'},
+                {'name': '南风加密仓', 'url': 'https://hub.example/tv/nf'},
+                {'name': '相对路径动漫仓', 'url': 'sub/dmc'},
+                if (warehouseHasExtraDepot)
+                  {'name': '新增短剧仓', 'url': 'https://hub.example/tv/dj'},
+              ];
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'urls': urls})),
+                200,
+                headers: const {'content-type': 'text/html; charset=utf-8'},
+              );
+            }
+            if (path == '/tv/sepd') {
+              return http.Response('404: Not Found', 200);
+            }
+            if (path == '/tv/dl') {
+              return http.Response(
+                '{"error":"Could not resolve: dead-upstream.example"}',
+                200,
+              );
+            }
+            if (path == '/tv/jaronly') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'spider': './custom.jar;md5;0123456789abcdef0123456789abcdef',
+                    'sites': [
+                      {
+                        'key': 'only_jar',
+                        'name': '安卓专属插件',
+                        'type': 3,
+                        'api': 'csp_CustomAndroidOnlyDex',
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            if (path == '/tv/main') {
+              if (depot3Offline) {
+                return http.Response('请求地址：http://dead.example 请求错误：超时', 200);
+              }
+              // Intentionally includes raw unescaped \t and \n inside JSON string literal (like real /tv/et)
+              final lenientJson =
+                  '{\n'
+                  '  "spider": "./jar.png;md5;abcdef0123456789abcdef0123456789",\n'
+                  '  "sites": [\n'
+                  '    {"key": "notice_1", "name": "🐮【免费分享】🐮", "type": 3, "api": "csp_Douban"},\n'
+                  '    {"key": "cfg_center", "name": "⚙️配置┃中心", "type": 3, "api": "csp_Config"},\n'
+                  '    {"key": "main_vod", "name": "主力秒播", "type": 1, "api": "https://vod-main.example/api.php/provide/vod"},\n'
+                  '    {"key": "mipan_4k", "name": "臻臻4K", "type": 3, "api": "csp_MIPan", "ext": {"site": ["https://mipan.example"]}},\n'
+                  '    {"key": "duopan_4k", "name": "蜡笔4K", "type": 3, "api": "csp_Duopan", "ext": "$b64Ext"}\n'
+                  '  ],\n'
+                  '  "lives": [\n'
+                  '    {"name": "电视直播", "type": 0, "url": "https://live.example/tv.txt\t\n"}\n'
+                  '  ]\n'
+                  '}';
+              return http.Response.bytes(
+                utf8.encode(lenientJson),
+                200,
+                headers: const {'content-type': 'text/plain; charset=utf-8'},
+              );
+            }
+            if (path == '/tv/nf') {
+              return http.Response(hexAesSubDepot, 200);
+            }
+            if (path == '/tv/sub/dmc') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'sites': [
+                      {
+                        'key': 'dmc_xbpq',
+                        'name': '动漫巴士',
+                        'type': 3,
+                        'api': 'csp_XBPQ',
+                        'ext': {'主页url': 'https://dmc.example'},
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            if (path == '/tv/dj') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'sites': [
+                      {
+                        'key': 'dj_xbpq',
+                        'name': '爱看短剧',
+                        'type': 3,
+                        'api': 'csp_XBPQ',
+                        'ext': {'主页url': 'https://dj.example'},
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            if (req.url.host == 'vod-main.example') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'code': 1,
+                    'list': [
+                      {
+                        'vod_id': '101',
+                        'vod_name': '主力测试影片',
+                        'vod_pic': 'https://img.example/101.jpg',
+                        'vod_play_from': 'm3u8',
+                        'vod_play_url': '第1集\$https://cdn.example/101.m3u8',
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            if (req.url.host == 'nf-vod.example') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'code': 1,
+                    'list': [
+                      {
+                        'vod_id': '202',
+                        'vod_name': '南风测试影片',
+                        'vod_pic': 'https://img.example/202.jpg',
+                        'vod_play_from': 'm3u8',
+                        'vod_play_url': '第1集\$https://cdn.example/202.m3u8',
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            return http.Response('Not Found', 404);
+          }),
+        );
+
+        final events = <Map<String, dynamic>>[];
+        final prefs = await SharedPreferences.getInstance();
+        final bridge = await MacosHeadlessCoreBridge.start(
+          storage: storage,
+          client: client,
+          prefs: prefs,
+          bindChannel: false,
+          eventSink: (jsonStr) {
+            events.add(jsonDecode(jsonStr) as Map<String, dynamic>);
+          },
+        );
+        addTearDown(() async {
+          await bridge.dispose();
+        });
+
+        // 1. Import /tv/dc multi-depot: skips 404 (#0), error JSON (#1), and Android-only JAR (#2),
+        // landing on '主力多源仓' (#3) while keeping all 6 depots in the directory!
+        final importEnv = await _invokeRpc(bridge, 'importConfig', {
+          'url': 'https://hub.example/tv/dc',
+        });
+        expect(importEnv['ok'], isTrue, reason: '${importEnv['error']}');
+        final snap1 = importEnv['data'] as Map<String, dynamic>;
+        expect(snap1['activeDepotName'], '主力多源仓');
+        expect(snap1['activeDepotUrl'], 'https://hub.example/tv/main');
+        final depots1 = (snap1['depots'] as List).cast<Map<String, dynamic>>();
+        expect(depots1.length, 6);
+        expect(
+          depots1.last['url'],
+          'https://hub.example/tv/sub/dmc',
+          reason: 'Extensionless relative sub-depot path sub/dmc must resolve cleanly',
+        );
+
+        final subs1 =
+            (snap1['subscriptions'] as List).cast<Map<String, dynamic>>();
+        expect(subs1.single['format'], '多仓');
+        expect(subs1.single['warehouseUrl'], 'https://hub.example/tv/dc');
+        final subId = subs1.single['id'] as String;
+        for (final d in (subs1.single['depots'] as List).cast<Map<String, dynamic>>()) {
+          expect(d['subscriptionId'], subId);
+        }
+
+        // Utility banner row '🐮【免费分享】🐮' is filtered from picker sites, and '⚙️配置┃中心' is skipped for default selection!
+        final sites1 = (snap1['sites'] as List).cast<Map<String, dynamic>>();
+        expect(sites1.any((s) => (s['name'] as String).contains('免费分享')), isFalse);
+        expect(snap1['selectedSiteKey'], 'main_vod');
+        expect(
+          sites1.firstWhere((s) => s['key'] == 'mipan_4k')['supported'],
+          isTrue,
+        );
+        expect(
+          sites1.firstWhere((s) => s['key'] == 'duopan_4k')['supported'],
+          isTrue,
+        );
+
+        // 2. Switch to dead sub-depot #0 ('坏仓404'): fails cleanly & keeps current working depot intact
+        final badSwitchEnv = await _invokeRpc(bridge, 'switchDepot', {
+          'subscriptionId': subId,
+          'depotName': '坏仓404',
+          'depotUrl': 'https://hub.example/tv/sepd',
+        });
+        expect(badSwitchEnv['ok'], isFalse);
+        expect(badSwitchEnv['error'].toString(), contains('失效'));
+        final bootAfterBad =
+            (await _invokeRpc(bridge, 'bootstrap'))['data'] as Map<String, dynamic>;
+        expect(bootAfterBad['activeDepotName'], '主力多源仓');
+        expect(bootAfterBad['activeDepotUrl'], 'https://hub.example/tv/main');
+
+        // 3. Switch to encrypted 2423... hex AES sub-depot ('南风加密仓')
+        final nfSwitchEnv = await _invokeRpc(bridge, 'switchDepot', {
+          'subscriptionId': subId,
+          'depotName': '南风加密仓',
+          'depotUrl': 'https://hub.example/tv/nf',
+        });
+        expect(nfSwitchEnv['ok'], isTrue, reason: '${nfSwitchEnv['error']}');
+        final snap2 = nfSwitchEnv['data'] as Map<String, dynamic>;
+        expect(snap2['activeDepotName'], '南风加密仓');
+        expect(snap2['activeDepotUrl'], 'https://hub.example/tv/nf');
+        expect((snap2['depots'] as List).length, 6);
+        expect(
+          ((snap2['subscriptions'] as List).single as Map<String, dynamic>)['name'],
+          '南风加密仓',
+        );
+
+        // 4. Switch back to '主力多源仓', then simulate outer /tv/dc adding a 7th depot while '主力多源仓' goes offline:
+        // refreshSubscriptions syncs 7 depots from warehouseUrl and fails over to '南风加密仓'!
+        await _invokeRpc(bridge, 'switchDepot', {
+          'subscriptionId': subId,
+          'depotName': '主力多源仓',
+          'depotUrl': 'https://hub.example/tv/main',
+        });
+        warehouseHasExtraDepot = true;
+        depot3Offline = true;
+
+        final refreshEnv = await _invokeRpc(bridge, 'refreshSubscriptions', {
+          'subscriptionId': subId,
+        });
+        expect(refreshEnv['ok'], isTrue, reason: '${refreshEnv['error']}');
+        final refreshData = refreshEnv['data'] as Map<String, dynamic>;
+        expect(refreshData['refreshedCount'], 1);
+        final snap3 = refreshData['snapshot'] as Map<String, dynamic>;
+        expect((snap3['depots'] as List).length, 7);
+        expect(snap3['activeDepotName'], '南风加密仓');
+        expect(snap3['activeDepotUrl'], 'https://hub.example/tv/nf');
+
+        // 5. Selective batch mergeDepots: 1 dead depot + 2 valid depots -> imports 2 grouped subscriptions & supports cross-depot search!
+        depot3Offline = false;
+        final mergeEnv = await _invokeRpc(bridge, 'mergeDepots', {
+          'depots': [
+            {'name': '坏仓404', 'url': 'https://hub.example/tv/sepd'},
+            {'name': '主力多源仓', 'url': 'https://hub.example/tv/main'},
+            {'name': '相对路径动漫仓', 'url': 'https://hub.example/tv/sub/dmc'},
+          ],
+        });
+        expect(mergeEnv['ok'], isTrue, reason: '${mergeEnv['error']}');
+        final mergeData = mergeEnv['data'] as Map<String, dynamic>;
+        expect(mergeData['importedCount'], 2);
+        expect(mergeData['failedCount'], 1);
+        final snap4 = mergeData['snapshot'] as Map<String, dynamic>;
+        final mergedSites =
+            (snap4['sites'] as List).cast<Map<String, dynamic>>();
+        expect(
+          mergedSites.any(
+            (s) => s['name'] == '主力秒播' && s['group'] == '主力多源仓',
+          ),
+          isTrue,
+        );
+        expect(
+          mergedSites.any(
+            (s) => s['name'] == '动漫巴士' && s['group'] == '相对路径动漫仓',
+          ),
+          isTrue,
+        );
+
+        // Cross-depot Global Search hits both '南风秒播' and '主力秒播'!
+        events.clear();
+        final searchEnv = await _invokeRpc(bridge, 'searchStart', {
+          'searchId': 'multi_depot_s1',
+          'keyword': '测试',
+        });
+        expect(searchEnv['ok'], isTrue);
+        for (var i = 0; i < 40; i++) {
+          if (events.any((e) => e['event'] == 'searchDone')) break;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
+        final batchSiteNames = events
+            .where((e) => e['event'] == 'searchBatch')
+            .map((e) => (e['payload'] as Map<String, dynamic>)['siteName'])
+            .toSet();
+        expect(batchSiteNames, containsAll(<String>['主力秒播', '南风秒播']));
+      },
+    );
+  });
+}

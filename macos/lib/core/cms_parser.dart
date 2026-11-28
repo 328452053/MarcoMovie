@@ -629,13 +629,25 @@ class CmsParser {
     for (int i = 0; i < trimmedInput.length; i++) {
       final c = trimmedInput[i];
       if (inString) {
-        out.write(c);
         if (escaped) {
+          out.write(c);
           escaped = false;
         } else if (c == r'\') {
+          out.write(c);
           escaped = true;
         } else if (c == '"') {
+          out.write(c);
           inString = false;
+        } else if (c == '\n') {
+          out.write(r'\n');
+        } else if (c == '\r') {
+          out.write(r'\r');
+        } else if (c == '\t') {
+          out.write(r'\t');
+        } else if (c.codeUnitAt(0) < 0x20) {
+          // Drop stray unescaped ASCII control bytes in lenient TVBox JSON strings.
+        } else {
+          out.write(c);
         }
         continue;
       }
@@ -901,7 +913,9 @@ class CmsParser {
         if (decoded is Map<String, dynamic>) {
           if ((decoded['urls'] is List ||
                   decoded['storeHouse'] is List ||
-                  decoded['depots'] is List) &&
+                  decoded['storehouse'] is List ||
+                  decoded['depots'] is List ||
+                  decoded['repos'] is List) &&
               decoded['sites'] == null) {
             return '多仓';
           }
@@ -1120,6 +1134,12 @@ class CmsParser {
             subscriptionId: subscriptionId,
           );
       if (fallbackCfg != null) return fallbackCfg;
+      if (trimmedUnpacked.startsWith('404:') ||
+          trimmedUnpacked.toLowerCase() == '404 not found' ||
+          trimmedUnpacked.startsWith('请求地址：') ||
+          trimmedUnpacked.startsWith('请求错误')) {
+        throw const FormatException('该仓库上游已失效或无法访问');
+      }
       throw FormatException('不是有效的 JSON / VOD / M3U 配置格式：$e');
     }
 
@@ -1135,7 +1155,9 @@ class CmsParser {
         decoded['lives'] == null &&
         decoded['urls'] == null &&
         decoded['storeHouse'] == null &&
+        decoded['storehouse'] == null &&
         decoded['depots'] == null &&
+        decoded['repos'] == null &&
         (decoded['list'] is List || decoded['class'] is List)) {
       final apiUrl = origin.trim().isNotEmpty
           ? _cleanVodEndpointUrl(origin)
@@ -1175,29 +1197,57 @@ class CmsParser {
 
     final depots = <CmsDepot>[];
     final seenDepotUrls = <String>{};
-    for (final field in ['urls', 'storeHouse', 'depots']) {
+    for (final field in const ['urls', 'storeHouse', 'storehouse', 'depots', 'repos']) {
       final rawDepots = decoded[field];
       if (rawDepots is List) {
         for (int i = 0; i < rawDepots.length; i++) {
           final item = rawDepots[i];
-          if (item is! Map) continue;
-          final rawUrl =
-              (item['url'] ?? item['sourceUrl'] ?? item['api'] ?? '').toString().trim();
+          String rawUrl = '';
+          String rawName = '';
+          if (item is String) {
+            rawUrl = item.trim();
+          } else if (item is Map) {
+            rawUrl = (item['url'] ??
+                    item['sourceUrl'] ??
+                    item['source_url'] ??
+                    item['api'] ??
+                    '')
+                .toString()
+                .trim();
+            rawName = (item['name'] ??
+                    item['sourceName'] ??
+                    item['source_name'] ??
+                    '')
+                .toString()
+                .trim();
+          } else {
+            continue;
+          }
           // Labels such as 更新时间 are metadata, not relative network addresses.
-          if (rawUrl.isEmpty || (!RegExp(r'^https?://', caseSensitive: false).hasMatch(rawUrl)
-              && !rawUrl.startsWith('//') && !rawUrl.startsWith('/')
-              && !rawUrl.startsWith('./') && !rawUrl.startsWith('../')
-              && !RegExp(r'^[^\s]+\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$').hasMatch(rawUrl))) continue;
-          final resolved = resolveUrl(origin, rawUrl.startsWith('http')
-              ? normalizeUrl(rawUrl) : rawUrl);
-          if (!resolved.startsWith('http://') && !resolved.startsWith('https://')) {
+          if (rawUrl.isEmpty ||
+              (!RegExp(r'^https?://', caseSensitive: false).hasMatch(rawUrl) &&
+                  !rawUrl.startsWith('//') &&
+                  !rawUrl.startsWith('/') &&
+                  !rawUrl.startsWith('./') &&
+                  !rawUrl.startsWith('../') &&
+                  !RegExp(r'^[a-zA-Z0-9._~-]+/[a-zA-Z0-9._~/-]+(?:[?#][^\s]*)?$')
+                      .hasMatch(rawUrl) &&
+                  !RegExp(r'^[^\s]+\.[a-zA-Z0-9]{1,8}(?:[?#].*)?$')
+                      .hasMatch(rawUrl))) {
+            continue;
+          }
+          final resolved = resolveUrl(
+            origin,
+            rawUrl.startsWith('http') ? normalizeUrl(rawUrl) : rawUrl,
+          );
+          if (!resolved.startsWith('http://') &&
+              !resolved.startsWith('https://')) {
             continue;
           }
           if (!seenDepotUrls.add(resolved)) continue;
-          final name =
-              (item['name'] ?? item['sourceName'] ?? '仓库 ${depots.length + 1}')
-                  .toString()
-                  .trim();
+          final name = rawName.isEmpty
+              ? _inferSiteNameFromUrl(resolved, fallback: '仓库 ${depots.length + 1}')
+              : rawName;
           depots.add(
             CmsDepot(
               name: name.isEmpty ? '仓库 ${depots.length + 1}' : name,
@@ -1425,6 +1475,13 @@ class CmsParser {
         defaultName: defaultName,
       );
       if (liveCatalogCfg != null) return liveCatalogCfg;
+      final upstreamErr = (decoded['error'] ?? '').toString().trim();
+      if (upstreamErr.isNotEmpty) {
+        final brief = upstreamErr.length > 80
+            ? '${upstreamErr.substring(0, 80)}…'
+            : upstreamErr;
+        throw FormatException('该仓库上游接口异常（$brief）');
+      }
       throw const FormatException('配置中未找到可用的 sites（片源）、lives（直播）或 urls（多仓列表）');
     }
     return CmsConfig(

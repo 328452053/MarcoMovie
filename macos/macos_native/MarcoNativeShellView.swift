@@ -93,31 +93,7 @@ struct MarcoNativeRootView: View {
     .onChange(of: store.selectedSection) { _, newSection in
       handleSectionActivated(newSection)
     }
-    .sheet(isPresented: $store.showImportConfigSheet) {
-      MarcoImportConfigSheet(store: store)
-    }
-    .sheet(isPresented: $store.showEmbyConnectSheet) {
-      MarcoEmbyConnectSheet(store: store)
-    }
-    .sheet(isPresented: $store.showSubscriptionManagerSheet) {
-      MarcoSubscriptionManagerSheet(store: store)
-    }
-    .sheet(isPresented: $store.showNetdiskSheet) {
-      MarcoNetdiskCenterSheet(store: store)
-    }
-    .sheet(isPresented: $store.showPrivacyPinSheet) {
-      MarcoPrivacyPinSheet(store: store)
-    }
-    .sheet(isPresented: $store.showOfficialNoticeSheet) {
-      MarcoOfficialNoticeSheet(store: store)
-        .interactiveDismissDisabled(true)
-    }
-    .sheet(isPresented: $store.showUpdateSheet) {
-      MarcoUpdateSheet(store: store)
-    }
-    .sheet(isPresented: $store.showAuthorContactSheet) {
-      MarcoAuthorContactSheet()
-    }
+    .modifier(MarcoRootSheetsModifier(store: store))
   }
 
   // MARK: - Sidebar Column
@@ -204,6 +180,10 @@ struct MarcoNativeRootView: View {
 
       if store.activePlaybackRequest == nil {
         ToolbarItemGroup(placement: .primaryAction) {
+          if !store.depots.isEmpty {
+            multiDepotToolbarMenu
+          }
+
           sourceSwitcherToolbarMenu
 
           Button {
@@ -273,6 +253,84 @@ struct MarcoNativeRootView: View {
     }
   }
 
+  private var groupedDepots: [(title: String, subId: String, items: [MarcoDepot])] {
+    var order: [String] = []
+    var buckets: [String: [MarcoDepot]] = [:]
+    for depot in store.depots {
+      let sid = depot.subscriptionId
+      if buckets[sid] == nil {
+        order.append(sid)
+        buckets[sid] = []
+      }
+      buckets[sid]?.append(depot)
+    }
+    return order.compactMap { sid in
+      guard let items = buckets[sid], !items.isEmpty else { return nil }
+      let subName = store.subscriptions.first(where: { $0.id == sid })?.name ?? ""
+      let title = subName.isEmpty ? "多仓目录" : subName
+      return (title: title, subId: sid, items: items)
+    }
+  }
+
+  private var multiDepotToolbarMenu: some View {
+    Menu {
+      Button {
+        store.openMultiDepotManager(subscriptionId: nil)
+      } label: {
+        Label("管理与勾选合并子仓 (\(store.depots.count))…", systemImage: "shippingbox.and.arrow.backward")
+      }
+
+      Divider()
+
+      if groupedDepots.count <= 1 {
+        ForEach(store.depots) { depot in
+          depotMenuRow(depot)
+        }
+      } else {
+        ForEach(groupedDepots, id: \.subId) { group in
+          Section(group.title) {
+            ForEach(group.items) { depot in
+              depotMenuRow(depot)
+            }
+          }
+        }
+      }
+    } label: {
+      HStack(spacing: 5) {
+        if store.isSwitchingDepot {
+          ProgressView()
+            .controlSize(.small)
+        } else {
+          Image(systemName: "shippingbox.fill")
+            .foregroundStyle(Color.accentColor)
+        }
+        Text(
+          store.activeDepotName.isEmpty
+            ? "多仓 (\(store.depots.count))"
+            : store.activeDepotName
+        )
+        .lineLimit(1)
+        .frame(maxWidth: 132, alignment: .leading)
+      }
+    }
+    .disabled(store.isSwitchingDepot)
+    .help("快速切换多仓子仓库或批量合并多个子仓（共 \(store.depots.count) 个）")
+  }
+
+  private func depotMenuRow(_ depot: MarcoDepot) -> some View {
+    let active = store.isDepotActive(depot)
+    return Button {
+      Task { await store.switchDepot(depot) }
+    } label: {
+      HStack {
+        Text(depot.name)
+        if active {
+          Image(systemName: "checkmark")
+        }
+      }
+    }
+  }
+
   private var sourceSwitcherToolbarMenu: some View {
     Menu {
       if store.sites.isEmpty {
@@ -300,20 +358,17 @@ struct MarcoNativeRootView: View {
         Divider()
         Menu(
           store.activeDepotName.isEmpty
-            ? "切换多仓"
+            ? "切换多仓 (\(store.depots.count))"
             : "多仓：\(store.activeDepotName)"
         ) {
+          Button {
+            store.openMultiDepotManager(subscriptionId: nil)
+          } label: {
+            Label("管理与勾选合并子仓…", systemImage: "shippingbox.and.arrow.backward")
+          }
+          Divider()
           ForEach(store.depots) { depot in
-            Button {
-              Task { await store.switchDepot(depot) }
-            } label: {
-              HStack {
-                Text(depot.name)
-                if depot.name == store.activeDepotName {
-                  Image(systemName: "checkmark")
-                }
-              }
-            }
+            depotMenuRow(depot)
           }
         }
       }
@@ -533,13 +588,54 @@ struct MarcoBrandHeaderView: View {
 }
 
 @MainActor
+private struct MarcoRootSheetsModifier: ViewModifier {
+  @ObservedObject var store: MarcoAppStore
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(isPresented: $store.showImportConfigSheet) {
+        MarcoImportConfigSheet(store: store)
+      }
+      .sheet(isPresented: $store.showEmbyConnectSheet) {
+        MarcoEmbyConnectSheet(store: store)
+      }
+      .sheet(isPresented: $store.showSubscriptionManagerSheet) {
+        MarcoSubscriptionManagerSheet(store: store)
+      }
+      .sheet(isPresented: $store.showMultiDepotSheet) {
+        MarcoMultiDepotSheet(store: store)
+      }
+      .sheet(isPresented: $store.showNetdiskSheet) {
+        MarcoNetdiskCenterSheet(store: store)
+      }
+      .sheet(isPresented: $store.showPrivacyPinSheet) {
+        MarcoPrivacyPinSheet(store: store)
+      }
+      .sheet(isPresented: $store.showOfficialNoticeSheet) {
+        MarcoOfficialNoticeSheet(store: store)
+          .interactiveDismissDisabled(true)
+      }
+      .sheet(isPresented: $store.showUpdateSheet) {
+        MarcoUpdateSheet(store: store)
+      }
+      .sheet(isPresented: $store.showAuthorContactSheet) {
+        MarcoAuthorContactSheet()
+      }
+  }
+}
+
+@MainActor
 private struct MarcoSidebarFooterView: View {
   @ObservedObject var store: MarcoAppStore
 
   var body: some View {
     VStack(spacing: 8) {
       Button {
-        store.showSubscriptionManagerSheet = true
+        if !store.depots.isEmpty {
+          store.openMultiDepotManager(subscriptionId: nil)
+        } else {
+          store.showSubscriptionManagerSheet = true
+        }
       } label: {
         HStack(spacing: 7) {
           Circle()
@@ -550,7 +646,13 @@ private struct MarcoSidebarFooterView: View {
               .font(.system(size: 11.5, weight: .medium))
               .foregroundStyle(.primary)
               .lineLimit(1)
-            if !store.activeDepotName.isEmpty {
+            if !store.depots.isEmpty {
+              let label = store.activeDepotName.isEmpty ? "已导入多仓" : store.activeDepotName
+              Text("\(label) · \(store.depots.count) 仓")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            } else if !store.activeDepotName.isEmpty {
               Text("多仓：\(store.activeDepotName)")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
@@ -570,7 +672,7 @@ private struct MarcoSidebarFooterView: View {
         )
       }
       .buttonStyle(.plain)
-      .help("点击管理订阅与当前片源")
+      .help(!store.depots.isEmpty ? "点击切换或批量合并多仓子仓库" : "点击管理订阅与当前片源")
 
       Button {
         MarcoPreferencesWindowController.shared.show(store: store, pane: .general)
