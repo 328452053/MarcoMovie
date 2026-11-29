@@ -133,6 +133,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
     /// Smoothly interpolates floating pill ink from crisp white (top cinema backdrop) to native theme ink as `fadeProgress -> 1.0`.
     func applyInkFadeProgress(_ fadeProgress: CGFloat, traitCollection: UITraitCollection) {
         let clamped = min(max(fadeProgress, 0.0), 1.0)
+        overrideUserInterfaceStyle = clamped < 0.55 ? .dark : .unspecified
         let t: CGFloat = clamped <= 0.40 ? 0.0 : AmbientGlowView.smoothstep((clamped - 0.40) / 0.60)
         if t <= 0.001 {
             iconView.tintColor = heroSymbolColor
@@ -2264,6 +2265,9 @@ public final class HomeViewController: UIViewController,
                     applyBackdropInk(to: header, fadeProgress: effectiveFade)
                 }
             }
+            for cell in cv.visibleCells where !(cell is HomeHeroSlideCell) {
+                cell.overrideUserInterfaceStyle = useLightInk ? .dark : .unspecified
+            }
         }
     }
 
@@ -4116,6 +4120,10 @@ public final class HomeViewController: UIViewController,
         willDisplay cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
+        if !(cell is HomeHeroSlideCell) {
+            let useDarkBackdropStyle = hasActiveHero && currentBackdropFadeProgress < 0.55
+            cell.overrideUserInterfaceStyle = useDarkBackdropStyle ? .dark : .unspecified
+        }
         let sections = dataSource.snapshot().sectionIdentifiers
         guard indexPath.section < sections.count,
               sections[indexPath.section] == .sourceUpdatesGrid,

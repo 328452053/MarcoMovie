@@ -116,6 +116,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let avEngine = MarcoAvPlayerEngine()
     private let mpvMetalView = MarcoMpvMetalView()
     private let danmakuView = DanmakuMetalLayerView()
+    private var danmakuTopConstraint: NSLayoutConstraint?
     private let demoBackdropView = CinemaDemoBackdropView()
 
     private let headerProxy = LocalHeaderProxyServer()
@@ -533,13 +534,18 @@ public final class CinemaPlayerViewController: UIViewController,
             ])
         }
 
-        // Pin danmaku strictly below the vertical safe area (+4pt breathing room) so portrait iPhone
-        // bullet comments never pierce the Dynamic Island, notch, or status bar clock.
+        // Pin danmaku strictly below the vertical safe area (and clear of the 2-row Top HUD when visible)
+        // so bullet comments never collide with the Dynamic Island, title, or 4K/Dolby spec badges.
         danmakuView.translatesAutoresizingMaskIntoConstraints = false
         danmakuView.isHidden = context.isLive
         stageContainer.addSubview(danmakuView)
+        let topConstraint = danmakuView.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor,
+            constant: isHudVisible ? 88 : 12
+        )
+        danmakuTopConstraint = topConstraint
         NSLayoutConstraint.activate([
-            danmakuView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            topConstraint,
             danmakuView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
             danmakuView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
             danmakuView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -3470,10 +3476,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private func setHudVisible(_ visible: Bool, animated: Bool) {
         isHudVisible = visible
         alwaysClockSurface.isHidden = !alwaysShowClock
+        danmakuTopConstraint?.constant = visible ? 88 : 12
         let changes = {
             self.hudContainerView.alpha = visible ? 1.0 : 0.0
             self.lockToggleButton.alpha = (visible || self.isScreenLocked) ? (self.isScreenLocked ? 0.65 : 1.0) : 0.0
             self.alwaysClockSurface.alpha = (self.alwaysShowClock && !visible) ? 0.82 : 0.0
+            self.stageContainer.layoutIfNeeded()
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)

@@ -612,6 +612,7 @@ public final class VideoDetailViewController: UIViewController,
     private let manualScrapeButton = MarcoSecondaryGlassButton(title: "手动刮削", symbolName: "sparkles")
     private let aiBriefButton = MarcoSecondaryGlassButton(title: "AI 导览", symbolName: "wand.and.stars")
 
+    private var compactHeroInfoTopConstraint: NSLayoutConstraint?
     private var compactHeroConstraints: [NSLayoutConstraint] = []
     private var regularHeroConstraints: [NSLayoutConstraint] = []
     private var currentIsRegularHero: Bool?
@@ -924,7 +925,7 @@ public final class VideoDetailViewController: UIViewController,
     private func resolvedHeroStageHeight(for bounds: CGRect, isRegular: Bool) -> CGFloat {
         let viewportHeight = bounds.height > 100 ? bounds.height : UIScreen.main.bounds.height
         if traitCollection.verticalSizeClass == .compact {
-            return min(max(floor(viewportHeight * 0.66), 240), 300)
+            return min(max(floor(viewportHeight * 0.61), 240), 280)
         }
         if isRegular {
             return min(max(floor(viewportHeight * 0.48), 380), 460)
@@ -933,8 +934,13 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func syncHeroStageHeightForCurrentBounds() {
-        let isRegular = traitCollection.horizontalSizeClass == .regular
+        let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        let isRegular = traitCollection.horizontalSizeClass == .regular && !isCompactVertical
         let targetHeight = resolvedHeroStageHeight(for: view.bounds, isRegular: isRegular)
+        let targetInfoTop: CGFloat = isCompactVertical ? -118 : -74
+        if compactHeroInfoTopConstraint?.constant != targetInfoTop {
+            compactHeroInfoTopConstraint?.constant = targetInfoTop
+        }
         if abs(currentHeroStageHeight - targetHeight) > 0.5 || heroStageHeightConstraint?.constant != targetHeight {
             currentHeroStageHeight = targetHeight
             heroStageHeightConstraint?.constant = targetHeight
@@ -1221,8 +1227,13 @@ public final class VideoDetailViewController: UIViewController,
             secondaryActionsStack.heightAnchor.constraint(equalTo: secondaryActionsScroll.heightAnchor),
         ])
 
+        let infoTop = heroInfoStack.topAnchor.constraint(
+            equalTo: heroStageFrameView.bottomAnchor,
+            constant: traitCollection.verticalSizeClass == .compact ? -118 : -74
+        )
+        compactHeroInfoTopConstraint = infoTop
         compactHeroConstraints = [
-            heroInfoStack.topAnchor.constraint(equalTo: heroStageFrameView.bottomAnchor, constant: -74),
+            infoTop,
             heroInfoStack.leadingAnchor.constraint(equalTo: heroContainer.safeAreaLayoutGuide.leadingAnchor, constant: 20),
             heroInfoStack.trailingAnchor.constraint(equalTo: heroContainer.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             heroInfoStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -4),
@@ -1337,7 +1348,9 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func updateHeroLayoutMode() {
-        let isRegular = traitCollection.horizontalSizeClass == .regular
+        let isCompactVertical = traitCollection.verticalSizeClass == .compact
+        compactHeroInfoTopConstraint?.constant = isCompactVertical ? -118 : -74
+        let isRegular = traitCollection.horizontalSizeClass == .regular && !isCompactVertical
         guard currentIsRegularHero != isRegular else { return }
         currentIsRegularHero = isRegular
         padPosterCardContainer.isHidden = !isRegular
@@ -1439,6 +1452,7 @@ public final class VideoDetailViewController: UIViewController,
         let overCinemaBackdrop = t < 0.55
         if forceButtonUpdate || overCinemaBackdrop != isHeroOverCinemaBackdrop {
             isHeroOverCinemaBackdrop = overCinemaBackdrop
+            floatingBackGlass.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
             mediaBadgeRow.onDarkBackdrop = overCinemaBackdrop
             primaryPlayButton.setAppearance(overCinemaBackdrop ? .heroWhite : .adaptiveSolid)
             let glassTone: MarcoSecondaryGlassButton.Tone = overCinemaBackdrop ? .onDarkBackdrop : .adaptive
