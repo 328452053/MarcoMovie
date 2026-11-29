@@ -387,6 +387,7 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         # Pure native sidebar-less Spatial Cinema shell + standalone Preferences & About windows + native Menu bar
         self.assertNotIn("NavigationSplitView", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoCinemaTopBar", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoNativePlayerView(", all_swift["MarcoNativeShellView.swift"])
         self.assertIn(".onContinuousHover", all_swift["MarcoNativeShellView.swift"])
         self.assertIn(".scrollClipDisabled()", all_swift["MarcoDiscoverAndCatalogViews.swift"])
         self.assertIn(".interactiveDismissDisabled(true)", all_swift["MarcoNativeShellView.swift"])

@@ -80,7 +80,7 @@ struct MarcoNativeRootView: View {
       }
 
       if let playReq = store.activePlaybackRequest {
-        MarcoNativePlayerOverlay(store: store, request: playReq)
+        MarcoNativePlayerView(store: store, request: playReq)
           .id(playReq.id)
           .transition(.opacity)
           .zIndex(120)
