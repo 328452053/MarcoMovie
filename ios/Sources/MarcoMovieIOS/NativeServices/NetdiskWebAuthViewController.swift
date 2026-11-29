@@ -999,50 +999,54 @@ public final class NetdiskWebAuthViewController: UIViewController,
                   let entries = result as? [[String: Any]], !entries.isEmpty else {
                 return
             }
-            for entry in entries {
-                guard !self.completed else { return }
-                let key = (entry["key"] as? String) ?? ""
-                let value = ((entry["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard value.count >= 16 else { continue }
+            self.processLocalStorageScanEntries(entries)
+        }
+    }
 
-                if value.hasPrefix("{"),
-                   let data = value.data(using: .utf8),
-                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                    let nestedData = (dict["data"] as? [String: Any]) ?? [:]
-                    let tokenInfo = (dict["tokenInfo"] as? [String: Any]) ?? [:]
-                    let pdsLogin = (dict["pds_login_result"] as? [String: Any]) ?? [:]
-
-                    let rt = (tokenInfo["refresh_token"] as? String)
-                        ?? (tokenInfo["refreshToken"] as? String)
-                        ?? (dict["refresh_token"] as? String)
-                        ?? (dict["refreshToken"] as? String)
-                        ?? (pdsLogin["refreshToken"] as? String)
-                        ?? (pdsLogin["refresh_token"] as? String)
-                        ?? (nestedData["refresh_token"] as? String)
-                        ?? (nestedData["refreshToken"] as? String)
-                        ?? ""
-                    let at = (tokenInfo["access_token"] as? String)
-                        ?? (tokenInfo["accessToken"] as? String)
-                        ?? (dict["access_token"] as? String)
-                        ?? (dict["accessToken"] as? String)
-                        ?? (dict["authorToken"] as? String)
-                        ?? (nestedData["authorToken"] as? String)
-                        ?? (dict["authToken"] as? String)
-                        ?? (nestedData["authToken"] as? String)
-                        ?? (dict["token"] as? String)
-                        ?? (nestedData["token"] as? String)
-                        ?? ""
-                    if !rt.isEmpty || !at.isEmpty {
-                        self.handleTokenPayload(refreshToken: rt, accessToken: at, rawToken: "", tokenKey: key)
-                    } else if self.drive == .ali,
-                              let biz = (dict["bizExt"] as? String) ?? (nestedData["bizExt"] as? String),
-                              biz.count >= 16 {
-                        MarcoHaptics.success()
-                        self.finish(with: .bizExt(biz), dismissModal: true)
+    private func firstNonEmptyString(in dicts: [[String: Any]], keys: [String]) -> String {
+        for dict in dicts {
+            for key in keys {
+                if let raw = dict[key] as? String {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        return trimmed
                     }
-                } else {
-                    self.handleTokenPayload(refreshToken: "", accessToken: value, rawToken: value, tokenKey: key)
                 }
+            }
+        }
+        return ""
+    }
+
+    private func processLocalStorageScanEntries(_ entries: [[String: Any]]) {
+        let refreshKeys = ["refresh_token", "refreshToken"]
+        let accessKeys = ["access_token", "accessToken", "authorToken", "authToken", "token"]
+        for entry in entries {
+            guard !completed else { return }
+            let key = (entry["key"] as? String) ?? ""
+            let value = ((entry["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard value.count >= 16 else { continue }
+
+            if value.hasPrefix("{"),
+               let data = value.data(using: .utf8),
+               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let nestedData = (dict["data"] as? [String: Any]) ?? [:]
+                let tokenInfo = (dict["tokenInfo"] as? [String: Any]) ?? [:]
+                let pdsLogin = (dict["pds_login_result"] as? [String: Any]) ?? [:]
+                let dicts = [tokenInfo, dict, pdsLogin, nestedData]
+
+                let rt = firstNonEmptyString(in: dicts, keys: refreshKeys)
+                let at = firstNonEmptyString(in: dicts, keys: accessKeys)
+                if !rt.isEmpty || !at.isEmpty {
+                    handleTokenPayload(refreshToken: rt, accessToken: at, rawToken: "", tokenKey: key)
+                } else if drive == .ali {
+                    let biz = firstNonEmptyString(in: [dict, nestedData], keys: ["bizExt"])
+                    if biz.count >= 16 {
+                        MarcoHaptics.success()
+                        finish(with: .bizExt(biz), dismissModal: true)
+                    }
+                }
+            } else {
+                handleTokenPayload(refreshToken: "", accessToken: value, rawToken: value, tokenKey: key)
             }
         }
     }
