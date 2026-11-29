@@ -1026,7 +1026,7 @@ public enum JarDexAnalyzer {
         var headers: [String: String] = [:]
 
         let urlRegex = try? NSRegularExpression(
-            pattern: #"https?://[^\s"'<>\\`\u{0000}-\u{001F}]+"#,
+            pattern: #"https?://[^\s"'<>\\`\x00-\x1F]+"#,
             options: [.caseInsensitive]
         )
 

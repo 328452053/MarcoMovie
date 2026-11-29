@@ -300,7 +300,11 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
         let clampedPitch = min(max(pitch, 0.0), 1.0)
         let shiftX = 0.5 + clampedYaw * 0.34
         let shiftY = 0.18 + clampedPitch * 0.32
-        let sheenOpacity = Float(min(max(0.14 + abs(clampedYaw) * 0.32 + clampedPitch * 0.26 + focusWeight * 0.14, 0.12), 0.72))
+        let yawTerm: CGFloat = abs(clampedYaw) * 0.32
+        let pitchTerm: CGFloat = clampedPitch * 0.26
+        let focusTerm: CGFloat = focusWeight * 0.14
+        let rawOpacity: CGFloat = 0.14 + yawTerm + pitchTerm + focusTerm
+        let sheenOpacity = Float(min(max(rawOpacity, 0.12), 0.72))
 
         specularSheenLayer.startPoint = CGPoint(x: max(0.0, shiftX - 0.55), y: max(0.0, shiftY - 0.35))
         specularSheenLayer.endPoint = CGPoint(x: min(1.0, shiftX + 0.55), y: min(1.0, shiftY + 0.65))
