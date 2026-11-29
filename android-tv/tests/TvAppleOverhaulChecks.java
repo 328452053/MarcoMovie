@@ -385,7 +385,7 @@ public final class TvAppleOverhaulChecks {
                             && "http://127.0.0.1:45678/file/TV/tokenm.json"
                                     .equals(
                                             NetdiskCookieSync.rewriteSiteExtForRuntime(
-                                                    "https://www.252035.xyz/p/lib/tokenm.json",
+                                                    "https://fixture.invalid/p/lib/tokenm.json",
                                                     "PG",
                                                     "csp_PG",
                                                     sampleVault,
