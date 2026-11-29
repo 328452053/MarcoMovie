@@ -956,7 +956,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(MarcoResourceBrandIcon.allCases.count, 14)
         for brand in MarcoResourceBrandIcon.allCases {
             let img = try XCTUnwrap(
-                MarcoResourceBrandIcons.glyphImage(for: brand, size: 38),
+                MarcoResourceBrandIcons.glyphImage(for: brand, size: CGSize(width: 38, height: 38)),
                 "MarcoResourceBrandIcons.glyphImage returned nil for \(brand.rawValue)"
             )
             XCTAssertGreaterThanOrEqual(img.size.width, 30, "Tiny glyph width for \(brand.rawValue)")
