@@ -84,7 +84,7 @@ class JarDexInspector {
     r'manjuai|duanjuai|anime|book|childrenai|musicai|sportai|liveaibili|'
     r'emby|alist|webdav|diyvod|fakeai115|'
     r'mydrive|localscript\.|localrule\.|'
-    r'unknown|unported|testpending|customandroid'
+    r'unknown|unported|unsupported|testpending|customandroid'
     r')',
     caseSensitive: false,
   );
