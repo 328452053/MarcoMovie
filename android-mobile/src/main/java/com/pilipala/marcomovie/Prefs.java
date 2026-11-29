@@ -467,11 +467,11 @@ final class Prefs {
         mr.put(VERTICAL_SWIPE_EPISODE, new int[] {0, 2});
         mr.put(PLAYER_CORNER_HUD, new int[] {0, 31});
         mr.put(PLAYER_CORNER_HUD_ANCHOR, new int[] {0, 4});
-        mr.put(PLAYER_CORNER_HUD_OFFSET_X, new int[] {-400, 400});
-        mr.put(PLAYER_CORNER_HUD_OFFSET_Y, new int[] {-300, 300});
+        mr.put(PLAYER_CORNER_HUD_OFFSET_X, new int[] {-1000, 1000});
+        mr.put(PLAYER_CORNER_HUD_OFFSET_Y, new int[] {-1000, 1000});
         mr.put(MOBILE_HUD_TOGGLES, new int[] {0, 31});
         mr.put(DANMAKU_AREA, new int[] {0, 3});
-        mr.put(DANMAKU_OPACITY, new int[] {20, 100});
+        mr.put(DANMAKU_OPACITY, new int[] {0, 100});
         mr.put(DANMAKU_SPEED, new int[] {0, 2});
         MOBILE_INT_RANGES = Collections.unmodifiableMap(mr);
     }

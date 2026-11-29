@@ -2768,7 +2768,7 @@ final class PlaybackControls {
         final int[] activeTab = {0};
 
         final LinearLayout tabBody = a.vertical();
-        tabBody.setMinimumHeight(a.dp(150));
+        tabBody.setMinimumHeight(a.dp(88));
 
         final Runnable[] renderTab = new Runnable[1];
         renderTab[0] =
@@ -4917,7 +4917,7 @@ final class PlaybackControls {
         }
         int areaIdx = a.mobilePrefs().getInt(Prefs.DANMAKU_AREA, 1);
         float[] areas = {0.25f, 0.50f, 0.75f, 0.95f};
-        int opPct = Math.max(20, Math.min(100, a.mobilePrefs().getInt(Prefs.DANMAKU_OPACITY, 85)));
+        int opPct = Math.max(0, Math.min(100, a.mobilePrefs().getInt(Prefs.DANMAKU_OPACITY, 85)));
         int spd = a.mobilePrefs().getInt(Prefs.DANMAKU_SPEED, 1);
         danmaku.setMobileStyle(areas[Math.max(0, Math.min(3, areaIdx))], opPct, spd);
     }
@@ -5286,16 +5286,32 @@ final class PlaybackControls {
         if (initialFocus != null) initialFocus.requestFocus();
     }
 
+    static int computeSubtitleAdjusterCardWidthPx(
+            int windowWidthPx, int safeHorizontalInsetPx, int marginPx, int maxCardWidthPx) {
+        int avail =
+                Math.max(
+                        220,
+                        windowWidthPx
+                                - Math.max(0, safeHorizontalInsetPx)
+                                - Math.max(0, marginPx) * 2);
+        return Math.min(Math.max(220, maxCardWidthPx), avail);
+    }
+
     static void showSubtitleAdjuster(
             MainActivity a, SubtitleOverlayView liveSub, Runnable onChanged) {
         final Dialog dlg = new Dialog(a);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (dlg.getWindow() != null) {
-            dlg.getWindow().getDecorView().setTag("app-dialog");
+            dlg.getWindow()
+                    .getDecorView()
+                    .setTag(a.isTvDevice() ? "app-dialog" : MobileBottomSheet.DRAWER_TAG);
             dlg.getWindow()
                     .setBackgroundDrawable(
                             new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             dlg.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (!a.isTvDevice()) {
+                dlg.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            }
             dlg.getWindow()
                     .setLayout(
                             WindowManager.LayoutParams.MATCH_PARENT,
@@ -5324,6 +5340,7 @@ final class PlaybackControls {
         final TextView[] weightValRef = new TextView[1];
         final TextView[] posValRef = new TextView[1];
         final TextView[] styleBtnTextRef = new TextView[1];
+        final Runnable[] syncStyleChipsRef = new Runnable[1];
         final View[] initialTvFocusRef = new View[1];
         final boolean[] internalSync = {false};
         final int savedScrollY = a.scroll != null ? a.scroll.getScrollY() : 0;
@@ -5372,6 +5389,9 @@ final class PlaybackControls {
                         styleBtnTextRef[0].setText(
                                 "字幕颜色与样式  ·  " + SubtitleOverlayView.STYLE_LABELS[st] + "  ▸");
                         styleBtnTextRef[0].setTextColor(SubtitleOverlayView.STYLE_COLORS[st]);
+                    }
+                    if (syncStyleChipsRef[0] != null) {
+                        syncStyleChipsRef[0].run();
                     }
                     if (liveSub != null && onChanged != null) onChanged.run();
                 };
@@ -5488,109 +5508,158 @@ final class PlaybackControls {
                     });
 
             final MobileTheme.Palette p = MobileTheme.of(a);
-            // Top floating HUD bar
+            final int maxConsoleH = Math.max(a.dp(170), Math.round(a.windowHeight() * 0.56f));
+            final int cardWidth =
+                    computeSubtitleAdjusterCardWidthPx(
+                            a.windowWidth(), a.dp(24), a.dp(12), a.dp(380));
+
+            ScrollView hudScroll =
+                    new ScrollView(a) {
+                        @Override
+                        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                            int capped =
+                                    View.MeasureSpec.makeMeasureSpec(
+                                            maxConsoleH, View.MeasureSpec.AT_MOST);
+                            super.onMeasure(widthMeasureSpec, capped);
+                        }
+                    };
+            hudScroll.setTag("mobile-subtitle-adjuster-card");
+            hudScroll.setVerticalScrollBarEnabled(false);
+            hudScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            android.graphics.drawable.GradientDrawable cardBg = a.bg(0xEA121620, 18);
+            cardBg.setStroke(MobileTheme.hairlinePx(a), 0x2CFFFFFF);
+            hudScroll.setBackground(cardBg);
+
+            LinearLayout ctrlCard = a.vertical();
+            ctrlCard.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(12));
+
+            // Compact header bar (Title + Position + Reset + Done)
             LinearLayout topBar = a.row();
             topBar.setGravity(Gravity.CENTER_VERTICAL);
-            topBar.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-            android.graphics.drawable.GradientDrawable topBg = a.bg(0xE0141720, 18);
-            topBg.setStroke(MobileTheme.hairlinePx(a), 0x28FFFFFF);
-            topBar.setBackground(topBg);
-
             LinearLayout titleCol = a.vertical();
-            TextView t1 = a.text("全屏字幕触控调试", 14.5f, MainActivity.WHITE);
+            TextView t1 = a.text("字幕调校", 14.5f, MainActivity.WHITE);
             t1.setTypeface(null, android.graphics.Typeface.BOLD);
             titleCol.addView(t1);
-            TextView t2 = a.text("单指按住拖拽位置（中轴线自动吸附） · 双指捏合缩放字号", 11.5f, 0xFF949BA8);
-            titleCol.addView(t2);
+            TextView posInline = a.text("", 10.5f, 0xFF94A3B8);
+            posInline.setSingleLine(true);
+            posInline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            posValRef[0] = posInline;
+            titleCol.addView(posInline);
             topBar.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            TextView resetBtn = a.text("重置居中", 12, 0xFFE5E7EB);
+            TextView resetBtn = a.text("重置", 11.5f, 0xFFE5E7EB);
             resetBtn.setGravity(Gravity.CENTER);
-            resetBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
-            resetBtn.setBackground(a.bg(0x24FFFFFF, 999));
+            resetBtn.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+            resetBtn.setBackground(a.bg(0x22FFFFFF, 999));
             UiWidgets.bindTouchFeedback(resetBtn);
             resetBtn.setOnClickListener(v -> resetDefaults.run());
             LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(-2, -2);
-            resetLp.rightMargin = a.dp(8);
+            resetLp.rightMargin = a.dp(6);
             topBar.addView(resetBtn, resetLp);
 
-            TextView doneBtn = a.text("完成", 12.5f, p.accentOnFill);
+            TextView doneBtn = a.text("完成", 11.5f, p.accentOnFill);
             doneBtn.setTypeface(null, android.graphics.Typeface.BOLD);
             doneBtn.setGravity(Gravity.CENTER);
-            doneBtn.setPadding(a.dp(15), a.dp(7), a.dp(15), a.dp(7));
+            doneBtn.setPadding(a.dp(13), a.dp(5), a.dp(13), a.dp(5));
             doneBtn.setBackground(a.bg(p.accent, 999));
             UiWidgets.bindTouchFeedback(doneBtn);
             doneBtn.setOnClickListener(v -> dlg.dismiss());
             topBar.addView(doneBtn, new LinearLayout.LayoutParams(-2, -2));
+            ctrlCard.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
-            FrameLayout.LayoutParams topLp =
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            int topInset = a.statusBarHeight() + a.dp(8);
-            topLp.setMargins(a.dp(14), topInset, a.dp(14), 0);
-            fullRoot.addView(topBar, topLp);
-
-            // Compact floating control card at top-below-HUD (so bottom subtitle area stays clear)
-            LinearLayout ctrlCard = a.vertical();
-            ctrlCard.setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12));
-            android.graphics.drawable.GradientDrawable ctrlBg = a.bg(0xE0141720, 18);
-            ctrlBg.setStroke(MobileTheme.hairlinePx(a), 0x26FFFFFF);
-            ctrlCard.setBackground(ctrlBg);
+            TextView hintTv = a.text("单指拖拽位置(中轴吸附) · 双指捏合字号", 10.5f, 0xFF949BA8);
+            hintTv.setSingleLine(true);
+            hintTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            hintTv.setPadding(0, a.dp(3), 0, a.dp(8));
+            ctrlCard.addView(hintTv, new LinearLayout.LayoutParams(-1, -2));
 
             // Size slider row
             LinearLayout szRow = a.row();
             szRow.setGravity(Gravity.CENTER_VERTICAL);
-            szRow.addView(a.text("字幕大小", 12.5f, MainActivity.WHITE));
+            TextView szLbl = a.text("字号", 12f, MainActivity.WHITE);
+            szRow.addView(szLbl, new LinearLayout.LayoutParams(a.dp(34), -2));
             SeekBar szBar = new SeekBar(a);
             szBar.setMax(40);
             UiCompat.tintSeekBar(szBar, p.accent, Color.WHITE);
             sizeBarRef[0] = szBar;
             szRow.addView(szBar, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView szVal = a.text("45", 12.5f, p.accent);
+            TextView szVal = a.text("45", 12f, p.accent);
             szVal.setGravity(Gravity.RIGHT);
             sizeValRef[0] = szVal;
-            szRow.addView(szVal, new LinearLayout.LayoutParams(a.dp(32), -2));
+            szRow.addView(szVal, new LinearLayout.LayoutParams(a.dp(30), -2));
             ctrlCard.addView(szRow, new LinearLayout.LayoutParams(-1, -2));
 
-            a.gap(ctrlCard, 6);
+            a.gap(ctrlCard, 5);
 
             // Weight slider row
             LinearLayout wtRow = a.row();
             wtRow.setGravity(Gravity.CENTER_VERTICAL);
-            wtRow.addView(a.text("字体粗细", 12.5f, MainActivity.WHITE));
+            TextView wtLbl = a.text("粗细", 12f, MainActivity.WHITE);
+            wtRow.addView(wtLbl, new LinearLayout.LayoutParams(a.dp(34), -2));
             SeekBar wtBar = new SeekBar(a);
             wtBar.setMax(100);
             UiCompat.tintSeekBar(wtBar, 0xff5ac8fa, Color.WHITE);
             weightBarRef[0] = wtBar;
             wtRow.addView(wtBar, new LinearLayout.LayoutParams(0, -2, 1f));
-            TextView wtVal = a.text("50", 12.5f, 0xff5ac8fa);
+            TextView wtVal = a.text("50", 12f, 0xff5ac8fa);
             wtVal.setGravity(Gravity.RIGHT);
             weightValRef[0] = wtVal;
-            wtRow.addView(wtVal, new LinearLayout.LayoutParams(a.dp(32), -2));
+            wtRow.addView(wtVal, new LinearLayout.LayoutParams(a.dp(30), -2));
             ctrlCard.addView(wtRow, new LinearLayout.LayoutParams(-1, -2));
 
             a.gap(ctrlCard, 8);
 
-            // Drawer button for Subtitle Color & Style
-            TextView styleDrawerBtn = a.text("", 13, Color.WHITE);
-            styleDrawerBtn.setTypeface(null, android.graphics.Typeface.BOLD);
-            styleDrawerBtn.setGravity(Gravity.CENTER);
-            styleDrawerBtn.setPadding(a.dp(14), a.dp(9), a.dp(14), a.dp(9));
-            styleDrawerBtn.setBackground(a.bg(0x24ffffff, 14));
-            MobileDetailScreen.bindTouchFeedback(styleDrawerBtn);
-            styleBtnTextRef[0] = styleDrawerBtn;
-            styleDrawerBtn.setOnClickListener(
-                    v -> {
-                        int curSt =
+            // Inline horizontal style preset chips (replaces overflowing second popup sheet)
+            HorizontalScrollView styleScroll = new HorizontalScrollView(a);
+            styleScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout styleRow = a.row();
+            styleRow.setGravity(Gravity.CENTER_VERTICAL);
+            final TextView[] styleChips = new TextView[SubtitleOverlayView.STYLE_LABELS.length];
+            for (int i = 0; i < SubtitleOverlayView.STYLE_LABELS.length; i++) {
+                final int stIdx = i;
+                final TextView chip =
+                        a.text(
+                                SubtitleOverlayView.STYLE_LABELS[i],
+                                11f,
+                                SubtitleOverlayView.STYLE_COLORS[i]);
+                chip.setSingleLine(true);
+                chip.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+                UiWidgets.bindTouchFeedback(chip);
+                chip.setOnClickListener(
+                        v -> {
+                            a.prefs.edit().putInt(Prefs.SUBTITLE_STYLE, stIdx).apply();
+                            syncState.run();
+                        });
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                if (i + 1 < SubtitleOverlayView.STYLE_LABELS.length) clp.rightMargin = a.dp(6);
+                styleChips[i] = chip;
+                styleRow.addView(chip, clp);
+            }
+            syncStyleChipsRef[0] =
+                    () -> {
+                        int activeSt =
                                 Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
-                        showSubtitleStyleDrawer(
-                                a,
-                                curSt,
-                                idx -> {
-                                    a.prefs.edit().putInt(Prefs.SUBTITLE_STYLE, idx).apply();
-                                    syncState.run();
-                                });
-                    });
-            ctrlCard.addView(styleDrawerBtn, new LinearLayout.LayoutParams(-1, -2));
+                        for (int i = 0; i < styleChips.length; i++) {
+                            boolean act = i == activeSt;
+                            android.graphics.drawable.GradientDrawable cBg =
+                                    a.bg(
+                                            act
+                                                    ? MobileTheme.withAlpha(p.accent, 0x3D)
+                                                    : 0x1EFFFFFF,
+                                            999);
+                            if (act) {
+                                cBg.setStroke(a.dp(1), p.accent);
+                            }
+                            styleChips[i].setBackground(cBg);
+                            styleChips[i].setTypeface(
+                                    null,
+                                    act
+                                            ? android.graphics.Typeface.BOLD
+                                            : android.graphics.Typeface.NORMAL);
+                        }
+                    };
+            styleScroll.addView(styleRow);
+            ctrlCard.addView(styleScroll, new LinearLayout.LayoutParams(-1, -2));
 
             szBar.setOnSeekBarChangeListener(
                     new SeekBar.OnSeekBarChangeListener() {
@@ -5623,10 +5692,14 @@ final class PlaybackControls {
                         public void onStopTrackingTouch(SeekBar b) {}
                     });
 
+            hudScroll.addView(ctrlCard, new FrameLayout.LayoutParams(-1, -2));
             FrameLayout.LayoutParams ctrlLp =
-                    new FrameLayout.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            ctrlLp.setMargins(a.dp(14), topInset + a.dp(62), a.dp(14), 0);
-            fullRoot.addView(ctrlCard, ctrlLp);
+                    new FrameLayout.LayoutParams(
+                            cardWidth, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            int topInset =
+                    Math.max(a.dp(8), a.isPortrait() ? a.statusBarHeight() + a.dp(6) : a.dp(8));
+            ctrlLp.setMargins(a.dp(12), topInset, a.dp(12), 0);
+            fullRoot.addView(hudScroll, ctrlLp);
         } else {
             // =================================================================
             // TV FULL-SCREEN SUBTITLE PREVIEW & ADJUSTER

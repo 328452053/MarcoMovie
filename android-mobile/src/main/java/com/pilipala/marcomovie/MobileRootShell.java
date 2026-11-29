@@ -1942,84 +1942,118 @@ final class MobileRootShell {
         LinearLayout content = a.vertical();
         content.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(8));
 
-        if (a.config != null && !a.config.sites.isEmpty()) {
-            float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
-            float fontScale = a.getResources().getConfiguration().fontScale;
-            float windowWidthDp = a.windowWidth() / density;
-            float availWidthDp =
-                    SourcePickerLayout.computeQuickSwitchContentWidthDp(
-                            windowWidthDp, a.isPortrait());
-            int cols = SourcePickerLayout.resolveQuickSwitchColumns(availWidthDp, fontScale);
-            int gapPx = a.dp(8);
+        final LinearLayout cardsHost = a.vertical();
+        content.addView(cardsHost, new LinearLayout.LayoutParams(-1, -2));
 
-            LinearLayout grid = a.vertical();
-            LinearLayout row = null;
-            int colIdx = 0;
-            for (final Cms.Site s : a.config.sites) {
-                if (s == null) continue;
-                final boolean avail = a.available(s);
-                if (!avail) continue;
-                if (row == null || colIdx == cols) {
-                    row = a.row();
-                    row.setBaselineAligned(false);
-                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-                    rlp.bottomMargin = gapPx;
-                    grid.addView(row, rlp);
-                    colIdx = 0;
-                }
-                final boolean isCur = activeSite != null && s.key.equals(activeSite.key);
-                final boolean isPref = SourcePreferences.isPreferred(a, s);
-                LinearLayout card =
-                        SourcePickerLayout.buildMobileSourceCard(
-                                a,
-                                s,
-                                isCur,
-                                isPref,
-                                true,
-                                () -> {
-                                    if (handleRef[0] != null) handleRef[0].dismiss();
-                                    SourcePicker.commitSelectedSiteForCrashGuard(a, s.key);
-                                    activeSite = s;
-                                    switchTab(TAB_HOME);
-                                },
-                                () -> {
-                                    a.prefs
-                                            .edit()
-                                            .putString(
-                                                    Prefs.PREFERRED_SITE,
-                                                    isPref ? "" : SourcePreferences.identity(s))
-                                            .apply();
-                                    a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
-                                    if (handleRef[0] != null) handleRef[0].dismiss();
-                                    showQuickSourceAndModeSheet();
-                                },
-                                () -> {
-                                    if (handleRef[0] != null) handleRef[0].dismiss();
-                                    SourcePicker.showSiteActionMenu(a, a.config, s, null);
-                                });
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (colIdx + 1 < cols) clp.rightMargin = gapPx;
-                row.addView(card, clp);
-                colIdx++;
-            }
-            if (row != null && colIdx > 0 && colIdx < cols) {
-                for (int pad = colIdx; pad < cols; pad++) {
-                    LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
-                    if (pad + 1 < cols) plp.rightMargin = gapPx;
-                    row.addView(new View(a), plp);
-                }
-            }
-            content.addView(grid, new LinearLayout.LayoutParams(-1, -2));
-        } else {
-            TextView empty = a.text("尚未导入片源配置，可先导入订阅源或查看推荐榜单。", 13f, p.textSecondary);
-            empty.setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(12));
-            content.addView(empty);
-        }
+        final Runnable[] rebuildCards = new Runnable[1];
+        rebuildCards[0] =
+                () -> {
+                    cardsHost.removeAllViews();
+                    if (a.config == null || a.config.sites.isEmpty()) {
+                        TextView empty = a.text("尚未导入片源配置，可先导入订阅源或查看推荐榜单。", 13f, p.textSecondary);
+                        empty.setPadding(a.dp(4), a.dp(8), a.dp(4), a.dp(12));
+                        cardsHost.addView(empty);
+                        return;
+                    }
+                    String selKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                    boolean activePresent = false;
+                    for (Cms.Site cand : a.config.sites) {
+                        if (cand != null && activeSite != null && cand.key.equals(activeSite.key)) {
+                            activePresent = true;
+                            break;
+                        }
+                    }
+                    if (!activePresent) {
+                        Cms.Site fallback = null;
+                        for (Cms.Site cand : a.config.sites) {
+                            if (cand != null && cand.key.equals(selKey) && a.available(cand)) {
+                                fallback = cand;
+                                break;
+                            }
+                            if (fallback == null && cand != null && a.available(cand)) {
+                                fallback = cand;
+                            }
+                        }
+                        activeSite = fallback;
+                    }
 
+                    float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+                    float fontScale = a.getResources().getConfiguration().fontScale;
+                    float windowWidthDp = a.windowWidth() / density;
+                    float availWidthDp =
+                            SourcePickerLayout.computeQuickSwitchContentWidthDp(
+                                    windowWidthDp, a.isPortrait());
+                    int cols =
+                            SourcePickerLayout.resolveQuickSwitchColumns(availWidthDp, fontScale);
+                    int gapPx = a.dp(8);
+
+                    LinearLayout row = null;
+                    int colIdx = 0;
+                    for (final Cms.Site s : a.config.sites) {
+                        if (s == null || !a.available(s)) continue;
+                        if (row == null || colIdx == cols) {
+                            row = a.row();
+                            row.setBaselineAligned(false);
+                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                            rlp.bottomMargin = gapPx;
+                            cardsHost.addView(row, rlp);
+                            colIdx = 0;
+                        }
+                        final boolean isCur = activeSite != null && s.key.equals(activeSite.key);
+                        final boolean isPref = SourcePreferences.isPreferred(a, s);
+                        LinearLayout card =
+                                SourcePickerLayout.buildMobileSourceCard(
+                                        a,
+                                        s,
+                                        isCur,
+                                        isPref,
+                                        true,
+                                        () -> {
+                                            if (handleRef[0] != null) handleRef[0].dismiss();
+                                            SourcePicker.commitSelectedSiteForCrashGuard(a, s.key);
+                                            activeSite = s;
+                                            switchTab(TAB_HOME);
+                                        },
+                                        () -> {
+                                            a.prefs
+                                                    .edit()
+                                                    .putString(
+                                                            Prefs.PREFERRED_SITE,
+                                                            isPref
+                                                                    ? ""
+                                                                    : SourcePreferences.identity(s))
+                                                    .apply();
+                                            a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
+                                            if (rebuildCards[0] != null) rebuildCards[0].run();
+                                        },
+                                        anchorView ->
+                                                SourcePicker.showAnchoredSiteBubble(
+                                                        a,
+                                                        a.config,
+                                                        s,
+                                                        anchorView,
+                                                        rebuildCards[0]));
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+                        if (colIdx + 1 < cols) clp.rightMargin = gapPx;
+                        row.addView(card, clp);
+                        colIdx++;
+                    }
+                    if (row != null && colIdx > 0 && colIdx < cols) {
+                        for (int pad = colIdx; pad < cols; pad++) {
+                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
+                            if (pad + 1 < cols) plp.rightMargin = gapPx;
+                            row.addView(new View(a), plp);
+                        }
+                    }
+                };
+        rebuildCards[0].run();
+
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
         LinearLayout footerRow = a.row();
         footerRow.setPadding(0, a.dp(6), 0, 0);
         if (a.config != null && !a.config.sites.isEmpty()) {
-            TextView fullPickerBtn = a.text("完整片源管理", 12.5f, p.textPrimary);
+            TextView fullPickerBtn = a.text("分组与整理", 12.5f, p.textPrimary);
             fullPickerBtn.setTypeface(null, Typeface.BOLD);
             fullPickerBtn.setGravity(Gravity.CENTER);
             fullPickerBtn.setBackground(MobileTheme.subtleBg(a, 999));
@@ -2027,15 +2061,18 @@ final class MobileRootShell {
             fullPickerBtn.setOnClickListener(
                     v -> {
                         if (handleRef[0] != null) handleRef[0].dismiss();
-                        SourcePicker.show(a);
+                        SourcePicker.showMobileFullSourceSheet(a, "全部");
                     });
             LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
             flp.rightMargin = a.dp(8);
             footerRow.addView(fullPickerBtn, flp);
         }
-        if (a.config != null && a.config.depots != null && a.config.depots.length() > 1) {
+        if (a.config != null) {
             TextView depotBtn =
-                    a.text("切换多仓 (" + a.config.depots.length() + ")", 12.5f, p.textPrimary);
+                    a.text(
+                            hasMultiDepots ? ("多仓 (" + a.config.depots.length() + ")") : "订阅管理",
+                            12.5f,
+                            p.textPrimary);
             depotBtn.setTypeface(null, Typeface.BOLD);
             depotBtn.setGravity(Gravity.CENTER);
             depotBtn.setBackground(MobileTheme.subtleBg(a, 999));
@@ -2043,13 +2080,13 @@ final class MobileRootShell {
             depotBtn.setOnClickListener(
                     v -> {
                         if (handleRef[0] != null) handleRef[0].dismiss();
-                        SourcePicker.showWarehouses(a);
+                        SourcePicker.showMobileDepotCardsSheet(a, hasMultiDepots ? 0 : 1);
                     });
             LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
             dlp.rightMargin = a.dp(8);
             footerRow.addView(depotBtn, dlp);
         }
-        TextView importBtn = a.text("导入/更新配置", 12.5f, p.accentOnFill);
+        TextView importBtn = a.text("导入配置", 12.5f, p.accentOnFill);
         importBtn.setTypeface(null, Typeface.BOLD);
         importBtn.setGravity(Gravity.CENTER);
         importBtn.setBackground(MobileTheme.accentPillBg(a, 999));
@@ -2064,7 +2101,7 @@ final class MobileRootShell {
 
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "快速切换首页与片源", "点选切换 · 长按或点击右侧按钮可收藏/编辑/排序/删除", null, null, content, true);
+                        a, "切换片源", "点选切换 · 点击右侧按钮或长按可在气泡内收藏/排序/编辑", null, null, content, true);
     }
 
     private void performTabHaptic(View v) {

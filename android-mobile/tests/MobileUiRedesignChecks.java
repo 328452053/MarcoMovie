@@ -2538,6 +2538,8 @@ public final class MobileUiRedesignChecks {
         test9_AuthorFirstLaunchNoticeAndContact(root);
         test10_TabletAndFoldableDockPositions(root);
         test11_CornerHudPositionAndHudButtonCustomization(root);
+        test12_TenPointMobileUxOverhaul(root);
+        test13_NativeCrashFixAndTombstoneProto(root);
         System.out.println("MobileUiRedesignChecks OK (" + passed + " checks passed)");
     }
 
@@ -2548,10 +2550,10 @@ public final class MobileUiRedesignChecks {
                 MobilePlayerOverlay.clampAnchor(-3) == MobilePlayerOverlay.ANCHOR_TOP_RIGHT
                         && MobilePlayerOverlay.clampAnchor(99)
                                 == MobilePlayerOverlay.ANCHOR_BOTTOM_LEFT
-                        && MobilePlayerOverlay.clampOffsetXDp(-500) == -400
-                        && MobilePlayerOverlay.clampOffsetXDp(500) == 400
-                        && MobilePlayerOverlay.clampOffsetYDp(-500) == -300
-                        && MobilePlayerOverlay.clampOffsetYDp(999) == 300,
+                        && MobilePlayerOverlay.clampOffsetXDp(-1500) == -1000
+                        && MobilePlayerOverlay.clampOffsetXDp(1500) == 1000
+                        && MobilePlayerOverlay.clampOffsetYDp(-1500) == -1000
+                        && MobilePlayerOverlay.clampOffsetYDp(1500) == 1000,
                 "Pillar 11: Corner HUD anchor and offset clamping boundaries verified");
         check(
                 !MobilePlayerOverlay.hasCustomCornerHudPosition(0, 0, 0)
@@ -2666,8 +2668,8 @@ public final class MobileUiRedesignChecks {
                         && br.topPx == 720 - 16 - 10 - 36
                         && bl.leftPx == 20 + 12
                         && clampedOut.leftPx <= 1080 - 180
-                        && clampedOut.topPx >= 16,
-                "Pillar 11: computeCornerPlacement handles all 5 anchors and safe-area clamping");
+                        && clampedOut.topPx == 0,
+                "Pillar 11: computeCornerPlacement handles all 5 anchors and full-screen edge clamping");
 
         check(
                 Integer.valueOf(2)
@@ -2675,19 +2677,19 @@ public final class MobileUiRedesignChecks {
                                         Prefs.sanitizeMobileSetting(
                                                 Prefs.PLAYER_CORNER_HUD_ANCHOR, 2))
                         && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_ANCHOR, 9) == null
-                        && Integer.valueOf(-350)
+                        && Integer.valueOf(-500)
                                 .equals(
                                         Prefs.sanitizeMobileSetting(
-                                                Prefs.PLAYER_CORNER_HUD_OFFSET_X, -350))
-                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_X, 999)
+                                                Prefs.PLAYER_CORNER_HUD_OFFSET_X, -500))
+                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_X, 1500)
                                 == null
-                        && Integer.valueOf(280)
+                        && Integer.valueOf(999)
                                 .equals(
                                         Prefs.sanitizeMobileSetting(
-                                                Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 280))
-                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, -500)
+                                                Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 999))
+                        && Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, -1500)
                                 == null,
-                "Pillar 11: Prefs.sanitizeMobileSetting validates corner HUD anchor and offsets");
+                "Pillar 11: Prefs.sanitizeMobileSetting validates corner HUD anchor and widened offsets");
         int[] snappedDrag =
                 MobilePlayerOverlay.resolveDraggedAnchorAndOffsets(
                         1680, 780, 180, 36, 20, 16, 20, 16, 40, 700, 12, 10, 2.0f);
@@ -2851,5 +2853,364 @@ public final class MobileUiRedesignChecks {
                                                 "https://1img.hitv.com/poster/a.jpg_220x308.jpg",
                                                 true)),
                 "ImageLoader.upgradePosterUrl promotes Tencent/iQIYI/MangoTV CDN detail posters to full resolution");
+    }
+
+    private static void test12_TenPointMobileUxOverhaul(Path root) throws Exception {
+        String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
+
+        // Item 1: Safe sheet height & compact subtitle HUD adjuster width
+        check(
+                MobileBottomSheet.computeSafeSheetMaxHeightPx(1080, 120, 60)
+                                == Math.round(1080 * 0.76f)
+                        && MobileBottomSheet.computeSafeSheetMaxHeightPx(384, 80, 48) <= 244
+                        && PlaybackControls.computeSubtitleAdjusterCardWidthPx(1080, 72, 36, 1140)
+                                == 936
+                        && PlaybackControls.computeSubtitleAdjusterCardWidthPx(2376, 72, 36, 1140)
+                                == 1140,
+                "Pillar 12 (Item 1): MobileBottomSheet safe height and subtitle adjuster card width prevent overflow");
+        String controlsSrc = readUtf8(root, javaBase + "PlaybackControls.java");
+        check(
+                controlsSrc.contains("\"mobile-subtitle-adjuster-card\"")
+                        && controlsSrc.contains("computeSubtitleAdjusterCardWidthPx("),
+                "Pillar 12 (Item 1): PlaybackControls renders compact centered mobile subtitle HUD card");
+
+        // Item 2: Free screen edge movement for corner HUD (all the way to topPx == 0)
+        MobilePlayerOverlay.CornerPlacement edgeTopLeft =
+                MobilePlayerOverlay.computeCornerPlacement(
+                        2376,
+                        1152,
+                        220,
+                        44,
+                        120,
+                        0,
+                        0,
+                        48,
+                        MobilePlayerOverlay.ANCHOR_TOP_RIGHT,
+                        -3000,
+                        -2000,
+                        24,
+                        20);
+        check(
+                edgeTopLeft.leftPx == 0 && edgeTopLeft.topPx == 0,
+                "Pillar 12 (Item 2): computeCornerPlacement allows reaching exact (0, 0) top-left screen boundary");
+
+        // Item 3: Danmu linear slider bounds (1..14 rows, 10..30sp, 0.50x..2.00x, 0..100%) + clip
+        DanmuSettingsPanel.DanmuConfig linearCfg =
+                new DanmuSettingsPanel.DanmuConfig(
+                        true,
+                        "",
+                        "",
+                        "",
+                        0.00f,
+                        0.50f,
+                        13.7f,
+                        1.42f,
+                        0L,
+                        true,
+                        true,
+                        true,
+                        1,
+                        Collections.<String>emptyList(),
+                        false);
+        check(
+                DanmuSettingsPanel.clampMaxRows(1, false) == 1
+                        && DanmuSettingsPanel.clampMaxRows(14, false) == 14
+                        && DanmuSettingsPanel.clampMaxRows(1, true) == 2
+                        && DanmuSettingsPanel.clampMaxRows(14, true) == 8
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(10f, false) - 10f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(30f, false) - 30f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampFontSize(13.74f, false) - 13.7f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampOpacity(0f)) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampOpacity(1f) - 1f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampSpeed(0.50f) - 0.50f) < 0.01f
+                        && Math.abs(DanmuSettingsPanel.clampSpeed(2.00f) - 2.00f) < 0.01f
+                        && linearCfg.maxRows == 1
+                        && Math.abs(linearCfg.fontSizeSp - 13.7f) < 0.05f
+                        && Math.abs(linearCfg.speedMultiplier - 1.42f) < 0.01f
+                        && Math.abs(linearCfg.opacity) < 0.01f
+                        && DanmuSegmentCache.LayoutEngine.MIN_ROWS == 1,
+                "Pillar 12 (Item 3): Danmu linear ranges support 1..14 rows, 10..30sp, 0.50x..2.00x, and 0..100%");
+        String danmuSrc = readUtf8(root, javaBase + "DanmuSettingsPanel.java");
+        check(
+                danmuSrc.contains("canvas.clipRect(")
+                        && danmuSrc.contains("scroll.setClipChildren(true)")
+                        && danmuSrc.contains("makeLinearSlider("),
+                "Pillar 12 (Item 3): DanmuSettingsPanel clips scroll viewport cleanly below header and uses SeekBar sliders");
+
+        // Items 4 & 5: Multi-depot sync search + One-Tap Search All + default split 2+ column grid
+        String searchSrc = readUtf8(root, javaBase + "MobileSearchPage.java");
+        check(
+                MobileSearchPage.DEFAULT_SEARCH_SIDEBAR
+                        && MobileSearchPage.resolveSearchGridColumns(260f) == 2
+                        && MobileSearchPage.resolveSearchGridColumns(400f) == 3
+                        && MobileSearchPage.resolveSearchGridColumns(600f) == 4
+                        && searchSrc.contains("\"search-multi-source-btn\"")
+                        && searchSrc.contains("\"search-all-depots-btn\"")
+                        && searchSrc.contains("ownerConfig"),
+                "Pillar 12 (Items 4-5): MobileSearchPage defaults to left-right split grid with multi-depot search & one-tap search all");
+
+        // Item 6: Bounded source name width on Home header
+        check(
+                MobileHomePage.computeMaxSourceLabelWidthPx(1080, 420, 180, 186, 444) <= 294
+                        && MobileHomePage.computeMaxSourceLabelWidthPx(2000, 400, 0, 180, 444)
+                                == 444,
+                "Pillar 12 (Item 6): MobileHomePage caps top source label width inside available header row");
+
+        // Item 7: Capsule drag reorder & slot hit-test
+        java.util.List<String> capsuleSlots =
+                new java.util.ArrayList<>(
+                        java.util.Arrays.asList(
+                                MobileHomeSections.ID_WIDESCREEN_RADAR,
+                                MobileHomeSections.ID_EDITORIAL_PICKS,
+                                MobileHomeSections.ID_HOT_STREAM));
+        check(
+                MobileHomeSections.reorderCuratedSlot(capsuleSlots, 0, 2)
+                        && MobileHomeSections.ID_WIDESCREEN_RADAR.equals(capsuleSlots.get(2))
+                        && MobileHomeSections.hitTestCapsuleSlot(
+                                        120f,
+                                        60f,
+                                        new int[] {0, 100},
+                                        new int[] {0, 0},
+                                        new int[] {90, 200},
+                                        new int[] {80, 80})
+                                == 1,
+                "Pillar 12 (Item 7): MobileHomeSections capsule reorder and touch slot hit-testing work accurately");
+
+        // Item 8: Decluttered settings sub-pages preserve all searchable ms-* keys
+        String settingsSrc = readUtf8(root, javaBase + "MobileSettingsScreen.java");
+        boolean allKeysPresent = true;
+        String missingKey = "";
+        for (MobileSettingsIndex.Entry entry : MobileSettingsIndex.all()) {
+            if (!settingsSrc.contains("\"" + entry.key + "\"")) {
+                allKeysPresent = false;
+                missingKey = entry.key;
+                break;
+            }
+        }
+        check(
+                allKeysPresent && settingsSrc.contains("addCollapsibleAdvancedSection("),
+                "Pillar 12 (Item 8): decluttered MobileSettingsScreen preserves all MobileSettingsIndex keys (missing="
+                        + missingKey
+                        + ")");
+
+        // Items 9 & 10: Depot small-card grid, anchored ... bubble, resident parent sheet & zero
+        // legacy glass leak
+        int[] belowPos =
+                SourcePickerLayout.computeAnchoredBubblePosition(
+                        1080, 2376, 0, 120, 0, 48, 920, 400, 96, 96, 672, 600, 36);
+        int[] flipUpPos =
+                SourcePickerLayout.computeAnchoredBubblePosition(
+                        1080, 2376, 0, 120, 0, 48, 920, 1950, 96, 96, 672, 600, 36);
+        String pickerSrc = readUtf8(root, javaBase + "SourcePicker.java");
+        String shellSrc = readUtf8(root, javaBase + "MobileRootShell.java");
+        check(
+                belowPos[0] >= 36
+                        && belowPos[0] + 672 <= 1080 - 36
+                        && belowPos[1] >= 496
+                        && flipUpPos[1] + 600 <= 1950
+                        && pickerSrc.contains("showMobileDepotCardsSheet(")
+                        && pickerSrc.contains("showAnchoredSiteBubble(")
+                        && pickerSrc.contains("showMobileFullSourceSheet(")
+                        && pickerSrc.contains("showMobileBatchManageSheet(")
+                        && shellSrc.contains("SourcePicker.showAnchoredSiteBubble(")
+                        && shellSrc.contains("rebuildCards[0]"),
+                "Pillar 12 (Items 9-10): SourcePicker small-card depots, anchored bubble geometry, and resident sheet flows verified");
+    }
+
+    private static void writePbVarint(java.io.ByteArrayOutputStream out, long v) {
+        while ((v & ~0x7fL) != 0L) {
+            out.write((int) ((v & 0x7fL) | 0x80L));
+            v >>>= 7;
+        }
+        out.write((int) v);
+    }
+
+    private static void writePbTag(java.io.ByteArrayOutputStream out, int field, int wire) {
+        writePbVarint(out, ((long) field << 3) | (wire & 7L));
+    }
+
+    private static void writePbBytes(java.io.ByteArrayOutputStream out, int field, byte[] payload) {
+        writePbTag(out, field, 2);
+        writePbVarint(out, payload.length);
+        out.write(payload, 0, payload.length);
+    }
+
+    private static void writePbString(java.io.ByteArrayOutputStream out, int field, String s)
+            throws Exception {
+        writePbBytes(out, field, s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static byte[] buildProtoBacktraceFrame(
+            long relPc, String file, String func, long offset, String buildId) throws Exception {
+        java.io.ByteArrayOutputStream frame = new java.io.ByteArrayOutputStream();
+        writePbTag(frame, 1, 0);
+        writePbVarint(frame, relPc);
+        if (func != null && !func.isEmpty()) {
+            writePbString(frame, 4, func);
+        }
+        if (offset > 0L) {
+            writePbTag(frame, 5, 0);
+            writePbVarint(frame, offset);
+        }
+        if (file != null && !file.isEmpty()) {
+            writePbString(frame, 6, file);
+        }
+        if (buildId != null && !buildId.isEmpty()) {
+            writePbString(frame, 8, buildId);
+        }
+        return frame.toByteArray();
+    }
+
+    private static byte[] buildProtoThreadMapEntry(int tid, String name, byte[][] frames)
+            throws Exception {
+        java.io.ByteArrayOutputStream thr = new java.io.ByteArrayOutputStream();
+        writePbTag(thr, 1, 0);
+        writePbVarint(thr, tid);
+        writePbString(thr, 2, name);
+        for (byte[] f : frames) {
+            writePbBytes(thr, 4, f);
+        }
+        java.io.ByteArrayOutputStream entry = new java.io.ByteArrayOutputStream();
+        writePbTag(entry, 1, 0);
+        writePbVarint(entry, tid);
+        writePbBytes(entry, 2, thr.toByteArray());
+        return entry.toByteArray();
+    }
+
+    private static void test13_NativeCrashFixAndTombstoneProto(Path root) throws Exception {
+        // 1. Real AOSP Tombstone protobuf with 15 preceding idle threads + >240-char abort_message
+        java.io.ByteArrayOutputStream tomb = new java.io.ByteArrayOutputStream();
+        writePbTag(tomb, 6, 0);
+        writePbVarint(tomb, 2048); // crashing tid
+
+        java.io.ByteArrayOutputStream sig = new java.io.ByteArrayOutputStream();
+        writePbTag(sig, 1, 0);
+        writePbVarint(sig, 6);
+        writePbString(sig, 2, "SIGABRT");
+        writePbString(sig, 4, "SI_TKILL");
+        writePbBytes(tomb, 10, sig.toByteArray());
+
+        String longAbort =
+                "JNI DETECTED ERROR IN APPLICATION: jni GetArrayLength failed on URL https://secret.example/key?token=xyz123 "
+                        + "with extended diagnostics padding to exceed the legacy 240-character extractor threshold "
+                        + "padding-padding-padding-padding-padding-padding-padding-padding-padding-padding-end";
+        writePbString(tomb, 14, longAbort);
+
+        java.io.ByteArrayOutputStream cause = new java.io.ByteArrayOutputStream();
+        writePbString(cause, 1, "Abort caused by Python bridge OOM check");
+        writePbBytes(tomb, 15, cause.toByteArray());
+
+        for (int i = 0; i < 15; i++) {
+            byte[] idleFrame =
+                    buildProtoBacktraceFrame(
+                            0x1234L + i, "/system/lib64/libc.so", "__epoll_pwait", 12L, "abcd" + i);
+            writePbBytes(
+                    tomb,
+                    16,
+                    buildProtoThreadMapEntry(2000 + i, "Binder:" + i, new byte[][] {idleFrame}));
+        }
+        byte[] crashFrame0 =
+                buildProtoBacktraceFrame(
+                        0x4a20L,
+                        "/data/app/~~abc/com.pilipala.marcomovie--1/lib/arm64/libmarco_python.so",
+                        "Java_com_pilipala_marcomovie_NativePythonEngine_nativeCall",
+                        24L,
+                        "deadbeef1234");
+        byte[] crashFrame1 =
+                buildProtoBacktraceFrame(
+                        0x8b10L,
+                        "/data/app/~~abc/com.pilipala.marcomovie--1/lib/arm64/libpython3.11.so",
+                        "PyObject_Vectorcall",
+                        8L,
+                        "23d76ada");
+        writePbBytes(
+                tomb,
+                16,
+                buildProtoThreadMapEntry(
+                        2048, "movie-native-python", new byte[][] {crashFrame0, crashFrame1}));
+
+        String decoded = CrashReportStore.extractSanitizedNativeTrace(tomb.toByteArray());
+        check(
+                decoded.contains("Signal: SIGABRT (SI_TKILL)")
+                        && decoded.contains("AbortMessage:")
+                        && !decoded.contains("xyz123")
+                        && decoded.contains("CrashingThread: tid=2048 (movie-native-python)")
+                        && decoded.contains("libmarco_python.so")
+                        && decoded.contains("libpython3.11.so"),
+                "Pillar 13: extractSanitizedNativeTrace decodes AOSP Tombstone protobuf crashing thread, long abort_message, and redacts secrets");
+
+        String fpPy =
+                CrashReportStore.computeFingerprint(
+                        CrashReportStore.KIND_NATIVE,
+                        "reason_5_sig_6",
+                        "ProcessExitReason: 5\n" + decoded);
+        String fpMpv =
+                CrashReportStore.computeFingerprint(
+                        CrashReportStore.KIND_NATIVE,
+                        "reason_5_sig_6",
+                        "ProcessExitReason: 5\nCrashingThread: tid=3001 (mpv)\n  #00 pc 0x999 /lib/arm64/libmpv.so (mpv_render+4)");
+        check(
+                !"a27b5903af2c".equals(fpPy) && !fpPy.equals(fpMpv),
+                "Pillar 13: native crash computeFingerprint hashes distinct crashing frames cleanly");
+
+        // 2. NativePythonEngine dynload read-only hardening + cleanup
+        java.nio.file.Path pyDir = Files.createTempDirectory("mm-dynload-perm-");
+        java.io.File soFile = pyDir.resolve("_ssl.cpython-311.so").toFile();
+        try {
+            Files.write(soFile.toPath(), new byte[] {1, 2, 3, 4});
+            NativePythonEngine.hardenDynloadPermissions(pyDir.toFile());
+            boolean readableAfter = soFile.canRead();
+            NativePythonEngine.makeWritableRecursive(pyDir.toFile());
+            boolean writableAfter = soFile.canWrite();
+            check(
+                    readableAfter && writableAfter,
+                    "Pillar 13: NativePythonEngine.hardenDynloadPermissions + makeWritableRecursive maintain clean lifecycle");
+        } finally {
+            try {
+                NativePythonEngine.makeWritableRecursive(pyDir.toFile());
+                soFile.delete();
+                Files.deleteIfExists(pyDir);
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 3. Cross-depot foreign spider.jar isolation
+        Cms.Config primary = new Cms.Config();
+        primary.spider = "https://a.example/spider.jar";
+        Cms.Config secondary = new Cms.Config();
+        secondary.spider = "https://b.example/other.jar";
+
+        Cms.Site crossCspForeign = new Cms.Site();
+        crossCspForeign.type = 3;
+        crossCspForeign.api = "csp_AppYsV2";
+        crossCspForeign.ownerConfig = secondary;
+
+        Cms.Site crossCspSameJar = new Cms.Site();
+        crossCspSameJar.type = 3;
+        crossCspSameJar.api = "csp_AppYsV2";
+        crossCspSameJar.jar = "https://a.example/spider.jar";
+        crossCspSameJar.ownerConfig = secondary;
+
+        Cms.Site crossPy = new Cms.Site();
+        crossPy.type = 3;
+        crossPy.api = "https://b.example/spider.py";
+        crossPy.ownerConfig = secondary;
+
+        check(
+                !SourceController.isSafeCrossDepotSite(primary, crossCspForeign)
+                        && SourceController.isSafeCrossDepotSite(primary, crossCspSameJar)
+                        && SourceController.isSafeCrossDepotSite(primary, crossPy),
+                "Pillar 13: SourceController.isSafeCrossDepotSite isolates foreign cross-depot JAR runtimes while keeping same-JAR and script/CMS sites");
+
+        // 4. Native C & CPython runner hardening guards
+        String bridgeSrc = readUtf8(root, "android-mobile/src/main/cpp/python_bridge.c");
+        String runnerSrc =
+                readUtf8(root, "android-mobile/src/main/assets/python-native/android_runner.py");
+        check(
+                !bridgeSrc.contains("setenv(")
+                        && bridgeSrc.contains("configure_runtime")
+                        && runnerSrc.contains("def configure_runtime(")
+                        && runnerSrc.contains("_DEFAULT_SOCKET_TIMEOUT"),
+                "Pillar 13: python_bridge.c removes C setenv() race and android_runner.py enforces socket/requests timeouts");
     }
 }

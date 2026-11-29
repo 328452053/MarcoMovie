@@ -47,8 +47,36 @@ final class SourceController {
         return available(a, a != null ? a.config : null, s);
     }
 
-    static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
+    static boolean isSafeCrossDepotSite(Cms.Config primaryCfg, Cms.Site s) {
         if (s == null) return false;
+        if (s.ownerConfig == null || s.ownerConfig == primaryCfg) return true;
+        if (!JsEngine.eligible(s) && CspEngine.eligible(s)) {
+            String siteJar =
+                    s.jar != null && !s.jar.trim().isEmpty()
+                            ? s.jar.trim()
+                            : (s.ownerConfig.spider == null ? "" : s.ownerConfig.spider.trim());
+            String primaryJar =
+                    primaryCfg != null && primaryCfg.spider != null ? primaryCfg.spider.trim() : "";
+            return !siteJar.isEmpty() && siteJar.equals(primaryJar);
+        }
+        return true;
+    }
+
+    static boolean isConstrainedHeap(android.content.Context context) {
+        if (context == null) return false;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            return am != null && am.getMemoryClass() <= 384;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean available(MainActivity a, Cms.Config cfg, Cms.Site s) {
+        if (s == null || !isSafeCrossDepotSite(cfg, s)) return false;
+        Cms.Config effCfg = s.ownerConfig != null ? s.ownerConfig : cfg;
         String api = s.api == null ? "" : s.api;
         return api.startsWith(MobileEmbyLibrary.PREFIX)
                 || api.startsWith(AlistEngine.PREFIX)
@@ -58,9 +86,9 @@ final class SourceController {
                 || (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                         && ((CspEngine.eligible(s)
                                         && ((s.jar != null && !s.jar.isEmpty())
-                                                || (cfg != null && !cfg.spider.isEmpty())))
+                                                || (effCfg != null && !effCfg.spider.isEmpty())))
                                 || ((JsEngine.eligible(s) || DrpyEngine.eligible(s))
-                                        && cfg != null)));
+                                        && effCfg != null)));
     }
 
     static SourceEngine engine(MainActivity a, Cms.Site s) throws Exception {
@@ -96,6 +124,10 @@ final class SourceController {
                         SourceEngine existing = a.engines.get(s.key);
                         if (existing != null) return existing;
                     }
+                    if (!isSafeCrossDepotSite(snapshot, s)) {
+                        throw new IOException("跨仓库外置 JAR 插件已隔离，请切换至对应仓库后使用");
+                    }
+                    final Cms.Config siteCfg = s.ownerConfig != null ? s.ownerConfig : snapshot;
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
                     if (api.startsWith(MobileEmbyLibrary.PREFIX)) raw = new EmbyEngine(a, s);
@@ -105,33 +137,33 @@ final class SourceController {
                     else if (s.supported()) raw = new JsonCmsEngine(s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && DrpyEngine.eligible(s)
-                            && snapshot != null) raw = new DrpyEngine(a, snapshot, s);
+                            && siteCfg != null) raw = new DrpyEngine(a, siteCfg, s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && GuardEngine.eligible(s)
-                            && snapshot != null) {
+                            && siteCfg != null) {
                         raw =
                                 GuardEngine.open(
                                         a,
-                                        snapshot,
+                                        siteCfg,
                                         s,
                                         () -> {
-                                            ensureProxy(a, snapshot);
-                                            return new CspEngine(a.getApplication(), snapshot, s);
+                                            ensureProxy(a, siteCfg);
+                                            return new CspEngine(a.getApplication(), siteCfg, s);
                                         });
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
-                        raw = new CspEngine(a.getApplication(), snapshot, s);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
+                        raw = new CspEngine(a.getApplication(), siteCfg, s);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)
                             && NativePythonEngine.isAvailable()
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
                         try {
-                            raw = new NativePythonEngine(a.getApplication(), snapshot, s);
+                            raw = new NativePythonEngine(a.getApplication(), siteCfg, s);
                         } catch (Throwable nativePyError) {
                             AppLog.w(
                                     "SourceController",
@@ -139,16 +171,16 @@ final class SourceController {
                                             + s.key
                                             + ", falling back to JsEngine",
                                     nativePyError);
-                            raw = new JsEngine(a.getApplication(), snapshot, s);
+                            raw = new JsEngine(a.getApplication(), siteCfg, s);
                         }
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && JsEngine.eligible(s)
-                            && snapshot != null) {
-                        ensureProxy(a, snapshot);
+                            && siteCfg != null) {
+                        ensureProxy(a, siteCfg);
                         try {
-                            raw = new JsEngine(a.getApplication(), snapshot, s);
+                            raw = new JsEngine(a.getApplication(), siteCfg, s);
                         } catch (JsEngine.DrpyRuleDetected rule) {
-                            raw = new DrpyEngine(a, snapshot, s, rule.source);
+                            raw = new DrpyEngine(a, siteCfg, s, rule.source);
                         } catch (Throwable jsError) {
                             if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)
                                     && WebViewJsEngine.shouldFallbackFromJsError(jsError)) {
@@ -159,7 +191,7 @@ final class SourceController {
                                                 + ", trying WebView JS fallback",
                                         jsError);
                                 try {
-                                    raw = new WebViewJsEngine(a.getApplication(), snapshot, s);
+                                    raw = new WebViewJsEngine(a.getApplication(), siteCfg, s);
                                 } catch (Throwable wvError) {
                                     if (jsError instanceof Exception) throw (Exception) jsError;
                                     throw new IOException(jsError.getMessage(), jsError);
@@ -171,6 +203,7 @@ final class SourceController {
                         }
                     } else throw new IOException("来源需要尚未启用的扩展引擎");
                     SourceEngine created = new QueuedSourceEngine(raw);
+                    List<SourceEngine> evicted = java.util.Collections.emptyList();
                     synchronized (a) {
                         if (epoch == a.engineEpoch
                                 && (context == null
@@ -178,12 +211,77 @@ final class SourceController {
                                                 a.config, a.privateMode, a.engineEpoch))) {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
+                            int maxRetained = isConstrainedHeap(a) ? 20 : 36;
+                            evicted = collectEvictableEnginesLocked(a, maxRetained);
+                            if (!evicted.isEmpty()) {
+                                final List<SourceEngine> toClose = evicted;
+                                Thread t =
+                                        new Thread(
+                                                () -> {
+                                                    for (SourceEngine old : toClose) {
+                                                        try {
+                                                            old.close();
+                                                        } catch (Throwable ignored) {
+                                                        }
+                                                    }
+                                                },
+                                                "evict-source-engines");
+                                t.setDaemon(true);
+                                t.start();
+                            }
                             return created;
                         }
                     }
                     created.close();
                     throw new IOException("配置已更改，请重新选择来源");
                 });
+    }
+
+    private static List<SourceEngine> collectEvictableEnginesLocked(
+            MainActivity a, int maxRetained) {
+        if (a == null || a.engines.size() <= maxRetained) {
+            return java.util.Collections.emptyList();
+        }
+        String activeKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        int toEvict = a.engines.size() - maxRetained;
+        List<SourceEngine> evicted = new ArrayList<>();
+        java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                a.engines.entrySet().iterator();
+        while (it.hasNext() && toEvict > 0) {
+            java.util.Map.Entry<String, SourceEngine> entry = it.next();
+            String key = entry.getKey();
+            SourceEngine eng = entry.getValue();
+            if (key != null && key.equals(activeKey)) continue;
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof CspEngine) continue;
+            it.remove();
+            toEvict--;
+            if (eng != null) evicted.add(eng);
+        }
+        return evicted;
+    }
+
+    static void trimIdleSearchEngines(MainActivity a) {
+        if (a == null) return;
+        final List<SourceEngine> evicted;
+        synchronized (a) {
+            evicted = collectEvictableEnginesLocked(a, 8);
+        }
+        if (evicted.isEmpty()) return;
+        Thread t =
+                new Thread(
+                        () -> {
+                            for (SourceEngine eng : evicted) {
+                                try {
+                                    eng.close();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        },
+                        "trim-source-engines");
+        t.setDaemon(true);
+        t.start();
     }
 
     static void ensureProxy(MainActivity a, Cms.Config snapshot) throws IOException {
@@ -912,29 +1010,48 @@ final class SourceController {
                                                                             line.episodes.get(i)
                                                                                     .name;
                                                                 }
-                                                                new AppDialog.Builder(a)
-                                                                        .setTitle(
-                                                                                v.title != null
-                                                                                                && !v
-                                                                                                        .title
-                                                                                                        .isEmpty()
-                                                                                        ? v.title
-                                                                                        : site.name)
-                                                                        .setItems(
-                                                                                epNames,
-                                                                                (d, idx) ->
-                                                                                        invokeConfigPlayerAction(
-                                                                                                a,
-                                                                                                site,
-                                                                                                line.name,
-                                                                                                line
-                                                                                                        .episodes
-                                                                                                        .get(
-                                                                                                                idx)
-                                                                                                        .url))
-                                                                        .setNegativeButton(
-                                                                                "关闭", null)
-                                                                        .show();
+                                                                String actionTitle =
+                                                                        v.title != null
+                                                                                        && !v.title
+                                                                                                .isEmpty()
+                                                                                ? v.title
+                                                                                : site.name;
+                                                                if (!a.isTvDevice()) {
+                                                                    MobileBottomSheet.showPicker(
+                                                                            a,
+                                                                            actionTitle,
+                                                                            null,
+                                                                            epNames,
+                                                                            0,
+                                                                            idx ->
+                                                                                    invokeConfigPlayerAction(
+                                                                                            a,
+                                                                                            site,
+                                                                                            line.name,
+                                                                                            line
+                                                                                                    .episodes
+                                                                                                    .get(
+                                                                                                            idx)
+                                                                                                    .url));
+                                                                } else {
+                                                                    new AppDialog.Builder(a)
+                                                                            .setTitle(actionTitle)
+                                                                            .setItems(
+                                                                                    epNames,
+                                                                                    (d, idx) ->
+                                                                                            invokeConfigPlayerAction(
+                                                                                                    a,
+                                                                                                    site,
+                                                                                                    line.name,
+                                                                                                    line
+                                                                                                            .episodes
+                                                                                                            .get(
+                                                                                                                    idx)
+                                                                                                            .url))
+                                                                            .setNegativeButton(
+                                                                                    "关闭", null)
+                                                                            .show();
+                                                                }
                                                             }
                                                             return;
                                                         }
@@ -953,16 +1070,30 @@ final class SourceController {
                                             String[] titles = new String[list.videos.size()];
                                             for (int i = 0; i < list.videos.size(); i++)
                                                 titles[i] = list.videos.get(i).title;
-                                            new AppDialog.Builder(a)
-                                                    .setTitle(site.name)
-                                                    .setItems(
-                                                            titles,
-                                                            (dialog, index) ->
-                                                                    a.openListing(
-                                                                            site,
-                                                                            list.videos.get(index)))
-                                                    .setNegativeButton("关闭", null)
-                                                    .show();
+                                            if (!a.isTvDevice()) {
+                                                MobileBottomSheet.showPicker(
+                                                        a,
+                                                        site.name,
+                                                        null,
+                                                        titles,
+                                                        0,
+                                                        index ->
+                                                                a.openListing(
+                                                                        site,
+                                                                        list.videos.get(index)));
+                                            } else {
+                                                new AppDialog.Builder(a)
+                                                        .setTitle(site.name)
+                                                        .setItems(
+                                                                titles,
+                                                                (dialog, index) ->
+                                                                        a.openListing(
+                                                                                site,
+                                                                                list.videos.get(
+                                                                                        index)))
+                                                        .setNegativeButton("关闭", null)
+                                                        .show();
+                                            }
                                         } else {
                                             String msg =
                                                     result.optString(
@@ -1003,6 +1134,10 @@ final class SourceController {
     }
 
     static void addressImportDialog(MainActivity a) {
+        if (!a.isTvDevice()) {
+            UiWidgets.showMobileImportDialog(a);
+            return;
+        }
         String existingOrigin = a.prefs.getString(Prefs.ORIGIN, "");
         if (SubscriptionManager.isMergedOrigin(existingOrigin)) existingOrigin = "";
         AddressInput input =
@@ -1262,7 +1397,9 @@ final class SourceController {
                                                         + " 个订阅并自动分组（共 "
                                                         + merged.config.sites.size()
                                                         + " 条线路）");
-                                        SourcePicker.show(a);
+                                        if (a.isTvDevice()) {
+                                            SourcePicker.show(a);
+                                        }
                                     } catch (Exception err) {
                                         a.notice("合并保存失败：" + a.message(err));
                                     }

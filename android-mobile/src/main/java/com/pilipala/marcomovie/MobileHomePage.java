@@ -793,6 +793,7 @@ final class MobileHomePage {
         TextView scSiteBadge = a.text(site.name, 11f, p.textSecondary);
         scSiteBadge.setSingleLine(true);
         scSiteBadge.setEllipsize(TextUtils.TruncateAt.END);
+        scSiteBadge.setMaxWidth(Math.max(a.dp(96), a.windowWidth() - a.dp(152)));
         scSiteBadge.setPadding(a.dp(8), a.dp(2.5f), a.dp(8), a.dp(2.5f));
         scSiteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         LinearLayout.LayoutParams scbLp = new LinearLayout.LayoutParams(-2, -2);
@@ -924,7 +925,13 @@ final class MobileHomePage {
         srcLabel.setTypeface(null, Typeface.BOLD);
         srcLabel.setSingleLine(true);
         srcLabel.setEllipsize(TextUtils.TruncateAt.END);
-        int maxSrcPx = Math.max(a.dp(88), Math.min(a.dp(144), a.windowWidth() - a.dp(224)));
+        int maxSrcPx =
+                computeMaxSourceLabelWidthPx(
+                        a.windowWidth(),
+                        a.dp(132),
+                        depotPill != null ? a.dp(68) : 0,
+                        a.dp(62),
+                        a.dp(148));
         srcLabel.setMaxWidth(maxSrcPx);
         srcPill.addView(srcLabel);
 
@@ -937,6 +944,21 @@ final class MobileHomePage {
         MobileMotion.bindPress(srcPill, 0.94f);
         srcPill.setOnClickListener(v -> shell.showQuickSourceAndModeSheet());
         topRow.addView(srcPill, new LinearLayout.LayoutParams(-2, a.dp(34)));
+        topRow.addOnLayoutChangeListener(
+                (v, left, top, right, bottom, ol, ot, or, ob) -> {
+                    int rowW = right - left;
+                    if (rowW <= 0) return;
+                    int nextMax =
+                            computeMaxSourceLabelWidthPx(
+                                    rowW,
+                                    brandLockup.getWidth(),
+                                    depotPill != null ? depotPill.getWidth() : 0,
+                                    a.dp(62),
+                                    a.dp(148));
+                    if (srcLabel.getMaxWidth() != nextMax) {
+                        srcLabel.setMaxWidth(nextMax);
+                    }
+                });
         floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
 
         // Scroll-reactive iOS header & status bar polarity state machine:
@@ -2404,6 +2426,7 @@ final class MobileHomePage {
             eyeText.setTypeface(null, Typeface.BOLD);
             eyeText.setSingleLine(true);
             eyeText.setEllipsize(TextUtils.TruncateAt.END);
+            eyeText.setMaxWidth(Math.max(a.dp(140), a.windowWidth() - a.dp(96)));
             eyebrow.addView(eyeText);
             LinearLayout.LayoutParams eyeLp = new LinearLayout.LayoutParams(-2, -2);
             eyeLp.bottomMargin = a.dp(8);
@@ -3041,5 +3064,19 @@ final class MobileHomePage {
         btnRow.addView(settingsBtn, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
         return card;
+    }
+
+    /**
+     * Pure-JVM bounded header width computation ensuring source pill text truncates inside the row
+     * without pushing off-screen on narrow phones.
+     */
+    static int computeMaxSourceLabelWidthPx(
+            int rowWidthPx, int brandWidthPx, int depotWidthPx, int chromePx, int capPx) {
+        int avail =
+                rowWidthPx
+                        - Math.max(0, brandWidthPx)
+                        - Math.max(0, depotWidthPx)
+                        - Math.max(0, chromePx);
+        return Math.max(Math.min(capPx, 72), Math.min(capPx, avail));
     }
 }

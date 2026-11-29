@@ -184,13 +184,13 @@ final class MobileSettingsScreen {
                 renderSubSourcesAndLive(shell, body, sv, activeHighlightKey);
                 break;
             case MobileSettingsIndex.SUB_APPEARANCE:
-                renderSubAppearanceAndNav(shell, body, sv);
+                renderSubAppearanceAndNav(shell, body, sv, activeHighlightKey);
                 break;
             case MobileSettingsIndex.SUB_PLAYBACK:
                 renderSubPlaybackAndGesture(shell, body, sv, activeHighlightKey);
                 break;
             case MobileSettingsIndex.SUB_SUBTITLE:
-                renderSubSubtitleAndDanmaku(shell, body, sv);
+                renderSubSubtitleAndDanmaku(shell, body, sv, activeHighlightKey);
                 break;
             case MobileSettingsIndex.SUB_SERVICES:
                 renderSubScrapingAccountsAndAi(shell, body, sv);
@@ -476,7 +476,10 @@ final class MobileSettingsScreen {
     // SUB 2: 外观与导航 (Cluster 1 — 个性化)
     // =========================================================================
     private static void renderSubAppearanceAndNav(
-            MobileRootShell shell, LinearLayout body, final ScrollView sv) {
+            MobileRootShell shell,
+            LinearLayout body,
+            final ScrollView sv,
+            String activeHighlightKey) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
 
@@ -571,18 +574,13 @@ final class MobileSettingsScreen {
                                 }),
                         "ms-ui-scale");
 
-        addSection(
-                a,
-                body,
-                "主题与色彩",
-                "切换日夜外观或强调色会原地即时生效，不会中断浏览位置；开启「跟随系统」可随系统自动切换。",
-                Arrays.<View>asList(themeRow, accentRow, scaleRow));
+        addSection(a, body, "主题与色彩", null, Arrays.<View>asList(themeRow, accentRow, scaleRow));
 
-        // Section ②: 导航与首页
+        // Section ②: 首页与导航 (高频项直接展示，细节分组收纳)
         boolean isLargeOrFoldable = MobileRootShell.isTabletOrFoldable(a);
-        List<View> navRows = new ArrayList<>();
+        List<View> homeNavRows = new ArrayList<>();
         if (isLargeOrFoldable) {
-            navRows.add(
+            homeNavRows.add(
                     mobileIntRow(
                             shell,
                             sv,
@@ -609,35 +607,7 @@ final class MobileSettingsScreen {
                             MobileRootShell.DOCK_POS_AUTO,
                             true));
         }
-        navRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-style",
-                        MobileIcons.IC_MENU,
-                        TINT_BLUE,
-                        isLargeOrFoldable ? "横向导航栏形态（上/下位置）" : "底部导航栏形态",
-                        Prefs.NAV_STYLE,
-                        new String[] {"4+1 分离搜索（右侧独立搜索圆钮）", "五栏一体胶囊"},
-                        new String[] {"4+1 分离搜索", "五栏一体"},
-                        new int[] {0, 1},
-                        0,
-                        true));
-        navRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-scroll",
-                        MobileIcons.IC_SORT,
-                        TINT_TEAL,
-                        "滑动页面时底栏自动收起",
-                        Prefs.NAV_SCROLL_BEHAVIOR,
-                        new String[] {"始终常驻显示", "上滑折叠为小胶囊（保留搜索钮）", "上滑完全自动隐藏"},
-                        new String[] {"始终常驻", "上滑折叠", "自动隐藏"},
-                        new int[] {0, 1, 2},
-                        1,
-                        false));
-        navRows.add(
+        homeNavRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -653,7 +623,7 @@ final class MobileSettingsScreen {
                                         MobileHomeSections.showSettingsSheet(
                                                 a, () -> reloadPreservingScroll(shell, sv))),
                         "ms-home-sections"));
-        navRows.add(
+        homeNavRows.add(
                 mobileToggleRow(
                         a,
                         "ms-home-banner",
@@ -667,7 +637,7 @@ final class MobileSettingsScreen {
                                         a,
                                         MobileHomeSections.ID_HERO_BILLBOARD,
                                         a.mobilePrefs().getBoolean(Prefs.HOME_CAROUSEL, true))));
-        navRows.add(
+        homeNavRows.add(
                 coreIntRow(
                         shell,
                         sv,
@@ -681,21 +651,7 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         1,
                         false));
-        navRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-card-subtitle",
-                        MobileIcons.IC_SUBTITLE,
-                        TINT_SLATE,
-                        "海报下方信息显示",
-                        Prefs.MOBILE_CARD_SUBTITLE,
-                        new String[] {"显示片名与更新角标", "仅显示更新角标", "极简纯片名"},
-                        new String[] {"全部显示", "仅角标", "纯片名"},
-                        new int[] {0, 1, 2},
-                        0,
-                        false));
-        navRows.add(
+        homeNavRows.add(
                 coreToggleRow(
                         a,
                         "ms-show-history",
@@ -709,16 +665,77 @@ final class MobileSettingsScreen {
                                         a,
                                         MobileHomeSections.ID_WATCH_HISTORY,
                                         a.prefs.getBoolean(Prefs.MOBILE_SHOW_HISTORY, true))));
-        addSection(
+        addSection(a, body, "首页与导航", null, homeNavRows);
+
+        // Collapsible Section ③: 导航形态与卡片细节
+        boolean nonDefaultNav =
+                a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) != 0
+                        || a.mobilePrefs().getInt(Prefs.NAV_SCROLL_BEHAVIOR, 1) != 1
+                        || a.prefs.getInt(Prefs.MOBILE_CARD_SUBTITLE, 0) != 0;
+        boolean expandNavDetail =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(102),
+                        nonDefaultNav,
+                        activeHighlightKey,
+                        "ms-nav-style",
+                        "ms-nav-scroll",
+                        "ms-card-subtitle");
+        List<View> navDetailRows = new ArrayList<>();
+        navDetailRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-nav-style",
+                        MobileIcons.IC_MENU,
+                        TINT_BLUE,
+                        isLargeOrFoldable ? "横向导航栏形态（上/下位置）" : "底部导航栏形态",
+                        Prefs.NAV_STYLE,
+                        new String[] {"4+1 分离搜索（右侧独立搜索圆钮）", "五栏一体胶囊"},
+                        new String[] {"4+1 分离搜索", "五栏一体"},
+                        new int[] {0, 1},
+                        0,
+                        true));
+        navDetailRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-nav-scroll",
+                        MobileIcons.IC_SORT,
+                        TINT_TEAL,
+                        "滑动页面时底栏自动收起",
+                        Prefs.NAV_SCROLL_BEHAVIOR,
+                        new String[] {"始终常驻显示", "上滑折叠为小胶囊（保留搜索钮）", "上滑完全自动隐藏"},
+                        new String[] {"始终常驻", "上滑折叠", "自动隐藏"},
+                        new int[] {0, 1, 2},
+                        1,
+                        false));
+        navDetailRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-card-subtitle",
+                        MobileIcons.IC_SUBTITLE,
+                        TINT_SLATE,
+                        "海报下方信息显示",
+                        Prefs.MOBILE_CARD_SUBTITLE,
+                        new String[] {"显示片名与更新角标", "仅显示更新角标", "极简纯片名"},
+                        new String[] {"全部显示", "仅角标", "纯片名"},
+                        new int[] {0, 1, 2},
+                        0,
+                        false));
+        addCollapsibleAdvancedSection(
                 a,
                 body,
-                "导航与首页",
-                isLargeOrFoldable
-                        ? "已识别为平板 / 折叠屏设备，可将 Dock 导航栏自由固定在屏幕上下左右任意一侧；长按或向内轻滑导航图标可呼出高频快捷菜单。"
-                        : "长按或按住上滑底栏任意图标，均可呼出高频快捷菜单。",
-                navRows);
+                102,
+                MobileIcons.IC_MENU,
+                TINT_BLUE,
+                "导航形态与卡片细节",
+                expandNavDetail,
+                nonDefaultNav,
+                null,
+                navDetailRows);
 
-        // Section ③: 背景与动效
+        // Section ④: 背景与壁纸
         boolean wpOn = a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false);
         int wpDim = Prefs.clampWallpaperDim(a.prefs.getInt(Prefs.WALLPAPER_DIM, 65));
         List<View> bgRows = new ArrayList<>();
@@ -779,7 +796,21 @@ final class MobileSettingsScreen {
                                             });
                                 }),
                         "ms-wallpaper"));
-        bgRows.add(
+        addSection(a, body, "背景与壁纸", null, bgRows);
+
+        // Collapsible Section ⑤: 性能与动效减负
+        boolean reducedTransparency = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
+        boolean reducedMotion = a.prefs.getBoolean(Prefs.REDUCED, false);
+        boolean nonDefaultPerf = reducedTransparency || reducedMotion;
+        boolean expandPerf =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(103),
+                        nonDefaultPerf,
+                        activeHighlightKey,
+                        "ms-glass-toggle",
+                        "ms-reduced-motion");
+        List<View> perfRows = new ArrayList<>();
+        perfRows.add(
                 coreToggleRow(
                         a,
                         "ms-glass-toggle",
@@ -789,7 +820,7 @@ final class MobileSettingsScreen {
                         Prefs.REDUCED_TRANSPARENCY,
                         false,
                         () -> applyThemePreservingScroll(a, sv)));
-        bgRows.add(
+        perfRows.add(
                 coreToggleRow(
                         a,
                         "ms-reduced-motion",
@@ -799,7 +830,17 @@ final class MobileSettingsScreen {
                         Prefs.REDUCED,
                         false,
                         () -> a.reduced = a.prefs.getBoolean(Prefs.REDUCED, false)));
-        addSection(a, body, "背景与动效", "关闭半透明模糊与减弱动效可降低老旧机型功耗，也会自动尊重系统无障碍动画设置。", bgRows);
+        addCollapsibleAdvancedSection(
+                a,
+                body,
+                103,
+                MobileIcons.IC_SPEED,
+                TINT_TEAL,
+                "性能与动效减负",
+                expandPerf,
+                nonDefaultPerf,
+                null,
+                perfRows);
     }
 
     // =========================================================================
@@ -856,25 +897,9 @@ final class MobileSettingsScreen {
                                 TINT_AMBER,
                                 "订阅源与多仓管理",
                                 hasMultiDepots ? (a.config.depots.length() + " 个子仓") : "历史订阅",
-                                () -> {
-                                    if (hasMultiDepots) {
-                                        MobileBottomSheet.showPicker(
-                                                a,
-                                                "订阅源与多仓管理",
-                                                "切换当前影视仓子仓库或管理已保存的历史订阅",
-                                                new String[] {
-                                                    "切换当前影视仓子仓库 (" + a.config.depots.length() + ")",
-                                                    "管理已保存的历史订阅配置"
-                                                },
-                                                0,
-                                                idx -> {
-                                                    if (idx == 0) SourcePicker.showWarehouses(a);
-                                                    else SourcePicker.showSavedConfigs(a);
-                                                });
-                                    } else {
-                                        SourcePicker.showSavedConfigs(a);
-                                    }
-                                }),
+                                () ->
+                                        SourcePicker.showMobileDepotCardsSheet(
+                                                a, hasMultiDepots ? 0 : 1)),
                         "ms-saved-configs"));
         cfgRows.add(
                 coreToggleRow(
@@ -900,7 +925,7 @@ final class MobileSettingsScreen {
                                     SourceController.runDailyAutoUpdateIfNeeded(a, true);
                                 }),
                         "ms-sub-refresh-now"));
-        addSection(a, body, "配置导入与默认站", "复制影视源网址或配置文本后点「剪贴板一键识别」，系统会自动判断单仓、多仓或离线压缩包。", cfgRows);
+        addSection(a, body, "配置导入与默认站", null, cfgRows);
 
         // Section ②: 电视直播
         String epg = a.prefs.getString(Prefs.LIVE_EPG_URL, "").trim();
@@ -945,7 +970,7 @@ final class MobileSettingsScreen {
                         Prefs.LIVE_MERGE_SOURCES,
                         true,
                         null));
-        addSection(a, body, "电视直播", "开启同名合并后，多个直播订阅中的同一频道会自动整合，播放时可一键切线路。", liveRows);
+        addSection(a, body, "电视直播", null, liveRows);
 
         // Section ③: 聚合搜索
         List<View> searchRows = new ArrayList<>();
@@ -957,7 +982,7 @@ final class MobileSettingsScreen {
                         TINT_TEAL,
                         "搜索页左侧显示片源筛选栏",
                         Prefs.SEARCH_PLATFORM_SIDEBAR,
-                        false,
+                        true,
                         null));
         searchRows.add(
                 coreIntRow(
@@ -973,7 +998,7 @@ final class MobileSettingsScreen {
                         new int[] {2, 4, 6},
                         6,
                         false));
-        addSection(a, body, "聚合搜索", "片源较多时建议开启左侧筛选栏，单手拇指即可快速切换不同片源的搜索结果。", searchRows);
+        addSection(a, body, "聚合搜索", null, searchRows);
 
         // Collapsible Section ④: 高级与调试选项 (progressive disclosure)
         String udpxy = a.prefs.getString(Prefs.LIVE_UDPXY_URL, "").trim();
@@ -1045,13 +1070,7 @@ final class MobileSettingsScreen {
                         false,
                         a::closeEngines));
         addCollapsibleAdvancedSection(
-                a,
-                body,
-                MobileSettingsIndex.SUB_SOURCES,
-                expandAdv,
-                nonDefault,
-                "普通观影保持默认即可；使用路由器 IPTV 组播或排查 JAR / JS / Python 扩展插件时再按需调整。",
-                advRows);
+                a, body, MobileSettingsIndex.SUB_SOURCES, expandAdv, nonDefault, null, advRows);
     }
 
     // =========================================================================
@@ -1064,7 +1083,7 @@ final class MobileSettingsScreen {
             String activeHighlightKey) {
         final MainActivity a = shell.a;
 
-        // Section ①: 起播与选集
+        // Primary Section ①: 起播与连播
         List<View> startRows = new ArrayList<>();
         startRows.add(
                 mobileIntRow(
@@ -1080,27 +1099,6 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         0,
                         false));
-        boolean aiUnlockedForEp = AiBetaGate.isUnlocked(a);
-        startRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-ep-clean",
-                        MobileIcons.IC_SPARKLE,
-                        TINT_VIOLET,
-                        "自动整理清晰集名",
-                        Prefs.EPISODE_CLEAN_MODE,
-                        aiUnlockedForEp
-                                ? new String[] {
-                                    "本地智能净化（毫秒级零流量）", "关闭（显示片源原始集名）", "AI 深度净化（需配置 AI 助手）"
-                                }
-                                : new String[] {"本地智能净化（毫秒级零流量）", "关闭（显示片源原始集名）"},
-                        aiUnlockedForEp
-                                ? new String[] {"本地净化", "关闭", "AI 净化"}
-                                : new String[] {"本地净化", "关闭"},
-                        aiUnlockedForEp ? new int[] {0, 1, 2} : new int[] {0, 1},
-                        0,
-                        false));
         startRows.add(
                 coreToggleRow(
                         a,
@@ -1112,27 +1110,18 @@ final class MobileSettingsScreen {
                         true,
                         null));
         startRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-repeat-mode",
-                        MobileIcons.IC_REPEAT,
-                        TINT_AMBER,
-                        "循环播放模式",
-                        Prefs.REPEAT_MODE,
-                        new String[] {"关闭循环", "单集循环", "列表循环"},
-                        new String[] {"关闭", "单集循环", "列表循环"},
-                        new int[] {0, 1, 2},
-                        0,
-                        false));
-        addSection(
-                a,
-                body,
-                "起播与选集",
-                "每部剧集打开时默认正序并自动定位到上次观看集数，切换倒序仅对当前剧集生效；小窗起播让你边看简介挑线路边播。",
-                startRows);
+                mobileToggleRow(
+                        a,
+                        "ms-skip-intro",
+                        MobileIcons.IC_SKIP,
+                        TINT_BLUE,
+                        "自动识别并跳过剧集片头",
+                        Prefs.THEINTRODB_AUTO_SKIP,
+                        true,
+                        null));
+        addSection(a, body, "起播与连播", null, startRows);
 
-        // Section ②: 内核与音画增强
+        // Primary Section ②: 播放内核与解码
         // NOTE: Engine mapping MUST preserve exact `new int[] {0, 1, 2, 3}` (Media3=0, System=1,
         // IJK=2, MPV=3).
         List<View> coreRows = new ArrayList<>();
@@ -1179,167 +1168,12 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         0,
                         false));
-        coreRows.add(
-                coreToggleRow(
-                        a,
-                        "ms-hdr-tone",
-                        MobileIcons.IC_SUN,
-                        TINT_AMBER,
-                        "HDR 画面亮暗自适应优化 (MPV)",
-                        Prefs.HDR_TONE_MAPPING,
-                        true,
-                        null));
-        coreRows.add(
-                coreToggleRow(
-                        a,
-                        "ms-anime4k",
-                        MobileIcons.IC_SPARKLE,
-                        TINT_VIOLET,
-                        "动漫画面实时超分增强 (Anime4K)",
-                        Prefs.ANIME4K_ENABLED,
-                        false,
-                        null));
-        coreRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-letterbox",
-                        MobileIcons.IC_PALETTE,
-                        TINT_CORAL,
-                        "宽银幕上下黑边柔光填充",
-                        Prefs.LETTERBOX_BLUR,
-                        false,
-                        null));
-        coreRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-loudness",
-                        MobileIcons.IC_VOLUME,
-                        TINT_ROSE,
-                        "音量响度增益",
-                        Prefs.LOUDNESS_BOOST,
-                        new String[] {"关闭增益", "+3 dB", "+6 dB", "+10 dB", "+15 dB"},
-                        new String[] {"关闭", "+3 dB", "+6 dB", "+10 dB", "+15 dB"},
-                        new int[] {0, 3, 6, 10, 15},
-                        0,
-                        false));
-        coreRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-picture-effect",
-                        MobileIcons.IC_BRIGHTNESS,
-                        TINT_AMBER,
-                        "画面色彩风格",
-                        Prefs.PICTURE_EFFECT,
-                        new String[] {"原始色彩", "明亮鲜活", "影院质感", "柔和护眼"},
-                        new String[] {"原始", "明亮", "影院", "柔和"},
-                        new int[] {0, 1, 2, 3},
-                        0,
-                        false));
-        coreRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-audio-effect",
-                        MobileIcons.IC_AUDIO_TRACK,
-                        TINT_GREEN,
-                        "音频均衡音效",
-                        Prefs.AUDIO_EFFECT,
-                        new String[] {"原声输出", "影院环绕", "人声清晰", "柔和低音"},
-                        new String[] {"原声", "影院", "人声清晰", "柔和低音"},
-                        new int[] {0, 1, 2, 3},
-                        0,
-                        false));
-        coreRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-aspect",
-                        MobileIcons.IC_ASPECT,
-                        TINT_BLUE,
-                        "默认画面比例",
-                        Prefs.ASPECT,
-                        new String[] {"自适应", "拉伸铺满", "16:9 宽屏", "4:3 经典", "裁切填充"},
-                        new String[] {"自适应", "铺满", "16:9", "4:3", "裁切"},
-                        new int[] {0, 1, 2, 3, 4},
-                        0,
-                        false));
+        addSection(a, body, "播放内核与解码", null, coreRows);
 
-        float curSpeed = a.prefs.getFloat(Prefs.PLAY_SPEED, 1.0f);
-        coreRows.add(
-                tagged(
-                        MobileSectionGroup.navRow(
-                                a,
-                                MobileIcons.IC_SPEED,
-                                TINT_TEAL,
-                                "默认播放倍速",
-                                formatSpeed(curSpeed),
-                                () -> {
-                                    String[] labels = {
-                                        "0.5×", "0.75×", "1.0×（标准）", "1.25×", "1.5×", "2.0×"
-                                    };
-                                    float[] vals = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
-                                    int sel = 2;
-                                    for (int i = 0; i < vals.length; i++) {
-                                        if (Math.abs(vals[i] - curSpeed) < 0.05f) sel = i;
-                                    }
-                                    MobileBottomSheet.showPicker(
-                                            a,
-                                            "默认播放倍速",
-                                            "新起播影片默认使用该播放速度",
-                                            labels,
-                                            sel,
-                                            idx -> {
-                                                a.prefs
-                                                        .edit()
-                                                        .putFloat(Prefs.PLAY_SPEED, vals[idx])
-                                                        .apply();
-                                                reloadPreservingScroll(shell, sv);
-                                            });
-                                }),
-                        "ms-play-speed"));
-        coreRows.add(
-                coreIntRow(
-                        shell,
-                        sv,
-                        "ms-buffer-sec",
-                        MobileIcons.IC_TIMER,
-                        TINT_SLATE,
-                        "网络预加载缓冲时长",
-                        Prefs.BUFFER_SECONDS,
-                        new String[] {"15 秒 · 节省内存", "30 秒 · 均衡推荐", "50 秒 · 弱网防卡顿"},
-                        new String[] {"15 秒", "30 秒", "50 秒"},
-                        new int[] {15, 30, 50},
-                        30,
-                        false));
-        addSection(
-                a, body, "内核与音画增强", "日常追剧推荐默认的智能内核（Media3）；观看高码率 HDR 或特效字幕动漫时可切换 MPV。", coreRows);
-
-        // Section ③: 触屏手势防误触
-        List<View> gestureRows = new ArrayList<>();
-        gestureRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-swipe-swap",
-                        MobileIcons.IC_GESTURE,
-                        TINT_CORAL,
-                        "互换左右半屏亮度与音量手势",
-                        Prefs.SWIPE_SWAP_LR,
-                        false,
-                        null));
-        gestureRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-src-bright",
-                        MobileIcons.IC_BRIGHTNESS,
-                        TINT_AMBER,
-                        "按片源记住各自播放亮度",
-                        Prefs.REMEMBER_SOURCE_BRIGHTNESS,
-                        true,
-                        null));
+        // Primary Section ③: 触控手势与状态栏
+        List<View> hudGestureRows = new ArrayList<>();
         float curBoost = a.mobilePrefs().getFloat(Prefs.LONG_PRESS_SPEED, 2.0f);
-        gestureRows.add(
+        hudGestureRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -1375,20 +1209,6 @@ final class MobileSettingsScreen {
                                             });
                                 }),
                         "ms-long-speed"));
-        gestureRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-vert-ep",
-                        MobileIcons.IC_GESTURE,
-                        TINT_VIOLET,
-                        "上下滑动切换上下集",
-                        Prefs.VERTICAL_SWIPE_EPISODE,
-                        new String[] {"关闭上下滑换集", "双指上下滑换集（防误触 · 推荐）", "画面中区单指上下滑换集"},
-                        new String[] {"关闭", "双指防误触", "单指中区"},
-                        new int[] {0, 1, 2},
-                        1,
-                        false));
         int hudMask = a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7);
         int hudAnchor =
                 MobilePlayerOverlay.clampAnchor(
@@ -1407,7 +1227,7 @@ final class MobileSettingsScreen {
                             + MobilePlayerOverlay.describeCornerPosition(
                                     hudAnchor, hudOffX, hudOffY);
         }
-        gestureRows.add(
+        hudGestureRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -1417,44 +1237,7 @@ final class MobileSettingsScreen {
                                 hudSummary,
                                 () -> showCornerHudConfigSheet(shell, sv)),
                         "ms-corner-hud"));
-        boolean reconciledSlimOn =
-                com.pilipala.marcomovie.hud.PlayerHudPrefs.isUnifiedSlimProgressEnabled(
-                        a, a.mobilePrefs());
-        gestureRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-mini-bar",
-                        MobileIcons.IC_SLIDERS,
-                        TINT_TEAL,
-                        "隐藏按钮后保留底部进度细线",
-                        Prefs.MINI_PROGRESS_BAR,
-                        reconciledSlimOn,
-                        () -> {
-                            boolean on = a.mobilePrefs().getBoolean(Prefs.MINI_PROGRESS_BAR, true);
-                            com.pilipala.marcomovie.hud.PlayerHudPrefs
-                                    .setUnifiedSlimProgressEnabled(a, a.mobilePrefs(), on);
-                            if (a.mobilePlayerOverlay != null) {
-                                a.mobilePlayerOverlay.syncControlsVisibility();
-                            }
-                            if (a.playerChrome != null) {
-                                a.playerChrome.update();
-                            }
-                        }));
-        gestureRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-foldable-split",
-                        MobileIcons.IC_ASPECT,
-                        TINT_VIOLET,
-                        "折叠屏半折画面与控制分离",
-                        Prefs.FOLDABLE_TABLETOP_SPLIT_HUD,
-                        true,
-                        () -> {
-                            if (a.foldableTabletop != null) {
-                                a.foldableTabletop.onPreferenceChanged();
-                            }
-                        }));
-        gestureRows.add(
+        hudGestureRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -1473,24 +1256,258 @@ final class MobileSettingsScreen {
                                                         MobilePlayerHudButtons.TOGGLE_ALL)),
                                 () -> showPlayerButtonOrderDialog(shell, sv)),
                         "ms-btn-order"));
-        addSection(a, body, "触屏手势防误触", "默认左半屏滑调亮度、右半屏滑调音量；右上角状态信息仅在隐藏播放按钮时静默显示。", gestureRows);
+        hudGestureRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-pip-bg",
+                        MobileIcons.IC_PIP,
+                        TINT_GREEN,
+                        "返回桌面自动悬浮小窗播放",
+                        Prefs.AUTO_PIP,
+                        true,
+                        null));
+        addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
-        // Section ④: 片头片尾与后台
+        // Collapsible Section ④: 音画增强与缓冲
+        float curSpeed = a.prefs.getFloat(Prefs.PLAY_SPEED, 1.0f);
+        boolean nonDefaultAv =
+                Math.abs(curSpeed - 1.0f) >= 0.05f
+                        || a.prefs.getInt(Prefs.ASPECT, 0) != 0
+                        || !a.prefs.getBoolean(Prefs.HDR_TONE_MAPPING, true)
+                        || a.prefs.getBoolean(Prefs.ANIME4K_ENABLED, false)
+                        || a.prefs.getBoolean(Prefs.LETTERBOX_BLUR, false)
+                        || a.prefs.getInt(Prefs.LOUDNESS_BOOST, 0) != 0
+                        || a.prefs.getInt(Prefs.PICTURE_EFFECT, 0) != 0
+                        || a.prefs.getInt(Prefs.AUDIO_EFFECT, 0) != 0
+                        || a.prefs.getInt(Prefs.BUFFER_SECONDS, 30) != 30;
+        boolean expandAv =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(201),
+                        nonDefaultAv,
+                        activeHighlightKey,
+                        "ms-play-speed",
+                        "ms-aspect",
+                        "ms-hdr-tone",
+                        "ms-anime4k",
+                        "ms-letterbox",
+                        "ms-loudness",
+                        "ms-picture-effect",
+                        "ms-audio-effect",
+                        "ms-buffer-sec");
+        List<View> avRows = new ArrayList<>();
+        avRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_SPEED,
+                                TINT_TEAL,
+                                "默认播放倍速",
+                                formatSpeed(curSpeed),
+                                () -> {
+                                    String[] labels = {
+                                        "0.5×", "0.75×", "1.0×（标准）", "1.25×", "1.5×", "2.0×"
+                                    };
+                                    float[] vals = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+                                    int sel = 2;
+                                    for (int i = 0; i < vals.length; i++) {
+                                        if (Math.abs(vals[i] - curSpeed) < 0.05f) sel = i;
+                                    }
+                                    MobileBottomSheet.showPicker(
+                                            a,
+                                            "默认播放倍速",
+                                            "新起播影片默认使用该播放速度",
+                                            labels,
+                                            sel,
+                                            idx -> {
+                                                a.prefs
+                                                        .edit()
+                                                        .putFloat(Prefs.PLAY_SPEED, vals[idx])
+                                                        .apply();
+                                                reloadPreservingScroll(shell, sv);
+                                            });
+                                }),
+                        "ms-play-speed"));
+        avRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-aspect",
+                        MobileIcons.IC_ASPECT,
+                        TINT_BLUE,
+                        "默认画面比例",
+                        Prefs.ASPECT,
+                        new String[] {"自适应", "拉伸铺满", "16:9 宽屏", "4:3 经典", "裁切填充"},
+                        new String[] {"自适应", "铺满", "16:9", "4:3", "裁切"},
+                        new int[] {0, 1, 2, 3, 4},
+                        0,
+                        false));
+        avRows.add(
+                coreToggleRow(
+                        a,
+                        "ms-hdr-tone",
+                        MobileIcons.IC_SUN,
+                        TINT_AMBER,
+                        "HDR 画面亮暗自适应优化 (MPV)",
+                        Prefs.HDR_TONE_MAPPING,
+                        true,
+                        null));
+        avRows.add(
+                coreToggleRow(
+                        a,
+                        "ms-anime4k",
+                        MobileIcons.IC_SPARKLE,
+                        TINT_VIOLET,
+                        "动漫画面实时超分增强 (Anime4K)",
+                        Prefs.ANIME4K_ENABLED,
+                        false,
+                        null));
+        avRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-letterbox",
+                        MobileIcons.IC_PALETTE,
+                        TINT_CORAL,
+                        "宽银幕上下黑边柔光填充",
+                        Prefs.LETTERBOX_BLUR,
+                        false,
+                        null));
+        avRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-loudness",
+                        MobileIcons.IC_VOLUME,
+                        TINT_ROSE,
+                        "音量响度增益",
+                        Prefs.LOUDNESS_BOOST,
+                        new String[] {"关闭增益", "+3 dB", "+6 dB", "+10 dB", "+15 dB"},
+                        new String[] {"关闭", "+3 dB", "+6 dB", "+10 dB", "+15 dB"},
+                        new int[] {0, 3, 6, 10, 15},
+                        0,
+                        false));
+        avRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-picture-effect",
+                        MobileIcons.IC_BRIGHTNESS,
+                        TINT_AMBER,
+                        "画面色彩风格",
+                        Prefs.PICTURE_EFFECT,
+                        new String[] {"原始色彩", "明亮鲜活", "影院质感", "柔和护眼"},
+                        new String[] {"原始", "明亮", "影院", "柔和"},
+                        new int[] {0, 1, 2, 3},
+                        0,
+                        false));
+        avRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-audio-effect",
+                        MobileIcons.IC_AUDIO_TRACK,
+                        TINT_GREEN,
+                        "音频均衡音效",
+                        Prefs.AUDIO_EFFECT,
+                        new String[] {"原声输出", "影院环绕", "人声清晰", "柔和低音"},
+                        new String[] {"原声", "影院", "人声清晰", "柔和低音"},
+                        new int[] {0, 1, 2, 3},
+                        0,
+                        false));
+        avRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-buffer-sec",
+                        MobileIcons.IC_TIMER,
+                        TINT_SLATE,
+                        "网络预加载缓冲时长",
+                        Prefs.BUFFER_SECONDS,
+                        new String[] {"15 秒 · 节省内存", "30 秒 · 均衡推荐", "50 秒 · 弱网防卡顿"},
+                        new String[] {"15 秒", "30 秒", "50 秒"},
+                        new int[] {15, 30, 50},
+                        30,
+                        false));
+        addCollapsibleAdvancedSection(
+                a,
+                body,
+                201,
+                MobileIcons.IC_SPARKLE,
+                TINT_AMBER,
+                "音画增强与缓冲",
+                expandAv,
+                nonDefaultAv,
+                null,
+                avRows);
+
+        // Collapsible Section ⑤: 选集整理、更多手势与后台
         int sIntro = Prefs.clampSkipSeconds(a.prefs.getInt(Prefs.SKIP_INTRO, 0));
         int sOutro = Prefs.clampSkipSeconds(a.prefs.getInt(Prefs.SKIP_OUTRO, 0));
         String skipVal = (sIntro == 0 && sOutro == 0) ? "未设置" : (sIntro + "s / " + sOutro + "s");
-        List<View> tailRows = new ArrayList<>();
-        tailRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-skip-intro",
-                        MobileIcons.IC_SKIP,
-                        TINT_BLUE,
-                        "自动识别并跳过剧集片头",
-                        Prefs.THEINTRODB_AUTO_SKIP,
-                        true,
-                        null));
-        tailRows.add(
+        boolean reconciledSlimOn =
+                com.pilipala.marcomovie.hud.PlayerHudPrefs.isUnifiedSlimProgressEnabled(
+                        a, a.mobilePrefs());
+        boolean nonDefaultExtra =
+                a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0) != 0
+                        || a.prefs.getInt(Prefs.REPEAT_MODE, 0) != 0
+                        || sIntro != 0
+                        || sOutro != 0
+                        || a.mobilePrefs().getBoolean(Prefs.BACKGROUND_PLAY, false)
+                        || a.mobilePrefs().getBoolean(Prefs.SWIPE_SWAP_LR, false)
+                        || !a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, true)
+                        || a.mobilePrefs().getInt(Prefs.VERTICAL_SWIPE_EPISODE, 1) != 1
+                        || !reconciledSlimOn
+                        || !a.mobilePrefs().getBoolean(Prefs.FOLDABLE_TABLETOP_SPLIT_HUD, true);
+        boolean expandExtra =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(202),
+                        nonDefaultExtra,
+                        activeHighlightKey,
+                        "ms-ep-clean",
+                        "ms-repeat-mode",
+                        "ms-manual-skip",
+                        "ms-bg-audio",
+                        "ms-swipe-swap",
+                        "ms-src-bright",
+                        "ms-vert-ep",
+                        "ms-mini-bar",
+                        "ms-foldable-split");
+        List<View> extraRows = new ArrayList<>();
+        boolean aiUnlockedForEp = AiBetaGate.isUnlocked(a);
+        extraRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-ep-clean",
+                        MobileIcons.IC_SPARKLE,
+                        TINT_VIOLET,
+                        "自动整理清晰集名",
+                        Prefs.EPISODE_CLEAN_MODE,
+                        aiUnlockedForEp
+                                ? new String[] {
+                                    "本地智能净化（毫秒级零流量）", "关闭（显示片源原始集名）", "AI 深度净化（需配置 AI 助手）"
+                                }
+                                : new String[] {"本地智能净化（毫秒级零流量）", "关闭（显示片源原始集名）"},
+                        aiUnlockedForEp
+                                ? new String[] {"本地净化", "关闭", "AI 净化"}
+                                : new String[] {"本地净化", "关闭"},
+                        aiUnlockedForEp ? new int[] {0, 1, 2} : new int[] {0, 1},
+                        0,
+                        false));
+        extraRows.add(
+                coreIntRow(
+                        shell,
+                        sv,
+                        "ms-repeat-mode",
+                        MobileIcons.IC_REPEAT,
+                        TINT_AMBER,
+                        "循环播放模式",
+                        Prefs.REPEAT_MODE,
+                        new String[] {"关闭循环", "单集循环", "列表循环"},
+                        new String[] {"关闭", "单集循环", "列表循环"},
+                        new int[] {0, 1, 2},
+                        0,
+                        false));
+        extraRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -1548,17 +1565,7 @@ final class MobileSettingsScreen {
                                                     }
                                                 })),
                         "ms-manual-skip"));
-        tailRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-pip-bg",
-                        MobileIcons.IC_PIP,
-                        TINT_GREEN,
-                        "返回桌面自动悬浮小窗播放",
-                        Prefs.AUTO_PIP,
-                        true,
-                        null));
-        tailRows.add(
+        extraRows.add(
                 mobileToggleRow(
                         a,
                         "ms-bg-audio",
@@ -1568,9 +1575,87 @@ final class MobileSettingsScreen {
                         Prefs.BACKGROUND_PLAY,
                         false,
                         null));
-        addSection(a, body, "片头片尾与后台", "自动跳片头基于 TheIntroDB 社区时间点（搭配 TMDB 效果更佳）。", tailRows);
+        extraRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-swipe-swap",
+                        MobileIcons.IC_GESTURE,
+                        TINT_CORAL,
+                        "互换左右半屏亮度与音量手势",
+                        Prefs.SWIPE_SWAP_LR,
+                        false,
+                        null));
+        extraRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-src-bright",
+                        MobileIcons.IC_BRIGHTNESS,
+                        TINT_AMBER,
+                        "按片源记住各自播放亮度",
+                        Prefs.REMEMBER_SOURCE_BRIGHTNESS,
+                        true,
+                        null));
+        extraRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-vert-ep",
+                        MobileIcons.IC_GESTURE,
+                        TINT_VIOLET,
+                        "上下滑动切换上下集",
+                        Prefs.VERTICAL_SWIPE_EPISODE,
+                        new String[] {"关闭上下滑换集", "双指上下滑换集（防误触 · 推荐）", "画面中区单指上下滑换集"},
+                        new String[] {"关闭", "双指防误触", "单指中区"},
+                        new int[] {0, 1, 2},
+                        1,
+                        false));
+        extraRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-mini-bar",
+                        MobileIcons.IC_SLIDERS,
+                        TINT_TEAL,
+                        "隐藏按钮后保留底部进度细线",
+                        Prefs.MINI_PROGRESS_BAR,
+                        reconciledSlimOn,
+                        () -> {
+                            boolean on = a.mobilePrefs().getBoolean(Prefs.MINI_PROGRESS_BAR, true);
+                            com.pilipala.marcomovie.hud.PlayerHudPrefs
+                                    .setUnifiedSlimProgressEnabled(a, a.mobilePrefs(), on);
+                            if (a.mobilePlayerOverlay != null) {
+                                a.mobilePlayerOverlay.syncControlsVisibility();
+                            }
+                            if (a.playerChrome != null) {
+                                a.playerChrome.update();
+                            }
+                        }));
+        extraRows.add(
+                mobileToggleRow(
+                        a,
+                        "ms-foldable-split",
+                        MobileIcons.IC_ASPECT,
+                        TINT_VIOLET,
+                        "折叠屏半折画面与控制分离",
+                        Prefs.FOLDABLE_TABLETOP_SPLIT_HUD,
+                        true,
+                        () -> {
+                            if (a.foldableTabletop != null) {
+                                a.foldableTabletop.onPreferenceChanged();
+                            }
+                        }));
+        addCollapsibleAdvancedSection(
+                a,
+                body,
+                202,
+                MobileIcons.IC_GESTURE,
+                TINT_VIOLET,
+                "选集整理、更多手势与后台",
+                expandExtra,
+                nonDefaultExtra,
+                null,
+                extraRows);
 
-        // Collapsible Section ⑤: 高级与调试选项 (progressive disclosure)
+        // Collapsible Section ⑥: 高级与调试选项 (progressive disclosure)
         boolean tunneled = a.prefs.getBoolean(Prefs.TUNNELED_PLAYBACK, false);
         boolean swAudio = a.prefs.getBoolean(Prefs.SOFTWARE_AUDIO, false);
         boolean preferAac = a.prefs.getBoolean(Prefs.PREFER_AAC, false);
@@ -1657,25 +1742,28 @@ final class MobileSettingsScreen {
                         false,
                         null));
         addCollapsibleAdvancedSection(
-                a,
-                body,
-                MobileSettingsIndex.SUB_PLAYBACK,
-                expandAdv,
-                nonDefault,
-                "自动修复防盗链视频流（HLS 本地代理）可修正伪装图床分片；仅在遇到无声、花屏或 4K HDR 兼容问题时再调整解码与直通选项。",
-                advRows);
+                a, body, MobileSettingsIndex.SUB_PLAYBACK, expandAdv, nonDefault, null, advRows);
     }
 
     // =========================================================================
     // SUB 4: 字幕与弹幕 (Cluster 2 — 内容与观影)
     // =========================================================================
     private static void renderSubSubtitleAndDanmaku(
-            MobileRootShell shell, LinearLayout body, final ScrollView sv) {
+            MobileRootShell shell,
+            LinearLayout body,
+            final ScrollView sv,
+            String activeHighlightKey) {
         final MainActivity a = shell.a;
 
-        // Section ①: 字幕显示与调校
+        // Primary Section ①: 字幕调校与在线源
         int subSize = Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
         int subBot = Prefs.clampSubtitleBottom(a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24));
+        boolean hasSubKeys =
+                !a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim().isEmpty()
+                        || !a.secretsPrefs()
+                                .getString(Prefs.SECRET_OPENSUBTITLES_KEY, "")
+                                .trim()
+                                .isEmpty();
         List<View> subRows = new ArrayList<>();
         subRows.add(
                 tagged(
@@ -1702,6 +1790,32 @@ final class MobileSettingsScreen {
                             null));
         }
         subRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_LINK,
+                                TINT_BLUE,
+                                "在线字幕搜刮凭据",
+                                hasSubKeys ? "已配置" : "未配置",
+                                () -> showOnlineSubtitleCredentialDialog(shell, sv)),
+                        "ms-online-sub"));
+        addSection(a, body, "字幕调校与在线源", null, subRows);
+
+        // Collapsible Section ②: 字幕细节预设
+        boolean nonDefaultSubDetail =
+                a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0) != 0
+                        || a.prefs.getInt(Prefs.SUBTITLE_WEIGHT, 50) != 50
+                        || a.prefs.getInt(Prefs.SUBTITLE_OFFSET_X, 0) != 0;
+        boolean expandSubDetail =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(301),
+                        nonDefaultSubDetail,
+                        activeHighlightKey,
+                        "ms-sub-style",
+                        "ms-sub-weight",
+                        "ms-sub-offset");
+        List<View> subDetailRows = new ArrayList<>();
+        subDetailRows.add(
                 coreIntRow(
                         shell,
                         sv,
@@ -1715,7 +1829,7 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2, 3, 4, 5, 6, 7},
                         0,
                         false));
-        subRows.add(
+        subDetailRows.add(
                 coreIntRow(
                         shell,
                         sv,
@@ -1729,7 +1843,7 @@ final class MobileSettingsScreen {
                         new int[] {20, 50, 75, 100},
                         50,
                         false));
-        subRows.add(
+        subDetailRows.add(
                 coreIntRow(
                         shell,
                         sv,
@@ -1743,32 +1857,19 @@ final class MobileSettingsScreen {
                         new int[] {-40, -20, 0, 20, 40},
                         0,
                         false));
-        addSection(a, body, "字幕显示与调校", "点开全屏手势调校即可双指缩放字号、拖拽底距，边看效果边调整。", subRows);
-
-        // Section ②: 在线字幕源
-        boolean hasSubKeys =
-                !a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim().isEmpty()
-                        || !a.secretsPrefs()
-                                .getString(Prefs.SECRET_OPENSUBTITLES_KEY, "")
-                                .trim()
-                                .isEmpty();
-        addSection(
+        addCollapsibleAdvancedSection(
                 a,
                 body,
-                "在线字幕源",
-                "SubHD 无需配置即可使用；填入个人免费 Token 可解锁射手网与 OpenSubtitles 在线搜字幕。",
-                Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_LINK,
-                                        TINT_BLUE,
-                                        "在线字幕搜刮凭据",
-                                        hasSubKeys ? "已配置" : "未配置",
-                                        () -> showOnlineSubtitleCredentialDialog(shell, sv)),
-                                "ms-online-sub")));
+                301,
+                MobileIcons.IC_SUBTITLE,
+                TINT_TEAL,
+                "字幕细节预设",
+                expandSubDetail,
+                nonDefaultSubDetail,
+                null,
+                subDetailRows);
 
-        // Section ③: 弹幕样式与源管理
+        // Primary Section ③: 弹幕设置与弹幕源
         List<View> dmRows = new ArrayList<>();
         dmRows.add(
                 coreToggleRow(
@@ -1808,7 +1909,35 @@ final class MobileSettingsScreen {
                                             });
                                 }),
                         "ms-danmu-panel"));
+        List<OnlineSubtitleDanmakuService.DanmakuSource> dmList =
+                OnlineSubtitleDanmakuService.loadDanmakuSources(a);
         dmRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_REFRESH,
+                                TINT_CORAL,
+                                "弹幕源管理与一键测速",
+                                dmList.size() + " 个自建源",
+                                () -> showDanmakuSourcesDialog(shell, sv)),
+                        "ms-danmaku-src"));
+        addSection(a, body, "弹幕设置与弹幕源", null, dmRows);
+
+        // Collapsible Section ④: 弹幕快捷预设
+        boolean nonDefaultDmPreset =
+                a.mobilePrefs().getInt(Prefs.DANMAKU_AREA, 1) != 1
+                        || a.mobilePrefs().getInt(Prefs.DANMAKU_OPACITY, 85) != 85
+                        || a.mobilePrefs().getInt(Prefs.DANMAKU_SPEED, 1) != 1;
+        boolean expandDmPreset =
+                shouldAutoExpandAdvanced(
+                        EXPANDED_ADVANCED.contains(302),
+                        nonDefaultDmPreset,
+                        activeHighlightKey,
+                        "ms-danmaku-style",
+                        "ms-danmaku-opacity",
+                        "ms-danmaku-speed");
+        List<View> dmPresetRows = new ArrayList<>();
+        dmPresetRows.add(
                 mobileIntRow(
                         shell,
                         sv,
@@ -1822,7 +1951,7 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2, 3},
                         1,
                         false));
-        dmRows.add(
+        dmPresetRows.add(
                 mobileIntRow(
                         shell,
                         sv,
@@ -1831,12 +1960,14 @@ final class MobileSettingsScreen {
                         TINT_TEAL,
                         "弹幕文字透明度",
                         Prefs.DANMAKU_OPACITY,
-                        new String[] {"40% · 轻柔半透", "65% · 适中", "85% · 清晰推荐", "100% · 完全不透明"},
-                        new String[] {"40%", "65%", "85%", "100%"},
-                        new int[] {40, 65, 85, 100},
+                        new String[] {
+                            "0% · 完全透明", "40% · 轻柔半透", "65% · 适中", "85% · 清晰推荐", "100% · 完全不透明"
+                        },
+                        new String[] {"0%", "40%", "65%", "85%", "100%"},
+                        new int[] {0, 40, 65, 85, 100},
                         85,
                         false));
-        dmRows.add(
+        dmPresetRows.add(
                 mobileIntRow(
                         shell,
                         sv,
@@ -1850,19 +1981,17 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         1,
                         false));
-        List<OnlineSubtitleDanmakuService.DanmakuSource> dmList =
-                OnlineSubtitleDanmakuService.loadDanmakuSources(a);
-        dmRows.add(
-                tagged(
-                        MobileSectionGroup.navRow(
-                                a,
-                                MobileIcons.IC_REFRESH,
-                                TINT_CORAL,
-                                "弹幕源管理与一键测速",
-                                dmList.size() + " 个自建源",
-                                () -> showDanmakuSourcesDialog(shell, sv)),
-                        "ms-danmaku-src"));
-        addSection(a, body, "弹幕样式与源管理", "内置支持弹弹Play 接口与自定义弹幕源，可一键测速自动把最快的源排在前面。", dmRows);
+        addCollapsibleAdvancedSection(
+                a,
+                body,
+                302,
+                MobileIcons.IC_DANMAKU,
+                TINT_BLUE,
+                "弹幕快捷预设",
+                expandDmPreset,
+                nonDefaultDmPreset,
+                null,
+                dmPresetRows);
     }
 
     // =========================================================================
@@ -1908,7 +2037,7 @@ final class MobileSettingsScreen {
                                 "直连挂载",
                                 () -> EmbyEngine.connect(a)),
                         "ms-emby"));
-        addSection(a, body, "网盘扫码授权", "登录夸克、UC、阿里、百度、115 等网盘账号后，即可直接播放网盘 4K 原画资源。", driveRows);
+        addSection(a, body, "网盘扫码授权", null, driveRows);
 
         // Section ②: 追剧日历账号
         String bgmUser = a.secretsPrefs().getString(Prefs.SECRET_BANGUMI_USERNAME, "").trim();
@@ -1926,7 +2055,7 @@ final class MobileSettingsScreen {
                                 boundTrackers > 0 ? ("已绑定 " + boundTrackers + " 项") : "未绑定",
                                 () -> showTrackingAccountsDialog(shell, sv)),
                         "ms-bgm-trakt"));
-        addSection(a, body, "追剧日历账号", "首页最近热门榜单开箱即用无需配置密钥；绑定 Bangumi 或豆瓣账号可同步个人追剧日历。", trackerRows);
+        addSection(a, body, "追剧日历账号", null, trackerRows);
 
         // Section ③: AI 观影实验室（内测口令开关）
         final AiBetaGate.VerifyResult aiBetaStatus = AiBetaGate.currentStatus(a);
@@ -1944,12 +2073,7 @@ final class MobileSettingsScreen {
                                             AiBetaGate.showUnlockSheet(
                                                     a, () -> reloadPreservingScroll(shell, sv))),
                             "ms-ai-lab-gate"));
-            addSection(
-                    a,
-                    body,
-                    "AI 观影实验室 (内测)",
-                    "新一代 AI 观影实验室（双模式认证、全片双语字幕、防剧透剧情问答、AI 找片）处于限量测试阶段，未解锁前保持隐藏，凭作者签发口令离线开启。",
-                    aiRows);
+            addSection(a, body, "AI 观影实验室 (内测)", "凭作者签发口令离线开启 AI 找片、双语字幕与防剧透问答。", aiRows);
         } else {
             aiRows.add(
                     tagged(
@@ -2030,12 +2154,7 @@ final class MobileSettingsScreen {
                             Prefs.AI_PY_SECURITY_CHECK,
                             true,
                             null));
-            addSection(
-                    a,
-                    body,
-                    "AI 观影实验室 (内测已开启)",
-                    "支持 11 家服务商 API Key（DeepSeek / 通义 / 硅基流动 / Moonshot Kimi / GLM / OpenAI / Claude / Gemini / OpenRouter / 本地 Ollama / 自定义网关）及 OpenRouter 官方 PKCE 账号登录；播放页「更多工具」可使用防剧透剧情与台词问答。",
-                    aiRows);
+            addSection(a, body, "AI 观影实验室 (内测已开启)", "支持多服务商 API Key 与 OpenRouter 账号认证。", aiRows);
         }
     }
 
@@ -2057,7 +2176,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "多端同步",
-                "自动在手机、平板与电视之间同步观看进度与收藏夹，删除记录也会安全同步。",
+                null,
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -2101,7 +2220,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "电视端互联",
-                "同一 Wi-Fi 下可将手机片源一键推送给电视，或开启无线投屏发现客厅大屏设备。",
+                null,
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -2127,7 +2246,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "隐私保护",
-                "使用 4 位数字口令开启独立隔离空间，私密片源、观看历史与收藏不会进入公开备份或云同步。",
+                "4 位数字口令独立隔离空间，私密记录不进入公开备份或云同步。",
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -2153,7 +2272,7 @@ final class MobileSettingsScreen {
                 MobileSettingsIndex.SUB_SYNC,
                 expandAdv,
                 gwOn,
-                "仅当需要将本机已加载的爬虫扩展共享给同局域网内其他设备调用时才需开启 Spider 网关。",
+                null,
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -2185,7 +2304,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "备份与恢复",
-                "备份文件包含片源、直播、收藏与外观偏好，不包含任何本机私密 API 密钥。",
+                null,
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -2243,7 +2362,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "缓存与空间管理",
-                "临时缓存可随时安全释放；清空搜索或观看历史等个人记录前会弹出二次确认，避免误删。",
+                null,
                 Arrays.<View>asList(
                         coreIntRow(
                                 shell,
@@ -2337,7 +2456,7 @@ final class MobileSettingsScreen {
                 a,
                 body,
                 "诊断与关于",
-                "手机端采用独立 android-mobile 更新通道，与电视端版本互不干扰。",
+                null,
                 Arrays.<View>asList(
                         tagged(
                                 MobileSectionGroup.navRow(
@@ -3879,11 +3998,35 @@ final class MobileSettingsScreen {
             final boolean hasNonDefault,
             String footerText,
             List<View> rows) {
+        addCollapsibleAdvancedSection(
+                a,
+                parent,
+                subPageId,
+                MobileIcons.IC_SLIDERS,
+                TINT_SLATE,
+                "高级与调试选项",
+                initialExpanded,
+                hasNonDefault,
+                footerText,
+                rows);
+    }
+
+    private static void addCollapsibleAdvancedSection(
+            final MainActivity a,
+            LinearLayout parent,
+            final int expandKeyId,
+            int headerIcon,
+            int headerTint,
+            String headerTitle,
+            boolean initialExpanded,
+            final boolean hasNonDefault,
+            String footerText,
+            List<View> rows) {
         if (rows == null || rows.isEmpty()) return;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final boolean[] expanded = {initialExpanded};
         if (initialExpanded) {
-            EXPANDED_ADVANCED.add(subPageId);
+            EXPANDED_ADVANCED.add(expandKeyId);
         }
 
         LinearLayout outer = a.vertical();
@@ -3897,15 +4040,16 @@ final class MobileSettingsScreen {
         // Collapsible header row with rotating chevron (0° <-> 180°)
         LinearLayout headerRow = a.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setMinimumHeight(a.dp(52));
+        headerRow.setMinimumHeight(a.dp(50));
         headerRow.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
 
-        FrameLayout badge = MobileIcons.badge(a, MobileIcons.IC_SLIDERS, TINT_SLATE, 28, 16);
+        FrameLayout badge = MobileIcons.badge(a, headerIcon, headerTint, 28, 16);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(28), a.dp(28));
         blp.rightMargin = a.dp(10);
         headerRow.addView(badge, blp);
 
-        TextView titleView = a.text("高级与调试选项", 15f, p.textPrimary);
+        TextView titleView =
+                a.text(headerTitle == null ? "高级与调试选项" : headerTitle, 15f, p.textPrimary);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         headerRow.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -3963,8 +4107,8 @@ final class MobileSettingsScreen {
                 v -> {
                     boolean next = !expanded[0];
                     expanded[0] = next;
-                    if (next) EXPANDED_ADVANCED.add(subPageId);
-                    else EXPANDED_ADVANCED.remove(subPageId);
+                    if (next) EXPANDED_ADVANCED.add(expandKeyId);
+                    else EXPANDED_ADVANCED.remove(expandKeyId);
 
                     chevron.animate().cancel();
                     if (MobileMotion.isReduced(a)) {
@@ -3998,7 +4142,7 @@ final class MobileSettingsScreen {
 
     private static LinearLayout.LayoutParams sectionLayoutParams(MainActivity a) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = a.dp(18);
+        lp.bottomMargin = a.dp(14);
         return lp;
     }
 
@@ -4181,7 +4325,7 @@ final class MobileSettingsScreen {
                                                             .putFloat(
                                                                     DanmuSettingsPanel.KEY_OPACITY,
                                                                     Math.max(
-                                                                                    20,
+                                                                                    0,
                                                                                     Math.min(
                                                                                             100,
                                                                                             chosenVal))

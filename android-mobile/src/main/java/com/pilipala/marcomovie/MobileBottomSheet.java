@@ -121,6 +121,17 @@ final class MobileBottomSheet {
         return Math.round(windowHeightPx * 0.76f);
     }
 
+    /** Pure-JVM safe sheet max-height bounding ratio cap against top/bottom system bars. */
+    static int computeSafeSheetMaxHeightPx(int windowHeightPx, int topInsetPx, int bottomInsetPx) {
+        if (windowHeightPx <= 0) return 0;
+        int ratioCap = computeMaxSheetHeightPx(windowHeightPx);
+        int safeBudget =
+                Math.max(
+                        120,
+                        windowHeightPx - Math.max(0, topInsetPx) - Math.max(0, bottomInsetPx) - 12);
+        return Math.min(ratioCap, safeBudget);
+    }
+
     /** Pure-JVM remaining scroll-body budget after subtracting non-scroll chrome heights. */
     static int computeRemainingScrollHeightPx(
             int maxSheetHeightPx, int chromeHeightPx, int minScrollBodyPx) {
@@ -184,8 +195,8 @@ final class MobileBottomSheet {
                 portrait
                         ? ViewGroup.LayoutParams.MATCH_PARENT
                         : Math.min(Math.max(a.dp(320), winW - a.dp(48)), a.dp(520));
-        int maxH = computeMaxSheetHeightPx(winH);
         int navInset = a.navigationBarHeight();
+        int maxH = computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset);
 
         final MaxHeightLinearLayout sheet = new MaxHeightLinearLayout(a, maxH, a.dp(100));
         sheet.setTag(DRAWER_TAG);
@@ -518,7 +529,11 @@ final class MobileBottomSheet {
 
         final MaxHeightLinearLayout sheet =
                 new MaxHeightLinearLayout(
-                        a, sideMode ? 0 : computeMaxSheetHeightPx(winH), a.dp(100));
+                        a,
+                        sideMode
+                                ? winH
+                                : computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset),
+                        a.dp(100));
         sheet.setTag(DRAWER_TAG);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
