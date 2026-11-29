@@ -23,6 +23,7 @@ import 'checksum_source.dart';
 import 'catpaw_host.dart';
 import 'drpy_source.dart';
 import 'guard_source.dart';
+import 'jar_dex_inspector.dart';
 import 'trailer_source.dart';
 import 'wogg_netdisk_adapter.dart';
 import 'wogg_source.dart';
@@ -99,6 +100,9 @@ class CmsClient {
   final PythonSourceHost _pythonHost;
   final QuarkDriveClient? _quark;
   final Expando<Future<String>> _t4Extensions = Expando<Future<String>>();
+  final Map<String, Future<Uint8List>> _inFlightJarReads = {};
+  static String? _cachedDrpyDepsAsset;
+  static String? _cachedCryptoJsAsset;
   late final DrpySource _drpy = DrpySource(host: _scriptHost,
       read: (url, headers) => _getText(url, headers: headers));
   late final GuardSource _guard = GuardSource(host: _scriptHost, drpy: _drpy,
@@ -1445,6 +1449,100 @@ class CmsClient {
     return rule == null ? site : rule.materializeSite(site);
   }
 
+  bool _usesJarInspection(CmsSite site) =>
+      !TrailerSource.matches(site) &&
+      !_usesJs(site) &&
+      !CspBridge.hasBuiltinAdapter(site) &&
+      JarDexInspector.canInspectJarSite(site);
+
+  Future<CmsSite> _resolveJarInspectedSite(CmsSite site) async {
+    if (!_usesJarInspection(site)) return site;
+    final parsed = JarDexInspector.parseJarReference(site.pluginReference);
+    if (parsed.url.isEmpty) return site;
+    if (parsed.expectedMd5 != null &&
+        !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(parsed.expectedMd5!)) {
+      throw const FormatException('插件摘要格式无效，请检查订阅中的完整地址');
+    }
+
+    var result = JarDexInspector.getCached(parsed.url, site.api);
+    if (result == null) {
+      final readKey = jsonEncode([parsed.url, site.headers]);
+      var pending = _inFlightJarReads[readKey];
+      if (pending == null) {
+        pending = _getPluginArtifactBytes(parsed.url, site.headers);
+        _inFlightJarReads[readKey] = pending;
+        pending.whenComplete(() {
+          if (identical(_inFlightJarReads[readKey], pending)) {
+            _inFlightJarReads.remove(readKey);
+          }
+        }).ignore();
+      }
+      final bytes = await pending;
+      JarDexInspector.verifyOptionalMd5(bytes, parsed.expectedMd5);
+      result = JarDexInspector.inspectJarBytes(
+        bytes,
+        spiderApi: site.api,
+        jarUrl: parsed.url,
+      );
+    }
+
+    if (!result.hasActionablePayload) {
+      throw FormatException(
+        '该 JAR 插件（${site.api}）未包含可静态提取的规则或接口地址，建议在「设置 → 蜘蛛扩展与网关」导入适配包或连接局域网蜘蛛网关',
+      );
+    }
+
+    switch (result.kind) {
+      case JarSpiderKind.drpyRule:
+        return site.copyWith(
+          api: 'csp_LocalRule.js',
+          jar: '',
+          spider: '',
+          ext: jsonEncode({
+            'script': result.embeddedRule,
+            'origin': 'pkg://jar/${result.spiderClassName}.js',
+          }),
+        );
+      case JarSpiderKind.ruleJson:
+        final targetApi = switch (result.detectedRuleKind) {
+          'xbpq' => 'csp_XBPQ',
+          'xyq' => 'csp_XYQHiker',
+          'xpath' => 'csp_XPath',
+          'app' => 'csp_AppYsV2',
+          _ => site.api,
+        };
+        return site.copyWith(
+          api: targetApi,
+          jar: '',
+          spider: '',
+          ext: jsonEncode(result.ruleMap),
+        );
+      case JarSpiderKind.httpOrigin:
+        if (result.isNetdiskHint || CspBridge.isNetdiskSite(site)) {
+          return site.copyWith(
+            jar: '',
+            spider: '',
+            ext: jsonEncode({'site_urls': result.extractedUrls}),
+          );
+        }
+        if (result.isAppApiHint) {
+          return site.copyWith(
+            api: 'csp_AppYsV2',
+            jar: '',
+            spider: '',
+            ext: result.extractedUrls.first,
+          );
+        }
+        return site.copyWith(
+          jar: '',
+          spider: '',
+          ext: result.extractedUrls.first,
+        );
+      case JarSpiderKind.none:
+        throw FormatException('该 JAR 插件（${site.api}）未包含可静态提取的规则或接口地址');
+    }
+  }
+
   bool _usesSpiderGateway(CmsSite site) => site.usesSpiderGateway;
 
   Future<String> _callSpiderGateway(
@@ -1523,7 +1621,7 @@ class CmsClient {
     if (cachedScript != null) return cachedScript;
     var entry = site.api;
     if (site.ext.trim().isNotEmpty &&
-        RegExp(r'(?:^|/)drpy2?(?:\.min)?\.m?js(?:[?#]|$)', caseSensitive: false)
+        RegExp(r'(?:^|/)drpy[0-9a-z_.-]*\.m?js(?:[?#]|$)', caseSensitive: false)
             .hasMatch(entry)) {
       try {
         return await _drpy.invoke(site, method, args, cancellation: cancellation);
@@ -1545,16 +1643,39 @@ class CmsClient {
       extension = local['ext'] ?? '';
       rawExtension = extension is String ? extension : jsonEncode(extension);
     } else {
+      var inlineScriptLoaded = false;
       if ((site.isPythonSource || site.isJavaScriptSource) && !site.isHttpApi) {
         final extTrim = site.ext.trim();
-        if (extTrim.startsWith('http://') || extTrim.startsWith('https://')) {
-          entry = extTrim;
+        final dollarIdx = extTrim.indexOf(r'$');
+        final urlPart =
+            dollarIdx > 0 ? extTrim.substring(0, dollarIdx).trim() : extTrim;
+        if (urlPart.startsWith('http://') || urlPart.startsWith('https://')) {
+          entry = urlPart;
+          final remainder =
+              dollarIdx > 0 ? extTrim.substring(dollarIdx + 1).trim() : '';
+          extension = remainder;
+          rawExtension = remainder;
+        } else if (CmsParser.looksLikeDrpyRule(extTrim)) {
+          return _drpy.invoke(
+            site,
+            method,
+            args,
+            rule: extTrim,
+            origin: 'pkg://local/inline_rule.js',
+            cancellation: cancellation,
+          );
+        } else if (CmsParser.isExecutableJs(extTrim)) {
+          entry = 'pkg://local/inline_script.js';
+          modules[entry] = extTrim;
           extension = '';
           rawExtension = '';
+          inlineScriptLoaded = true;
         }
       }
-      modules[entry] = await _getText(entry, headers: site.headers);
-      try { extension = jsonDecode(rawExtension); } on FormatException { /* Plain-text extension. */ }
+      if (!inlineScriptLoaded) {
+        modules[entry] = await _getText(entry, headers: site.headers);
+        try { extension = jsonDecode(rawExtension); } on FormatException { /* Plain-text extension. */ }
+      }
     }
     if (site.isPythonSource || CmsParser.looksLikePythonScript(modules[entry]!)) {
       if (_pythonHost.enabled) {
@@ -1575,7 +1696,8 @@ class CmsClient {
       return _drpy.invoke(site, method, args, rule: modules[entry], origin: entry, cancellation: cancellation);
     }
     if (site.ext.trim().isNotEmpty &&
-        modules[entry]!.contains('assets://js/lib/cheerio.min.js')) {
+        (modules[entry]!.contains('assets://js/lib/cheerio.min.js') ||
+            modules[entry]!.contains('assets://js/lib/cheerio.js'))) {
       try {
         return await _drpy.invoke(site, method, args, cancellation: cancellation);
       } on FormatException catch (e) {
@@ -1609,40 +1731,61 @@ class CmsClient {
         if (common && !ref.startsWith('.') && !ref.startsWith('https://') && !ref.startsWith('http://') && !ref.startsWith('assets://')) {
           throw FormatException('不支持的 Node 模块：$ref');
         }
+        // Bare ESM imports (`import ... from 'cheerio'`, `'crypto-js'`, `'md5'`, `'jinja2'`, etc.)
+        // are looked up verbatim by QuickJS's default normalizer.
+        if (!common && !ref.startsWith('.') && !ref.contains('://')) {
+          final bareShim = await _loadBundledJsShim(ref.toLowerCase());
+          if (bareShim != null) {
+            modules.putIfAbsent(ref, () => bareShim);
+            continue;
+          }
+        }
         var url = Uri.parse(parent).resolve(ref);
         if (url.scheme == 'assets') {
           final assetRef = url.toString();
           if (!modules.containsKey(assetRef)) {
-            if (assetRef == 'assets://js/lib/cheerio.min.js') {
-              final deps = await rootBundle.loadString(
-                'assets/catpaw/drpy-dependencies.js',
-              );
-              modules[assetRef] =
-                  '$deps\nglobalThis.DRPYDeps = DRPYDeps;\nexport const load = DRPYDeps.cheerio.load;\nexport const jp = DRPYDeps.cheerio.jp;\nexport const jpo = DRPYDeps.cheerio.jpo;\nexport const jinja2 = DRPYDeps.cheerio.jinja2;\nexport default DRPYDeps.cheerio;\n';
-            } else if (assetRef == 'assets://js/lib/crypto-js.js') {
-              final cryptoSrc = await rootBundle.loadString(
-                'assets/js-host/crypto-js.js',
-              );
-              modules[assetRef] =
-                  'const module={exports:{}};let exports=module.exports;\n$cryptoSrc\nglobalThis.CryptoJS = module.exports;\nexport default module.exports;\n';
-            } else if (assetRef == 'assets://js/lib/cat.js') {
+            final lowerAsset = assetRef.toLowerCase();
+            if (lowerAsset == 'assets://js/lib/cat.js') {
               modules[assetRef] = 'export * from "catvod";\n';
               queue.add(assetRef);
-            } else if (assetRef.startsWith('assets://js/lib/')) {
-              final relPath = assetRef.substring('assets://js/lib/'.length);
-              final entryUri = Uri.parse(entry);
-              if (entryUri.scheme == 'http' || entryUri.scheme == 'https') {
-                final remoteLib = entryUri.resolve(relPath);
-                modules[assetRef] = await _getText(
-                  remoteLib.toString(),
-                  headers: site.headers,
-                );
-                queue.add(assetRef);
+            } else {
+              final primaryShim = await _loadBundledJsShim(
+                lowerAsset,
+                includeSoftFallbackShims: false,
+              );
+              if (primaryShim != null) {
+                modules[assetRef] = primaryShim;
+              } else if (lowerAsset.startsWith('assets://js/lib/')) {
+                final relPath = assetRef.substring('assets://js/lib/'.length);
+                final entryUri = Uri.parse(entry);
+                String? loaded;
+                if (entryUri.scheme == 'http' || entryUri.scheme == 'https') {
+                  try {
+                    final remoteLib = entryUri.resolve(relPath);
+                    loaded = await _getText(
+                      remoteLib.toString(),
+                      headers: site.headers,
+                    );
+                    modules[assetRef] = loaded;
+                    queue.add(assetRef);
+                  } catch (_) {
+                    loaded = null;
+                  }
+                }
+                if (loaded == null) {
+                  final softShim = await _loadBundledJsShim(
+                    lowerAsset,
+                    includeSoftFallbackShims: true,
+                  );
+                  if (softShim != null) {
+                    modules[assetRef] = softShim;
+                  } else {
+                    throw FormatException('本地包缺少脚本模块：$ref');
+                  }
+                }
               } else {
                 throw FormatException('本地包缺少脚本模块：$ref');
               }
-            } else {
-              throw FormatException('本地包缺少脚本模块：$ref');
             }
           }
           continue;
@@ -1673,13 +1816,404 @@ class CmsClient {
       }
     }
     final cat = JsSourceHost.isCatSpider(modules[entry]!) && !JsSourceHost.isEsModule(modules[entry]!);
-    return JsSourceHost.invoke(entry: entry, modules: modules, method: method,
-      arguments: args, catDetails: cat,
-      extension: cat ? {'stype': 3, 'skey': site.key, 'ext': extension} : extension,
-      rawExtension: rawExtension,
-      headers: site.headers, sessionKey: sessionKey, expectedGeneration: generation,
-      cancellation: cancellation);
+    try {
+      return await JsSourceHost.invoke(entry: entry, modules: modules, method: method,
+        arguments: args, catDetails: cat,
+        extension: cat ? {'stype': 3, 'skey': site.key, 'ext': extension} : extension,
+        rawExtension: rawExtension,
+        headers: site.headers, sessionKey: sessionKey, expectedGeneration: generation,
+        cancellation: cancellation);
+    } catch (error) {
+      final extTrim = site.ext.trim();
+      final canFallbackToDrpy = cancellation?.isCompleted != true &&
+          error is! TimeoutException &&
+          (error is FormatException || error is StateError) &&
+          extTrim.isNotEmpty &&
+          (CmsParser.looksLikeDrpyRule(extTrim) ||
+              extTrim.startsWith('{') ||
+              RegExp(
+                r'^https?://[^\s]+\.(?:m?js|json|txt|php)(?:[?#$]|$)',
+                caseSensitive: false,
+              ).hasMatch(extTrim));
+      if (canFallbackToDrpy) {
+        try {
+          return await _drpy.invoke(site, method, args, cancellation: cancellation);
+        } on FormatException catch (e) {
+          if (!e.message.contains('没有可用的 DRPY 规则')) rethrow;
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
+
+  static Future<String> _readDrpyDepsAsset() async =>
+      _cachedDrpyDepsAsset ??= await rootBundle.loadString(
+        'assets/catpaw/drpy-dependencies.js',
+      );
+
+  static Future<String> _readCryptoJsAsset() async =>
+      _cachedCryptoJsAsset ??= await rootBundle.loadString(
+        'assets/js-host/crypto-js.js',
+      );
+
+  static Future<String?> _loadBundledJsShim(
+    String normalizedRef, {
+    bool includeSoftFallbackShims = true,
+  }) async {
+    switch (normalizedRef) {
+      case 'assets://js/lib/cheerio.min.js':
+      case 'assets://js/lib/cheerio.js':
+      case 'cheerio':
+        final deps = await _readDrpyDepsAsset();
+        return '''
+const _deps = globalThis.__marcoDrpyDeps || (globalThis.__marcoDrpyDeps = (() => {
+$deps
+return DRPYDeps;
+})());
+globalThis.DRPYDeps = _deps;
+export const load = _deps.cheerio.load;
+export const jp = _deps.cheerio.jp;
+export const jpo = _deps.cheerio.jpo;
+export const jinja2 = _deps.cheerio.jinja2;
+export const cheerio = _deps.cheerio;
+export default _deps.cheerio;
+''';
+      case 'assets://js/lib/crypto-js.js':
+      case 'assets://js/lib/crypto-js.min.js':
+      case 'crypto-js':
+        final cryptoSrc = await _readCryptoJsAsset();
+        return '''
+const _c = globalThis.__marcoCryptoJs || (globalThis.__marcoCryptoJs = (() => {
+const module = { exports: {} };
+let exports = module.exports;
+$cryptoSrc
+return module.exports;
+})());
+globalThis.CryptoJS = _c;
+export const CryptoJS = _c;
+export const MD5 = _c.MD5;
+export const SHA1 = _c.SHA1;
+export const SHA256 = _c.SHA256;
+export const SHA512 = _c.SHA512;
+export const HmacMD5 = _c.HmacMD5;
+export const HmacSHA256 = _c.HmacSHA256;
+export const AES = _c.AES;
+export const DES = _c.DES;
+export const TripleDES = _c.TripleDES;
+export const RC4 = _c.RC4;
+export const enc = _c.enc;
+export const mode = _c.mode;
+export const pad = _c.pad;
+export const lib = _c.lib;
+export const format = _c.format;
+export const algo = _c.algo;
+export default _c;
+''';
+      case 'assets://js/lib/md5.js':
+      case 'assets://js/lib/md5.min.js':
+      case 'md5':
+        final cryptoSrc = await _readCryptoJsAsset();
+        return '''
+const _c = globalThis.__marcoCryptoJs || (globalThis.__marcoCryptoJs = (() => {
+const module = { exports: {} };
+let exports = module.exports;
+$cryptoSrc
+return module.exports;
+})());
+export function md5(value) { return _c.MD5(String(value ?? '')).toString(); }
+export const MD5 = md5;
+globalThis.md5 = md5;
+export default md5;
+''';
+      case 'assets://js/lib/jinja.js':
+      case 'assets://js/lib/jinja2.js':
+      case 'jinja':
+      case 'jinja2':
+        final deps = await _readDrpyDepsAsset();
+        return '''
+const _deps = globalThis.__marcoDrpyDeps || (globalThis.__marcoDrpyDeps = (() => {
+$deps
+return DRPYDeps;
+})());
+export function render(template, context) { return _deps.cheerio.jinja2(String(template ?? ''), context || {}); }
+export const jinja2 = Object.assign((tpl, ctx) => render(tpl, ctx), { render });
+globalThis.jinja2 = jinja2;
+export default jinja2;
+''';
+      case 'assets://js/lib/rsa.js':
+      case 'assets://js/lib/jsencrypt.js':
+      case 'rsa':
+      case 'jsencrypt':
+        final deps = await _readDrpyDepsAsset();
+        return '''
+const _deps = globalThis.__marcoDrpyDeps || (globalThis.__marcoDrpyDeps = (() => {
+$deps
+return DRPYDeps;
+})());
+export const JSEncrypt = _deps.JSEncrypt;
+export const RSA = {
+  JSEncrypt,
+  encode(data, key) { const r = new JSEncrypt(); r.setPublicKey(key); return r.encrypt(String(data ?? '')); },
+  decode(data, key) { const r = new JSEncrypt(); r.setPrivateKey(key); return r.decrypt(String(data ?? '')); },
+  encrypt(data, key) { return this.encode(data, key); },
+  decrypt(data, key) { return this.decode(data, key); },
+};
+globalThis.JSEncrypt = JSEncrypt;
+globalThis.RSA = RSA;
+export default JSEncrypt;
+''';
+      case 'assets://js/lib/gbk.js':
+      case 'assets://js/lib/gbk.min.js':
+      case 'gbk':
+        return _gbkShimJs;
+    }
+    if (!includeSoftFallbackShims) return null;
+    switch (normalizedRef) {
+      case 'assets://js/lib/uri.min.js':
+      case 'assets://js/lib/uri.js':
+      case 'uri':
+        return _uriShimJs;
+      case 'assets://js/lib/dayjs.min.js':
+      case 'assets://js/lib/dayjs.js':
+      case 'dayjs':
+        return _dayjsShimJs;
+      case 'assets://js/lib/underscore.js':
+      case 'assets://js/lib/underscore.min.js':
+      case 'assets://js/lib/lodash.min.js':
+      case 'assets://js/lib/lodash.js':
+      case 'underscore':
+      case 'lodash':
+        return _lodashShimJs;
+    }
+    return null;
+  }
+
+  static const String _gbkShimJs = r'''
+export function encode(str) {
+  return encodeURIComponent(String(str ?? ''));
+}
+export function decode(str) {
+  try { return decodeURIComponent(String(str ?? '')); } catch (_) { return String(str ?? ''); }
+}
+export const gbkEncode = encode;
+export const gbkDecode = decode;
+export function gbkTool() {
+  return { encode, decode, gbkEncode, gbkDecode };
+}
+const api = Object.assign(gbkTool, { encode, decode, gbkEncode, gbkDecode, gbkTool });
+globalThis.gbkTool = gbkTool;
+export default api;
+''';
+
+  static const String _uriShimJs = r'''
+function parseParts(raw) {
+  const text = String(raw ?? '').trim();
+  const m = /^(?:([a-zA-Z][a-zA-Z0-9+.-]*):)?(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(text);
+  const auth = m ? (m[2] || '') : '';
+  const colon = auth.lastIndexOf(':');
+  const hostname = colon > 0 && !auth.endsWith(']') ? auth.slice(0, colon) : auth;
+  const port = colon > 0 && !auth.endsWith(']') ? auth.slice(colon + 1) : '';
+  return {
+    protocol: m && m[1] ? m[1].toLowerCase() : '',
+    hostname,
+    port,
+    path: m ? (m[3] || '') : '',
+    query: m && m[4] ? m[4] : '',
+    hash: m && m[5] ? m[5] : '',
+  };
+}
+function URI(input) {
+  if (!(this instanceof URI)) return new URI(input);
+  this._p = parseParts(input);
+}
+URI.prototype.protocol = function(v) { if (v === undefined) return this._p.protocol; this._p.protocol = String(v).replace(/:$/, ''); return this; };
+URI.prototype.hostname = function(v) { if (v === undefined) return this._p.hostname; this._p.hostname = String(v); return this; };
+URI.prototype.port = function(v) { if (v === undefined) return this._p.port; this._p.port = String(v); return this; };
+URI.prototype.host = function() { return this._p.port ? this._p.hostname + ':' + this._p.port : this._p.hostname; };
+URI.prototype.path = function(v) { if (v === undefined) return this._p.path; this._p.path = String(v); return this; };
+URI.prototype.pathname = URI.prototype.path;
+URI.prototype.query = function(v) {
+  if (v === undefined) return this._p.query;
+  if (typeof v === 'object' && v !== null) {
+    this._p.query = Object.entries(v).map(([k, val]) => encodeURIComponent(k) + '=' + encodeURIComponent(String(val ?? ''))).join('&');
+  } else {
+    this._p.query = String(v).replace(/^\?/, '');
+  }
+  return this;
+};
+URI.prototype.addQuery = function(k, v) {
+  const extra = typeof k === 'object' && k !== null
+    ? Object.entries(k).map(([a, b]) => encodeURIComponent(a) + '=' + encodeURIComponent(String(b ?? ''))).join('&')
+    : encodeURIComponent(String(k)) + '=' + encodeURIComponent(String(v ?? ''));
+  this._p.query = this._p.query ? (this._p.query + '&' + extra) : extra;
+  return this;
+};
+URI.prototype.setQuery = URI.prototype.addQuery;
+URI.prototype.hash = function(v) { if (v === undefined) return this._p.hash; this._p.hash = String(v).replace(/^#/, ''); return this; };
+URI.prototype.absoluteTo = function(base) {
+  if (this._p.protocol) return this;
+  const b = parseParts(base);
+  const p = this._p.path;
+  let nextPath = p;
+  if (!p.startsWith('/')) {
+    const dir = b.path.includes('/') ? b.path.slice(0, b.path.lastIndexOf('/') + 1) : '/';
+    nextPath = dir + p;
+  }
+  const segs = [];
+  for (const s of nextPath.split('/')) {
+    if (s === '' || s === '.') continue;
+    if (s === '..') { segs.pop(); continue; }
+    segs.push(s);
+  }
+  this._p.protocol = b.protocol;
+  this._p.hostname = this._p.hostname || b.hostname;
+  this._p.port = this._p.hostname === b.hostname ? (this._p.port || b.port) : this._p.port;
+  this._p.path = '/' + segs.join('/');
+  return this;
+};
+URI.prototype.toString = function() {
+  let out = '';
+  if (this._p.protocol) out += this._p.protocol + ':';
+  if (this._p.hostname) out += '//' + this.host();
+  out += this._p.path;
+  if (this._p.query) out += '?' + this._p.query;
+  if (this._p.hash) out += '#' + this._p.hash;
+  return out;
+};
+globalThis.URI = URI;
+export { URI };
+export default URI;
+''';
+
+  static const String _dayjsShimJs = r'''
+function pad2(n) { return String(n).padStart(2, '0'); }
+function wrap(d) {
+  const date = d instanceof Date ? new Date(d.getTime()) : (d === undefined || d === null ? new Date() : new Date(d));
+  return {
+    $d: date,
+    valueOf() { return date.getTime(); },
+    unix() { return Math.floor(date.getTime() / 1000); },
+    year() { return date.getFullYear(); },
+    month() { return date.getMonth(); },
+    date() { return date.getDate(); },
+    hour() { return date.getHours(); },
+    minute() { return date.getMinutes(); },
+    second() { return date.getSeconds(); },
+    toISOString() { return date.toISOString(); },
+    toString() { return date.toString(); },
+    add(n, unit) {
+      const next = new Date(date.getTime());
+      const u = String(unit || 'ms').toLowerCase();
+      if (u.startsWith('y')) next.setFullYear(next.getFullYear() + n);
+      else if (u === 'm' || u.startsWith('month')) next.setMonth(next.getMonth() + n);
+      else if (u.startsWith('d')) next.setDate(next.getDate() + n);
+      else if (u.startsWith('h')) next.setHours(next.getHours() + n);
+      else if (u.startsWith('min')) next.setMinutes(next.getMinutes() + n);
+      else if (u.startsWith('s')) next.setSeconds(next.getSeconds() + n);
+      else next.setMilliseconds(next.getMilliseconds() + n);
+      return wrap(next);
+    },
+    subtract(n, unit) { return this.add(-n, unit); },
+    format(fmt = 'YYYY-MM-DD HH:mm:ss') {
+      return String(fmt)
+        .replace(/YYYY/g, String(date.getFullYear()))
+        .replace(/YY/g, String(date.getFullYear()).slice(-2))
+        .replace(/MM/g, pad2(date.getMonth() + 1))
+        .replace(/DD/g, pad2(date.getDate()))
+        .replace(/HH/g, pad2(date.getHours()))
+        .replace(/mm/g, pad2(date.getMinutes()))
+        .replace(/ss/g, pad2(date.getSeconds()))
+        .replace(/\bM\b/g, String(date.getMonth() + 1))
+        .replace(/\bD\b/g, String(date.getDate()));
+    },
+  };
+}
+export function dayjs(input) { return wrap(input); }
+dayjs.unix = (sec) => wrap(Number(sec) * 1000);
+globalThis.dayjs = dayjs;
+export default dayjs;
+''';
+
+  static const String _lodashShimJs = r'''
+const _ = {
+  isArray: Array.isArray,
+  isString: (v) => typeof v === 'string',
+  isNumber: (v) => typeof v === 'number' && !Number.isNaN(v),
+  isFunction: (v) => typeof v === 'function',
+  isObject: (v) => v !== null && typeof v === 'object',
+  isNull: (v) => v === null,
+  isUndefined: (v) => v === undefined,
+  isNil: (v) => v === null || v === undefined,
+  isEmpty: (v) => v == null || (Array.isArray(v) || typeof v === 'string' ? v.length === 0 : typeof v === 'object' ? Object.keys(v).length === 0 : false),
+  keys: (o) => (o && typeof o === 'object' ? Object.keys(o) : []),
+  values: (o) => (o && typeof o === 'object' ? Object.values(o) : []),
+  entries: (o) => (o && typeof o === 'object' ? Object.entries(o) : []),
+  each(col, fn) { if (Array.isArray(col)) col.forEach(fn); else if (col && typeof col === 'object') Object.keys(col).forEach((k) => fn(col[k], k, col)); return col; },
+  forEach(col, fn) { return _.each(col, fn); },
+  map(col, fn) { if (Array.isArray(col)) return col.map(fn); if (col && typeof col === 'object') return Object.keys(col).map((k) => fn(col[k], k, col)); return []; },
+  filter(col, fn) { return Array.isArray(col) ? col.filter(fn) : []; },
+  find(col, fn) { return Array.isArray(col) ? col.find(fn) : undefined; },
+  some(col, fn) { return Array.isArray(col) ? col.some(fn) : false; },
+  every(col, fn) { return Array.isArray(col) ? col.every(fn) : false; },
+  reduce(col, fn, acc) { return Array.isArray(col) ? (arguments.length > 2 ? col.reduce(fn, acc) : col.reduce(fn)) : acc; },
+  pluck(col, key) { return _.map(col, (x) => (x ? x[key] : undefined)); },
+  uniq(arr) { return Array.isArray(arr) ? Array.from(new Set(arr)) : []; },
+  uniqBy(arr, iter) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    const fn = typeof iter === 'function' ? iter : (x) => x?.[iter];
+    return arr.filter((item) => { const k = fn(item); if (seen.has(k)) return false; seen.add(k); return true; });
+  },
+  compact(arr) { return Array.isArray(arr) ? arr.filter(Boolean) : []; },
+  flatten(arr) { return Array.isArray(arr) ? arr.flat() : []; },
+  first(arr) { return Array.isArray(arr) ? arr[0] : undefined; },
+  head(arr) { return _.first(arr); },
+  last(arr) { return Array.isArray(arr) ? arr[arr.length - 1] : undefined; },
+  take(arr, n = 1) { return Array.isArray(arr) ? arr.slice(0, n) : []; },
+  drop(arr, n = 1) { return Array.isArray(arr) ? arr.slice(n) : []; },
+  chunk(arr, size = 1) { if (!Array.isArray(arr) || size < 1) return []; const out = []; for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size)); return out; },
+  extend(target, ...srcs) { return Object.assign(target || {}, ...srcs); },
+  assign(target, ...srcs) { return Object.assign(target || {}, ...srcs); },
+  clone(v) { return Array.isArray(v) ? v.slice() : (v && typeof v === 'object' ? { ...v } : v); },
+  cloneDeep(v) { try { return JSON.parse(JSON.stringify(v)); } catch (_) { return _.clone(v); } },
+  get(obj, path, defVal) {
+    const parts = Array.isArray(path) ? path : String(path || '').replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
+    let cur = obj;
+    for (const p of parts) { if (cur == null) return defVal; cur = cur[p]; }
+    return cur === undefined ? defVal : cur;
+  },
+  pick(obj, keys) { const out = {}; if (!obj) return out; for (const k of keys) if (k in obj) out[k] = obj[k]; return out; },
+  omit(obj, keys) { const out = { ...(obj || {}) }; for (const k of keys) delete out[k]; return out; },
+  includes(col, v) { return Array.isArray(col) || typeof col === 'string' ? col.includes(v) : false; },
+  contains(col, v) { return _.includes(col, v); },
+  size(col) { return col == null ? 0 : (col.length !== undefined ? col.length : Object.keys(col).length); },
+  trim(s) { return String(s ?? '').trim(); },
+  sortBy(arr, iter) {
+    if (!Array.isArray(arr)) return [];
+    const fn = typeof iter === 'function' ? iter : (x) => x?.[iter];
+    return arr.slice().sort((a, b) => (fn(a) > fn(b) ? 1 : fn(a) < fn(b) ? -1 : 0));
+  },
+  groupBy(arr, iter) {
+    const out = {};
+    if (!Array.isArray(arr)) return out;
+    const fn = typeof iter === 'function' ? iter : (x) => x?.[iter];
+    for (const item of arr) { const k = String(fn(item)); (out[k] ||= []).push(item); }
+    return out;
+  },
+};
+globalThis._ = _;
+export const each = _.each;
+export const map = _.map;
+export const filter = _.filter;
+export const find = _.find;
+export const uniq = _.uniq;
+export const uniqBy = _.uniqBy;
+export const get = _.get;
+export const extend = _.extend;
+export const cloneDeep = _.cloneDeep;
+export const isEmpty = _.isEmpty;
+export default _;
+''';
 
   String _wrapJsEpisodeIds(String raw, {String scheme = 'mmjs'}) {
     final doc = jsonDecode(raw);
@@ -1734,6 +2268,7 @@ class CmsClient {
   Future<(List<CmsCategory>, CmsListing)> fetchHome(CmsSite site) async {
     site = _resolveAdapterSite(site);
     _requireSourceAdapter(site);
+    site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
       final raw = await _callSpiderGateway(site, 'home', {'filter': true});
       final categories = CmsParser.parseCategories(raw);
@@ -1866,6 +2401,7 @@ class CmsClient {
   }) async {
     site = _resolveAdapterSite(site);
     _requireSourceAdapter(site);
+    site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
       final filters = <String, String>{
         if (filter != null && filter.genreLabel.isNotEmpty && filter.genreLabel != '全部') 'class': filter.genreLabel,
@@ -2080,6 +2616,7 @@ class CmsClient {
   }) async {
     site = _resolveAdapterSite(site);
     _requireSourceAdapter(site);
+    site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
       final raw = await _callSpiderGateway(site, 'search', {
         'wd': keyword.trim(),
@@ -2318,7 +2855,7 @@ class CmsClient {
         s.searchable &&
         s.canBrowse && !CspBridge.isDoubanSite(s) && !CspBridge.isMyDriveSite(s) &&
         (_usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway || CspBridge.usesWoggNetdiskAdapter(s) || !CspBridge.canHandleSite(s) || CspBridge.backendsForSite(s).isNotEmpty ||
-          CspRuleEngines.supports(s) || CspBridge.isBiliSite(s) ||
+          CspRuleEngines.supports(s) || JarDexInspector.canInspectJarSite(s) || CspBridge.isBiliSite(s) ||
           CspBridge.isFirstAidSite(s) || CspBridge.isTuxiaobeiSite(s))).toList();
     int sitePriority(CmsSite s) {
       if (WoggSource.supports(s) || CspBridge.isNetdiskSite(s)) {
@@ -2825,6 +3362,7 @@ class CmsClient {
 
   Future<CmsVideo> _fetchDetailUncached(CmsSite site, CmsVideo fallback) async {
     site = _resolveAdapterSite(site);
+    site = await _resolveJarInspectedSite(site);
     if (fallback.id.startsWith('mmquark://owned?')) {
       return _mergeDetail(CmsVideo(id: fallback.id, title: fallback.title,
           lines: [CmsLine(name: '夸克网盘', episodes: [
@@ -3526,6 +4064,7 @@ class CmsClient {
     // A verified Quark share has its own resolver. Ordinary cached HTTP lines
     // still require the original source adapter and cannot masquerade as it.
     _requireSourceAdapter(site);
+    site = await _resolveJarInspectedSite(site);
     if (_isHttpT4(site) && episode.url.startsWith('mmt4://play?')) {
       final parameters = Uri.parse(episode.url).queryParameters;
       final raw = jsonDecode(await _callT4(site,
@@ -3803,7 +4342,7 @@ class CmsClient {
       }
       if (CspBridge.canHandleSite(s)) {
         final backends = CspBridge.backendsForSite(s);
-        final nativeAdapter = _usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway || CspBridge.usesWoggNetdiskAdapter(s) || CspRuleEngines.supports(s) || CspBridge.isBiliSite(s) || CspBridge.isFirstAidSite(s) || CspBridge.isTuxiaobeiSite(s);
+        final nativeAdapter = _usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway || CspBridge.usesWoggNetdiskAdapter(s) || CspRuleEngines.supports(s) || JarDexInspector.canInspectJarSite(s) || CspBridge.isBiliSite(s) || CspBridge.isFirstAidSite(s) || CspBridge.isTuxiaobeiSite(s);
         if (!nativeAdapter && backends.isEmpty) continue;
         final String sig;
         if (_usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway) {
@@ -3815,6 +4354,8 @@ class CmsClient {
           sig = jsonEncode(['wogg_netdisk', s.subscriptionId, s.key, s.api, s.ext]);
         } else if (CspRuleEngines.supports(s)) {
           sig = jsonEncode(['csp_rule', s.subscriptionId, s.key, s.api, s.ext]);
+        } else if (JarDexInspector.canInspectJarSite(s)) {
+          sig = jsonEncode(['jar_inspect', s.subscriptionId, s.key, s.api, s.ext, s.pluginReference]);
         } else if (CspBridge.isBiliSite(s)) {
           sig = 'csp_bili_search';
         } else if (CspBridge.isFirstAidSite(s)) {

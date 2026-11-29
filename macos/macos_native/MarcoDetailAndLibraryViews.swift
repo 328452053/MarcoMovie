@@ -3,6 +3,20 @@ import AppKit
 import Foundation
 import SwiftUI
 
+private func marcoDetailGlassFill(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.125 : 0.075)
+  }
+  return Color.black.opacity(hovered ? 0.075 : 0.045)
+}
+
+private func marcoDetailGlassBorder(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.34 : 0.14)
+  }
+  return Color.black.opacity(hovered ? 0.18 : 0.09)
+}
+
 // MARK: - Video Detail View
 
 @MainActor
@@ -242,7 +256,7 @@ struct MarcoDetailView: View {
     )
   }
 
-  // MARK: - Edge-to-Edge 600pt+ Immersive Detail Hero Stage (0ms Instant Entry + Seamless Ambient Blending)
+  // MARK: - Edge-to-Edge 610pt+ Full-Bleed Cinematic Detail Hero Stage (Apple TV+ / Infuse Lockup)
 
   private func fullBleedDetailHeroStage(heroHeight: CGFloat) -> some View {
     let video = effectiveVideo
@@ -259,25 +273,15 @@ struct MarcoDetailView: View {
         siteKey: effectiveSiteKey
       )
 
-      HStack(alignment: .bottom, spacing: 34) {
-        MarcoDetailHeroPosterCard(
-          urlString: video.poster,
-          headers: video.posterHeaders,
-          title: video.title,
-          year: video.year,
-          videoId: video.id,
-          siteKey: effectiveSiteKey
-        )
-
-        detailHeroMetadataColumn(
-          video: video,
-          history: history,
-          isResolvingLines: isResolvingLines
-        )
-      }
+      detailHeroMetadataColumn(
+        video: video,
+        history: history,
+        isResolvingLines: isResolvingLines
+      )
+      .frame(maxWidth: 780, alignment: .leading)
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-      .padding(.top, 112)
-      .padding(.bottom, 42)
+      .padding(.top, 120)
+      .padding(.bottom, 44)
     }
     .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottomLeading)
   }
@@ -287,7 +291,7 @@ struct MarcoDetailView: View {
     history: MarcoHistoryItem?,
     isResolvingLines: Bool
   ) -> some View {
-    VStack(alignment: .leading, spacing: 15) {
+    VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 8) {
         if !effectiveSiteName.isEmpty {
           HStack(spacing: 6) {
@@ -322,10 +326,10 @@ struct MarcoDetailView: View {
       }
 
       Text(video.title.isEmpty ? "未命名影片" : video.title)
-        .font(.system(size: 40, weight: .heavy))
+        .font(.system(size: 44, weight: .heavy))
         .foregroundStyle(.white)
         .lineLimit(2)
-        .shadow(color: .black.opacity(0.50), radius: 14, y: 6)
+        .shadow(color: .black.opacity(0.60), radius: 18, y: 7)
         .textSelection(.enabled)
 
       metadataPillsRow(video: video)
@@ -347,7 +351,7 @@ struct MarcoDetailView: View {
       if !video.actor.isEmpty {
         Text("主演：\(video.actor)")
           .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Color.white.opacity(0.82))
+          .foregroundStyle(Color.white.opacity(0.84))
           .lineLimit(2)
           .transition(.opacity)
       }
@@ -583,7 +587,6 @@ struct MarcoDetailView: View {
                 Circle()
                   .strokeBorder(Color.white.opacity(0.22), lineWidth: 1.0)
               )
-              .shadow(color: .black.opacity(0.24), radius: 8, y: 4)
 
               Text(member.name)
                 .font(.system(size: 12, weight: .semibold))
@@ -664,7 +667,8 @@ struct MarcoDetailView: View {
     hasLines: Bool,
     isSkeletonActive: Bool
   ) -> some View {
-    HStack(alignment: .center, spacing: 10) {
+    let isDark = colorScheme == .dark
+    return HStack(alignment: .center, spacing: 10) {
       Text("播放线路与选集")
         .font(.system(size: 21, weight: .bold))
 
@@ -674,8 +678,8 @@ struct MarcoDetailView: View {
           .foregroundStyle(.secondary)
           .padding(.horizontal, 10)
           .padding(.vertical, 4)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7))
+          .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.7))
       } else if isSkeletonActive {
         HStack(spacing: 6) {
           ProgressView()
@@ -686,8 +690,8 @@ struct MarcoDetailView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.7))
       }
 
       if store.isLoadingEpisodeMeta && hasLines {
@@ -728,8 +732,8 @@ struct MarcoDetailView: View {
           }
           .padding(.horizontal, 11)
           .frame(height: 32)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
 
         // Keyword Filter
@@ -752,8 +756,8 @@ struct MarcoDetailView: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 176, height: 32)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
 
         // Rich Card View / Compact Number Grid Toggle
         HStack(spacing: 2) {
@@ -782,8 +786,8 @@ struct MarcoDetailView: View {
           .help("数字标号网格视图")
         }
         .padding(3)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
 
         Button {
           isDescending.toggle()
@@ -796,8 +800,8 @@ struct MarcoDetailView: View {
           }
           .padding(.horizontal, 12)
           .frame(height: 32)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
@@ -805,7 +809,8 @@ struct MarcoDetailView: View {
   }
 
   private func episodesLoadedContent(lines: [MarcoLine]) -> some View {
-    VStack(alignment: .leading, spacing: 16) {
+    let isDark = colorScheme == .dark
+    return VStack(alignment: .leading, spacing: 16) {
       // Play Lines Selector Rail
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
@@ -840,8 +845,8 @@ struct MarcoDetailView: View {
                     .matchedGeometryEffect(id: "marcoDetailActiveLine", in: detailLineNamespace)
                 } else {
                   Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                    .fill(marcoDetailGlassFill(isDark: isDark))
+                    .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
                 }
               }
             }
@@ -873,12 +878,12 @@ struct MarcoDetailView: View {
                     if isSelected {
                       Capsule().fill(Color.accentColor)
                     } else {
-                      Capsule().fill(.ultraThinMaterial)
+                      Capsule().fill(marcoDetailGlassFill(isDark: isDark))
                     }
                   }
                   .overlay(
                     Capsule().strokeBorder(
-                      isSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
+                      isSelected ? Color.white.opacity(0.28) : marcoDetailGlassBorder(isDark: isDark),
                       lineWidth: 0.8
                     )
                   )
@@ -901,12 +906,12 @@ struct MarcoDetailView: View {
                   if showAllSelected {
                     Capsule().fill(Color.accentColor)
                   } else {
-                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(marcoDetailGlassFill(isDark: isDark))
                   }
                 }
                 .overlay(
                   Capsule().strokeBorder(
-                    showAllSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
+                    showAllSelected ? Color.white.opacity(0.28) : marcoDetailGlassBorder(isDark: isDark),
                     lineWidth: 0.8
                   )
                 )
@@ -1128,6 +1133,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
 
   @ObservedObject private var ambientStore = MarcoAmbientBackdropStore.shared
   @State private var hdBackdropReady: Bool
+  @State private var hdIsPortraitOnly: Bool = false
 
   init(
     posterUrl: String,
@@ -1197,7 +1203,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
         endPoint: .bottomTrailing
       )
 
-      // 2. Frame-0 instant cached poster soft backdrop + asynchronous HD 1920px landscape crossfade
+      // 2. Frame-0 GPU-rasterized instant poster soft backdrop + asynchronous HD 1920px landscape crossfade
       ZStack {
         if let instantPoster = instantCachedPoster {
           Color.clear
@@ -1208,9 +1214,10 @@ private struct MarcoDetailHeroBackdropLayer: View {
                 .aspectRatio(contentMode: .fill)
                 .blur(radius: 34)
                 .scaleEffect(1.16)
-                .opacity(0.80)
+                .opacity(0.82)
             }
             .clipped()
+            .drawingGroup()
         }
 
         MarcoPosterImageView(
@@ -1228,7 +1235,10 @@ private struct MarcoDetailHeroBackdropLayer: View {
           onDominantColor: { col in
             MarcoAmbientBackdropStore.shared.updateColor(col)
           },
-          onImageAspectKnown: { _ in
+          onImageAspectKnown: { isPortrait in
+            if hdIsPortraitOnly != isPortrait {
+              hdIsPortraitOnly = isPortrait
+            }
             if !hdBackdropReady {
               withAnimation(.easeInOut(duration: 0.45)) {
                 hdBackdropReady = true
@@ -1237,8 +1247,42 @@ private struct MarcoDetailHeroBackdropLayer: View {
           },
           decodeTier: .hero
         )
+        .drawingGroup()
         .opacity(hdBackdropReady ? 1.0 : 0.0)
         .animation(.easeInOut(duration: 0.45), value: hdBackdropReady)
+
+        // When only a vertical poster exists (no 16:9 fanart), softly feather the artwork
+        // into the right-center atmospheric stage with zero hard edges or standing card frame.
+        if hdIsPortraitOnly, let portraitImg = instantCachedPoster {
+          HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Color.clear
+              .frame(width: 560)
+              .overlay(alignment: .marcoDetailHeroUpperFraming) {
+                Image(nsImage: portraitImg)
+                  .resizable()
+                  .interpolation(.high)
+                  .aspectRatio(contentMode: .fill)
+              }
+              .clipped()
+              .mask(
+                LinearGradient(
+                  stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black.opacity(0.55), location: 0.24),
+                    .init(color: .black.opacity(0.92), location: 0.54),
+                    .init(color: .black.opacity(0.55), location: 0.82),
+                    .init(color: .clear, location: 1.0),
+                  ],
+                  startPoint: .leading,
+                  endPoint: .trailing
+                )
+              )
+              .opacity(0.86)
+              .padding(.trailing, 32)
+          }
+          .drawingGroup()
+        }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .mask(softBottomFadeMask)
@@ -1246,10 +1290,10 @@ private struct MarcoDetailHeroBackdropLayer: View {
       // 3. Directional left-side cinema legibility scrim (also softly faded to clear at bottom)
       LinearGradient(
         stops: [
-          .init(color: Color.black.opacity(0.80), location: 0.0),
-          .init(color: Color.black.opacity(0.56), location: 0.36),
-          .init(color: Color.black.opacity(0.24), location: 0.68),
-          .init(color: Color.black.opacity(0.10), location: 1.0),
+          .init(color: Color.black.opacity(0.82), location: 0.0),
+          .init(color: Color.black.opacity(0.58), location: 0.36),
+          .init(color: Color.black.opacity(0.22), location: 0.66),
+          .init(color: Color.black.opacity(0.06), location: 1.0),
         ],
         startPoint: .leading,
         endPoint: .trailing
@@ -1262,7 +1306,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
           .init(color: Color.black.opacity(0.26), location: 0.0),
           .init(color: Color.black.opacity(0.06), location: 0.18),
           .init(color: Color.black.opacity(0.18), location: 0.48),
-          .init(color: Color.black.opacity(0.46), location: 0.78),
+          .init(color: Color.black.opacity(0.48), location: 0.78),
           .init(color: Color.clear, location: 1.0),
         ],
         startPoint: .top,
@@ -1281,59 +1325,6 @@ private struct MarcoDetailHeroBackdropLayer: View {
       )
     }
     .allowsHitTesting(false)
-  }
-}
-
-// MARK: - Elevated Detail Hero Portrait Poster Card (0ms .card Cache Hit + Spatial Hover)
-
-@MainActor
-private struct MarcoDetailHeroPosterCard: View {
-  let urlString: String
-  let headers: [String: String]
-  let title: String
-  let year: String
-  let videoId: String
-  let siteKey: String
-
-  @State private var posterAccent: Color? = nil
-
-  var body: some View {
-    MarcoPosterImageView(
-      urlString: urlString,
-      headers: headers,
-      title: title,
-      year: year,
-      videoId: videoId,
-      siteKey: siteKey,
-      preferHd: false,
-      isLandscape: false,
-      cornerRadius: 16,
-      onDominantColor: { col in
-        posterAccent = col
-        MarcoAmbientBackdropStore.shared.updateColor(col)
-      },
-      decodeTier: .card
-    )
-    .frame(width: 214, height: 312)
-    .overlay(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(
-          LinearGradient(
-            colors: [Color.white.opacity(0.44), Color.white.opacity(0.12)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-          ),
-          lineWidth: 1.1
-        )
-    )
-    .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
-    .marcoSpatialHoverCard(
-      cornerRadius: 16,
-      maxTilt: 5.5,
-      liftScale: 1.035,
-      liftY: -5,
-      glowColor: posterAccent
-    )
   }
 }
 
@@ -1447,12 +1438,11 @@ struct MarcoDetailEpisodesShimmerSkeleton: View {
             .padding(12)
             .background(
               RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .opacity(colorScheme == .dark ? 0.56 : 0.72)
+                .fill(marcoDetailGlassFill(isDark: colorScheme == .dark))
             )
             .overlay(
               RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.28), lineWidth: 0.8)
+                .strokeBorder(marcoDetailGlassBorder(isDark: colorScheme == .dark), lineWidth: 0.8)
             )
           }
         }
@@ -1760,32 +1750,23 @@ private struct MarcoEpisodeRichCard: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(12)
-    .background {
-      ZStack {
-        RoundedRectangle(cornerRadius: 15, style: .continuous)
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? (isHovered || isHighlighted ? 0.86 : 0.64) : (isHovered || isHighlighted ? 0.92 : 0.78))
-        RoundedRectangle(cornerRadius: 15, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered || isHighlighted ? 0.08 : 0.03)
-              : Color.white.opacity(isHovered || isHighlighted ? 0.24 : 0.12)
-          )
-      }
-    }
+    .background(
+      RoundedRectangle(cornerRadius: 15, style: .continuous)
+        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered || isHighlighted))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 15, style: .continuous)
         .strokeBorder(
           isHighlighted
             ? Color.accentColor
-            : (isResumed ? Color.cyan.opacity(0.68) : Color.white.opacity(isHovered ? 0.36 : 0.14)),
+            : (isResumed ? Color.cyan.opacity(0.68) : marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered)),
           lineWidth: isHighlighted ? 1.6 : (isHovered || isResumed ? 1.1 : 0.8)
         )
     )
     .shadow(
-      color: .black.opacity(isHovered ? 0.24 : 0.08),
-      radius: isHovered ? 12 : 4,
-      y: isHovered ? 6 : 2
+      color: .black.opacity(isHovered ? 0.22 : 0.0),
+      radius: isHovered ? 12 : 0,
+      y: isHovered ? 6 : 0
     )
     .scaleEffect(isHovered ? 1.015 : 1.0)
     .offset(y: isHovered ? -2 : 0)
@@ -1880,25 +1861,16 @@ private struct MarcoEpisodeCompactTile: View {
     }
     .padding(.horizontal, 12)
     .frame(height: 46)
-    .background {
-      ZStack {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? (isHovered || isHighlighted ? 0.86 : 0.64) : (isHovered || isHighlighted ? 0.92 : 0.78))
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered || isHighlighted ? 0.08 : 0.03)
-              : Color.white.opacity(isHovered || isHighlighted ? 0.22 : 0.10)
-          )
-      }
-    }
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered || isHighlighted))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 12, style: .continuous)
         .strokeBorder(
           isHighlighted
             ? Color.accentColor
-            : (isResumed ? Color.cyan.opacity(0.68) : Color.white.opacity(isHovered ? 0.36 : 0.14)),
+            : (isResumed ? Color.cyan.opacity(0.68) : marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered)),
           lineWidth: isHighlighted ? 1.5 : 0.9
         )
     )
@@ -2460,6 +2432,7 @@ struct MarcoSeriesScrapeSheet: View {
 @MainActor
 struct MarcoFavoritesView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @State private var filterText = ""
 
   private var filteredFavorites: [MarcoFavorite] {
@@ -2471,6 +2444,7 @@ struct MarcoFavoritesView: View {
   }
 
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(spacing: 0) {
       HStack(spacing: 12) {
         Text("收藏片单")
@@ -2481,7 +2455,8 @@ struct MarcoFavoritesView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.75))
         }
 
         Spacer()
@@ -2505,8 +2480,8 @@ struct MarcoFavoritesView: View {
         }
         .padding(.horizontal, 14)
         .frame(width: 230, height: 34)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
       .padding(.vertical, 12)
@@ -2542,7 +2517,7 @@ struct MarcoFavoritesView: View {
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
             spacing: 24
           ) {
-            ForEach(Array(filteredFavorites.enumerated()), id: \.offset) { _, fav in
+            ForEach(filteredFavorites) { fav in
               MarcoFavoriteCardView(store: store, favorite: fav)
             }
           }
@@ -2558,7 +2533,7 @@ struct MarcoFavoritesView: View {
 
 @MainActor
 private struct MarcoFavoriteCardView: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let favorite: MarcoFavorite
 
   @State private var isHovered = false
@@ -2573,12 +2548,6 @@ private struct MarcoFavoriteCardView: View {
           videoId: favorite.videoId,
           siteKey: favorite.site,
           cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
-          onDominantColor: { detected in
-            cachedAccent = detected
-            if isHovered {
-              MarcoAmbientBackdropStore.shared.updateColor(detected)
-            }
-          },
           decodeTier: .card
         )
 
@@ -2702,6 +2671,7 @@ private struct MarcoFavoriteCardView: View {
 @MainActor
 struct MarcoHistoryView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @State private var filterText = ""
   @State private var showClearConfirm = false
 
@@ -2714,6 +2684,7 @@ struct MarcoHistoryView: View {
   }
 
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(spacing: 0) {
       HStack(spacing: 12) {
         Text("观看足迹")
@@ -2724,7 +2695,8 @@ struct MarcoHistoryView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.75))
         }
 
         Spacer()
@@ -2748,8 +2720,8 @@ struct MarcoHistoryView: View {
         }
         .padding(.horizontal, 14)
         .frame(width: 220, height: 34)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
 
         if !store.history.isEmpty {
           Button {
@@ -2764,7 +2736,7 @@ struct MarcoHistoryView: View {
             .foregroundStyle(Color.red.opacity(0.92))
             .padding(.horizontal, 13)
             .frame(height: 34)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.red.opacity(0.28), lineWidth: 0.8))
           }
           .buttonStyle(.plain)
@@ -2817,7 +2789,7 @@ struct MarcoHistoryView: View {
       } else {
         ScrollView(.vertical, showsIndicators: false) {
           LazyVStack(spacing: 12) {
-            ForEach(Array(filteredHistory.enumerated()), id: \.offset) { _, item in
+            ForEach(filteredHistory) { item in
               MarcoHistoryRowView(
                 item: item,
                 onResume: { store.openDetailFromHistory(item) },
@@ -2861,12 +2833,6 @@ private struct MarcoHistoryRowView: View {
         videoId: item.videoId,
         siteKey: item.site,
         cornerRadius: 10,
-        onDominantColor: { detected in
-          cachedAccent = detected
-          if isHovered {
-            MarcoAmbientBackdropStore.shared.updateColor(detected)
-          }
-        },
         decodeTier: .card
       )
       .frame(width: 62, height: 88)
@@ -2956,30 +2922,21 @@ private struct MarcoHistoryRowView: View {
       .help("删除此条观看记录")
     }
     .padding(14)
-    .background {
-      ZStack {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered ? 0.08 : 0.03)
-              : Color.white.opacity(isHovered ? 0.24 : 0.10)
-          )
-      }
-    }
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.34 : 0.14),
+          marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered),
           lineWidth: isHovered ? 1.05 : 0.8
         )
     )
     .shadow(
-      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.24 : 0.08),
-      radius: isHovered ? 14 : 4,
-      y: isHovered ? 6 : 2
+      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.22 : 0.0),
+      radius: isHovered ? 12 : 0,
+      y: isHovered ? 6 : 0
     )
     .offset(y: isHovered ? -2 : 0)
     .contentShape(Rectangle())
@@ -3016,6 +2973,7 @@ private struct MarcoHistoryRowView: View {
 @MainActor
 struct MarcoDownloadsView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @State private var statusFilter: String = "all"
 
   private var filteredTasks: [MarcoDownloadTask] {
@@ -3030,6 +2988,7 @@ struct MarcoDownloadsView: View {
   }
 
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(spacing: 0) {
       HStack(spacing: 12) {
         Text("离线缓存")
@@ -3041,7 +3000,8 @@ struct MarcoDownloadsView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.75))
         }
 
         HStack(spacing: 4) {
@@ -3061,8 +3021,8 @@ struct MarcoDownloadsView: View {
           }
         }
         .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
 
         Spacer()
 
@@ -3077,8 +3037,8 @@ struct MarcoDownloadsView: View {
           }
           .padding(.horizontal, 14)
           .frame(height: 34)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+          .background(marcoDetailGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDetailGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
@@ -3126,7 +3086,7 @@ struct MarcoDownloadsView: View {
 
 @MainActor
 private struct MarcoDownloadTaskRow: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let task: MarcoDownloadTask
 
   @Environment(\.colorScheme) private var colorScheme
@@ -3151,12 +3111,6 @@ private struct MarcoDownloadTaskRow: View {
         videoId: task.videoId,
         siteKey: task.siteKey,
         cornerRadius: 10,
-        onDominantColor: { detected in
-          cachedAccent = detected
-          if isHovered {
-            MarcoAmbientBackdropStore.shared.updateColor(detected)
-          }
-        },
         decodeTier: .card
       )
       .frame(width: 58, height: 82)
@@ -3292,30 +3246,34 @@ private struct MarcoDownloadTaskRow: View {
       }
     }
     .padding(14)
-    .background {
-      ZStack {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered ? 0.08 : 0.03)
-              : Color.white.opacity(isHovered ? 0.24 : 0.10)
-          )
-      }
-    }
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(Color.white.opacity(isHovered ? 0.34 : 0.14), lineWidth: 0.85)
+        .strokeBorder(marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered), lineWidth: 0.85)
     )
-    .shadow(color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.20 : 0.06), radius: isHovered ? 12 : 4, y: isHovered ? 5 : 2)
+    .shadow(
+      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.20 : 0.0),
+      radius: isHovered ? 12 : 0,
+      y: isHovered ? 5 : 0
+    )
     .offset(y: isHovered ? -1.5 : 0)
     .onHover { hovering in
       withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
         isHovered = hovering
       }
       if hovering {
+        if cachedAccent == nil,
+           let cachedNS = MarcoPosterImageCache.shared.cachedDominantColor(
+             siteKey: task.siteKey,
+             videoId: task.videoId,
+             title: task.title,
+             rawUrl: task.poster
+           ) {
+          cachedAccent = Color(nsColor: cachedNS)
+        }
         MarcoAmbientBackdropStore.shared.focusPoster(
           siteKey: task.siteKey,
           videoId: task.videoId,
@@ -3785,14 +3743,11 @@ struct MarcoCloudDriveTileCard: View {
       .background {
         ZStack {
           RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(.ultraThinMaterial)
-            .opacity(colorScheme == .dark ? (isHovered ? 0.86 : 0.66) : (isHovered ? 0.92 : 0.78))
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(
-              status.loggedIn
-                ? meta.accent.opacity(isHovered ? 0.12 : 0.06)
-                : (colorScheme == .dark ? Color.white.opacity(isHovered ? 0.06 : 0.025) : Color.white.opacity(isHovered ? 0.24 : 0.12))
-            )
+            .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+          if status.loggedIn {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+              .fill(meta.accent.opacity(isHovered ? 0.12 : 0.06))
+          }
         }
       }
       .overlay(
@@ -3800,7 +3755,7 @@ struct MarcoCloudDriveTileCard: View {
           .strokeBorder(
             status.loggedIn
               ? meta.accent.opacity(isHovered ? 0.68 : 0.36)
-              : Color.white.opacity(isHovered ? 0.34 : 0.14),
+              : marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered),
             lineWidth: isHovered ? 1.15 : 0.85
           )
       )
@@ -3882,23 +3837,14 @@ private struct MarcoQuarkFileRow: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 11)
-    .background {
-      ZStack {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .fill(.ultraThinMaterial)
-          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered ? 0.07 : 0.025)
-              : Color.white.opacity(isHovered ? 0.22 : 0.10)
-          )
-      }
-    }
+    .background(
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.32 : 0.12),
+          marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered),
           lineWidth: isHovered ? 1.0 : 0.8
         )
     )

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'cms_parser.dart';
 import 'csp_rule_engines.dart';
+import 'jar_dex_inspector.dart';
 import 'trailer_source.dart';
 import 'models.dart';
 import 'wogg_netdisk_adapter.dart';
@@ -233,6 +234,67 @@ class CspBridge {
     'csp_sportaikanqiu': 'wexkanqiu-v1',
     'csp_sportaiwweguard': 'wexwwe-v1',
     'csp_sportaiwwe': 'wexwwe-v1',
+    // Mainstream multi-depot community aliases (short & renamed variants).
+    'csp_czzyguard': 'newcz-v1',
+    'csp_czzy': 'newcz-v1',
+    'csp_czsppguard': 'newcz-v1',
+    'csp_czspp': 'newcz-v1',
+    'csp_cz01guard': 'newcz-v1',
+    'csp_cz01': 'newcz-v1',
+    'csp_changzhangguard': 'newcz-v1',
+    'csp_changzhang': 'newcz-v1',
+    'csp_guaziguard': 'appgz-v1',
+    'csp_guazi': 'appgz-v1',
+    'csp_wencaiguard': 'jpys-v1',
+    'csp_wencai': 'jpys-v1',
+    'csp_nuomiguard': 'nmyswv-v1',
+    'csp_nuomi': 'nmyswv-v1',
+    'csp_nmysguard': 'nmyswv-v1',
+    'csp_nmys': 'nmyswv-v1',
+    'csp_haimianguard': 'hmys-v1',
+    'csp_haimian': 'hmys-v1',
+    'csp_biteguard': 'bttwoo-v1',
+    'csp_bite': 'bttwoo-v1',
+    'csp_liboguard': 'libvio-v1',
+    'csp_libo': 'libvio-v1',
+    'csp_reboguard': 'wexrebo-v1',
+    'csp_rebo': 'wexrebo-v1',
+    'csp_fengyunguard': 'fy-v1',
+    'csp_fengyun': 'fy-v1',
+    'csp_jianpianguard': 'jpj-v1',
+    'csp_jianpian': 'jpj-v1',
+    'csp_juxiafanguard': 'wexjuxiafan-v1',
+    'csp_juxiafan': 'wexjuxiafan-v1',
+    'csp_dubokuguard': 'wexduboku-v1',
+    'csp_duboku': 'wexduboku-v1',
+    'csp_ikanbotguard': 'wexikanbot-v1',
+    'csp_ikanbot': 'wexikanbot-v1',
+    'csp_hanxiaoquanguard': 'wexhanxiaoquan-v1',
+    'csp_hanxiaoquan': 'wexhanxiaoquan-v1',
+    'csp_boboguard': 'wexbobo-v1',
+    'csp_bobo': 'wexbobo-v1',
+    'csp_moduguard': 'wexmodu-v1',
+    'csp_modu': 'wexmodu-v1',
+    'csp_qimiaoguard': 'wexqimiao-v1',
+    'csp_qimiao': 'wexqimiao-v1',
+    'csp_haokanguard': 'wexhaokan-v1',
+    'csp_haokan': 'wexhaokan-v1',
+    'csp_wexwoggguard': 'wexwogg-v1',
+    'csp_wexwogg': 'wexwogg-v1',
+    'csp_wexmuouguard': 'wexmuou-v1',
+    'csp_wexmuou': 'wexmuou-v1',
+    'csp_wexlabiguard': 'wexlabi-v1',
+    'csp_wexlabi': 'wexlabi-v1',
+    'csp_wexduoduoguard': 'wexduoduo-v1',
+    'csp_wexduoduo': 'wexduoduo-v1',
+    'csp_wexzhizhenguard': 'wexzhizhen-v1',
+    'csp_wexzhizhen': 'wexzhizhen-v1',
+    'csp_wexshandianguard': 'wexshandian-v1',
+    'csp_wexshandian': 'wexshandian-v1',
+    'csp_wexhubanguard': 'wexhuban-v1',
+    'csp_wexhuban': 'wexhuban-v1',
+    'csp_wexxiaopanguard': 'wexxiaopan-v1',
+    'csp_wexxiaopan': 'wexxiaopan-v1',
   }[site.api.toLowerCase()];
 
   static bool hasAdapter(CmsSite site) =>
@@ -244,7 +306,8 @@ class CspBridge {
       site.isJavaScriptSource ||
       site.isPythonSource ||
       TrailerSource.matches(site) ||
-      hasBuiltinAdapter(site);
+      hasBuiltinAdapter(site) ||
+      JarDexInspector.canInspectJarSite(site);
 
   static bool supportsLivePlugin(CmsSite site) =>
       WoggSource.supports(site) ||
@@ -641,7 +704,7 @@ class CspBridge {
   static List<({String name, String api})> backendsForSite(CmsSite site) {
     // Non-MacCMS HTML scrapers / Guard adapters are handled by their own adapters.
     if ((guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) ||
-        CspRuleEngines.supports(site) ||
+        CspRuleEngines.supportsExplicitRule(site) ||
         isNetdiskSite(site) ||
         isP2pOnlySite(site) ||
         isLocalUtilitySite(site) ||
@@ -726,7 +789,7 @@ class CspBridge {
     if (usesWoggNetdiskAdapter(site)) {
       return WoggNetdiskAdapter(site, fetchText, postJson: postJson).home();
     }
-    if (CspRuleEngines.supports(site)) {
+    if (CspRuleEngines.supportsExplicitRule(site)) {
       return CspRuleEngines.fetchHome(site, fetchText);
     }
     if (isLocalUtilitySite(site)) {
@@ -753,6 +816,10 @@ class CspBridge {
     if (isBiliSite(site)) {
       return _fetchBiliHome(site, fetchText);
     }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchHome(site, fetchText);
+    }
     return _fetchConfiguredHome(site, fetchText);
   }
 
@@ -770,7 +837,7 @@ class CspBridge {
       return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
           .category(categoryId, page, filter: filter);
     }
-    if (CspRuleEngines.supports(site)) {
+    if (CspRuleEngines.supportsExplicitRule(site)) {
       return CspRuleEngines.fetchCategory(site, categoryId, page, fetchText, filter: filter);
     }
     if (isLocalUtilitySite(site)) {
@@ -796,6 +863,16 @@ class CspBridge {
     }
     if (isBiliSite(site)) {
       return _fetchBiliSearch(categoryId, page, fetchText);
+    }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+      );
     }
     return _fetchConfiguredCategory(site, categoryId, page, fetchText, childIds);
   }
@@ -838,7 +915,7 @@ class CspBridge {
       return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
           .search(keyword, page);
     }
-    if (CspRuleEngines.supports(site)) {
+    if (CspRuleEngines.supportsExplicitRule(site)) {
       return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
     }
     if (isDoubanSite(site) || isMyDriveSite(site) || isLocalUtilitySite(site)) {
@@ -854,6 +931,10 @@ class CspBridge {
           .toList(growable: false);
       return CmsListing(page: 1, pageCount: 1, videos: filtered);
     }
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
+    }
     return _fetchConfiguredSearch(site, keyword, page, fetchText);
   }
 
@@ -868,7 +949,7 @@ class CspBridge {
       return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
           .detail(fallback);
     }
-    if (CspRuleEngines.supports(site)) {
+    if (CspRuleEngines.supportsExplicitRule(site)) {
       return CspRuleEngines.fetchDetail(site, fallback, fetchText);
     }
     if (isLocalUtilitySite(site)) {
@@ -945,6 +1026,10 @@ class CspBridge {
       return _withoutLines(fallback);
     }
     if (isBiliSite(site) || isDouyuSite(site)) return fallback;
+    if (site.api.trim().toLowerCase() != 'csp_portable' &&
+        CspRuleEngines.isAdaptiveHttpCspSite(site)) {
+      return CspRuleEngines.fetchDetail(site, fallback, fetchText);
+    }
 
     final backends = _requireBackends(site);
     final bound = _homeBackendBySite[_backendKey(site)];
@@ -994,7 +1079,9 @@ class CspBridge {
     CspHttpTextFetcher fetchText,
   ) async {
     if (TrailerSource.matches(site)) return TrailerSource.resolve(episode, fetchText);
-    if (CspRuleEngines.supports(site)) {
+    if (CspRuleEngines.supportsExplicitRule(site) ||
+        (site.api.trim().toLowerCase() != 'csp_portable' &&
+            CspRuleEngines.isAdaptiveHttpCspSite(site))) {
       return CspRuleEngines.resolveEpisodeForPlayback(site, episode, fetchText);
     }
     final rawUrl = episode.url.trim();

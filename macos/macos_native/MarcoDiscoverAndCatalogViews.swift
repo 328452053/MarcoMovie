@@ -50,6 +50,18 @@ private struct MarcoEditorialCollection: Identifiable {
     if title.contains("剧") || title.contains("追") || title.contains("连载") {
       return "play.tv.fill"
     }
+    if title.contains("动作") || title.contains("科幻") || title.contains("视效") {
+      return "bolt.fill"
+    }
+    if title.contains("悬疑") || title.contains("烧脑") || title.contains("推理") {
+      return "eye.fill"
+    }
+    if title.contains("喜剧") || title.contains("治愈") || title.contains("爱情") {
+      return "sun.max.fill"
+    }
+    if title.contains("4K") || title.contains("臻彩") || title.contains("蓝光") {
+      return "4k.tv.fill"
+    }
     if title.contains("电影") || title.contains("院线") || title.contains("影单") || title.contains("大片") {
       return "film.stack.fill"
     }
@@ -63,7 +75,37 @@ private struct MarcoEditorialCollection: Identifiable {
   }
 }
 
-// MARK: - Seamless Hero-to-Content Ambient Backdrop Wash
+private struct MarcoDiscoverIndexedVideo: Identifiable {
+  let id: String
+  let index: Int
+  let video: MarcoVideo
+}
+
+private func marcoDiscoverIndexedVideos(_ videos: [MarcoVideo], prefix: String) -> [MarcoDiscoverIndexedVideo] {
+  videos.enumerated().map { idx, video in
+    MarcoDiscoverIndexedVideo(
+      id: "\(prefix)|\(video.siteKey)|\(video.id)|\(idx)",
+      index: idx,
+      video: video
+    )
+  }
+}
+
+private func marcoDiscoverGlassFill(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.125 : 0.075)
+  }
+  return Color.black.opacity(hovered ? 0.075 : 0.045)
+}
+
+private func marcoDiscoverGlassBorder(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.32 : 0.14)
+  }
+  return Color.black.opacity(hovered ? 0.18 : 0.09)
+}
+
+// MARK: - Seamless Hero-to-Content Ambient Backdrop Wash (Zero Live Blur, GPU-Rasterized)
 
 @MainActor
 struct MarcoDiscoverAmbientBackdropWash: View {
@@ -76,31 +118,34 @@ struct MarcoDiscoverAmbientBackdropWash: View {
     let isDark = colorScheme == .dark
     ZStack(alignment: .top) {
       RadialGradient(
-        colors: [
-          ambientStore.ambientGlowColor.opacity(isDark ? 0.44 : 0.24),
-          ambientStore.secondaryGlowColor.opacity(isDark ? 0.22 : 0.12),
-          Color.clear,
-        ],
-        center: UnitPoint(x: 0.34, y: 0.46),
-        startRadius: 36,
-        endRadius: 680
+        gradient: Gradient(stops: [
+          .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.40 : 0.22), location: 0.0),
+          .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.28 : 0.15), location: 0.24),
+          .init(color: ambientStore.secondaryGlowColor.opacity(isDark ? 0.16 : 0.09), location: 0.52),
+          .init(color: ambientStore.secondaryGlowColor.opacity(isDark ? 0.05 : 0.03), location: 0.78),
+          .init(color: Color.clear, location: 1.0),
+        ]),
+        center: UnitPoint(x: 0.34, y: 0.44),
+        startRadius: 20,
+        endRadius: 760
       )
       .frame(height: heroHeight + 460)
 
       RadialGradient(
-        colors: [
-          ambientStore.highlightGlowColor.opacity(isDark ? 0.30 : 0.16),
-          ambientStore.ambientGlowColor.opacity(isDark ? 0.14 : 0.07),
-          Color.clear,
-        ],
-        center: UnitPoint(x: 0.78, y: 0.64),
-        startRadius: 28,
-        endRadius: 580
+        gradient: Gradient(stops: [
+          .init(color: ambientStore.highlightGlowColor.opacity(isDark ? 0.28 : 0.15), location: 0.0),
+          .init(color: ambientStore.highlightGlowColor.opacity(isDark ? 0.18 : 0.10), location: 0.26),
+          .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.10 : 0.05), location: 0.54),
+          .init(color: ambientStore.ambientGlowColor.opacity(isDark ? 0.03 : 0.015), location: 0.80),
+          .init(color: Color.clear, location: 1.0),
+        ]),
+        center: UnitPoint(x: 0.78, y: 0.62),
+        startRadius: 16,
+        endRadius: 660
       )
       .frame(height: heroHeight + 520)
     }
     .frame(maxWidth: .infinity)
-    .blur(radius: 100)
     .mask(
       LinearGradient(
         stops: [
@@ -113,6 +158,7 @@ struct MarcoDiscoverAmbientBackdropWash: View {
         endPoint: .bottom
       )
     )
+    .drawingGroup()
     .animation(.easeInOut(duration: 0.42), value: ambientStore.ambientGlowColor)
     .animation(.easeInOut(duration: 0.42), value: ambientStore.secondaryGlowColor)
     .animation(.easeInOut(duration: 0.42), value: ambientStore.highlightGlowColor)
@@ -125,6 +171,7 @@ struct MarcoDiscoverAmbientBackdropWash: View {
 @MainActor
 struct MarcoDiscoverView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @State private var presentedCollection: MarcoEditorialCollection? = nil
 
   private var nonEmptyCuratedModules: [MarcoCuratedModule] {
@@ -167,16 +214,29 @@ struct MarcoDiscoverView: View {
   }
 
   private var editorialCollections: [MarcoEditorialCollection] {
+    let targetCount = 8
     var portals: [MarcoEditorialCollection] = []
     var seenTitles = Set<String>()
+    var usedLeadKeys = Set<String>()
+
+    func videoIdentityKey(_ video: MarcoVideo) -> String {
+      let trimmedTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmedTitle.isEmpty { return trimmedTitle }
+      return "\(video.siteKey)|\(video.id)"
+    }
 
     func appendPortal(_ item: MarcoEditorialCollection) {
+      guard portals.count < targetCount else { return }
       let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !cleanTitle.isEmpty, !item.videos.isEmpty, !seenTitles.contains(cleanTitle) else { return }
       seenTitles.insert(cleanTitle)
+      if let lead = item.videos.first {
+        usedLeadKeys.insert(videoIdentityKey(lead))
+      }
       portals.append(item)
     }
 
+    // 1. Take non-empty curated modules first (up to 8)
     if store.settings.showCuratedDiscovery {
       for module in nonEmptyCuratedModules {
         let subtitle = module.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -195,115 +255,252 @@ struct MarcoDiscoverView: View {
             videos: module.videos
           )
         )
-        if portals.count >= 6 { return portals }
+        if portals.count >= targetCount { return portals }
       }
     }
 
-    let pool = store.homeVideos
-    if portals.count < 3 && !pool.isEmpty {
-      let weeklyPicks = Array(pool.prefix(16))
+    // 2. Build a combined, deduplicated pool from homeVideos + curated pools so all 8 portals stay rich & distinct
+    var combinedPool: [MarcoVideo] = []
+    var seenPoolKeys = Set<String>()
+    for video in store.homeVideos {
+      let key = videoIdentityKey(video)
+      if seenPoolKeys.insert(key).inserted {
+        combinedPool.append(video)
+      }
+    }
+    if store.settings.showCuratedDiscovery {
+      for module in nonEmptyCuratedModules {
+        for video in module.videos {
+          let key = videoIdentityKey(video)
+          if seenPoolKeys.insert(key).inserted {
+            combinedPool.append(video)
+          }
+        }
+      }
+    }
+
+    guard !combinedPool.isEmpty else {
+      return portals
+    }
+
+    func matchesKeywords(_ video: MarcoVideo, keywords: [String]) -> Bool {
+      let haystack = "\(video.title) \(video.tag) \(video.remarks) \(video.area) \(video.badges.joined(separator: " ")) \(video.description)"
+      return keywords.contains { haystack.localizedCaseInsensitiveContains($0) }
+    }
+
+    func matchingCategory(keywords: [String]) -> MarcoCategory? {
+      store.homeCategories.first { cat in
+        keywords.contains { cat.name.localizedCaseInsensitiveContains($0) }
+      }
+    }
+
+    func buildDistinctSlice(preferred: [MarcoVideo], fallbackStride: Int, limit: Int = 16) -> [MarcoVideo] {
+      var ordered: [MarcoVideo] = []
+      var seenInSlice = Set<String>()
+
+      // Prefer a lead cover not yet featured on another portal card
+      if let freshLeadIdx = preferred.firstIndex(where: { !usedLeadKeys.contains(videoIdentityKey($0)) }) {
+        let lead = preferred[freshLeadIdx]
+        ordered.append(lead)
+        seenInSlice.insert(videoIdentityKey(lead))
+      }
+      for video in preferred {
+        let key = videoIdentityKey(video)
+        if seenInSlice.insert(key).inserted {
+          ordered.append(video)
+        }
+        if ordered.count >= limit { break }
+      }
+
+      if ordered.count < min(6, combinedPool.count) {
+        let start = (fallbackStride * 3) % max(1, combinedPool.count)
+        let rotated = Array(combinedPool[start...]) + Array(combinedPool[..<start])
+        if ordered.isEmpty,
+           let freshIdx = rotated.firstIndex(where: { !usedLeadKeys.contains(videoIdentityKey($0)) }) {
+          let lead = rotated[freshIdx]
+          ordered.append(lead)
+          seenInSlice.insert(videoIdentityKey(lead))
+        }
+        for video in rotated {
+          let key = videoIdentityKey(video)
+          if seenInSlice.insert(key).inserted {
+            ordered.append(video)
+          }
+          if ordered.count >= min(limit, combinedPool.count) { break }
+        }
+      }
+
+      return ordered
+    }
+
+    func appendThematic(
+      id: String,
+      title: String,
+      subtitle: String,
+      badge: String,
+      symbol: String,
+      keywords: [String]? = nil,
+      explicitPreferred: [MarcoVideo]? = nil,
+      categoryKeywords: [String]? = nil,
+      explicitCategory: MarcoCategory? = nil,
+      stride: Int
+    ) {
+      guard portals.count < targetCount else { return }
+      guard !seenTitles.contains(title) else { return }
+      let preferred: [MarcoVideo]
+      if let explicitPreferred {
+        preferred = explicitPreferred
+      } else if let keywords {
+        preferred = combinedPool.filter { matchesKeywords($0, keywords: keywords) }
+      } else {
+        preferred = []
+      }
+      let matchedCat: MarcoCategory?
+      if let explicitCategory {
+        matchedCat = explicitCategory
+      } else if let categoryKeywords {
+        matchedCat = matchingCategory(keywords: categoryKeywords)
+      } else {
+        matchedCat = nil
+      }
+      let slice = buildDistinctSlice(preferred: preferred, fallbackStride: stride + portals.count)
+      let allCurated = !slice.isEmpty && slice.allSatisfy { $0.id.hasPrefix("curated:") || $0.siteKey == "__curated_discovery__" }
       appendPortal(
         MarcoEditorialCollection(
-          id: "synth:weekly_must_watch",
-          title: "本周必看影单",
-          subtitle: "严选当前片源热映新片与人气焦点佳作",
-          badgeText: "编辑精选",
-          symbolName: "film.stack.fill",
-          resolveCurated: false,
-          categoryId: store.homeCategories.first?.id,
-          categoryName: store.homeCategories.first?.name,
-          videos: weeklyPicks
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          badgeText: badge,
+          symbolName: symbol,
+          resolveCurated: allCurated,
+          categoryId: matchedCat?.id,
+          categoryName: matchedCat?.name,
+          videos: slice
         )
       )
+    }
 
-      if portals.count < 3 {
-        let ratedSorted = pool.sorted { lhs, rhs in
-          let lScore = (lhs.doubanScore ?? 0) * 10.0 + Double(lhs.rtScore ?? 0) * 0.1
-          let rScore = (rhs.doubanScore ?? 0) * 10.0 + Double(rhs.rtScore ?? 0) * 0.1
-          return lScore > rScore
+    appendThematic(
+      id: "synth:weekly_must_watch",
+      title: "本周必看影单",
+      subtitle: "严选当前片源热映新片与人气焦点佳作",
+      badge: "编辑精选",
+      symbol: "film.stack.fill",
+      explicitPreferred: Array(store.homeVideos.prefix(16)),
+      explicitCategory: store.homeCategories.first,
+      stride: 0
+    )
+
+    if portals.count < targetCount {
+      let ratedSorted = combinedPool.sorted { lhs, rhs in
+        let lScore = (lhs.doubanScore ?? 0) * 10.0 + Double(lhs.rtScore ?? 0) * 0.1
+        let rScore = (rhs.doubanScore ?? 0) * 10.0 + Double(rhs.rtScore ?? 0) * 0.1
+        return lScore > rScore
+      }
+      let highRatedPool = ratedSorted.filter { ($0.doubanScore ?? 0) >= 6.5 || ($0.rtScore ?? 0) >= 65 }
+      appendThematic(
+        id: "synth:high_rated_acclaim",
+        title: "高分口碑精选",
+        subtitle: "豆瓣高分与影迷私藏口碑佳片合集",
+        badge: "高分口碑",
+        symbol: "trophy.fill",
+        explicitPreferred: highRatedPool.count >= 3 ? Array(highRatedPool.prefix(16)) : Array(ratedSorted.prefix(16)),
+        stride: 1
+      )
+    }
+
+    appendThematic(
+      id: "synth:hot_series_portal",
+      title: "热播剧集专题",
+      subtitle: "实时同步追更热播剧集与人气连载",
+      badge: "热播追更",
+      symbol: "play.tv.fill",
+      keywords: ["集", "更新", "全", "剧", "连载", "季"],
+      categoryKeywords: ["剧", "连续剧", "电视剧"],
+      stride: 2
+    )
+
+    appendThematic(
+      id: "synth:action_scifi",
+      title: "院线动作科幻",
+      subtitle: "高燃动作、硬核科幻与冒险巨制精选",
+      badge: "视效大片",
+      symbol: "bolt.fill",
+      keywords: ["动作", "科幻", "冒险", "战争", "灾难", "枪战", "特效"],
+      categoryKeywords: ["动作", "科幻", "电影"],
+      stride: 3
+    )
+
+    appendThematic(
+      id: "synth:mystery_thriller",
+      title: "悬疑烧脑精选",
+      subtitle: "层层反转的悬疑推理与心理惊悚佳作",
+      badge: "高能反转",
+      symbol: "eye.fill",
+      keywords: ["悬疑", "推理", "犯罪", "惊悚", "探案", "烧脑", "心理"],
+      categoryKeywords: ["悬疑", "犯罪", "惊悚"],
+      stride: 4
+    )
+
+    appendThematic(
+      id: "synth:comedy_romance",
+      title: "治愈喜剧时光",
+      subtitle: "轻松解压的高分喜剧、爱情与温情佳片",
+      badge: "轻松解压",
+      symbol: "sun.max.fill",
+      keywords: ["喜剧", "爱情", "家庭", "温情", "青春", "治愈", "剧情"],
+      categoryKeywords: ["喜剧", "爱情", "家庭"],
+      stride: 5
+    )
+
+    appendThematic(
+      id: "synth:anime_portal",
+      title: "热门动画番剧",
+      subtitle: "人气新番连载与剧场版高分动画合集",
+      badge: "二次元精选",
+      symbol: "sparkles.tv.fill",
+      keywords: ["动漫", "动画", "番", "剧场版", "国漫", "日漫", "二次元"],
+      categoryKeywords: ["动漫", "动画", "番"],
+      stride: 6
+    )
+
+    appendThematic(
+      id: "synth:cinema_4k",
+      title: "4K 臻彩影院",
+      subtitle: "高码率蓝光原盘与杜比视界沉浸观影单",
+      badge: "臻彩画质",
+      symbol: "4k.tv.fill",
+      keywords: ["4K", "HDR", "杜比", "蓝光", "原盘", "HD", "1080", "电影"],
+      categoryKeywords: ["4K", "蓝光", "电影"],
+      stride: 7
+    )
+
+    // 3. If category-derived portals are still needed to hit exactly 8 full slots
+    if portals.count < targetCount && !store.homeCategories.isEmpty {
+      for (idx, cat) in store.homeCategories.enumerated() {
+        guard portals.count < targetCount else { break }
+        let catMatches = combinedPool.filter { vid in
+          vid.tag.localizedCaseInsensitiveContains(cat.name) || vid.remarks.localizedCaseInsensitiveContains(cat.name)
         }
-        let highRated = ratedSorted.filter { ($0.doubanScore ?? 0) >= 6.5 || ($0.rtScore ?? 0) >= 65 }
-        let acclaimSlice: [MarcoVideo]
-        if highRated.count >= 3 {
-          acclaimSlice = Array(highRated.prefix(16))
-        } else if pool.count > 4 {
-          acclaimSlice = Array(pool.dropFirst(min(3, pool.count - 3)).prefix(16))
-        } else {
-          acclaimSlice = Array(pool.reversed())
-        }
+        let slice = buildDistinctSlice(preferred: catMatches, fallbackStride: idx + 8)
+        let allCurated = !slice.isEmpty && slice.allSatisfy { $0.id.hasPrefix("curated:") || $0.siteKey == "__curated_discovery__" }
         appendPortal(
           MarcoEditorialCollection(
-            id: "synth:high_rated_acclaim",
-            title: "高分口碑精选",
-            subtitle: "豆瓣高分与影迷私藏口碑佳片合集",
-            badgeText: "高分口碑",
-            symbolName: "trophy.fill",
-            resolveCurated: false,
-            categoryId: nil,
-            categoryName: nil,
-            videos: acclaimSlice
+            id: "synth:cat:\(cat.id)",
+            title: "\(cat.name)精选片单",
+            subtitle: "按「\(cat.name)」主题聚合的高清片库入口",
+            badgeText: cat.name,
+            symbolName: MarcoEditorialCollection.symbol(for: cat.name),
+            resolveCurated: allCurated,
+            categoryId: cat.id,
+            categoryName: cat.name,
+            videos: slice
           )
         )
-      }
-
-      if portals.count < 3 {
-        let seriesMatches = pool.filter { vid in
-          let text = "\(vid.remarks) \(vid.tag)"
-          return text.contains("集") || text.contains("更新") || text.contains("全") || text.contains("剧")
-        }
-        let seriesSlice: [MarcoVideo]
-        if seriesMatches.count >= 3 {
-          seriesSlice = Array(seriesMatches.prefix(16))
-        } else if pool.count > 6 {
-          seriesSlice = Array(pool.dropFirst(min(6, pool.count - 3)).prefix(16))
-        } else {
-          seriesSlice = pool
-        }
-        let seriesCat = store.homeCategories.first { cat in
-          cat.name.contains("剧") || cat.name.contains("动漫") || cat.name.contains("番")
-        }
-        appendPortal(
-          MarcoEditorialCollection(
-            id: "synth:hot_series_portal",
-            title: "热播剧集专题",
-            subtitle: "实时同步追更热播剧集与人气连载",
-            badgeText: "热播追更",
-            symbolName: "play.tv.fill",
-            resolveCurated: false,
-            categoryId: seriesCat?.id,
-            categoryName: seriesCat?.name,
-            videos: seriesSlice
-          )
-        )
-      }
-
-      if portals.count < 3 && !store.homeCategories.isEmpty {
-        for (idx, cat) in store.homeCategories.prefix(4).enumerated() {
-          guard portals.count < 3 else { break }
-          let catMatches = pool.filter { vid in
-            vid.tag.localizedCaseInsensitiveContains(cat.name) || vid.remarks.localizedCaseInsensitiveContains(cat.name)
-          }
-          let rotatedStart = (idx * 3) % max(1, pool.count)
-          let fallbackSlice = Array(pool[rotatedStart...]) + Array(pool[..<rotatedStart])
-          let videos = catMatches.count >= 2 ? Array(catMatches.prefix(16)) : Array(fallbackSlice.prefix(12))
-          appendPortal(
-            MarcoEditorialCollection(
-              id: "synth:cat:\(cat.id)",
-              title: "\(cat.name)精选片单",
-              subtitle: "按「\(cat.name)」主题聚合的高清片库入口",
-              badgeText: cat.name,
-              symbolName: MarcoEditorialCollection.symbol(for: cat.name),
-              resolveCurated: false,
-              categoryId: cat.id,
-              categoryName: cat.name,
-              videos: videos
-            )
-          )
-        }
       }
     }
 
-    return Array(portals.prefix(6))
+    return Array(portals.prefix(targetCount))
   }
 
   var body: some View {
@@ -312,7 +509,7 @@ struct MarcoDiscoverView: View {
     } else {
       GeometryReader { proxy in
         let heroHeight = min(max(proxy.size.height * 0.74, 640), 780)
-        discoverScrollView(heroHeight: heroHeight)
+        discoverScrollView(heroHeight: heroHeight, viewportWidth: proxy.size.width)
           .frame(width: proxy.size.width, height: proxy.size.height)
       }
       .ignoresSafeArea(.container, edges: .top)
@@ -323,7 +520,7 @@ struct MarcoDiscoverView: View {
     }
   }
 
-  private func discoverScrollView(heroHeight: CGFloat) -> some View {
+  private func discoverScrollView(heroHeight: CGFloat, viewportWidth: CGFloat) -> some View {
     let curated = store.settings.showCuratedDiscovery ? nonEmptyCuratedModules : []
     let collections = editorialCollections
 
@@ -349,21 +546,24 @@ struct MarcoDiscoverView: View {
           MarcoSpotlightLandscapeShelf(store: store, module: leadModule)
         }
 
-        // Band 2: Rex / Apple TV+ Multi-Cover Editorial Collection Portals
+        // Band 2: Rex / Apple TV+ Multi-Cover Editorial Collection Portals (8 Portals: 4x2 / 2x4 Zero Orphans)
         if !collections.isEmpty {
-          MarcoCollectionPortalsSection(collections: collections) { selected in
+          MarcoCollectionPortalsSection(
+            collections: collections,
+            viewportWidth: viewportWidth
+          ) { selected in
             presentedCollection = selected
           }
         }
 
-        // Band 3: Signature Top 10 Giant 3D Outlined Numeral Ranking Band (Module 1)
+        // Band 3: Refined Top 10 Ranked Medal Poster Shelf (Module 1)
         if curated.count > 1 {
           MarcoTop10RankingShelf(store: store, module: curated[1])
         }
 
         // Remaining curated modules: alternating crisp 2:3 Poster Shelf & 16:9 Spotlight Band
         if curated.count > 2 {
-          ForEach(Array(curated.dropFirst(2).enumerated()), id: \.offset) { offset, module in
+          ForEach(Array(curated.dropFirst(2).enumerated()), id: \.element.id) { offset, module in
             if offset % 2 == 0 {
               MarcoCuratedShelfView(store: store, module: module)
             } else {
@@ -387,7 +587,8 @@ struct MarcoDiscoverView: View {
   // MARK: - Active Source Latest Catalog Grid (Transparent Canvas)
 
   private var activeSourceCatalogSection: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    let isDark = colorScheme == .dark
+    return VStack(alignment: .leading, spacing: 18) {
       HStack(alignment: .center, spacing: 12) {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 8) {
@@ -420,8 +621,8 @@ struct MarcoDiscoverView: View {
             .foregroundStyle(.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.8))
+            .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
           }
           .buttonStyle(.plain)
         }
@@ -484,12 +685,13 @@ struct MarcoDiscoverView: View {
         }
         .padding(.vertical, 24)
       } else {
+        let indexedHome = marcoDiscoverIndexedVideos(store.homeVideos, prefix: "home")
         LazyVGrid(
           columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
           spacing: 24
         ) {
-          ForEach(Array(store.homeVideos.enumerated()), id: \.offset) { _, video in
-            MarcoVideoCardView(store: store, video: video)
+          ForEach(indexedHome) { entry in
+            MarcoVideoCardView(store: store, video: entry.video)
           }
         }
         .padding(.vertical, 10)
@@ -933,9 +1135,18 @@ private struct MarcoImmersiveHeroStage: View {
 @MainActor
 private struct MarcoCollectionPortalsSection: View {
   let collections: [MarcoEditorialCollection]
+  var viewportWidth: CGFloat = 1440
   let onSelectCollection: (MarcoEditorialCollection) -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var gridColumns: [GridItem] {
+    let count = viewportWidth >= 1280 ? 4 : 2
+    return Array(repeating: GridItem(.flexible(), spacing: 16), count: count)
+  }
+
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .center, spacing: 10) {
         HStack(spacing: 8) {
@@ -965,16 +1176,13 @@ private struct MarcoCollectionPortalsSection: View {
           .foregroundStyle(.secondary)
           .padding(.horizontal, 10)
           .padding(.vertical, 4)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+          .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.75))
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
 
       if collections.count >= 3 {
-        LazyVGrid(
-          columns: [GridItem(.adaptive(minimum: 336, maximum: 440), spacing: 20)],
-          spacing: 20
-        ) {
+        LazyVGrid(columns: gridColumns, spacing: 16) {
           ForEach(collections) { collection in
             MarcoCollectionPortalCard(collection: collection) {
               onSelectCollection(collection)
@@ -985,7 +1193,7 @@ private struct MarcoCollectionPortalsSection: View {
         .padding(.vertical, 6)
       } else {
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 20) {
+          HStack(spacing: 18) {
             ForEach(collections) { collection in
               MarcoCollectionPortalCard(collection: collection) {
                 onSelectCollection(collection)
@@ -1006,7 +1214,17 @@ private struct MarcoCollectionPortalsSection: View {
 private struct MarcoCollectionFannedPosters: View {
   let videos: [MarcoVideo]
   let isHovered: Bool
-  let onLeadDominantColor: (Color) -> Void
+  var compact: Bool = false
+  var onLeadDominantColor: ((Color) -> Void)? = nil
+
+  private var sideWidth: CGFloat { compact ? 58 : 72 }
+  private var sideHeight: CGFloat { compact ? 86 : 106 }
+  private var leadWidth: CGFloat { compact ? 68 : 84 }
+  private var leadHeight: CGFloat { compact ? 102 : 124 }
+  private var frameWidth: CGFloat { compact ? 108 : 132 }
+  private var frameHeight: CGFloat { compact ? 132 : 152 }
+  private var sideOffsetRest: CGFloat { compact ? 19 : 24 }
+  private var sideOffsetHover: CGFloat { compact ? 24 : 30 }
 
   var body: some View {
     ZStack {
@@ -1019,17 +1237,16 @@ private struct MarcoCollectionFannedPosters: View {
           year: leftVideo.year,
           videoId: leftVideo.id,
           siteKey: leftVideo.siteKey,
-          cornerRadius: 10,
+          cornerRadius: compact ? 9 : 10,
           decodeTier: .card
         )
-        .frame(width: 72, height: 106)
+        .frame(width: sideWidth, height: sideHeight)
         .overlay(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
+          RoundedRectangle(cornerRadius: compact ? 9 : 10, style: .continuous)
             .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
         )
-        .shadow(color: .black.opacity(0.38), radius: 10, y: 6)
         .rotationEffect(.degrees(isHovered ? -12.0 : -9.0))
-        .offset(x: isHovered ? -30 : -24, y: 10)
+        .offset(x: isHovered ? -sideOffsetHover : -sideOffsetRest, y: compact ? 8 : 10)
         .opacity(0.92)
         .zIndex(1)
       }
@@ -1043,17 +1260,16 @@ private struct MarcoCollectionFannedPosters: View {
           year: rightVideo.year,
           videoId: rightVideo.id,
           siteKey: rightVideo.siteKey,
-          cornerRadius: 10,
+          cornerRadius: compact ? 9 : 10,
           decodeTier: .card
         )
-        .frame(width: 72, height: 106)
+        .frame(width: sideWidth, height: sideHeight)
         .overlay(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
+          RoundedRectangle(cornerRadius: compact ? 9 : 10, style: .continuous)
             .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
         )
-        .shadow(color: .black.opacity(0.38), radius: 10, y: 6)
         .rotationEffect(.degrees(isHovered ? 11.0 : 8.0))
-        .offset(x: isHovered ? 30 : 24, y: 12)
+        .offset(x: isHovered ? sideOffsetHover : sideOffsetRest, y: compact ? 10 : 12)
         .opacity(0.92)
         .zIndex(2)
       }
@@ -1066,21 +1282,21 @@ private struct MarcoCollectionFannedPosters: View {
           year: lead.year,
           videoId: lead.id,
           siteKey: lead.siteKey,
-          cornerRadius: 12,
+          cornerRadius: compact ? 10 : 12,
           onDominantColor: onLeadDominantColor,
           decodeTier: .card
         )
-        .frame(width: 84, height: 124)
+        .frame(width: leadWidth, height: leadHeight)
         .overlay(
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
+          RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous)
             .strokeBorder(Color.white.opacity(isHovered ? 0.56 : 0.34), lineWidth: 1.0)
         )
-        .shadow(color: .black.opacity(0.50), radius: 14, y: 8)
-        .offset(y: isHovered ? -5 : 0)
+        .shadow(color: .black.opacity(isHovered ? 0.42 : 0.0), radius: isHovered ? 12 : 0, y: 6)
+        .offset(y: isHovered ? -4 : 0)
         .zIndex(3)
       }
     }
-    .frame(width: 132, height: 152)
+    .frame(width: frameWidth, height: frameHeight)
     .animation(.spring(response: 0.34, dampingFraction: 0.78), value: isHovered)
   }
 }
@@ -1092,7 +1308,23 @@ private struct MarcoCollectionPortalCard: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
-  @State private var portalAccent: Color? = nil
+  @State private var portalAccent: Color?
+
+  init(collection: MarcoEditorialCollection, onSelect: @escaping () -> Void) {
+    self.collection = collection
+    self.onSelect = onSelect
+    if let lead = collection.videos.first,
+       let cached = MarcoPosterImageCache.shared.cachedDominantColor(
+         siteKey: lead.siteKey,
+         videoId: lead.id,
+         title: lead.title,
+         rawUrl: lead.poster
+       ) {
+      _portalAccent = State(initialValue: Color(nsColor: cached))
+    } else {
+      _portalAccent = State(initialValue: nil)
+    }
+  }
 
   private var leadVideo: MarcoVideo? {
     collection.videos.first
@@ -1106,6 +1338,8 @@ private struct MarcoCollectionPortalCard: View {
       Color(red: 0.78, green: 0.38, blue: 0.28),
       Color(red: 0.24, green: 0.60, blue: 0.44),
       Color(red: 0.72, green: 0.48, blue: 0.18),
+      Color(red: 0.76, green: 0.28, blue: 0.54),
+      Color(red: 0.30, green: 0.44, blue: 0.84),
     ]
     let idx = abs(collection.id.hashValue) % palette.count
     return palette[idx]
@@ -1118,89 +1352,89 @@ private struct MarcoCollectionPortalCard: View {
   var body: some View {
     let isDark = colorScheme == .dark
 
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 8) {
+    HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 7) {
         HStack(spacing: 5) {
           Image(systemName: collection.symbolName)
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 9.5, weight: .bold))
           Text(collection.badgeText)
-            .font(.system(size: 10.5, weight: .bold))
+            .font(.system(size: 10, weight: .bold))
             .lineLimit(1)
         }
         .foregroundStyle(isDark ? Color.white.opacity(0.92) : resolvedAccent)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8.5)
         .padding(.vertical, 3.5)
         .background(
-          resolvedAccent.opacity(isDark ? 0.32 : 0.16),
+          resolvedAccent.opacity(isDark ? 0.30 : 0.15),
           in: Capsule()
         )
         .overlay(
           Capsule()
-            .strokeBorder(resolvedAccent.opacity(isDark ? 0.48 : 0.30), lineWidth: 0.75)
+            .strokeBorder(resolvedAccent.opacity(isDark ? 0.46 : 0.30), lineWidth: 0.75)
         )
 
         Text(collection.title)
-          .font(.system(size: 19, weight: .bold))
+          .font(.system(size: 16.5, weight: .bold))
           .foregroundStyle(.primary)
           .lineLimit(2)
           .fixedSize(horizontal: false, vertical: true)
 
         Text(collection.subtitle)
-          .font(.system(size: 12))
+          .font(.system(size: 11.5))
           .foregroundStyle(.secondary)
           .lineLimit(2)
-          .lineSpacing(2)
+          .lineSpacing(1.5)
 
         Spacer(minLength: 4)
 
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
           Image(systemName: "film.stack")
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 9.5, weight: .semibold))
           Text("共 \(collection.videos.count) 部")
-            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .font(.system(size: 10.5, weight: .bold, design: .rounded))
           Text("·")
             .opacity(0.55)
-          Text("浏览专题")
-            .font(.system(size: 11, weight: .semibold))
+          Text("浏览")
+            .font(.system(size: 10.5, weight: .semibold))
           Image(systemName: "arrow.right")
-            .font(.system(size: 9.5, weight: .bold))
-            .offset(x: isHovered ? 3 : 0)
+            .font(.system(size: 9, weight: .bold))
+            .offset(x: isHovered ? 2.5 : 0)
         }
         .lineLimit(1)
-        .minimumScaleFactor(0.85)
+        .minimumScaleFactor(0.82)
         .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5.5)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, 9.5)
+        .padding(.vertical, 5)
+        .background(marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered), in: Capsule())
         .overlay(
           Capsule()
-            .strokeBorder(Color.white.opacity(isHovered ? 0.38 : 0.18), lineWidth: 0.8)
+            .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.8)
         )
       }
       .frame(maxWidth: .infinity, alignment: .leading)
 
       MarcoCollectionFannedPosters(
         videos: Array(collection.videos.prefix(3)),
-        isHovered: isHovered
-      ) { detected in
-        portalAccent = detected
-        if isHovered {
-          MarcoAmbientBackdropStore.shared.updateColor(detected)
-        }
-      }
+        isHovered: isHovered,
+        compact: true
+      )
     }
-    .padding(.horizontal, 18)
-    .padding(.vertical, 16)
-    .frame(height: 192)
+    .padding(.horizontal, 15)
+    .padding(.vertical, 14)
+    .frame(height: 176)
     .background {
       portalGlassBackdrop(isDark: isDark)
     }
-    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.85)
+    )
     .marcoSpatialHoverCard(
-      cornerRadius: 20,
-      maxTilt: 6.5,
-      liftScale: 1.045,
-      liftY: -6,
+      cornerRadius: 18,
+      maxTilt: 6.0,
+      liftScale: 1.04,
+      liftY: -5,
       glowColor: resolvedAccent
     ) { hovering in
       withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
@@ -1225,33 +1459,22 @@ private struct MarcoCollectionPortalCard: View {
       }
     }
     .zIndex(isHovered ? 30 : 0)
-    .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     .onTapGesture {
       onSelect()
-    }
-    .onAppear {
-      if portalAccent == nil, let lead = leadVideo,
-         let cached = MarcoPosterImageCache.shared.cachedDominantColor(
-           siteKey: lead.siteKey,
-           videoId: lead.id,
-           title: lead.title,
-           rawUrl: lead.poster
-         ) {
-        portalAccent = Color(nsColor: cached)
-      }
     }
   }
 
   private func portalGlassBackdrop(isDark: Bool) -> some View {
     ZStack {
-      RoundedRectangle(cornerRadius: 20, style: .continuous)
-        .fill(.ultraThinMaterial)
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .fill(marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered))
 
       LinearGradient(
         colors: [
-          resolvedAccent.opacity(isDark ? 0.34 : 0.20),
-          resolvedAccent.opacity(isDark ? 0.14 : 0.08),
-          resolvedAccent.opacity(isDark ? 0.26 : 0.14),
+          resolvedAccent.opacity(isDark ? 0.30 : 0.16),
+          resolvedAccent.opacity(isDark ? 0.12 : 0.06),
+          resolvedAccent.opacity(isDark ? 0.22 : 0.12),
         ],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
@@ -1259,12 +1482,12 @@ private struct MarcoCollectionPortalCard: View {
 
       RadialGradient(
         colors: [
-          resolvedAccent.opacity(isDark ? 0.42 : 0.24),
+          resolvedAccent.opacity(isDark ? 0.36 : 0.20),
           Color.clear,
         ],
-        center: UnitPoint(x: 0.80, y: 0.50),
-        startRadius: 12,
-        endRadius: 180
+        center: UnitPoint(x: 0.82, y: 0.50),
+        startRadius: 10,
+        endRadius: 168
       )
     }
   }
@@ -1295,14 +1518,15 @@ private struct MarcoCollectionDetailSheet: View {
         VStack(alignment: .leading, spacing: 24) {
           sheetImmersiveHeader
 
+          let indexedCollectionVideos = marcoDiscoverIndexedVideos(collection.videos, prefix: "col:\(collection.id)")
           LazyVGrid(
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
             spacing: 22
           ) {
-            ForEach(Array(collection.videos.enumerated()), id: \.offset) { _, video in
+            ForEach(indexedCollectionVideos) { entry in
               MarcoVideoCardView(
                 store: store,
-                video: video,
+                video: entry.video,
                 resolveCurated: collection.resolveCurated
               )
             }
@@ -1370,16 +1594,19 @@ private struct MarcoCollectionDetailSheet: View {
       )
 
       RadialGradient(
-        colors: [
-          headerAccent.opacity(isDark ? 0.36 : 0.22),
-          Color.clear,
-        ],
+        gradient: Gradient(stops: [
+          .init(color: headerAccent.opacity(isDark ? 0.34 : 0.20), location: 0.0),
+          .init(color: headerAccent.opacity(isDark ? 0.22 : 0.12), location: 0.28),
+          .init(color: headerAccent.opacity(isDark ? 0.10 : 0.05), location: 0.56),
+          .init(color: headerAccent.opacity(isDark ? 0.03 : 0.015), location: 0.80),
+          .init(color: Color.clear, location: 1.0),
+        ]),
         center: UnitPoint(x: 0.24, y: 0.14),
-        startRadius: 24,
-        endRadius: 520
+        startRadius: 16,
+        endRadius: 560
       )
-      .blur(radius: 72)
     }
+    .drawingGroup()
     .ignoresSafeArea()
     .allowsHitTesting(false)
   }
@@ -1409,6 +1636,7 @@ private struct MarcoCollectionDetailSheet: View {
         .blur(radius: 18)
         .scaleEffect(1.06)
         .clipped()
+        .drawingGroup()
         .mask(
           LinearGradient(
             stops: [
@@ -1524,11 +1752,12 @@ private struct MarcoCollectionDetailSheet: View {
 
 @MainActor
 private struct MarcoSpotlightLandscapeShelf: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let module: MarcoCuratedModule
   @State private var scrollTargetIndex: Int = 0
 
   var body: some View {
+    let indexedVideos = marcoDiscoverIndexedVideos(module.videos, prefix: "spotlight:\(module.id)")
     ScrollViewReader { reader in
       VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .center, spacing: 10) {
@@ -1587,14 +1816,14 @@ private struct MarcoSpotlightLandscapeShelf: View {
 
         ScrollView(.horizontal, showsIndicators: false) {
           LazyHStack(spacing: 20) {
-            ForEach(Array(module.videos.enumerated()), id: \.offset) { idx, video in
+            ForEach(indexedVideos) { entry in
               MarcoSpotlightLandscapeCard(
                 store: store,
-                video: video,
+                video: entry.video,
                 moduleBadge: module.badgeText,
                 resolveCurated: true
               )
-              .id("spotlight_\(module.id)_\(idx)")
+              .id("spotlight_\(module.id)_\(entry.index)")
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
@@ -1608,7 +1837,7 @@ private struct MarcoSpotlightLandscapeShelf: View {
 
 @MainActor
 private struct MarcoSpotlightLandscapeCard: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let video: MarcoVideo
   var moduleBadge: String = ""
   var resolveCurated: Bool = true
@@ -1663,14 +1892,8 @@ private struct MarcoSpotlightLandscapeCard: View {
         cornerRadius: 16,
         alignment: MarcoHeroSubjectVerticalAlignment.framing,
         smartHeroFraming: true,
-        onDominantColor: { detected in
-          cardAccent = detected
-          if isHovered {
-            MarcoAmbientBackdropStore.shared.updateColor(detected)
-          }
-        },
         onImageAspectKnown: { isPortrait in
-          withAnimation(.easeOut(duration: 0.22)) {
+          if isPortraitOnly != isPortrait {
             isPortraitOnly = isPortrait
           }
         },
@@ -1697,7 +1920,6 @@ private struct MarcoSpotlightLandscapeCard: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
               .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.85)
           )
-          .shadow(color: .black.opacity(0.45), radius: 10, y: 5)
           .padding(.trailing, 14)
         }
         .allowsHitTesting(false)
@@ -1760,7 +1982,6 @@ private struct MarcoSpotlightLandscapeCard: View {
             .font(.system(size: 16, weight: .bold))
             .foregroundStyle(.white)
             .lineLimit(1)
-            .shadow(color: .black.opacity(0.50), radius: 6, y: 2)
 
           Text(hookSubtitle)
             .font(.system(size: 12, weight: .medium))
@@ -1830,11 +2051,11 @@ private struct MarcoSpotlightLandscapeCard: View {
   }
 }
 
-// MARK: - Top 10 Giant 3D Outlined Numeral Ranking Band
+// MARK: - Top 10 Spatial Cinema Ranked Medal Poster Shelf
 
 @MainActor
 private struct MarcoTop10RankingShelf: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let module: MarcoCuratedModule
   @State private var scrollTargetIndex: Int = 0
 
@@ -1843,6 +2064,7 @@ private struct MarcoTop10RankingShelf: View {
   }
 
   var body: some View {
+    let indexedRanked = marcoDiscoverIndexedVideos(rankedVideos, prefix: "top10:\(module.id)")
     ScrollViewReader { reader in
       VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .center, spacing: 10) {
@@ -1888,14 +2110,14 @@ private struct MarcoTop10RankingShelf: View {
           if rankedVideos.count > 4 {
             HStack(spacing: 6) {
               MarcoShelfArrowButton(symbol: "chevron.left") {
-                let next = max(0, scrollTargetIndex - 3)
+                let next = max(0, scrollTargetIndex - 4)
                 scrollTargetIndex = next
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                   reader.scrollTo("top10_\(module.id)_\(next)", anchor: .leading)
                 }
               }
               MarcoShelfArrowButton(symbol: "chevron.right") {
-                let next = min(max(0, rankedVideos.count - 1), scrollTargetIndex + 3)
+                let next = min(max(0, rankedVideos.count - 1), scrollTargetIndex + 4)
                 scrollTargetIndex = next
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                   reader.scrollTo("top10_\(module.id)_\(next)", anchor: .leading)
@@ -1907,19 +2129,19 @@ private struct MarcoTop10RankingShelf: View {
         .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
 
         ScrollView(.horizontal, showsIndicators: false) {
-          LazyHStack(spacing: 14) {
-            ForEach(Array(rankedVideos.enumerated()), id: \.offset) { idx, video in
+          LazyHStack(spacing: 18) {
+            ForEach(indexedRanked) { entry in
               MarcoTop10RankingCard(
                 store: store,
-                video: video,
-                rank: idx + 1,
+                video: entry.video,
+                rank: entry.index + 1,
                 resolveCurated: true
               )
-              .id("top10_\(module.id)_\(idx)")
+              .id("top10_\(module.id)_\(entry.index)")
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.vertical, 20)
+          .padding(.vertical, 18)
         }
         .scrollClipDisabled()
       }
@@ -1928,102 +2150,111 @@ private struct MarcoTop10RankingShelf: View {
 }
 
 @MainActor
-private struct MarcoGiantRankNumeral: View {
+private struct MarcoRankMedalPill: View {
   let rank: Int
-  let isHovered: Bool
-  let accentColor: Color?
 
-  @Environment(\.colorScheme) private var colorScheme
-
-  private var numberText: String {
-    "\(rank)"
+  private var isMetallicTopThree: Bool {
+    rank >= 1 && rank <= 3
   }
 
-  private var fontSize: CGFloat {
-    rank >= 10 ? 96 : 108
-  }
-
-  private var tracking: CGFloat {
-    rank >= 10 ? -7 : -2
-  }
-
-  private var fillGradient: LinearGradient {
-    if colorScheme == .dark {
-      return LinearGradient(
-        colors: [
-          Color.white.opacity(isHovered ? 0.96 : 0.72),
-          Color.white.opacity(isHovered ? 0.56 : 0.32),
-          Color.white.opacity(0.08),
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-      )
+  private var pillInkColor: Color {
+    switch rank {
+    case 1:
+      return Color(red: 0.16, green: 0.10, blue: 0.02)
+    case 2:
+      return Color(red: 0.11, green: 0.13, blue: 0.18)
+    case 3:
+      return Color(red: 0.18, green: 0.09, blue: 0.05)
+    default:
+      return .white
     }
-    return LinearGradient(
-      colors: [
-        Color.primary.opacity(isHovered ? 0.88 : 0.64),
-        Color.primary.opacity(isHovered ? 0.42 : 0.24),
-        Color.primary.opacity(0.08),
-      ],
-      startPoint: .top,
-      endPoint: .bottom
-    )
   }
 
-  private var strokeColor: Color {
-    colorScheme == .dark
-      ? Color.white.opacity(isHovered ? 0.76 : 0.44)
-      : Color.white.opacity(isHovered ? 0.92 : 0.74)
+  private var rimColor: Color {
+    switch rank {
+    case 1:
+      return Color(red: 1.0, green: 0.94, blue: 0.72).opacity(0.68)
+    case 2:
+      return Color.white.opacity(0.65)
+    case 3:
+      return Color(red: 0.98, green: 0.80, blue: 0.68).opacity(0.55)
+    default:
+      return Color.white.opacity(0.24)
+    }
+  }
+
+  @ViewBuilder
+  private var pillBackground: some View {
+    switch rank {
+    case 1:
+      Capsule()
+        .fill(
+          LinearGradient(
+            colors: [
+              Color(red: 0.965, green: 0.827, blue: 0.396),
+              Color(red: 0.867, green: 0.631, blue: 0.231),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          )
+        )
+    case 2:
+      Capsule()
+        .fill(
+          LinearGradient(
+            colors: [
+              Color(red: 0.93, green: 0.95, blue: 0.98),
+              Color(red: 0.73, green: 0.77, blue: 0.84),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          )
+        )
+    case 3:
+      Capsule()
+        .fill(
+          LinearGradient(
+            colors: [
+              Color(red: 0.92, green: 0.69, blue: 0.54),
+              Color(red: 0.73, green: 0.46, blue: 0.32),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          )
+        )
+    default:
+      Capsule()
+        .fill(Color.black.opacity(0.66))
+    }
   }
 
   var body: some View {
-    let baseFont = Font.system(size: fontSize, weight: .black, design: .rounded)
-    ZStack {
-      // Soft ambient 3D glow behind the giant numeral
-      Text(numberText)
-        .font(baseFont)
-        .tracking(tracking)
-        .foregroundStyle((accentColor ?? Color.white).opacity(isHovered ? 0.44 : 0.22))
-        .blur(radius: isHovered ? 12 : 7)
-        .offset(y: 4)
-
-      // Crisp 4-way glass stroke outline for sculptural 3D edge definition
-      Group {
-        Text(numberText).offset(x: -1.4, y: -1.2)
-        Text(numberText).offset(x: 1.4, y: -1.2)
-        Text(numberText).offset(x: -1.4, y: 1.2)
-        Text(numberText).offset(x: 1.4, y: 1.2)
-      }
-      .font(baseFont)
-      .tracking(tracking)
-      .foregroundStyle(strokeColor)
-
-      // Sculptural metallic translucent face
-      Text(numberText)
-        .font(baseFont)
-        .tracking(tracking)
-        .foregroundStyle(fillGradient)
-        .shadow(color: Color.black.opacity(0.55), radius: 10, x: 2, y: 6)
+    HStack(spacing: 3) {
+      Text("TOP")
+        .font(.system(size: 9, weight: .heavy, design: .rounded))
+        .tracking(0.35)
+        .opacity(isMetallicTopThree ? 0.84 : 0.78)
+      Text("\(rank)")
+        .font(.system(size: 12, weight: .black, design: .rounded))
+        .monospacedDigit()
     }
-    .scaleEffect(isHovered ? 1.05 : 1.0, anchor: .bottomLeading)
-    .animation(.spring(response: 0.28, dampingFraction: 0.76), value: isHovered)
-    .allowsHitTesting(false)
+    .foregroundStyle(pillInkColor)
+    .padding(.horizontal, 8)
+    .padding(.vertical, 3.5)
+    .background { pillBackground }
+    .overlay(Capsule().strokeBorder(rimColor, lineWidth: 0.75))
   }
 }
 
 @MainActor
 private struct MarcoTop10RankingCard: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let video: MarcoVideo
   let rank: Int
   var resolveCurated: Bool = true
 
   @State private var isHovered = false
   @State private var cardAccent: Color? = nil
-
-  private var leadingOffset: CGFloat {
-    rank >= 10 ? 64 : 44
-  }
 
   private var scoreText: String? {
     if let db = video.doubanScore, db > 0 {
@@ -2045,22 +2276,11 @@ private struct MarcoTop10RankingCard: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ZStack(alignment: .bottomLeading) {
-        posterStage
-          .padding(.leading, leadingOffset)
-
-        MarcoGiantRankNumeral(
-          rank: rank,
-          isHovered: isHovered,
-          accentColor: cardAccent
-        )
-        .offset(x: rank >= 10 ? -4 : 0, y: 12)
-        .zIndex(25)
-      }
+      posterStage
 
       VStack(alignment: .leading, spacing: 3) {
         Text(video.title)
-          .font(.system(size: 13.5, weight: .semibold))
+          .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.92))
           .lineLimit(1)
 
@@ -2071,10 +2291,10 @@ private struct MarcoTop10RankingCard: View {
             .lineLimit(1)
         }
       }
-      .frame(width: 164, alignment: .leading)
-      .padding(.leading, leadingOffset + 2)
+      .padding(.horizontal, 2)
       .offset(y: isHovered ? -2 : 0)
     }
+    .frame(width: 164, alignment: .leading)
     .zIndex(isHovered ? 30 : 0)
     .contentShape(Rectangle())
     .onTapGesture {
@@ -2106,13 +2326,7 @@ private struct MarcoTop10RankingCard: View {
         year: video.year,
         videoId: video.id,
         siteKey: video.siteKey,
-        cornerRadius: 14,
-        onDominantColor: { detected in
-          cardAccent = detected
-          if isHovered {
-            MarcoAmbientBackdropStore.shared.updateColor(detected)
-          }
-        },
+        cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
         decodeTier: .card
       )
 
@@ -2120,16 +2334,20 @@ private struct MarcoTop10RankingCard: View {
         colors: [
           Color.clear,
           Color.clear,
-          Color.black.opacity(isHovered ? 0.44 : 0.24),
+          Color.black.opacity(isHovered ? 0.44 : 0.22),
         ],
         startPoint: .center,
         endPoint: .bottom
       )
-      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .clipShape(RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous))
       .allowsHitTesting(false)
 
       VStack(spacing: 0) {
-        HStack {
+        HStack(alignment: .top, spacing: 6) {
+          MarcoRankMedalPill(rank: rank)
+
+          Spacer(minLength: 4)
+
           if let score = scoreText {
             HStack(spacing: 3) {
               Image(systemName: "star.fill")
@@ -2142,9 +2360,8 @@ private struct MarcoTop10RankingCard: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 3.5)
             .background(Color.black.opacity(0.64), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
           }
-          Spacer()
         }
 
         Spacer()
@@ -2168,9 +2385,9 @@ private struct MarcoTop10RankingCard: View {
       .padding(9)
       .allowsHitTesting(false)
     }
-    .frame(width: 164, height: 242)
+    .frame(width: 164, height: 234)
     .marcoSpatialHoverCard(
-      cornerRadius: 14,
+      cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
       maxTilt: 7.0,
       liftScale: 1.055,
       liftY: -7,
@@ -2209,11 +2426,12 @@ private struct MarcoTop10RankingCard: View {
 
 @MainActor
 private struct MarcoCuratedShelfView: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let module: MarcoCuratedModule
   @State private var scrollTargetIndex: Int = 0
 
   var body: some View {
+    let indexedVideos = marcoDiscoverIndexedVideos(module.videos, prefix: "curated:\(module.id)")
     ScrollViewReader { reader in
       VStack(alignment: .leading, spacing: 4) {
         HStack(alignment: .center, spacing: 10) {
@@ -2272,14 +2490,14 @@ private struct MarcoCuratedShelfView: View {
 
         ScrollView(.horizontal, showsIndicators: false) {
           LazyHStack(spacing: 18) {
-            ForEach(Array(module.videos.enumerated()), id: \.offset) { idx, video in
+            ForEach(indexedVideos) { entry in
               MarcoVideoCardView(
                 store: store,
-                video: video,
+                video: entry.video,
                 resolveCurated: true,
                 fixedWidth: 164
               )
-              .id("\(module.id)_\(idx)")
+              .id("\(module.id)_\(entry.index)")
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
@@ -2296,8 +2514,10 @@ private struct MarcoCuratedShelfView: View {
 @MainActor
 private struct MarcoContinueWatchingShelf: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .center) {
         HStack(spacing: 8) {
@@ -2323,8 +2543,8 @@ private struct MarcoContinueWatchingShelf: View {
           .foregroundStyle(.secondary)
           .padding(.horizontal, 12)
           .padding(.vertical, 6)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+          .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
@@ -2332,7 +2552,7 @@ private struct MarcoContinueWatchingShelf: View {
 
       ScrollView(.horizontal, showsIndicators: false) {
         LazyHStack(spacing: 16) {
-          ForEach(Array(store.history.prefix(12).enumerated()), id: \.offset) { _, item in
+          ForEach(Array(store.history.prefix(12))) { item in
             MarcoContinueWatchingCard(item: item) {
               store.openDetailFromHistory(item)
             } onRemove: {
@@ -2354,10 +2574,12 @@ private struct MarcoContinueWatchingCard: View {
   let onTap: () -> Void
   let onRemove: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
   @State private var cardAccent: Color? = nil
 
   var body: some View {
+    let isDark = colorScheme == .dark
     HStack(spacing: 14) {
       ZStack {
         MarcoPosterImageView(
@@ -2366,12 +2588,6 @@ private struct MarcoContinueWatchingCard: View {
           videoId: item.videoId,
           siteKey: item.site,
           cornerRadius: 10,
-          onDominantColor: { detected in
-            cardAccent = detected
-            if isHovered {
-              MarcoAmbientBackdropStore.shared.updateColor(detected)
-            }
-          },
           decodeTier: .card
         )
         .frame(width: 72, height: 102)
@@ -2434,7 +2650,14 @@ private struct MarcoContinueWatchingCard: View {
     }
     .padding(12)
     .frame(width: 284, height: 126)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(
+      marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered),
+      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.85)
+    )
     .marcoSpatialHoverCard(
       cornerRadius: 16,
       maxTilt: 5.5,
@@ -2484,18 +2707,20 @@ private struct MarcoContinueWatchingCard: View {
 private struct MarcoShelfArrowButton: View {
   let symbol: String
   let action: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
 
   var body: some View {
+    let isDark = colorScheme == .dark
     Button(action: action) {
       Image(systemName: symbol)
         .font(.system(size: 11, weight: .bold))
         .foregroundStyle(isHovered ? Color.primary : Color.secondary)
         .frame(width: 28, height: 28)
-        .background(.ultraThinMaterial, in: Circle())
+        .background(marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered), in: Circle())
         .overlay(
           Circle()
-            .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.12), lineWidth: 0.8)
+            .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.8)
         )
         .scaleEffect(isHovered ? 1.06 : 1.0)
     }
@@ -2509,19 +2734,21 @@ private struct MarcoShelfArrowButton: View {
 private struct MarcoQuickCategoryCapsule: View {
   let title: String
   let action: () -> Void
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
 
   var body: some View {
+    let isDark = colorScheme == .dark
     Button(action: action) {
       Text(title)
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(isHovered ? Color.primary : Color.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 6.5)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered), in: Capsule())
         .overlay(
           Capsule()
-            .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.12), lineWidth: 0.8)
+            .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.8)
         )
         .scaleEffect(isHovered ? 1.03 : 1.0)
     }
@@ -2610,9 +2837,11 @@ private struct MarcoWelcomeActionTile: View {
   let subtitle: String
   let action: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
 
   var body: some View {
+    let isDark = colorScheme == .dark
     VStack(alignment: .leading, spacing: 14) {
       ZStack {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -2647,7 +2876,14 @@ private struct MarcoWelcomeActionTile: View {
     }
     .padding(20)
     .frame(maxWidth: .infinity, minHeight: 178, alignment: .topLeading)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .background(
+      marcoDiscoverGlassFill(isDark: isDark, hovered: isHovered),
+      in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 20, style: .continuous)
+        .strokeBorder(marcoDiscoverGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.85)
+    )
     .marcoSpatialHoverCard(
       cornerRadius: 20,
       maxTilt: 5.5,
@@ -2672,6 +2908,7 @@ private struct MarcoWelcomeActionTile: View {
 @MainActor
 struct MarcoCategoriesView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @Namespace private var categoryPillNamespace
 
   private let areaOptions = ["", "中国大陆", "中国香港", "中国台湾", "美国", "日本", "韩国", "英国", "法国", "其他"]
@@ -2696,7 +2933,8 @@ struct MarcoCategoriesView: View {
   }
 
   private var floatingFilterDeck: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    let isDark = colorScheme == .dark
+    return VStack(alignment: .leading, spacing: 12) {
       if !store.homeCategories.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 7) {
@@ -2721,8 +2959,8 @@ struct MarcoCategoriesView: View {
                         .matchedGeometryEffect(id: "marcoActiveCategoryPill", in: categoryPillNamespace)
                     } else {
                       Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                        .fill(marcoDiscoverGlassFill(isDark: isDark))
+                        .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
                     }
                   }
               }
@@ -2763,8 +3001,8 @@ struct MarcoCategoriesView: View {
           }
           .padding(.horizontal, 12)
           .frame(height: 30)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -2797,8 +3035,8 @@ struct MarcoCategoriesView: View {
           }
           .padding(.horizontal, 12)
           .frame(height: 30)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -2833,8 +3071,8 @@ struct MarcoCategoriesView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 12)
             .frame(height: 28)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+            .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.75))
         }
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
@@ -2901,13 +3139,14 @@ struct MarcoCategoriesView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       ScrollView(.vertical, showsIndicators: false) {
+        let indexedCatVideos = marcoDiscoverIndexedVideos(store.categoryVideos, prefix: "cat:\(store.selectedCategoryId)")
         LazyVStack(spacing: 28) {
           LazyVGrid(
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
             spacing: 24
           ) {
-            ForEach(Array(store.categoryVideos.enumerated()), id: \.offset) { _, video in
-              MarcoVideoCardView(store: store, video: video)
+            ForEach(indexedCatVideos) { entry in
+              MarcoVideoCardView(store: store, video: entry.video)
             }
           }
           .padding(.top, 18)
@@ -2922,6 +3161,7 @@ struct MarcoCategoriesView: View {
 
   @ViewBuilder
   private var paginationFooter: some View {
+    let isDark = colorScheme == .dark
     if store.isLoadingCategory {
       HStack(spacing: 8) {
         ProgressView()
@@ -2943,8 +3183,8 @@ struct MarcoCategoriesView: View {
         .font(.system(size: 13))
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+        .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
       }
       .buttonStyle(.plain)
       .padding(.vertical, 12)

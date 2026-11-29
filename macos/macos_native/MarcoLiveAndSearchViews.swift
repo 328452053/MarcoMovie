@@ -6,11 +6,37 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func marcoLiveSearchGlassFill(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.125 : 0.075)
+  }
+  return Color.black.opacity(hovered ? 0.075 : 0.045)
+}
+
+private func marcoLiveSearchGlassBorder(isDark: Bool, hovered: Bool = false) -> Color {
+  if isDark {
+    return Color.white.opacity(hovered ? 0.32 : 0.14)
+  }
+  return Color.black.opacity(hovered ? 0.18 : 0.09)
+}
+
+private struct MarcoLiveIndexedChannel: Identifiable {
+  let id: String
+  let index: Int
+  let channel: MarcoLiveChannel
+}
+
+private struct MarcoSearchIndexedVideo: Identifiable {
+  let id: String
+  let video: MarcoVideo
+}
+
 // MARK: - Spatial Glass Live TV View
 
 @MainActor
 struct MarcoLiveView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @Namespace private var liveGroupNamespace
 
   @State private var selectedGroupName: String = ""
@@ -243,6 +269,7 @@ struct MarcoLiveView: View {
 
   private func groupPillButton(title: String, count: Int, groupKey: String) -> some View {
     let isSelected = selectedGroupName == groupKey
+    let isDark = colorScheme == .dark
     return Button {
       withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
         selectedGroupName = groupKey
@@ -266,8 +293,8 @@ struct MarcoLiveView: View {
             .matchedGeometryEffect(id: "marcoActiveLiveGroup", in: liveGroupNamespace)
         } else {
           Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+            .fill(marcoLiveSearchGlassFill(isDark: isDark))
+            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
       }
     }
@@ -331,15 +358,18 @@ struct MarcoLiveView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       ScrollView(.vertical, showsIndicators: false) {
+        let indexedChannels = visibleChannels.enumerated().map { idx, ch in
+          MarcoLiveIndexedChannel(id: "\(ch.id)|\(ch.group)|\(idx)", index: idx, channel: ch)
+        }
         LazyVGrid(
           columns: [GridItem(.adaptive(minimum: 232, maximum: 300), spacing: 16)],
           spacing: 16
         ) {
-          ForEach(Array(visibleChannels.enumerated()), id: \.offset) { idx, channel in
+          ForEach(indexedChannels) { entry in
             MarcoLiveChannelCard(
-              channel: channel,
+              channel: entry.channel,
               onPlayStream: { streamIdx in
-                playLiveChannel(channel, channelIndex: idx, streamIndex: streamIdx)
+                playLiveChannel(entry.channel, channelIndex: entry.index, streamIndex: streamIdx)
               }
             )
           }
@@ -391,6 +421,7 @@ private struct MarcoLiveChannelCard: View {
   let channel: MarcoLiveChannel
   let onPlayStream: (Int) -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
   @State private var channelAccent: Color? = nil
 
@@ -439,6 +470,7 @@ private struct MarcoLiveChannelCard: View {
   }
 
   var body: some View {
+    let isDark = colorScheme == .dark
     HStack(spacing: 13) {
       ZStack {
         RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -454,12 +486,6 @@ private struct MarcoLiveChannelCard: View {
             cornerRadius: 11,
             contentMode: .fit,
             placeholderSymbol: "tv",
-            onDominantColor: { detected in
-              channelAccent = detected
-              if isHovered {
-                MarcoAmbientBackdropStore.shared.updateColor(detected)
-              }
-            },
             decodeTier: .card
           )
           .frame(width: 46, height: 46)
@@ -516,7 +542,14 @@ private struct MarcoLiveChannelCard: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 12)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(
+      marcoLiveSearchGlassFill(isDark: isDark, hovered: isHovered),
+      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark, hovered: isHovered), lineWidth: 0.85)
+    )
     .marcoSpatialHoverCard(
       cornerRadius: 16,
       maxTilt: 5.5,
@@ -722,6 +755,7 @@ private struct MarcoImportStandaloneLiveSheet: View {
 @MainActor
 struct MarcoSearchView: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @Namespace private var searchSiteNamespace
 
   @State private var inputText: String = ""
@@ -842,14 +876,15 @@ struct MarcoSearchView: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+            .background(marcoLiveSearchGlassFill(isDark: colorScheme == .dark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: colorScheme == .dark), lineWidth: 0.8))
           }
           .buttonStyle(.plain)
         }
       }
 
       if !store.searchHistory.isEmpty {
+        let isDark = colorScheme == .dark
         HStack(spacing: 8) {
           Text("最近搜索")
             .font(.system(size: 11.5, weight: .semibold))
@@ -867,8 +902,8 @@ struct MarcoSearchView: View {
                     .foregroundStyle(.primary.opacity(0.88))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+                    .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+                    .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
               }
@@ -889,6 +924,7 @@ struct MarcoSearchView: View {
       }
 
       if !store.searchBatches.isEmpty {
+        let isDark = colorScheme == .dark
         HStack(spacing: 10) {
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
@@ -926,8 +962,8 @@ struct MarcoSearchView: View {
             }
           }
           .padding(3)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+          .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
       }
     }
@@ -936,6 +972,7 @@ struct MarcoSearchView: View {
 
   private func siteFilterPill(title: String, count: Int, siteKey: String) -> some View {
     let isSelected = store.searchSelectedSiteKey == siteKey
+    let isDark = colorScheme == .dark
     return Button {
       withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
         store.searchSelectedSiteKey = siteKey
@@ -959,8 +996,8 @@ struct MarcoSearchView: View {
             .matchedGeometryEffect(id: "marcoActiveSearchSite", in: searchSiteNamespace)
         } else {
           Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+            .fill(marcoLiveSearchGlassFill(isDark: isDark))
+            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
         }
       }
     }
@@ -1093,9 +1130,13 @@ struct MarcoSearchView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       ScrollView(.vertical, showsIndicators: false) {
+        let isDark = colorScheme == .dark
         if groupBySite && store.searchSelectedSiteKey.isEmpty {
           LazyVStack(alignment: .leading, spacing: 30) {
             ForEach(filteredBatches) { batch in
+              let indexedBatchVideos = batch.videos.enumerated().map { idx, video in
+                MarcoSearchIndexedVideo(id: "b:\(batch.siteKey)|\(video.id)|\(idx)", video: video)
+              }
               VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                   Text(batch.siteName.isEmpty ? batch.siteKey : batch.siteName)
@@ -1105,7 +1146,8 @@ struct MarcoSearchView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+                    .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
                   Spacer()
                 }
 
@@ -1113,8 +1155,8 @@ struct MarcoSearchView: View {
                   columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
                   spacing: 24
                 ) {
-                  ForEach(Array(batch.videos.enumerated()), id: \.offset) { _, video in
-                    MarcoVideoCardView(store: store, video: video, showSiteBadge: false)
+                  ForEach(indexedBatchVideos) { entry in
+                    MarcoVideoCardView(store: store, video: entry.video, showSiteBadge: false)
                   }
                 }
               }
@@ -1124,14 +1166,17 @@ struct MarcoSearchView: View {
           .padding(.top, 18)
           .padding(.bottom, 42)
         } else {
+          let indexedFlattened = flattenedVideos.enumerated().map { idx, video in
+            MarcoSearchIndexedVideo(id: "f:\(video.siteKey)|\(video.id)|\(idx)", video: video)
+          }
           LazyVGrid(
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
             spacing: 24
           ) {
-            ForEach(Array(flattenedVideos.enumerated()), id: \.offset) { _, video in
+            ForEach(indexedFlattened) { entry in
               MarcoVideoCardView(
                 store: store,
-                video: video,
+                video: entry.video,
                 showSiteBadge: store.searchSelectedSiteKey.isEmpty
               )
             }

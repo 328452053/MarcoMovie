@@ -308,21 +308,33 @@ class CmsSite {
   bool get isJavaScriptSource {
     final lowerApi = api.trim().toLowerCase();
     final path = lowerApi.split(RegExp(r'[?#]')).first;
-    final extTrim = ext.trim().toLowerCase();
-    final extPath = extTrim.split(RegExp(r'[?#]')).first;
+    final extTrim = ext.trim();
+    final extLower = extTrim.toLowerCase();
+    final extHead = extLower.split(RegExp(r'\$\$\$|\$|\s')).first;
+    final extPath = extHead.split(RegExp(r'[?#]')).first;
     final extIsJs = extPath.endsWith('.js') || extPath.endsWith('.mjs');
     final extIsHttpJs =
         extIsJs &&
-        (extTrim.startsWith('http://') || extTrim.startsWith('https://'));
+        (extHead.startsWith('http://') || extHead.startsWith('https://'));
+    final isExplicitJsCsp = lowerApi.contains('drpy') ||
+        RegExp(
+          r'^csp_(?:js|javascript|quickjs|catjs|catvod|openjs)(?:v?\d+|guard|spider)*$',
+        ).hasMatch(lowerApi);
+    final extHasJsOrUrlOrInline = extIsJs ||
+        extHead.startsWith('http://') ||
+        extHead.startsWith('https://') ||
+        extTrim.startsWith('{') ||
+        extLower.contains('var rule') ||
+        extLower.contains('let rule') ||
+        extLower.contains('const rule') ||
+        extLower.contains('export ') ||
+        extLower.contains('module.exports') ||
+        extLower.contains('__jsevalreturn');
     return api == 'csp_LocalScript.js' ||
-        ((type == 3 || type == -1) &&
+        ((type == 3 || type == 1 || type == 0 || type == -1) &&
             isHttpApi &&
             (path.endsWith('.js') || path.endsWith('.mjs'))) ||
-        (type == 3 &&
-            extIsJs &&
-            (lowerApi.contains('drpy') ||
-                RegExp(r'^csp_(?:js|javascript|quickjs|catjs|catvod)(?:v?\d+|guard|spider)*$')
-                    .hasMatch(lowerApi))) ||
+        (type == 3 && isExplicitJsCsp && extHasJsOrUrlOrInline) ||
         (type == 3 &&
             !isHttpApi &&
             extIsHttpJs &&
@@ -337,14 +349,16 @@ class CmsSite {
   bool get isDrpySource {
     final lowerApi = api.trim().toLowerCase();
     return api == 'csp_LocalRule.js' ||
-        RegExp(r'^csp_drpy(?:2|3|s)?(?:guard|spider)?$').hasMatch(lowerApi);
+        RegExp(r'^csp_drpy(?:2|3|s|hiker|_?js)?(?:v?\d+|guard|spider)*$')
+            .hasMatch(lowerApi);
   }
 
   bool get isPythonSource {
     final lowerApi = api.trim().toLowerCase();
     final apiPath = lowerApi.split(RegExp(r'[?#]')).first;
     final extTrim = ext.trim().toLowerCase();
-    final extPath = extTrim.split(RegExp(r'[?#]')).first;
+    final extHead = extTrim.split(RegExp(r'\$\$\$|\$|\s')).first;
+    final extPath = extHead.split(RegExp(r'[?#]')).first;
     if (api == 'csp_LocalScript.py') return true;
     if (isHttpApi && apiPath.endsWith('.py')) {
       return type == 3 || type == 4 || type == -1;
@@ -356,7 +370,7 @@ class CmsSite {
           lowerApi.startsWith('py_')) {
         return true;
       }
-      if ((extTrim.startsWith('http://') || extTrim.startsWith('https://')) &&
+      if ((extHead.startsWith('http://') || extHead.startsWith('https://')) &&
           !CspBridge.isP2pOnlySite(this)) {
         return true;
       }

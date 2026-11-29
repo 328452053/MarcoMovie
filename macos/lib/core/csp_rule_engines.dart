@@ -5,11 +5,12 @@ import 'package:html/parser.dart' as html_parser;
 import 'cms_parser.dart';
 import 'csp_bridge.dart';
 import 'models.dart';
+import 'wogg_netdisk_adapter.dart';
 
 /// Declarative data-only rule engine for TVBox `csp_XBPQ`, `csp_XYQ`/`csp_XYQHiker`,
 /// `csp_XP`/`csp_XPath*`, `csp_App*` (`AppYsV2`/`AppV2`/`AppGet`/`AppRJ`/`AppQi`/
-/// `AppFox`/`AppShark`/`AppTT`/`Hxq`/etc.), jar-less `csp_T4`, and configured
-/// `csp_Alist`/`csp_WebDAV` subscription sources without needing any external `.jar`.
+/// `AppFox`/`AppShark`/`AppTT`/`Hxq`/etc.), jar-less `csp_T4`, configured
+/// `csp_Alist`/`csp_WebDAV`, and adaptive HTTP `csp_*` sources without needing any external `.jar`.
 class CspRuleEngines {
   static const String _desktopUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -20,9 +21,10 @@ class CspRuleEngines {
 
   static final Map<String, Map<String, dynamic>> _ruleCache = {};
   static final Map<String, String> _appProtocolCache = {};
+  static final Map<String, String> _adaptiveModeCache = {};
 
   static final RegExp _blockedRuleApiPattern = RegExp(
-    r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt|music(?:guard)?$|wexaiyueyue|ainewguanying|ainewlibvio|soaipansoo|aipan1me|aidj|maiduidui|sportaifeiqiu|sssp|local|unknown|unported|wogg(?:guard|spider)?$|s_zps(?:guard|spider)?$|ucss(?:guard|spider)?$|bpanso(?:guard|spider)?$)',
+    r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt|music(?:guard|spider)?$|wexaiyueyue|ainewguanying|ainewlibvio|soaipansoo|aipan1me|aidj|manjuai|duanjuai|book|maiduidui|sportai|sssp|fakeai115|local|unknown|unported|testpending|customandroid|wogg(?:guard|spider)?$|s_zps(?:guard|spider)?$|ucss(?:guard|spider)?$|bpanso(?:guard|spider)?$)',
     caseSensitive: false,
   );
 
@@ -57,9 +59,11 @@ class CspRuleEngines {
 
   static bool isAppApiSite(CmsSite site) {
     if (site.type != 3 && site.type != 4) return false;
-    final stem = _stripApiSuffixes(site.api);
+    final lowerApi = site.api.trim().toLowerCase();
+    if (_blockedRuleApiPattern.hasMatch(lowerApi)) return false;
+    final stem = _stripApiSuffixes(lowerApi);
     return RegExp(
-      r'^csp_(?:appysv2|appys|appv2|appv3|appv7|apptt|appget|apprj|appqi|appfox|appshark|appmao|appsk|appzm|appmuou|appda|appsy|app3q|app3g|app99|appsx|appgz|app|hxq|market)(?:v?\d+)?$',
+      r'^csp_(?:app[a-z0-9_]*|hxq[a-z0-9_]*|market[a-z0-9_]*|cms[a-z0-9_]*|maccms[a-z0-9_]*|vod[a-z0-9_]*|apple[a-z0-9_]*)$',
     ).hasMatch(stem);
   }
 
@@ -81,7 +85,7 @@ class CspRuleEngines {
     if (_blockedRuleApiPattern.hasMatch(lowerApi)) return false;
     final stem = _stripApiSuffixes(lowerApi);
     return RegExp(
-      r'^csp_(?:libvio|newcz|dm84|auete|bttwoo|fy|jpys|jpj|nmyswv|hmys|jumitv|wexai[a-z0-9_]+|ainew(?:ikanbot|yiys))$',
+      r'^csp_(?:libvio|libo|newcz|czzy|czspp|cz01|changzhang|dm84|auete|bttwoo|bite|fy|fengyun|guazi|wencai|nuomi|nmys|haimian|jpys|jpj|jianpian|nmyswv|hmys|jumitv|rebo|juxiafan|duboku|ikanbot|hanxiaoquan|bobo|modu|qimiao|haokan|wexai[a-z0-9_]+|ainew(?:ikanbot|yiys))$',
     ).hasMatch(stem);
   }
 
@@ -115,9 +119,10 @@ class CspRuleEngines {
     return null;
   }
 
-  static String? _detectInlineRuleKind(String rawExt) {
-    final map = _tryDecodeJsonExtObject(rawExt);
-    if (map == null) return null;
+  static String? _detectRuleKindFromMap(
+    Map<String, dynamic> map, {
+    String rawExt = '',
+  }) {
     if (map.containsKey('分类url') ||
         map.containsKey('数组') ||
         map.containsKey('播放数组') ||
@@ -137,10 +142,16 @@ class CspRuleEngines {
       return 'xpath';
     }
     if ((map.containsKey('dataKey') || map.containsKey('dataIv')) &&
-        _extractHttpUrlFromExt(rawExt).isNotEmpty) {
+        (rawExt.isEmpty || _extractHttpUrlFromExt(rawExt).isNotEmpty)) {
       return 'app';
     }
     return null;
+  }
+
+  static String? _detectInlineRuleKind(String rawExt) {
+    final map = _tryDecodeJsonExtObject(rawExt);
+    if (map == null) return null;
+    return _detectRuleKindFromMap(map, rawExt: rawExt);
   }
 
   static String _normalizeUrlToken(String raw) {
@@ -272,7 +283,7 @@ class CspRuleEngines {
     return drives;
   }
 
-  static bool supports(CmsSite site) {
+  static bool supportsExplicitRule(CmsSite site) {
     if ((site.type != 3 && site.type != 4) || site.ext.trim().isEmpty) {
       return false;
     }
@@ -296,6 +307,47 @@ class CspRuleEngines {
     }
     return false;
   }
+
+  /// True for any non-blocked `type: 3/4` `csp_*` site carrying an explicit
+  /// HTTP(S) URL in `ext` (plain URL, remote `.json` rule URL, JSON `siteUrl`/
+  /// `url`/`host`/`api`, or Base64 URL) that isn't a script/JAR file or a
+  /// built-in utility/blocked plugin.
+  static bool isAdaptiveHttpCspSite(CmsSite site) {
+    if ((site.type != 3 && site.type != 4) || site.ext.trim().isEmpty) {
+      return false;
+    }
+    if (site.key == 'html' && site.name == 'HTML') return false;
+    final lowerApi = site.api.trim().toLowerCase();
+    if (!lowerApi.startsWith('csp_') || _blockedRuleApiPattern.hasMatch(lowerApi)) {
+      return false;
+    }
+    if (site.isJavaScriptSource || site.isDrpySource || site.isPythonSource) {
+      return false;
+    }
+    if (CspBridge.isLocalUtilitySite(site) ||
+        CspBridge.isDoubanSite(site) ||
+        CspBridge.isMyDriveSite(site) ||
+        CspBridge.isBiliSite(site) ||
+        CspBridge.isTuxiaobeiSite(site) ||
+        CspBridge.isFirstAidSite(site) ||
+        CspBridge.isHuyaSite(site) ||
+        CspBridge.isDouyuSite(site)) {
+      return false;
+    }
+    final url = _extractHttpUrlFromExt(site.ext);
+    if (url.isEmpty) return false;
+    final path = (Uri.tryParse(url)?.path ?? '').toLowerCase();
+    if (path.endsWith('.jar') ||
+        path.endsWith('.js') ||
+        path.endsWith('.mjs') ||
+        path.endsWith('.py')) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool supports(CmsSite site) =>
+      supportsExplicitRule(site) || isAdaptiveHttpCspSite(site);
 
   static String _cacheKey(CmsSite site) => jsonEncode([
         site.subscriptionId,
@@ -608,15 +660,23 @@ class CspRuleEngines {
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
       return _appHome(site, fetchText);
     }
-    final rule = await _loadRule(site, fetchText);
-    if (isXbpqSite(site) || inlineKind == 'xbpq') {
-      return _xbpqHome(site, rule, fetchText);
+    if (isXbpqSite(site) ||
+        isXyqSite(site) ||
+        isXpathSite(site) ||
+        inlineKind != null) {
+      final rule = await _loadRule(site, fetchText);
+      if (isXbpqSite(site) || inlineKind == 'xbpq') {
+        return _xbpqHome(site, rule, fetchText);
+      }
+      if (isXyqSite(site) || inlineKind == 'xyq') {
+        return _xyqHome(site, rule, fetchText);
+      }
+      if (isXpathSite(site) || inlineKind == 'xpath') {
+        return _xpathHome(site, rule, fetchText);
+      }
     }
-    if (isXyqSite(site) || inlineKind == 'xyq') {
-      return _xyqHome(site, rule, fetchText);
-    }
-    if (isXpathSite(site) || inlineKind == 'xpath') {
-      return _xpathHome(site, rule, fetchText);
+    if (isAdaptiveHttpCspSite(site)) {
+      return _dispatchAdaptiveHttpCspHome(site, fetchText);
     }
     throw const FormatException('不支持的规则类型');
   }
@@ -644,15 +704,29 @@ class CspRuleEngines {
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
       return _appCategory(site, categoryId, page, fetchText, filter: filter);
     }
-    final rule = await _loadRule(site, fetchText);
-    if (isXbpqSite(site) || inlineKind == 'xbpq') {
-      return _xbpqCategory(site, rule, categoryId, page, fetchText, filter: filter);
+    if (isXbpqSite(site) ||
+        isXyqSite(site) ||
+        isXpathSite(site) ||
+        inlineKind != null) {
+      final rule = await _loadRule(site, fetchText);
+      if (isXbpqSite(site) || inlineKind == 'xbpq') {
+        return _xbpqCategory(site, rule, categoryId, page, fetchText, filter: filter);
+      }
+      if (isXyqSite(site) || inlineKind == 'xyq') {
+        return _xyqCategory(site, rule, categoryId, page, fetchText, filter: filter);
+      }
+      if (isXpathSite(site) || inlineKind == 'xpath') {
+        return _xpathCategory(site, rule, categoryId, page, fetchText);
+      }
     }
-    if (isXyqSite(site) || inlineKind == 'xyq') {
-      return _xyqCategory(site, rule, categoryId, page, fetchText, filter: filter);
-    }
-    if (isXpathSite(site) || inlineKind == 'xpath') {
-      return _xpathCategory(site, rule, categoryId, page, fetchText);
+    if (isAdaptiveHttpCspSite(site)) {
+      return _dispatchAdaptiveHttpCspCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+      );
     }
     return const CmsListing();
   }
@@ -681,15 +755,23 @@ class CspRuleEngines {
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
       return _appSearch(site, kw, page, fetchText);
     }
-    final rule = await _loadRule(site, fetchText);
-    if (isXbpqSite(site) || inlineKind == 'xbpq') {
-      return _xbpqSearch(site, rule, kw, page, fetchText);
+    if (isXbpqSite(site) ||
+        isXyqSite(site) ||
+        isXpathSite(site) ||
+        inlineKind != null) {
+      final rule = await _loadRule(site, fetchText);
+      if (isXbpqSite(site) || inlineKind == 'xbpq') {
+        return _xbpqSearch(site, rule, kw, page, fetchText);
+      }
+      if (isXyqSite(site) || inlineKind == 'xyq') {
+        return _xyqSearch(site, rule, kw, page, fetchText);
+      }
+      if (isXpathSite(site) || inlineKind == 'xpath') {
+        return _xpathSearch(site, rule, kw, page, fetchText);
+      }
     }
-    if (isXyqSite(site) || inlineKind == 'xyq') {
-      return _xyqSearch(site, rule, kw, page, fetchText);
-    }
-    if (isXpathSite(site) || inlineKind == 'xpath') {
-      return _xpathSearch(site, rule, kw, page, fetchText);
+    if (isAdaptiveHttpCspSite(site)) {
+      return _dispatchAdaptiveHttpCspSearch(site, kw, page, fetchText);
     }
     return const CmsListing();
   }
@@ -715,15 +797,23 @@ class CspRuleEngines {
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
       return _appDetail(site, fallback, fetchText);
     }
-    final rule = await _loadRule(site, fetchText);
-    if (isXbpqSite(site) || inlineKind == 'xbpq') {
-      return _xbpqDetail(site, rule, fallback, fetchText);
+    if (isXbpqSite(site) ||
+        isXyqSite(site) ||
+        isXpathSite(site) ||
+        inlineKind != null) {
+      final rule = await _loadRule(site, fetchText);
+      if (isXbpqSite(site) || inlineKind == 'xbpq') {
+        return _xbpqDetail(site, rule, fallback, fetchText);
+      }
+      if (isXyqSite(site) || inlineKind == 'xyq') {
+        return _xyqDetail(site, rule, fallback, fetchText);
+      }
+      if (isXpathSite(site) || inlineKind == 'xpath') {
+        return _xpathDetail(site, rule, fallback, fetchText);
+      }
     }
-    if (isXyqSite(site) || inlineKind == 'xyq') {
-      return _xyqDetail(site, rule, fallback, fetchText);
-    }
-    if (isXpathSite(site) || inlineKind == 'xpath') {
-      return _xpathDetail(site, rule, fallback, fetchText);
+    if (isAdaptiveHttpCspSite(site)) {
+      return _dispatchAdaptiveHttpCspDetail(site, fallback, fetchText);
     }
     return fallback;
   }
@@ -742,7 +832,8 @@ class CspRuleEngines {
         .hasMatch(rawUrl)) {
       return episode;
     }
-    if (isAppApiSite(site)) {
+    final adaptiveMode = _adaptiveModeCache[_cacheKey(site)];
+    if (isAppApiSite(site) || adaptiveMode == 'app') {
       final resolved = await _appResolvePlayback(site, episode, fetchText);
       if (resolved.url != episode.url) return resolved;
     }
@@ -750,12 +841,19 @@ class CspRuleEngines {
       return episode;
     }
     try {
-      final origin = isHtmlVodFallbackSite(site)
+      final useDirectHtmlHeaders = isHtmlVodFallbackSite(site) ||
+          (isAdaptiveHttpCspSite(site) &&
+              adaptiveMode != 'xbpq' &&
+              adaptiveMode != 'xyq' &&
+              adaptiveMode != 'xpath');
+      final Map<String, dynamic>? rule =
+          useDirectHtmlHeaders ? null : await _loadRule(site, fetchText);
+      final origin = rule == null
           ? _extractHttpUrlFromExt(site.ext)
-          : _originOf(await _loadRule(site, fetchText));
-      final headers = isHtmlVodFallbackSite(site)
+          : _originOf(rule);
+      final headers = rule == null
           ? {'User-Agent': _desktopUa, ...site.headers}
-          : _headersForRule(site, await _loadRule(site, fetchText), refererOrigin: origin);
+          : _headersForRule(site, rule, refererOrigin: origin);
       final html = await fetchText(rawUrl, headers: headers);
       _checkChallenge(html);
       final mediaUrl = _extractPlayerMediaUrl(html, origin);
@@ -769,13 +867,22 @@ class CspRuleEngines {
           },
         );
       }
+      final shareDetail = WoggNetdiskAdapter.parseDetail(
+        html,
+        Uri.tryParse(rawUrl) ?? Uri.parse(origin),
+        CmsVideo(id: rawUrl, title: episode.name),
+      );
+      if (shareDetail.lines.isNotEmpty &&
+          shareDetail.lines.first.episodes.isNotEmpty) {
+        return shareDetail.lines.first.episodes.first;
+      }
     } catch (_) {}
     return episode;
   }
 
   static String _extractPlayerMediaUrl(String html, String origin) {
     final m = RegExp(
-      r'var\s+player_(?:aaaa|data)\s*=\s*(\{[\s\S]*?\})\s*<',
+      r'var\s+player_(?:aaaa|data)\s*=\s*(\{[\s\S]*?\})\s*(?:;|<|\r|\n|$)',
       caseSensitive: false,
     ).firstMatch(html);
     if (m != null) {
@@ -2714,17 +2821,18 @@ class CspRuleEngines {
   }
 
   // ===========================================================================
-  // 7. Generic MacCMS HTML VOD Fallback (jar-less Guard VOD sites with siteUrl)
+  // 7. Generic MacCMS HTML VOD Fallback (jar-less Guard VOD & adaptive HTML)
   // ===========================================================================
 
   static Future<(List<CmsCategory>, CmsListing)> _htmlVodHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    String? prefetchedHtml,
+  }) async {
     final origin = _extractHttpUrlFromExt(site.ext);
     if (origin.isEmpty) throw const FormatException('站点缺少地址配置');
     final headers = {'User-Agent': _desktopUa, ...site.headers};
-    final raw = await fetchText(origin, headers: headers);
+    final raw = prefetchedHtml ?? await fetchText(origin, headers: headers);
     _checkChallenge(raw);
     if (raw.trimLeft().startsWith('{')) {
       return _parseAppHomeJson(raw);
@@ -2734,7 +2842,9 @@ class CspRuleEngines {
     final seenCat = <String>{};
     for (final a in doc.querySelectorAll('a[href]')) {
       final href = (a.attributes['href'] ?? '').trim();
-      final m = RegExp(r'/(?:vodtype|type|show)/(\d+)').firstMatch(href);
+      final m = RegExp(
+        r'/(?:vodtype|vodshow|type|show|vod/type/id)/(\d+)',
+      ).firstMatch(href);
       if (m != null) {
         final id = m.group(1)!;
         final name = a.text.trim();
@@ -2762,7 +2872,8 @@ class CspRuleEngines {
     final seen = <String>{};
     for (final a in doc.querySelectorAll('a[href]')) {
       final href = (a.attributes['href'] ?? '').trim();
-      if (!RegExp(r'/(?:voddetail|detail|movie|subject)[/\-]').hasMatch(href)) {
+      if (!RegExp(r'/(?:voddetail|vod/detail|detail|movie|subject|video)[/\-]')
+          .hasMatch(href)) {
         continue;
       }
       final id = _resolveHref(origin, href);
@@ -2792,12 +2903,34 @@ class CspRuleEngines {
   ) async {
     final origin = _extractHttpUrlFromExt(site.ext);
     if (origin.isEmpty) return const CmsListing();
-    final url = _resolveHref(origin, '/vodtype/$categoryId-$page.html');
-    final raw = await fetchText(url, headers: {'User-Agent': _desktopUa, ...site.headers});
-    _checkChallenge(raw);
-    if (raw.trimLeft().startsWith('{')) return CmsParser.parseListing(raw);
-    final videos = _parseGenericHtmlCards(html_parser.parse(raw), origin);
-    return CmsListing(page: page, pageCount: videos.isNotEmpty ? page + 1 : page, videos: videos);
+    final headers = {'User-Agent': _desktopUa, ...site.headers};
+    final candidates = <String>[
+      _resolveHref(origin, '/vodtype/$categoryId-$page.html'),
+      _resolveHref(origin, '/vodshow/$categoryId--------$page---.html'),
+      _resolveHref(origin, '/index.php/vod/type/id/$categoryId/page/$page.html'),
+    ];
+    for (final url in candidates) {
+      try {
+        final raw = await fetchText(url, headers: headers);
+        _checkChallenge(raw);
+        if (raw.trimLeft().startsWith('{')) {
+          final parsed = CmsParser.parseListing(raw);
+          if (parsed.videos.isNotEmpty) return parsed;
+          continue;
+        }
+        final videos = _parseGenericHtmlCards(html_parser.parse(raw), origin);
+        if (videos.isNotEmpty) {
+          return CmsListing(
+            page: page,
+            pageCount: page + 1,
+            videos: videos,
+          );
+        }
+      } on FormatException {
+        rethrow;
+      } catch (_) {}
+    }
+    return CmsListing(page: page, pageCount: page, videos: const []);
   }
 
   static Future<CmsListing> _htmlVodSearch(
@@ -2808,15 +2941,31 @@ class CspRuleEngines {
   ) async {
     final origin = _extractHttpUrlFromExt(site.ext);
     if (origin.isEmpty) return const CmsListing();
-    final url = _resolveHref(
-      origin,
-      '/vodsearch/-------------.html?wd=${Uri.encodeQueryComponent(keyword)}',
-    );
-    final raw = await fetchText(url, headers: {'User-Agent': _desktopUa, ...site.headers});
-    _checkChallenge(raw);
-    if (raw.trimLeft().startsWith('{')) return CmsParser.parseListing(raw);
-    final videos = _parseGenericHtmlCards(html_parser.parse(raw), origin);
-    return CmsListing(page: page, pageCount: 1, videos: videos);
+    final headers = {'User-Agent': _desktopUa, ...site.headers};
+    final encoded = Uri.encodeQueryComponent(keyword);
+    final candidates = <String>[
+      _resolveHref(origin, '/vodsearch/-------------.html?wd=$encoded'),
+      _resolveHref(origin, '/index.php/vod/search.html?wd=$encoded&page=$page'),
+      _resolveHref(origin, '/search?wd=$encoded&page=$page'),
+    ];
+    for (final url in candidates) {
+      try {
+        final raw = await fetchText(url, headers: headers);
+        _checkChallenge(raw);
+        if (raw.trimLeft().startsWith('{')) {
+          final parsed = CmsParser.parseListing(raw);
+          if (parsed.videos.isNotEmpty) return parsed;
+          continue;
+        }
+        final videos = _parseGenericHtmlCards(html_parser.parse(raw), origin);
+        if (videos.isNotEmpty) {
+          return CmsListing(page: page, pageCount: 1, videos: videos);
+        }
+      } on FormatException {
+        rethrow;
+      } catch (_) {}
+    }
+    return CmsListing(page: page, pageCount: 1, videos: const []);
   }
 
   static Future<CmsVideo> _htmlVodDetail(
@@ -2836,7 +2985,8 @@ class CspRuleEngines {
     }
     final doc = html_parser.parse(raw);
     final playLists = doc.querySelectorAll(
-      '.module-play-list, .stui-content__playlist, .myui-content__list',
+      '.module-play-list, .stui-content__playlist, .myui-content__list, '
+      '.hl-plays-list, .play-list, .playlist, .vod-play-list, #playlist',
     );
     final lines = <CmsLine>[];
     for (var i = 0; i < playLists.length; i++) {
@@ -2855,17 +3005,272 @@ class CspRuleEngines {
         lines.add(CmsLine(name: '线路 ${i + 1}', episodes: eps));
       }
     }
+    if (lines.isEmpty) {
+      final loosePlayEps = <CmsEpisode>[];
+      final seenPlay = <String>{};
+      for (final a in doc.querySelectorAll('a[href]')) {
+        final href = (a.attributes['href'] ?? '').trim();
+        if (!RegExp(r'/(?:vodplay|vod/play|play)[/\-]').hasMatch(href)) {
+          continue;
+        }
+        final resolved = _resolveHref(origin, href);
+        if (!seenPlay.add(resolved)) continue;
+        final name = a.text.trim();
+        loosePlayEps.add(CmsEpisode(
+          name: name.isEmpty ? '第${loosePlayEps.length + 1}集' : name,
+          url: resolved,
+          headers: headers,
+        ));
+      }
+      if (loosePlayEps.isNotEmpty) {
+        lines.add(CmsLine(name: '在线播放', episodes: loosePlayEps));
+      }
+    }
+    // Check inline `player_aaaa` or direct `.m3u8`/`.mp4` stream right on detail page.
+    if (lines.isEmpty) {
+      final directMedia = _extractPlayerMediaUrl(raw, origin);
+      if (directMedia.isNotEmpty) {
+        lines.add(CmsLine(
+          name: '直连线路',
+          episodes: [
+            CmsEpisode(
+              name: fallback.title.isEmpty ? '正片' : fallback.title,
+              url: directMedia,
+              headers: headers,
+            ),
+          ],
+        ));
+      }
+    }
+    // Also extract any of the 10 supported cloud drive share links embedded on the page.
+    final detailUri = Uri.tryParse(detailUrl) ?? Uri.parse(origin);
+    final shareParsed = WoggNetdiskAdapter.parseDetail(raw, detailUri, fallback);
+    if (shareParsed.lines.isNotEmpty) {
+      lines.addAll(shareParsed.lines);
+    }
     return CmsVideo(
       id: fallback.id,
-      title: fallback.title,
-      poster: fallback.poster,
+      title: fallback.title.isEmpty ? shareParsed.title : fallback.title,
+      poster: fallback.poster.isEmpty ? shareParsed.poster : fallback.poster,
       remarks: fallback.remarks,
       year: fallback.year,
       area: fallback.area,
       actor: fallback.actor,
-      description: fallback.description,
+      description: fallback.description.isEmpty
+          ? shareParsed.description
+          : fallback.description,
       tag: fallback.tag,
       lines: lines.isEmpty ? fallback.lines : lines,
     );
+  }
+
+  // ===========================================================================
+  // 8. Adaptive HTTP CSP Engine (remote JSON rules / T4 / MacCMS / App / HTML)
+  // ===========================================================================
+
+  static void _cacheAdaptiveMode(String key, String mode) {
+    if (_adaptiveModeCache.length >= 64) {
+      _adaptiveModeCache.remove(_adaptiveModeCache.keys.first);
+    }
+    _adaptiveModeCache[key] = mode;
+  }
+
+  static Future<({
+    String mode,
+    Map<String, dynamic>? rule,
+    String? prefetchedRaw,
+  })> _probeAdaptiveHttpCsp(
+    CmsSite site,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final key = _cacheKey(site);
+    final cachedMode = _adaptiveModeCache[key];
+    if (cachedMode != null) {
+      return (mode: cachedMode, rule: _ruleCache[key], prefetchedRaw: null);
+    }
+
+    final url = _extractHttpUrlFromExt(site.ext);
+    if (url.isEmpty) {
+      throw const FormatException('站点缺少地址配置');
+    }
+    final lowerUrl = url.toLowerCase();
+    final path = (Uri.tryParse(url)?.path ?? '').toLowerCase();
+    final extMap = _tryDecodeJsonExtObject(site.ext);
+    if (extMap != null &&
+        (extMap.containsKey('dataKey') || extMap.containsKey('dataIv'))) {
+      _cacheAdaptiveMode(key, 'app');
+      return (mode: 'app', rule: null, prefetchedRaw: null);
+    }
+    if (lowerUrl.contains('/api.php/app') ||
+        lowerUrl.contains('/xgapp.php') ||
+        lowerUrl.contains('/api.php/v1.vod') ||
+        lowerUrl.contains('/getappapi')) {
+      _cacheAdaptiveMode(key, 'app');
+      return (mode: 'app', rule: null, prefetchedRaw: null);
+    }
+    if (lowerUrl.contains('/provide/vod')) {
+      _cacheAdaptiveMode(key, 'app');
+      return (mode: 'app', rule: null, prefetchedRaw: null);
+    }
+
+    final headers = {'User-Agent': _desktopUa, ...site.headers};
+    final raw = await fetchText(url, headers: headers);
+    _checkChallenge(raw);
+    final trimmed = raw.trimLeft();
+
+    if (trimmed.startsWith('{') || path.endsWith('.json')) {
+      try {
+        final parsed = parseLenientJsonObject(raw);
+        final ruleKind = _detectRuleKindFromMap(parsed);
+        if (ruleKind == 'xbpq' || ruleKind == 'xyq' || ruleKind == 'xpath') {
+          if (_ruleCache.length >= 64) {
+            _ruleCache.remove(_ruleCache.keys.first);
+          }
+          _ruleCache[key] = parsed;
+          _cacheAdaptiveMode(key, ruleKind!);
+          return (mode: ruleKind, rule: parsed, prefetchedRaw: null);
+        }
+        if (ruleKind == 'app' ||
+            (parsed['data'] is Map &&
+                ((parsed['data'] as Map).containsKey('type_list') ||
+                    (parsed['data'] as Map).containsKey('recommend_list')))) {
+          _cacheAdaptiveMode(key, 'app');
+          return (mode: 'app', rule: null, prefetchedRaw: raw);
+        }
+        if (parsed.containsKey('class') ||
+            parsed.containsKey('list') ||
+            parsed['data'] is List ||
+            (parsed['data'] is Map &&
+                (parsed['data'] as Map).containsKey('list'))) {
+          _cacheAdaptiveMode(key, 't4');
+          return (mode: 't4', rule: null, prefetchedRaw: raw);
+        }
+      } catch (_) {}
+    }
+
+    _cacheAdaptiveMode(key, 'html');
+    return (mode: 'html', rule: null, prefetchedRaw: raw);
+  }
+
+  static Future<(List<CmsCategory>, CmsListing)> _dispatchAdaptiveHttpCspHome(
+    CmsSite site,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final probed = await _probeAdaptiveHttpCsp(site, fetchText);
+    switch (probed.mode) {
+      case 'xbpq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xbpqHome(site, rule, fetchText);
+      case 'xyq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xyqHome(site, rule, fetchText);
+      case 'xpath':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xpathHome(site, rule, fetchText);
+      case 'app':
+        if (probed.prefetchedRaw != null) {
+          final parsed = _parseAppHomeJson(probed.prefetchedRaw!);
+          if (parsed.$1.isNotEmpty || parsed.$2.videos.isNotEmpty) {
+            return parsed;
+          }
+        }
+        return _appHome(site, fetchText);
+      case 't4':
+        if (probed.prefetchedRaw != null) {
+          final cats = CmsParser.parseCategories(probed.prefetchedRaw!);
+          var listing = CmsParser.parseListing(probed.prefetchedRaw!);
+          if (listing.videos.isEmpty && cats.isNotEmpty) {
+            listing = await _t4Category(site, cats.first.id, 1, fetchText);
+          }
+          if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+            return (cats, listing);
+          }
+        }
+        return _t4Home(site, fetchText);
+      default:
+        return _htmlVodHome(
+          site,
+          fetchText,
+          prefetchedHtml: probed.prefetchedRaw,
+        );
+    }
+  }
+
+  static Future<CmsListing> _dispatchAdaptiveHttpCspCategory(
+    CmsSite site,
+    String categoryId,
+    int page,
+    CspHttpTextFetcher fetchText, {
+    CmsFilter? filter,
+  }) async {
+    final probed = await _probeAdaptiveHttpCsp(site, fetchText);
+    switch (probed.mode) {
+      case 'xbpq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xbpqCategory(site, rule, categoryId, page, fetchText, filter: filter);
+      case 'xyq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xyqCategory(site, rule, categoryId, page, fetchText, filter: filter);
+      case 'xpath':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xpathCategory(site, rule, categoryId, page, fetchText);
+      case 'app':
+        return _appCategory(site, categoryId, page, fetchText, filter: filter);
+      case 't4':
+        return _t4Category(site, categoryId, page, fetchText, filter: filter);
+      default:
+        return _htmlVodCategory(site, categoryId, page, fetchText);
+    }
+  }
+
+  static Future<CmsListing> _dispatchAdaptiveHttpCspSearch(
+    CmsSite site,
+    String keyword,
+    int page,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final probed = await _probeAdaptiveHttpCsp(site, fetchText);
+    switch (probed.mode) {
+      case 'xbpq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xbpqSearch(site, rule, keyword, page, fetchText);
+      case 'xyq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xyqSearch(site, rule, keyword, page, fetchText);
+      case 'xpath':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xpathSearch(site, rule, keyword, page, fetchText);
+      case 'app':
+        return _appSearch(site, keyword, page, fetchText);
+      case 't4':
+        return _t4Search(site, keyword, page, fetchText);
+      default:
+        return _htmlVodSearch(site, keyword, page, fetchText);
+    }
+  }
+
+  static Future<CmsVideo> _dispatchAdaptiveHttpCspDetail(
+    CmsSite site,
+    CmsVideo fallback,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final probed = await _probeAdaptiveHttpCsp(site, fetchText);
+    switch (probed.mode) {
+      case 'xbpq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xbpqDetail(site, rule, fallback, fetchText);
+      case 'xyq':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xyqDetail(site, rule, fallback, fetchText);
+      case 'xpath':
+        final rule = probed.rule ?? await _loadRule(site, fetchText);
+        return _xpathDetail(site, rule, fallback, fetchText);
+      case 'app':
+        return _appDetail(site, fallback, fetchText);
+      case 't4':
+        return _t4Detail(site, fallback, fetchText);
+      default:
+        return _htmlVodDetail(site, fallback, fetchText);
+    }
   }
 }

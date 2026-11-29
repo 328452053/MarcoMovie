@@ -244,6 +244,8 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "CVDisplayLink",
             "MarcoCinemaTopBar",
             "MarcoAmbientBackdropStore",
+            "MarcoScrollActivityMonitor",
+            "NSScrollView.willStartLiveScrollNotification",
             "MarcoSpatialHoverCardModifier",
             "MarcoPosterDecodeTier",
             ".scrollClipDisabled()",
@@ -487,7 +489,39 @@ class PrepareMacosRunnerTests(unittest.TestCase):
                 f"Expected macos/assets/brand/{brand_png} to be bundled",
             )
 
-        # Bidirectional core JSON bridge + ImageIO LRU poster cache + decoupled ambient store + optimistic detail seed
+        shell_swift = all_swift["MarcoNativeShellView.swift"]
+        self.assertIn("MarcoScrollActivityMonitor.shared.startIfNeeded()", shell_swift)
+        self.assertIn("MarcoScrollActivityMonitor.shared.isScrolling", shell_swift)
+        self.assertIn("onScrollCancel", shell_swift)
+        self.assertIn(".marcoLiveScrollDidStart", shell_swift)
+        canvas_bg_section = shell_swift.split("struct MarcoCinemaCanvasBackground: View", 1)[1].split(
+            "private enum MarcoPrimaryTopTab", 1
+        )[0]
+        self.assertNotIn(
+            ".blur(radius: 96)",
+            canvas_bg_section,
+            "MarcoCinemaCanvasBackground must use feathered gradients without live full-window .blur(radius: 96)",
+        )
+        self.assertIn(".drawingGroup()", canvas_bg_section)
+        poster_view_section = shell_swift.split("struct MarcoPosterImageView: View", 1)[1].split(
+            "private final class MarcoActiveHoverTrackingNSView", 1
+        )[0]
+        self.assertIn("effectiveTier == .card ? .medium : .high", poster_view_section)
+        self.assertIn(".drawingGroup()", poster_view_section)
+        video_card_section = shell_swift.split("struct MarcoVideoCardView: View", 1)[1].split(
+            "struct MarcoEmptyStateCard: View", 1
+        )[0]
+        self.assertIn("let store: MarcoAppStore", video_card_section)
+        self.assertNotIn(
+            "@ObservedObject var store: MarcoAppStore",
+            video_card_section,
+            "MarcoVideoCardView must not hold @ObservedObject store to prevent 100+ card re-diffs during scroll",
+        )
+        self.assertIn("var subtitleMode: String? = nil", video_card_section)
+        self.assertIn("decodeTier: .card", video_card_section)
+        self.assertNotIn("onDominantColor:", video_card_section)
+
+        # Bidirectional core JSON bridge + ImageIO LRU poster cache + scroll monitor + decoupled ambient store + optimistic detail seed
         core_swift = all_swift["MarcoCoreBridge.swift"]
         for required in (
             "import CryptoKit",
@@ -505,11 +539,26 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "static func normalizedColorKey(",
             "func cachedDominantColor(",
             "func registerColorAliases(",
+            "final class MarcoScrollActivityMonitor",
+            "NSScrollView.willStartLiveScrollNotification",
+            "NSScrollView.didLiveScrollNotification",
+            "NSScrollView.didEndLiveScrollNotification",
+            "NSEvent.addLocalMonitorForEvents(matching: .scrollWheel)",
+            "static let marcoLiveScrollDidStart",
+            "MarcoScrollActivityMonitor.shared.isScrolling",
             "final class MarcoAmbientBackdropStore",
             "func focusPoster(",
             "@Published var detailSeedVideo: MarcoVideo?",
         ):
             self.assertIn(required, core_swift)
+        scroll_monitor_section = core_swift.split("final class MarcoScrollActivityMonitor", 1)[1].split(
+            "final class MarcoAmbientBackdropStore", 1
+        )[0]
+        self.assertNotIn(
+            "@Published var isScrolling",
+            scroll_monitor_section,
+            "MarcoScrollActivityMonitor.isScrolling must not be @Published so scroll ticks never trigger SwiftUI tree diffs",
+        )
         app_store_section = core_swift.split("final class MarcoAppStore:", 1)[1]
         self.assertNotIn(
             "@Published var ambientGlowColor",

@@ -1332,9 +1332,34 @@ class CmsParser {
       }
       if (trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
       return RegExp(
-        r'\.(?:json|m?js|py|txt|m3u8?)(?:[?#].*)?$',
+        r'\.(?:json|m?js|py|txt|m3u8?)(?:[?#$].*)?$',
         caseSensitive: false,
       ).hasMatch(trimmed);
+    }
+    String resolveSiteApi(String rawApi) {
+      final trimmed = rawApi.trim();
+      if (trimmed.isEmpty) return '';
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        return normalizeUrl(trimmed);
+      }
+      if (trimmed.startsWith('//')) {
+        return normalizeUrl('https:$trimmed');
+      }
+      if (trimmed.startsWith('csp_') || trimmed.contains('://')) {
+        return trimmed;
+      }
+      if (origin.trim().isNotEmpty &&
+          (trimmed.startsWith('./') ||
+              trimmed.startsWith('../') ||
+              trimmed.startsWith('/') ||
+              trimmed.contains('/') ||
+              RegExp(
+                r'\.(?:m?js|py|jar|json|xml|php)(?:[?#]|$)',
+                caseSensitive: false,
+              ).hasMatch(trimmed))) {
+        return resolveUrl(origin, trimmed);
+      }
+      return trimmed;
     }
     if (rawSites is List) {
       for (int i = 0; i < rawSites.length; i++) {
@@ -1343,11 +1368,17 @@ class CmsParser {
         var key = (item['key'] ?? item['name'] ?? 'site-$i').toString().trim();
         final name = (item['name'] ?? key).toString().trim();
         var type = _asInt(item['type'], -1);
-        final api = resolveUrl(origin, (item['api'] ?? '').toString());
+        final api = resolveSiteApi((item['api'] ?? '').toString());
         if (key.isEmpty || api.isEmpty) continue;
         if (type == -1 && (api.startsWith('http://') || api.startsWith('https://'))) {
           final path = (Uri.tryParse(api)?.path ?? '').toLowerCase();
-          type = (path.contains('xml') || path.endsWith('.xml')) ? 0 : 1;
+          if (path.endsWith('.js') ||
+              path.endsWith('.mjs') ||
+              path.endsWith('.py')) {
+            type = 3;
+          } else {
+            type = (path.contains('xml') || path.endsWith('.xml')) ? 0 : 1;
+          }
         }
         if (!seenKeys.add(key)) {
           key = '$key-$i';
@@ -1389,8 +1420,16 @@ class CmsParser {
             if (changed) {
               extStr = segments.join(r'$$$');
             }
+          } else if (extStr.contains(r'$') && !looksLikeScript(extStr)) {
+            final sep = extStr.indexOf(r'$');
+            if (sep > 0) {
+              final left = extStr.substring(0, sep).trim();
+              if (looksLikeRelativeExtResource(left)) {
+                extStr = '${resolveUrl(origin, left)}${extStr.substring(sep)}';
+              }
+            }
           } else if (RegExp(
-                r'^csp_(?:drpy|hipy|py|python)',
+                r'^csp_(?:drpy|hipy|py|python|js|javascript|quickjs|catjs|catvod|openjs)',
                 caseSensitive: false,
               ).hasMatch(api) &&
               !looksLikeScript(extStr) &&
@@ -1462,7 +1501,7 @@ class CmsParser {
             ? resolveUrl(origin, ext) : ext;
         plugin = CmsSite(
           key: 'live-plugin:${_shortHash(jsonEncode([origin, index, item]))}',
-          name: name, type: 3, api: resolveUrl(origin, api),
+          name: name, type: 3, api: resolveSiteApi(api),
           ext: _stringifyExt(resolvedExt), rawExtension: resolvedExt is String ? resolvedExt : null,
           jar: normalizeJarDeclaration(origin, (item['jar'] ?? '').toString()),
           spider: spider, headers: headers, group: group, isPrivate: hidden,
@@ -2223,7 +2262,7 @@ class CmsParser {
     }
     final decoded = jsonDecode(stripJsonComments(rawJson));
     if (decoded is! Map<String, dynamic>) return const [];
-    final rawClass = decoded['class'] ??
+    var rawClass = decoded['class'] ??
         (decoded['data'] is List
             ? decoded['data']
             : (decoded['data'] is Map
@@ -2232,6 +2271,18 @@ class CmsParser {
                     (decoded['data'] as Map)['typelist'] ??
                     (decoded['data'] as Map)['type_list']
                 : null));
+    if (rawClass == null &&
+        decoded['list'] is List &&
+        (decoded['list'] as List).any(
+          (e) =>
+              e is Map &&
+              e['type_id'] != null &&
+              e['type_name'] != null &&
+              e['vod_id'] == null &&
+              e['vod_name'] == null,
+        )) {
+      rawClass = decoded['list'];
+    }
     if (rawClass is! List) return const [];
     final categories = <CmsCategory>[];
     for (final item in rawClass) {

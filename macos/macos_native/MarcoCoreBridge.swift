@@ -1427,6 +1427,151 @@ final class MarcoPosterImageCache {
   }
 }
 
+// MARK: - 120fps Native NSScrollView Live Scroll Activity Monitor (Zero SwiftUI Tree Diffs)
+
+extension Notification.Name {
+  static let marcoLiveScrollDidStart = Notification.Name("MarcoLiveScrollDidStart")
+}
+
+@MainActor
+final class MarcoScrollActivityMonitor {
+  static let shared = MarcoScrollActivityMonitor()
+
+  /// Intentionally NOT @Published so toggling during 120fps scroll never triggers SwiftUI tree diffs.
+  private(set) var isScrolling: Bool = false
+
+  /// Optional lightweight callback fired once on idle -> active-scroll transition.
+  var onScrollStarted: (() -> Void)?
+
+  private var isStarted: Bool = false
+  private var isLiveScrollActive: Bool = false
+  private var notificationObservers: [NSObjectProtocol] = []
+  private var scrollWheelMonitor: Any?
+  private var settleWorkItem: DispatchWorkItem?
+  private let wheelCooldownInterval: TimeInterval = 0.16
+
+  private init() {}
+
+  func startIfNeeded() {
+    guard !isStarted else { return }
+    isStarted = true
+
+    let center = NotificationCenter.default
+
+    let willStartObs = center.addObserver(
+      forName: NSScrollView.willStartLiveScrollNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.handleLiveScrollWillStart()
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.handleLiveScrollWillStart()
+        }
+      }
+    }
+
+    let didScrollObs = center.addObserver(
+      forName: NSScrollView.didLiveScrollNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.handleLiveScrollDidScroll()
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.handleLiveScrollDidScroll()
+        }
+      }
+    }
+
+    let didEndObs = center.addObserver(
+      forName: NSScrollView.didEndLiveScrollNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.handleLiveScrollDidEnd()
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.handleLiveScrollDidEnd()
+        }
+      }
+    }
+
+    notificationObservers = [willStartObs, didScrollObs, didEndObs]
+
+    scrollWheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+      MainActor.assumeIsolated {
+        self?.handleScrollWheelEvent(event)
+      }
+      return event
+    }
+  }
+
+  private func handleLiveScrollWillStart() {
+    isLiveScrollActive = true
+    markScrollingActive(cooldown: 0.36)
+  }
+
+  private func handleLiveScrollDidScroll() {
+    isLiveScrollActive = true
+    markScrollingActive(cooldown: 0.24)
+  }
+
+  private func handleLiveScrollDidEnd() {
+    isLiveScrollActive = false
+    scheduleSettle(after: 0.06)
+  }
+
+  private func handleScrollWheelEvent(_ event: NSEvent) {
+    let phase = event.phase
+    let momentum = event.momentumPhase
+    let hasDelta = abs(event.scrollingDeltaY) > 0.01 || abs(event.scrollingDeltaX) > 0.01
+    let isEndingPhase =
+      ((phase == .ended || phase == .cancelled) && momentum == [])
+      || (momentum == .ended || momentum == .cancelled)
+    if isEndingPhase && !hasDelta {
+      return
+    }
+    let isActivePhase =
+      phase == .began || phase == .changed || momentum == .began || momentum == .changed
+    guard hasDelta || isActivePhase else { return }
+    markScrollingActive(cooldown: isLiveScrollActive ? 0.24 : wheelCooldownInterval)
+  }
+
+  private func markScrollingActive(cooldown: TimeInterval) {
+    let didStart = !isScrolling
+    isScrolling = true
+    if didStart {
+      onScrollStarted?()
+      NotificationCenter.default.post(name: .marcoLiveScrollDidStart, object: nil)
+    }
+    scheduleSettle(after: cooldown)
+  }
+
+  private func scheduleSettle(after interval: TimeInterval) {
+    settleWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self = self else { return }
+        self.settleWorkItem = nil
+        self.isLiveScrollActive = false
+        self.isScrolling = false
+      }
+    }
+    settleWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: work)
+  }
+}
+
 // MARK: - Decoupled Sticky Ambient Backdrop Store (Zero MarcoAppStore Hover Re-Diffs)
 
 @MainActor
@@ -1438,6 +1583,7 @@ final class MarcoAmbientBackdropStore: ObservableObject {
   @Published var highlightGlowColor: Color = Color(red: 0.14, green: 0.46, blue: 0.58)
 
   private(set) var lastFocusedKey: String = ""
+  private var pendingFocusKey: String = ""
   private var pendingFocusTask: Task<Void, Never>?
 
   private init() {}
@@ -1487,14 +1633,17 @@ final class MarcoAmbientBackdropStore: ObservableObject {
     updateColor(NSColor(color))
   }
 
-  /// Sticky poster ambient focus: hits unified color cache synchronously, or extracts off-main
-  /// without blocking UI. Leaving hover to blank space intentionally retains lastFocusedKey.
+  /// Sticky poster ambient focus: ignores calls during active scrolling and debounces rapid
+  /// pointer sweeps by 75ms so sweeping across cards triggers a single smooth ambient transition.
+  /// Leaving hover to blank space intentionally retains lastFocusedKey.
   func focusPoster(
     siteKey: String = "",
     videoId: String = "",
     title: String = "",
     rawUrl: String
   ) {
+    guard !MarcoScrollActivityMonitor.shared.isScrolling else { return }
+
     let trimmedUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedUrl.isEmpty || !trimmedTitle.isEmpty || !videoId.isEmpty else { return }
@@ -1505,29 +1654,63 @@ final class MarcoAmbientBackdropStore: ObservableObject {
       title: trimmedTitle,
       rawUrl: trimmedUrl
     )
-    lastFocusedKey = focusKey
-    pendingFocusTask?.cancel()
-
-    if let cached = MarcoPosterImageCache.shared.cachedDominantColor(
-      siteKey: siteKey,
-      videoId: videoId,
-      title: trimmedTitle,
-      rawUrl: trimmedUrl
-    ) {
-      updateColor(cached)
+    if focusKey == lastFocusedKey && pendingFocusTask == nil {
+      return
+    }
+    if focusKey == pendingFocusKey && pendingFocusTask != nil {
       return
     }
 
+    pendingFocusKey = focusKey
+    pendingFocusTask?.cancel()
+
     pendingFocusTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 75_000_000)
+      guard !Task.isCancelled,
+            let self = self,
+            self.pendingFocusKey == focusKey else {
+        return
+      }
+      guard !MarcoScrollActivityMonitor.shared.isScrolling else {
+        self.pendingFocusTask = nil
+        self.pendingFocusKey = ""
+        return
+      }
+
+      if let cached = MarcoPosterImageCache.shared.cachedDominantColor(
+        siteKey: siteKey,
+        videoId: videoId,
+        title: trimmedTitle,
+        rawUrl: trimmedUrl
+      ) {
+        self.lastFocusedKey = focusKey
+        self.pendingFocusTask = nil
+        self.pendingFocusKey = ""
+        self.updateColor(cached)
+        return
+      }
+
       guard let color = await MarcoPosterImageCache.shared.fetchOrExtractDominantColor(
         siteKey: siteKey,
         videoId: videoId,
         title: trimmedTitle,
         rawUrl: trimmedUrl
       ) else {
+        if self.pendingFocusKey == focusKey {
+          self.pendingFocusTask = nil
+          self.pendingFocusKey = ""
+        }
         return
       }
-      guard !Task.isCancelled, let self = self, self.lastFocusedKey == focusKey else { return }
+      guard !Task.isCancelled, self.pendingFocusKey == focusKey else { return }
+      guard !MarcoScrollActivityMonitor.shared.isScrolling else {
+        self.pendingFocusTask = nil
+        self.pendingFocusKey = ""
+        return
+      }
+      self.lastFocusedKey = focusKey
+      self.pendingFocusTask = nil
+      self.pendingFocusKey = ""
       self.updateColor(color)
     }
   }

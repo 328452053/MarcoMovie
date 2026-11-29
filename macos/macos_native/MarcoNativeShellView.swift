@@ -122,6 +122,9 @@ struct MarcoNativeRootView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
       isWindowFullScreen = false
     }
+    .onAppear {
+      MarcoScrollActivityMonitor.shared.startIfNeeded()
+    }
     .task {
       isWindowFullScreen = store.mainWindow?.styleMask.contains(.fullScreen) ?? false
       if !store.isBootstrapped {
@@ -223,53 +226,47 @@ struct MarcoCinemaCanvasBackground: View {
     }
   }
 
+  private func gaussianOrbGradient(color: Color, peak: Double) -> Gradient {
+    Gradient(stops: [
+      .init(color: color.opacity(peak), location: 0.0),
+      .init(color: color.opacity(peak * 0.72), location: 0.28),
+      .init(color: color.opacity(peak * 0.30), location: 0.56),
+      .init(color: color.opacity(peak * 0.08), location: 0.80),
+      .init(color: .clear, location: 1.0),
+    ])
+  }
+
   private var ambientOrbsLayer: some View {
     let isDark = colorScheme == .dark
     let primaryPeak: Double = isDark ? 0.50 : 0.30
-    let primaryMid: Double = isDark ? 0.24 : 0.13
     let secondaryPeak: Double = isDark ? 0.42 : 0.26
-    let secondaryMid: Double = isDark ? 0.18 : 0.10
     let highlightPeak: Double = isDark ? 0.38 : 0.24
-    let highlightMid: Double = isDark ? 0.15 : 0.09
 
     return ZStack {
-      // Orb 1: Primary vibrant cinema crown
+      // Orb 1: Primary vibrant cinema crown (5-stop Gaussian feather, zero full-window live blur)
       RadialGradient(
-        colors: [
-          primaryColor.opacity(primaryPeak),
-          primaryColor.opacity(primaryMid),
-          Color.clear,
-        ],
+        gradient: gaussianOrbGradient(color: primaryColor, peak: primaryPeak),
         center: UnitPoint(x: 0.36, y: 0.12),
-        startRadius: 24,
-        endRadius: 760
+        startRadius: 12,
+        endRadius: 860
       )
 
       // Orb 2: Secondary shifted-hue cinema depth
       RadialGradient(
-        colors: [
-          secondaryColor.opacity(secondaryPeak),
-          secondaryColor.opacity(secondaryMid),
-          Color.clear,
-        ],
+        gradient: gaussianOrbGradient(color: secondaryColor, peak: secondaryPeak),
         center: UnitPoint(x: 0.84, y: 0.66),
-        startRadius: 28,
-        endRadius: 680
+        startRadius: 14,
+        endRadius: 780
       )
 
       // Orb 3: Complementary warm/cool rim wash
       RadialGradient(
-        colors: [
-          highlightColor.opacity(highlightPeak),
-          highlightColor.opacity(highlightMid),
-          Color.clear,
-        ],
+        gradient: gaussianOrbGradient(color: highlightColor, peak: highlightPeak),
         center: UnitPoint(x: 0.14, y: 0.78),
-        startRadius: 24,
-        endRadius: 620
+        startRadius: 12,
+        endRadius: 720
       )
     }
-    .blur(radius: 96)
     .drawingGroup()
     .allowsHitTesting(false)
   }
@@ -1801,6 +1798,9 @@ struct MarcoPosterImageView: View {
   var onImageAspectKnown: ((Bool) -> Void)? = nil
   var decodeTier: MarcoPosterDecodeTier? = nil
 
+  private let resolvedTier: MarcoPosterDecodeTier
+  private let resolvedIdentityKey: String
+
   @State private var loadedImage: NSImage?
   @State private var loadedKey: String
 
@@ -1839,7 +1839,7 @@ struct MarcoPosterImageView: View {
     self.onImageAspectKnown = onImageAspectKnown
     self.decodeTier = decodeTier
 
-    let resolvedTier = decodeTier ?? MarcoPosterImageCache.recommendedTier(
+    let computedTier = decodeTier ?? MarcoPosterImageCache.recommendedTier(
       preferHd: preferHd,
       isLandscape: isLandscape,
       smartHeroFraming: smartHeroFraming
@@ -1850,15 +1850,18 @@ struct MarcoPosterImageView: View {
       year: year,
       preferHd: preferHd,
       isLandscape: isLandscape,
-      tier: resolvedTier
+      tier: computedTier
     )
+    self.resolvedTier = computedTier
+    self.resolvedIdentityKey = idKey
+
     let initialImg = MarcoPosterImageCache.shared.cachedImageSync(
       rawUrl: urlString,
       title: title,
       year: year,
       preferHd: preferHd,
       isLandscape: isLandscape,
-      tier: resolvedTier,
+      tier: computedTier,
       allowSmallerFallback: true
     )
     _loadedImage = State(initialValue: initialImg)
@@ -1866,22 +1869,11 @@ struct MarcoPosterImageView: View {
   }
 
   private var effectiveTier: MarcoPosterDecodeTier {
-    decodeTier ?? MarcoPosterImageCache.recommendedTier(
-      preferHd: preferHd,
-      isLandscape: isLandscape,
-      smartHeroFraming: smartHeroFraming
-    )
+    resolvedTier
   }
 
   private var identityKey: String {
-    MarcoPosterImageCache.shared.cacheKey(
-      urlString: urlString,
-      title: title,
-      year: year,
-      preferHd: preferHd,
-      isLandscape: isLandscape,
-      tier: effectiveTier
-    )
+    resolvedIdentityKey
   }
 
   private func isPortraitImage(_ img: NSImage) -> Bool {
@@ -1892,18 +1884,21 @@ struct MarcoPosterImageView: View {
   }
 
   var body: some View {
-    let syncCached = MarcoPosterImageCache.shared.cachedImageSync(
-      rawUrl: urlString,
-      title: title,
-      year: year,
-      preferHd: preferHd,
-      isLandscape: isLandscape,
-      tier: effectiveTier,
-      allowSmallerFallback: true
-    )
-    let activeImage: NSImage? = (loadedKey == identityKey)
-      ? (loadedImage ?? syncCached)
-      : (syncCached ?? loadedImage)
+    let activeImage: NSImage?
+    if loadedKey == identityKey, let ready = loadedImage {
+      activeImage = ready
+    } else {
+      let syncCached = MarcoPosterImageCache.shared.cachedImageSync(
+        rawUrl: urlString,
+        title: title,
+        year: year,
+        preferHd: preferHd,
+        isLandscape: isLandscape,
+        tier: effectiveTier,
+        allowSmallerFallback: true
+      )
+      activeImage = syncCached ?? loadedImage
+    }
 
     ZStack {
       posterPlaceholder
@@ -1923,12 +1918,13 @@ struct MarcoPosterImageView: View {
                 .opacity(0.72)
             }
             .clipped()
+            .drawingGroup()
         } else {
           Color.clear
             .overlay(alignment: alignment) {
               Image(nsImage: img)
                 .resizable()
-                .interpolation(.high)
+                .interpolation(effectiveTier == .card ? .medium : .high)
                 .aspectRatio(contentMode: contentMode)
             }
             .clipped()
@@ -2058,7 +2054,9 @@ struct MarcoPosterImageView: View {
 
 private final class MarcoActiveHoverTrackingNSView: NSView {
   var onNormalizedMove: ((CGPoint) -> Void)?
+  var onScrollCancel: (() -> Void)?
   private var trackingArea: NSTrackingArea?
+  private var scrollStartObserver: NSObjectProtocol?
   private var lastReported: CGPoint = .zero
 
   override var isFlipped: Bool { true }
@@ -2084,6 +2082,13 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
     trackingArea = area
   }
 
+  private func removeScrollStartObserver() {
+    if let observer = scrollStartObserver {
+      NotificationCenter.default.removeObserver(observer)
+      scrollStartObserver = nil
+    }
+  }
+
   override func viewWillMove(toWindow newWindow: NSWindow?) {
     super.viewWillMove(toWindow: newWindow)
     if newWindow == nil {
@@ -2091,22 +2096,59 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
         removeTrackingArea(existing)
         trackingArea = nil
       }
+      removeScrollStartObserver()
       onNormalizedMove = nil
+      onScrollCancel = nil
       lastReported = .zero
     }
   }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
+    removeScrollStartObserver()
     guard let win = window else { return }
+    MarcoScrollActivityMonitor.shared.startIfNeeded()
+    if MarcoScrollActivityMonitor.shared.isScrolling {
+      DispatchQueue.main.async { [weak self] in
+        MainActor.assumeIsolated {
+          self?.onScrollCancel?()
+        }
+      }
+      return
+    }
+    scrollStartObserver = NotificationCenter.default.addObserver(
+      forName: .marcoLiveScrollDidStart,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.onScrollCancel?()
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.onScrollCancel?()
+        }
+      }
+    }
     win.acceptsMouseMovedEvents = true
     DispatchQueue.main.async { [weak self] in
-      guard let self = self, let activeWin = self.window else { return }
-      self.reportWindowPoint(activeWin.mouseLocationOutsideOfEventStream, force: true)
+      MainActor.assumeIsolated {
+        guard let self = self,
+              let activeWin = self.window,
+              !MarcoScrollActivityMonitor.shared.isScrolling else {
+          return
+        }
+        self.reportWindowPoint(activeWin.mouseLocationOutsideOfEventStream, force: true)
+      }
     }
   }
 
   override func mouseMoved(with event: NSEvent) {
+    if MarcoScrollActivityMonitor.shared.isScrolling {
+      onScrollCancel?()
+      return
+    }
     reportWindowPoint(event.locationInWindow, force: false)
   }
 
@@ -2129,16 +2171,19 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
 @MainActor
 private struct MarcoActiveHoverMouseTracker: NSViewRepresentable {
   let onNormalizedMove: (CGPoint) -> Void
+  let onScrollCancel: () -> Void
 
   func makeNSView(context: Context) -> MarcoActiveHoverTrackingNSView {
     let view = MarcoActiveHoverTrackingNSView(frame: .zero)
     view.wantsLayer = false
     view.onNormalizedMove = onNormalizedMove
+    view.onScrollCancel = onScrollCancel
     return view
   }
 
   func updateNSView(_ nsView: MarcoActiveHoverTrackingNSView, context: Context) {
     nsView.onNormalizedMove = onNormalizedMove
+    nsView.onScrollCancel = onScrollCancel
   }
 }
 
@@ -2165,9 +2210,10 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
     )
   }
 
+  @ViewBuilder
   private var specularSheenOverlay: some View {
-    ZStack {
-      if isHovered {
+    if isHovered {
+      ZStack {
         // Glossy specular radial hotspot following pointer
         RadialGradient(
           colors: [
@@ -2193,25 +2239,36 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
-      }
 
-      // Luminous directional hairline rim
+        // Luminous directional hairline rim
+        clipShape
+          .strokeBorder(
+            LinearGradient(
+              colors: [
+                Color.white.opacity(0.52),
+                Color.white.opacity(0.18),
+                Color.white.opacity(0.34),
+              ],
+              startPoint: sheenCenter,
+              endPoint: .bottomTrailing
+            ),
+            lineWidth: 1.15
+          )
+      }
+      .clipShape(clipShape)
+      .allowsHitTesting(false)
+    } else {
       clipShape
-        .strokeBorder(
-          LinearGradient(
-            colors: [
-              Color.white.opacity(isHovered ? 0.52 : 0.14),
-              Color.white.opacity(isHovered ? 0.18 : 0.06),
-              Color.white.opacity(isHovered ? 0.34 : 0.10),
-            ],
-            startPoint: isHovered ? sheenCenter : .topLeading,
-            endPoint: .bottomTrailing
-          ),
-          lineWidth: isHovered ? 1.15 : 0.8
-        )
+        .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
+        .allowsHitTesting(false)
     }
-    .clipShape(clipShape)
-    .allowsHitTesting(false)
+  }
+
+  private func cancelHoverForScroll() {
+    guard isHovered else { return }
+    isHovered = false
+    pointerNorm = .zero
+    onHoverChanged?(false)
   }
 
   func body(content: Content) -> some View {
@@ -2221,9 +2278,14 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
       }
       .overlay {
         if isHovered {
-          MarcoActiveHoverMouseTracker { norm in
-            pointerNorm = norm
-          }
+          MarcoActiveHoverMouseTracker(
+            onNormalizedMove: { norm in
+              pointerNorm = norm
+            },
+            onScrollCancel: {
+              cancelHoverForScroll()
+            }
+          )
         }
       }
       .rotation3DEffect(
@@ -2239,20 +2301,27 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
       .scaleEffect(isHovered ? liftScale : 1.0)
       .offset(y: isHovered ? liftY : 0)
       .shadow(
-        color: (glowColor ?? Color.black).opacity(isHovered ? 0.46 : 0.22),
-        radius: isHovered ? 20 : 8,
+        color: isHovered ? (glowColor ?? Color.black).opacity(0.46) : .clear,
+        radius: isHovered ? 20 : 0,
         x: isHovered ? (-pointerNorm.x * 10) : 0,
-        y: isHovered ? (14 - pointerNorm.y * 6) : 5
+        y: isHovered ? (14 - pointerNorm.y * 6) : 0
       )
       .zIndex(isHovered ? 20 : 0)
       .animation(.interactiveSpring(response: 0.24, dampingFraction: 0.78), value: isHovered)
       .animation(.interactiveSpring(response: 0.14, dampingFraction: 0.86), value: pointerNorm)
       .onHover { hovering in
-        isHovered = hovering
-        if !hovering {
+        if hovering {
+          guard !MarcoScrollActivityMonitor.shared.isScrolling else { return }
+          if !isHovered {
+            isHovered = true
+            onHoverChanged?(true)
+          }
+        } else {
+          guard isHovered else { return }
+          isHovered = false
           pointerNorm = .zero
+          onHoverChanged?(false)
         }
-        onHoverChanged?(hovering)
       }
   }
 }
@@ -2284,17 +2353,18 @@ extension View {
 
 @MainActor
 struct MarcoVideoCardView: View {
-  @ObservedObject var store: MarcoAppStore
+  let store: MarcoAppStore
   let video: MarcoVideo
   var resolveCurated: Bool = false
   var showSiteBadge: Bool = false
   var fixedWidth: CGFloat? = nil
+  var subtitleMode: String? = nil
 
   @State private var isHovered = false
   @State private var cachedAccent: Color? = nil
 
   private var subtitleText: String {
-    switch store.settings.cardSubtitleMode.lowercased() {
+    switch (subtitleMode ?? store.settings.cardSubtitleMode).lowercased() {
     case "none":
       return ""
     case "year_area":
@@ -2427,12 +2497,7 @@ struct MarcoVideoCardView: View {
         videoId: video.id,
         siteKey: video.siteKey,
         cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
-        onDominantColor: { detected in
-          cachedAccent = detected
-          if isHovered {
-            MarcoAmbientBackdropStore.shared.updateColor(detected)
-          }
-        }
+        decodeTier: .card
       )
 
       LinearGradient(
