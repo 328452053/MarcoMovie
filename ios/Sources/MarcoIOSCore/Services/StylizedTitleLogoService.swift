@@ -477,8 +477,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
         }
 
-        // Strict privacy isolation: never query external metadata/search services for private space items.
-        if isPrivate {
+        // Strict privacy isolation: never query external metadata/search services for private space items,
+        // and never hit live external image search for offline synthetic simulator demo fixtures.
+        let lowerVidId = video.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isPrivate || lowerVidId.hasPrefix("demo_") || lowerVidId.hasPrefix("sim_") {
             recordMiss(missKey)
             return nil
         }
@@ -532,9 +534,29 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     // MARK: - Pure Static Parsers (Deterministic & Testable)
 
+    private static let bingLogoSpamTokens: [String] = [
+        "教育", "培训", "有限公司", "集团", "科技", "学校", "学院", "医院", "招聘",
+        "银行", "房产", "律师", "地产", "建材", "医疗", "装修", "餐饮", "物流",
+        "素材", "模板", "千图", "摄图", "昵图", "包图", "我图", "觅知", "千库",
+        "58pic", "ibaotu", "699pic", "nipic", "51miz", "pngtree", "vecteezy",
+    ]
+
+    private static let bingEntertainmentCues: [String] = [
+        "电影", "电视", "剧集", "动漫", "番剧", "动画", "影院", "片名", "海报",
+        "clearlogo", "tmdb", "fanart", "douban", "imdb", "movie", "series", "anime", "film", "drama",
+    ]
+
     /// Extracts prioritized transparent logo candidate URLs (`murl`) from Bing `images/async` HTML.
-    public static func parseBingTransparentLogoCandidates(html: String) -> [String] {
+    public static func parseBingTransparentLogoCandidates(
+        html: String,
+        targetTitle: String = ""
+    ) -> [String] {
         guard !html.isEmpty else { return [] }
+        let normTarget = CuratedDiscoveryService.normalizeMatchKey(targetTitle)
+        let targetCjkChars: [Character] = normTarget.filter { ch in
+            guard let scalar = ch.unicodeScalars.first else { return false }
+            return (0x4E00...0x9FFF).contains(scalar.value)
+        }
         var seen = Set<String>()
         var candidates: [(url: String, priority: Int, index: Int)] = []
 
@@ -552,10 +574,16 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let rawAttr = decodeHtmlEntities(String(html[swiftRange]))
 
             var murl = ""
-            if let obj = (try? JSONSerialization.jsonObject(with: Data(rawAttr.utf8))) as? [String: Any],
-               let directMurl = obj["murl"] as? String
-            {
-                murl = directMurl.trimmingCharacters(in: .whitespacesAndNewlines)
+            var cardTitle = ""
+            var cardDesc = ""
+            var cardPurl = ""
+            if let obj = (try? JSONSerialization.jsonObject(with: Data(rawAttr.utf8))) as? [String: Any] {
+                if let directMurl = obj["murl"] as? String {
+                    murl = directMurl.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                cardTitle = (obj["t"] as? String) ?? ""
+                cardDesc = (obj["desc"] as? String) ?? ""
+                cardPurl = (obj["purl"] as? String) ?? ""
             } else if let mMatch = bingMurlRegex.firstMatch(in: rawAttr, range: NSRange(rawAttr.startIndex..., in: rawAttr)),
                       let mRange = Range(mMatch.range(at: 1), in: rawAttr)
             {
@@ -571,6 +599,34 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 continue
             }
 
+            let metaLower = "\(cardTitle) \(cardDesc) \(cardPurl) \(murl)".lowercased()
+            if bingLogoSpamTokens.contains(where: { metaLower.contains($0) }) {
+                continue
+            }
+
+            var relevanceBonus = 0
+            if !normTarget.isEmpty {
+                let normMeta = CuratedDiscoveryService.normalizeMatchKey("\(cardTitle) \(cardDesc) \(cardPurl) \(murl)")
+                let exactMatch = !normMeta.isEmpty && normMeta.contains(normTarget)
+                let cjkOverlapOk: Bool = {
+                    guard targetCjkChars.count >= 2 else { return false }
+                    let hits = targetCjkChars.filter { normMeta.contains($0) }.count
+                    let needed = max(2, Int(ceil(Double(targetCjkChars.count) * 0.72)))
+                    return hits >= needed
+                }()
+                let hasEntertainmentCue = bingEntertainmentCues.contains(where: { metaLower.contains($0) })
+                guard exactMatch || (cjkOverlapOk && hasEntertainmentCue) else {
+                    continue
+                }
+                if exactMatch && hasEntertainmentCue {
+                    relevanceBonus = 4
+                } else if exactMatch {
+                    relevanceBonus = 2
+                } else {
+                    relevanceBonus = 1
+                }
+            }
+
             let pathLower = (URLComponents(string: murl)?.path ?? lower).lowercased()
             let isPng = pathLower.hasSuffix(".png")
             let hasLogoHint = lower.contains("clearlogo") || lower.contains("logo")
@@ -578,13 +634,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
             let priority: Int
             if isPng && hasLogoHint {
-                priority = 3
+                priority = 3 + relevanceBonus
             } else if isPng {
-                priority = 2
+                priority = 2 + relevanceBonus
             } else if hasLogoHint || hasPngHint {
-                priority = 1
+                priority = 1 + relevanceBonus
             } else {
-                priority = 0
+                priority = relevanceBonus
             }
             candidates.append((murl, priority, candidates.count))
         }
@@ -719,9 +775,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     ) async -> StylizedLogoResolved? {
         let query: String
         if cleanedTitle.count <= 3 && !year.isEmpty {
-            query = "\(cleanedTitle) \(year) logo png"
+            query = "\"\(cleanedTitle)\" \(year) 电影 电视剧 logo png -教育 -培训 -公司 -企业 -科技"
         } else {
-            query = "\(cleanedTitle) logo png"
+            query = "\"\(cleanedTitle)\" 电影 电视剧 logo png -教育 -培训 -公司 -企业 -科技"
         }
         let encQuery = Self.encodeQueryParam(query)
         guard let url = URL(
@@ -745,7 +801,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 return []
             }
             let html = String(decoding: data, as: UTF8.self)
-            return Self.parseBingTransparentLogoCandidates(html: html)
+            return Self.parseBingTransparentLogoCandidates(html: html, targetTitle: cleanedTitle)
         }
 
         var candidateUrls = await fetchCandidatesHtml()

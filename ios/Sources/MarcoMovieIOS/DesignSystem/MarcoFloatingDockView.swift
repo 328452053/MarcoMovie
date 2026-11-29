@@ -728,11 +728,11 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             self.scrubbingLoupeGlassView = UIVisualEffectView(effect: loupeGlass)
         } else {
             self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-            self.scrubbingLoupeGlassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            self.scrubbingLoupeGlassView = UIVisualEffectView(effect: nil)
         }
         #else
         self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        self.scrubbingLoupeGlassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        self.scrubbingLoupeGlassView = UIVisualEffectView(effect: nil)
         #endif
 
         super.init(frame: frame)
@@ -891,7 +891,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             effectView.layer.cornerCurve = .continuous
             effectView.clipsToBounds = true
 
-            scrubbingLoupeGlassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+            scrubbingLoupeGlassView.effect = nil
             scrubbingLoupeGlassView.layer.cornerCurve = .continuous
             scrubbingLoupeGlassView.clipsToBounds = true
         }
@@ -941,7 +941,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             ? UIColor.white.withAlphaComponent(0.11)
             : UIColor.black.withAlphaComponent(0.065)
 
-        scrubbingLoupeShadowView.layer.shadowOpacity = isDark ? 0.22 : 0.14
+        scrubbingLoupeShadowView.layer.shadowOpacity = isDark ? 0.24 : 0.14
 
         if Self.usesNativeGlass26 {
             effectView.layer.borderWidth = 0
@@ -956,18 +956,21 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
                 .withAlphaComponent(isDark ? 0.16 : 0.10)
                 .cgColor
 
-            scrubbingLoupeGlassView.layer.borderWidth = isDark ? 1.0 : 1.0
+            scrubbingLoupeGlassView.layer.borderWidth = 1.25
             scrubbingLoupeGlassView.layer.borderColor = UIColor.white
-                .withAlphaComponent(isDark ? 0.42 : 0.85)
+                .withAlphaComponent(isDark ? 0.56 : 0.92)
                 .cgColor
-            scrubbingLoupeGlassView.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+            scrubbingLoupeGlassView.contentView.backgroundColor = isDark
+                ? UIColor.white.withAlphaComponent(0.045)
+                : UIColor.white.withAlphaComponent(0.14)
             scrubbingLoupeSpecularLayer.isHidden = false
             scrubbingLoupeSpecularLayer.colors = [
-                UIColor.white.withAlphaComponent(isDark ? 0.24 : 0.40).cgColor,
-                UIColor.white.withAlphaComponent(0.02).cgColor,
-                UIColor.white.withAlphaComponent(isDark ? 0.10 : 0.18).cgColor,
+                UIColor.white.withAlphaComponent(isDark ? 0.36 : 0.66).cgColor,
+                UIColor.white.withAlphaComponent(isDark ? 0.06 : 0.14).cgColor,
+                UIColor.clear.cgColor,
+                UIColor.white.withAlphaComponent(isDark ? 0.18 : 0.34).cgColor,
             ]
-            scrubbingLoupeSpecularLayer.locations = [0.0, 0.52, 1.0]
+            scrubbingLoupeSpecularLayer.locations = [0.0, 0.24, 0.56, 1.0]
         }
 
         for slot in slotViews {

@@ -445,9 +445,13 @@ public final class SettingsSplitViewController: UIViewController,
 
         inlineSearchBar.translatesAutoresizingMaskIntoConstraints = false
         inlineSearchBar.searchBarStyle = .minimal
-        inlineSearchBar.placeholder = "搜索设置项（如：弹幕、夸克、WebDAV...）"
+        inlineSearchBar.placeholder = "搜索设置项（弹幕 / 夸克 / WebDAV）"
         inlineSearchBar.returnKeyType = .search
         inlineSearchBar.delegate = self
+        inlineSearchBar.searchTextField.backgroundColor = MarcoColors.subtleFill
+        inlineSearchBar.searchTextField.layer.cornerRadius = 11
+        inlineSearchBar.searchTextField.layer.cornerCurve = .continuous
+        inlineSearchBar.searchTextField.clipsToBounds = true
         view.addSubview(inlineSearchBar)
 
         masterTableView.translatesAutoresizingMaskIntoConstraints = false

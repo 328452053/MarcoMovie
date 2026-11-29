@@ -1561,6 +1561,25 @@ final class V3CompatAndMediaTests: XCTestCase {
         )
         XCTAssertNil(resolvedPrivMissing)
         XCTAssertTrue(requestedUrls.value.isEmpty, "Private space must never call external TMDB/Bing APIs")
+
+        // Bing Tier 3 anti-spam & film title relevance filtering
+        let bingSampleHtml = """
+        <a m="{&quot;murl&quot;:&quot;https://cdn.marco.test/horizon_edu_logo.png&quot;,&quot;t&quot;:&quot;HORIZON 地平线教育培训 LOGO&quot;,&quot;desc&quot;:&quot;教育培训机构品牌标识&quot;}"></a>
+        <a m="{&quot;murl&quot;:&quot;https://cdn.marco.test/interstellar_clearlogo.png&quot;,&quot;t&quot;:&quot;星际穿越 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>
+        """
+        let filteredForHorizon = StylizedTitleLogoService.parseBingTransparentLogoCandidates(
+            html: bingSampleHtml,
+            targetTitle: "星际地平线：远航纪元"
+        )
+        XCTAssertTrue(
+            filteredForHorizon.isEmpty,
+            "Corporate/education spam logos must be rejected by Bing clearlogo relevance filter"
+        )
+        let filteredForInterstellar = StylizedTitleLogoService.parseBingTransparentLogoCandidates(
+            html: bingSampleHtml,
+            targetTitle: "星际穿越"
+        )
+        XCTAssertEqual(filteredForInterstellar, ["https://cdn.marco.test/interstellar_clearlogo.png"])
         #endif
 
         // 6c. `CmsParser.parseListing` extracts `vod_pic_slide` -> `backdropUrl` & `vod_logo` -> `logoUrl` (JSON & XML)

@@ -842,6 +842,10 @@ public final class LiveTvViewController: UIViewController,
         inlineSearchBar.placeholder = "筛选频道名称、分组或节目名"
         inlineSearchBar.returnKeyType = .search
         inlineSearchBar.delegate = self
+        inlineSearchBar.searchTextField.backgroundColor = MarcoColors.subtleFill
+        inlineSearchBar.searchTextField.layer.cornerRadius = 11
+        inlineSearchBar.searchTextField.layer.cornerCurve = .continuous
+        inlineSearchBar.searchTextField.clipsToBounds = true
         view.addSubview(inlineSearchBar)
 
         topBarWrapper.translatesAutoresizingMaskIntoConstraints = false
