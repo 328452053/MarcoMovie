@@ -2462,12 +2462,13 @@ public final class CmsClient: @unchecked Sendable {
                         if Task.isCancelled || raceState.hasWinner {
                             return false
                         }
-                        if let detail = try? await Self.withTimeout(
+                        let detailOpt: CmsVideo? = try? await Self.withTimeout(
                             seconds: detailTimeout,
                             timeoutMessage: "片源详情加载超时"
                         ) {
                             try await self.fetchDetail(site: cand.site, video: cand.video, storage: storage)
-                        },
+                        }
+                        if let detail = detailOpt,
                            !detail.lines.isEmpty,
                            detail.lines.contains(where: { !$0.episodes.isEmpty })
                         {
