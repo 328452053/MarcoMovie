@@ -899,6 +899,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
     private let store: AppStateStore
 
+    private let inlineHeaderView = MarcoInlinePageHeaderView(title: "我的片库")
+    private var compactSegmentTopConstraint: NSLayoutConstraint?
+    private var regularSegmentTopConstraint: NSLayoutConstraint?
+    private var isRegularHeaderLayoutActive: Bool?
+
     private let segmentContainer = UIView()
     private var segmentLeadingConstraint: NSLayoutConstraint?
     private var segmentTrailingConstraint: NSLayoutConstraint?
@@ -918,6 +923,10 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     private var activeSegment: LibrarySegment = .favorites
     private var cachedDownloads: [DownloadTask] = []
     private var expandedSeriesKeys: Set<String> = []
+
+    public var pageTitleTopViewForTesting: UIView {
+        inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
+    }
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -957,6 +966,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     public override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "我的片库"
+        navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
         setupSegmentHeader()
@@ -967,7 +977,9 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         setupUndoToastBar()
         configureDataSource()
         observeUpdates()
+        applyAdaptiveHeaderLayout(for: traitCollection)
         applyCompactBottomInset()
+        updateNavigationBarItems(historyNonEmpty: false)
 
         segmentedControl.selectedSegmentIndex = activeSegment.rawValue
         reloadData()
@@ -981,9 +993,20 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            applyAdaptiveHeaderLayout(for: traitCollection)
             applyCompactBottomInset()
             collectionView.collectionViewLayout.invalidateLayout()
         }
+    }
+
+    private func applyAdaptiveHeaderLayout(for traits: UITraitCollection) {
+        let isRegular = traits.horizontalSizeClass == .regular
+        guard isRegular != isRegularHeaderLayoutActive else { return }
+        isRegularHeaderLayoutActive = isRegular
+
+        inlineHeaderView.isHidden = isRegular
+        compactSegmentTopConstraint?.isActive = !isRegular
+        regularSegmentTopConstraint?.isActive = isRegular
     }
 
     private func updateSegmentHorizontalInsets() {
@@ -1004,6 +1027,9 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     // MARK: - View Setup
 
     private func setupSegmentHeader() {
+        inlineHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(inlineHeaderView)
+
         segmentContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(segmentContainer)
 
@@ -1020,8 +1046,20 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         segmentLeadingConstraint = leadingC
         segmentTrailingConstraint = trailingC
 
+        compactSegmentTopConstraint = segmentContainer.topAnchor.constraint(
+            equalTo: inlineHeaderView.bottomAnchor,
+            constant: 10
+        )
+        regularSegmentTopConstraint = segmentContainer.topAnchor.constraint(
+            equalTo: guide.topAnchor,
+            constant: 8
+        )
+
         NSLayoutConstraint.activate([
-            segmentContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
+            inlineHeaderView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            inlineHeaderView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+
             leadingC,
             trailingC,
             segmentContainer.heightAnchor.constraint(equalToConstant: 36),
@@ -1483,6 +1521,14 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         )
         addItem.accessibilityLabel = "添加资源库"
 
+        let addGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+            symbol: "plus",
+            title: "添加资源",
+            accessibilityLabel: "添加资源库"
+        ) { [weak self] in
+            self?.presentAddResourceLibrary()
+        }
+
         if historyNonEmpty {
             let clearItem = UIBarButtonItem(
                 title: "清空",
@@ -1492,8 +1538,19 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             )
             clearItem.tintColor = MarcoColors.destructive
             navigationItem.rightBarButtonItems = [addItem, clearItem]
+
+            let clearGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+                symbol: "trash",
+                title: "清空",
+                accessibilityLabel: "清空观看历史",
+                tintColor: MarcoColors.destructive
+            ) { [weak self] in
+                self?.confirmClearWatchHistory()
+            }
+            inlineHeaderView.setTrailingViews([clearGlassBtn, addGlassBtn])
         } else {
             navigationItem.rightBarButtonItems = [addItem]
+            inlineHeaderView.setTrailingViews([addGlassBtn])
         }
     }
 

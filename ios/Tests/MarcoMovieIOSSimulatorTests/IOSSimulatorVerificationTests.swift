@@ -1227,5 +1227,400 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Sim Test 6: V3 Rex Seamless Hero, Immersive Detail, Compact Inline Headers, 3D Studio Helix & Oversized Dock Loupe
+
+    func testSim06_V3RexHeroDetailCompactInlineHeadersStudio3DAndOversizedDockLoupe() async throws {
+        let (prefix, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        // 1. Home Rex Seamless Fusion & Zero Header Blur Bar
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.85)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing after presentDemoScreen(\"home\")"
+        )
+        XCTAssertFalse(
+            homeVC.heroHasBottomDissolveLayerForTesting,
+            "Home Hero must NOT mount per-cell bottom dissolve seam layer"
+        )
+        XCTAssertTrue(
+            homeVC.isHeroCenteredForTesting,
+            "Home Hero must use centered dramatic Rex editorial composition"
+        )
+        XCTAssertFalse(
+            homeVC.hasHeaderBlurBarForTesting,
+            "Home must NOT mount a solid/blur header bar at top"
+        )
+
+        let depthTitleView = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.cinema.depth_title", in: homeVC.view),
+            "CinemaDepthTitleView (marco.cinema.depth_title) must be mounted in Home hero"
+        )
+        XCTAssertTrue(
+            depthTitleView is CinemaDepthTitleView,
+            "Expected marco.cinema.depth_title view to be CinemaDepthTitleView"
+        )
+        XCTAssertGreaterThan(depthTitleView.bounds.width, 40, "Home CinemaDepthTitleView width collapsed")
+
+        // Scroll Home down 560pt and verify header blur bar remains absent
+        let homeCV = homeVC.collectionViewForTesting
+        let scrollTargetY = min(max(0, homeCV.contentSize.height - homeCV.bounds.height), CGFloat(560))
+        homeCV.setContentOffset(CGPoint(x: 0, y: scrollTargetY), animated: false)
+        homeCV.layoutIfNeeded()
+        await settle(seconds: 0.25)
+        XCTAssertFalse(
+            homeVC.hasHeaderBlurBarForTesting,
+            "Home must keep zero header blur bar even after scrolling down 560pt"
+        )
+        homeVC.scrollToTop(animated: false)
+        homeCV.layoutIfNeeded()
+        await settle(seconds: 0.2)
+
+        // 2. VideoDetail Immersive Hero, Zero Blank Gap, Hidden Nav Bar & Non-Empty Episode Stills
+        coordinator.presentDemoScreen("detail")
+        await settle(seconds: 0.85)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let detailVC = try XCTUnwrap(
+            findDescendant(ofType: VideoDetailViewController.self, in: coordinator),
+            "VideoDetailViewController missing after presentDemoScreen(\"detail\")"
+        )
+        detailVC.view.setNeedsLayout()
+        detailVC.view.layoutIfNeeded()
+        for cv in findAllSubviews(ofType: UICollectionView.self, in: detailVC.view) {
+            cv.layoutIfNeeded()
+        }
+
+        XCTAssertTrue(
+            detailVC.heroUsesAlphaMaskForTesting,
+            "VideoDetail hero artwork must dissolve seamlessly via alpha mask (zero horizontal seam)"
+        )
+        XCTAssertTrue(
+            detailVC.isDetailNavigationBarHiddenForTesting,
+            "VideoDetail must keep UINavigationBar hidden for edge-to-edge immersive canvas"
+        )
+        XCTAssertGreaterThanOrEqual(
+            detailVC.floatingBackButtonForTesting.bounds.width,
+            36,
+            "VideoDetail floating Liquid Glass back button must be >= 36pt wide"
+        )
+
+        let gap = detailVC.synopsisToPrimaryActionGapForTesting
+        XCTAssertGreaterThanOrEqual(gap, 0, "Synopsis-to-Play gap invalid: \(gap)")
+        XCTAssertLessThan(
+            gap,
+            40.0,
+            "Synopsis-to-Play gap must stay compact < 40pt (got \(gap)pt) — no giant blank gap!"
+        )
+        XCTAssertGreaterThan(
+            detailVC.loadedEpisodeStillCountForTesting,
+            0,
+            "Episode still cards must render non-empty artwork"
+        )
+
+        let detailNav = try XCTUnwrap(
+            detailVC.navigationController,
+            "VideoDetailViewController must reside inside a UINavigationController"
+        )
+        let detailPopGesture = try XCTUnwrap(
+            detailNav.interactivePopGestureRecognizer,
+            "VideoDetail UINavigationController must expose interactivePopGestureRecognizer"
+        )
+        XCTAssertTrue(
+            detailPopGesture.isEnabled,
+            "VideoDetail left-edge interactivePopGestureRecognizer must stay enabled when nav bar is hidden"
+        )
+        XCTAssertNotNil(
+            detailPopGesture.delegate,
+            "VideoDetail interactivePopGestureRecognizer must retain a non-nil delegate"
+        )
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.25)
+
+        // 3. Live, Library, Settings Compact Inline Headers (iPhone)
+        if !isPad {
+            let safeTop = window.safeAreaInsets.top
+
+            // Live
+            coordinator.presentDemoScreen("live")
+            await settle(seconds: 0.55)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            let liveVC = try XCTUnwrap(
+                findDescendant(ofType: LiveTvViewController.self, in: coordinator),
+                "LiveTvViewController missing after presentDemoScreen(\"live\")"
+            )
+            liveVC.view.layoutIfNeeded()
+            XCTAssertEqual(
+                liveVC.navigationController?.isNavigationBarHidden,
+                true,
+                "iPhone Live root tab must hide UINavigationBar in favor of compact inline header"
+            )
+            let liveTitleView = liveVC.pageTitleTopViewForTesting
+            let liveTitleFrame = liveTitleView.convert(liveTitleView.bounds, to: window)
+            XCTAssertLessThanOrEqual(
+                liveTitleFrame.minY - safeTop,
+                28.0,
+                "iPhone Live inline title must align tightly below safeAreaInsets.top (delta=\(liveTitleFrame.minY - safeTop)pt)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                liveTitleFrame.minY,
+                safeTop - 2.0,
+                "iPhone Live inline title must not clip above safeAreaInsets.top (minY=\(liveTitleFrame.minY), safeTop=\(safeTop))"
+            )
+
+            // Library
+            coordinator.presentDemoScreen("library")
+            await settle(seconds: 0.55)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            let libraryVC = try XCTUnwrap(
+                findDescendant(ofType: LibraryViewController.self, in: coordinator),
+                "LibraryViewController missing after presentDemoScreen(\"library\")"
+            )
+            libraryVC.view.layoutIfNeeded()
+            XCTAssertEqual(
+                libraryVC.navigationController?.isNavigationBarHidden,
+                true,
+                "iPhone Library root tab must hide UINavigationBar in favor of compact inline header"
+            )
+            let libTitleView = libraryVC.pageTitleTopViewForTesting
+            let libTitleFrame = libTitleView.convert(libTitleView.bounds, to: window)
+            XCTAssertLessThanOrEqual(
+                libTitleFrame.minY - safeTop,
+                28.0,
+                "iPhone Library inline title must align tightly below safeAreaInsets.top (delta=\(libTitleFrame.minY - safeTop)pt)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                libTitleFrame.minY,
+                safeTop - 2.0,
+                "iPhone Library inline title must not clip above safeAreaInsets.top (minY=\(libTitleFrame.minY), safeTop=\(safeTop))"
+            )
+
+            // Settings
+            coordinator.presentDemoScreen("settings")
+            await settle(seconds: 0.55)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            let settingsVC = try XCTUnwrap(
+                findDescendant(ofType: SettingsSplitViewController.self, in: coordinator),
+                "SettingsSplitViewController missing after presentDemoScreen(\"settings\")"
+            )
+            settingsVC.view.layoutIfNeeded()
+            let settingsNav = try XCTUnwrap(
+                settingsVC.navigationController,
+                "iPhone SettingsSplitViewController must reside inside a UINavigationController"
+            )
+            XCTAssertTrue(
+                settingsNav.isNavigationBarHidden,
+                "iPhone Settings root tab must hide UINavigationBar in favor of compact inline header"
+            )
+            let settingsTitleView = settingsVC.pageTitleTopViewForTesting
+            let settingsTitleFrame = settingsTitleView.convert(settingsTitleView.bounds, to: window)
+            XCTAssertLessThanOrEqual(
+                settingsTitleFrame.minY - safeTop,
+                28.0,
+                "iPhone Settings inline title must align tightly below safeAreaInsets.top (delta=\(settingsTitleFrame.minY - safeTop)pt)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                settingsTitleFrame.minY,
+                safeTop - 2.0,
+                "iPhone Settings inline title must not clip above safeAreaInsets.top (minY=\(settingsTitleFrame.minY), safeTop=\(safeTop))"
+            )
+
+            // Push secondary Settings detail VC -> normal compact single-row nav bar & pop gesture enabled
+            let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+            settingsNav.pushViewController(appearanceVC, animated: false)
+            await settle(seconds: 0.35)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            XCTAssertFalse(
+                settingsNav.isNavigationBarHidden,
+                "Pushed Settings secondary page must show compact single-row navigation bar"
+            )
+            XCTAssertEqual(
+                settingsNav.interactivePopGestureRecognizer?.isEnabled,
+                true,
+                "Pushed Settings secondary page must keep interactivePopGestureRecognizer enabled"
+            )
+            settingsNav.popToRootViewController(animated: false)
+            await settle(seconds: 0.25)
+        }
+
+        // 4. Studio Gallery 3D Ribbon Helix (StudioRibbonHelixViewController)
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.45)
+        coordinator.pushStudioRibbonHelix(
+            initialPresetId: "marvel",
+            customTitle: "制片厂画廊",
+            customSubtitle: "漫威宇宙 · 3D 飘带画廊",
+            initialVideos: SimulatorDemoFixtures.videos,
+            animated: false
+        )
+        await settle(seconds: 0.7)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let helixVC = try XCTUnwrap(
+            findDescendant(ofType: StudioRibbonHelixViewController.self, in: coordinator),
+            "StudioRibbonHelixViewController missing after pushStudioRibbonHelix"
+        )
+        helixVC.view.setNeedsLayout()
+        helixVC.view.layoutIfNeeded()
+
+        XCTAssertTrue(
+            helixVC.isHelixStageActive,
+            "StudioRibbonHelixViewController 3D CATransformLayer perspective stage must be active"
+        )
+        XCTAssertGreaterThanOrEqual(
+            helixVC.cardCount,
+            4,
+            "StudioRibbonHelixViewController must populate >= 4 studio poster cards (got \(helixVC.cardCount))"
+        )
+        XCTAssertEqual(helixVC.activePresetId, "marvel")
+        XCTAssertNotNil(helixVC.focusedVideo, "StudioRibbonHelixViewController must focus a valid video card")
+
+        let helixNav = try XCTUnwrap(
+            helixVC.navigationController,
+            "StudioRibbonHelixViewController must reside inside a UINavigationController"
+        )
+        XCTAssertTrue(
+            helixNav.isNavigationBarHidden,
+            "StudioRibbonHelixViewController must keep UINavigationBar hidden for edge-to-edge 3D stage"
+        )
+        let helixPopGesture = try XCTUnwrap(
+            helixNav.interactivePopGestureRecognizer,
+            "StudioRibbonHelix UINavigationController must expose interactivePopGestureRecognizer"
+        )
+        XCTAssertTrue(
+            helixPopGesture.isEnabled,
+            "StudioRibbonHelix left-edge interactivePopGestureRecognizer must stay enabled"
+        )
+        XCTAssertNotNil(
+            helixPopGesture.delegate,
+            "StudioRibbonHelix interactivePopGestureRecognizer must retain a non-nil delegate"
+        )
+
+        // Compact spiral zoom -> capture 13_studio_helix.png
+        helixVC.setZoomLevelForTesting(0.18)
+        helixVC.view.layoutIfNeeded()
+        await settle(seconds: 0.35)
+        try await captureWindow(window, filename: "\(prefix)_13_studio_helix.png", settleSeconds: 0.25)
+
+        // Expanded upright gallery zoom -> verify zoomLevel & capture 14_studio_helix_expanded.png
+        helixVC.setZoomLevelForTesting(0.95)
+        helixVC.view.layoutIfNeeded()
+        await settle(seconds: 0.35)
+        XCTAssertGreaterThanOrEqual(
+            helixVC.currentZoomLevel,
+            0.90,
+            "Expanded StudioRibbonHelix currentZoomLevel should be >= 0.90 (got \(helixVC.currentZoomLevel))"
+        )
+        try await captureWindow(window, filename: "\(prefix)_14_studio_helix_expanded.png", settleSeconds: 0.25)
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.35)
+
+        // 5. Dock Lowering, Symmetric Margins, Rex Sculpted 4 Icons & Oversized Protruding Liquid Glass Loupe (iPhone)
+        if !isPad {
+            coordinator.presentDemoScreen("home")
+            await settle(seconds: 0.45)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+
+            let dock = try XCTUnwrap(
+                findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
+                "MarcoFloatingDockView missing on iPhone Home"
+            )
+            dock.updateScrollCollapseProgress(0.0)
+            dock.settleCollapseProgress(0.0, animated: false)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            await settle(seconds: 0.2)
+
+            XCTAssertGreaterThan(
+                dock.alpha,
+                0.9,
+                "Floating Dock must be visible and expanded on Home (alpha=\(dock.alpha))"
+            )
+            XCTAssertTrue(
+                dock.hasRexSculptedTabIconsForTesting,
+                "Left 4 Dock tabs must use Rex sculpted solid+shadow icons"
+            )
+
+            let dockFrame = dock.convert(dock.bounds, to: window)
+            let bottomGap = window.bounds.maxY - dockFrame.maxY
+            XCTAssertGreaterThanOrEqual(
+                bottomGap,
+                10.0,
+                "Dock bottom gap too cramped: \(bottomGap)pt"
+            )
+            XCTAssertLessThanOrEqual(
+                bottomGap,
+                28.0,
+                "Dock must sit lower near bottom (~20pt), got \(bottomGap)pt"
+            )
+
+            let leadingMargin = dockFrame.minX - window.bounds.minX
+            let trailingMargin = window.bounds.maxX - dockFrame.maxX
+            XCTAssertLessThanOrEqual(
+                abs(leadingMargin - trailingMargin),
+                4.0,
+                "Dock horizontal margins must stay symmetric (leading=\(leadingMargin)pt, trailing=\(trailingMargin)pt)"
+            )
+
+            // Activate oversized protruding Liquid Glass Loupe preview & capture 15_dock_loupe.png
+            dock.setScrubbingPreviewForTesting(active: true, slotIndex: 1)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            await settle(seconds: 0.3)
+
+            let loupeView = dock.scrubbingLoupeViewForTesting
+            let loupeFrame = loupeView.convert(loupeView.bounds, to: window)
+            XCTAssertGreaterThan(
+                loupeFrame.height,
+                dockFrame.height + 10.0,
+                "Oversized Liquid Glass Loupe (\(loupeFrame.height)pt) must protrude taller than Dock (\(dockFrame.height)pt)"
+            )
+            try await captureWindow(window, filename: "\(prefix)_15_dock_loupe.png", settleSeconds: 0.25)
+
+            dock.setScrubbingPreviewForTesting(active: false, slotIndex: 0)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+        }
+    }
 }
 #endif

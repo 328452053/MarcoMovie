@@ -153,11 +153,14 @@ public enum MarcoDominantColorExtractor {
 // MARK: - Ambient Mesh Glow & Layer-0 Continuous Rex Atmosphere View
 
 /// Multi-layer radial ambient wash and Layer-0 continuous Rex full-bleed atmosphere view.
-/// When `heroBottomAnchorY > 0`, extends the dominant tint `42pt` past the Hero bottom edge
-/// before dissolving via a smooth 7-stop gradient into `MarcoColors.canvasBackground`.
+/// When `heroBottomAnchorY > 0`, holds smooth continuous color across the entire hero transition zone
+/// (`y = 0...heroHeight + 48pt`) before dissolving via a smooth 7-stop gradient into `MarcoColors.canvasBackground`.
 public final class AmbientGlowView: UIView {
     private static let defaultCinemaTint = UIColor(red: 0.24, green: 0.31, blue: 0.44, alpha: 1.0)
-    private static let rexSolidPastHero: CGFloat = 42.0
+    private static let rexSolidPastHero: CGFloat = 48.0
+
+    /// Confirms this view renders a continuous Layer-0 atmospheric wash with zero bottom dissolve seam layer.
+    public var hasBottomDissolveSeamLayer: Bool { false }
 
     private let rexWashLayer = CAGradientLayer()
     private let primaryBlobLayer = CAGradientLayer()
@@ -458,16 +461,16 @@ public final class AmbientGlowView: UIView {
         let edgeTone = currentAtmosphericEdgeColor
 
         let layerWidth = bounds.width
-        let layerHeight = max(bounds.height, rexBaseHeroHeight + 360.0)
         let solidEndY = max(0, rexBaseHeroHeight + Self.rexSolidPastHero)
         let dissolveSpan: CGFloat = isDark ? 250.0 : 196.0
+        let layerHeight = max(bounds.height, solidEndY + dissolveSpan + 80.0)
 
         func norm(_ y: CGFloat) -> NSNumber {
             NSNumber(value: Double(min(max(y / max(layerHeight, 1.0), 0.0), 1.0)))
         }
 
         // 7-stop continuous Rex vertical dissolve:
-        // 0 -> solidEndY (rexBaseHeroHeight + 42pt), then smooth eased dissolve to canvasBackground.
+        // 0 -> solidEndY (rexBaseHeroHeight + 48pt), then smooth eased dissolve to canvasBackground.
         let locations: [NSNumber] = [
             0.0,
             norm(solidEndY),

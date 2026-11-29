@@ -9,6 +9,46 @@ import Foundation
 public final class CspBridge: @unchecked Sendable {
     public static let shared = CspBridge()
 
+    public struct BackendEndpoint: Hashable, Sendable {
+        public var name: String
+        public var api: String
+        public var aesKey: String
+        public var aesIv: String
+        public var ua: String
+        public var token: String
+        public var isDomainPoolTxt: Bool
+
+        public init(
+            name: String,
+            api: String,
+            aesKey: String = "",
+            aesIv: String = "",
+            ua: String = "",
+            token: String = "",
+            isDomainPoolTxt: Bool = false
+        ) {
+            self.name = name
+            self.api = api
+            self.aesKey = aesKey
+            self.aesIv = aesIv
+            self.ua = ua
+            self.token = token
+            self.isDomainPoolTxt = isDomainPoolTxt
+        }
+
+        public func withApi(_ newApi: String, isDomainPoolTxt: Bool = false) -> BackendEndpoint {
+            BackendEndpoint(
+                name: name,
+                api: newApi,
+                aesKey: aesKey,
+                aesIv: aesIv,
+                ua: ua,
+                token: token,
+                isDomainPoolTxt: isDomainPoolTxt
+            )
+        }
+    }
+
     private static let mobileSafariUa =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
     private static let desktopSafariUa =
@@ -16,10 +56,17 @@ public final class CspBridge: @unchecked Sendable {
 
     private let session: URLSession
     private let customFetcher: CspTextFetcher?
+    private let customBytesFetcher: CspBytesFetcher?
     private let backendLock = NSLock()
-    private var homeBackendBySite: [String: String] = [:]
+    private var homeBackendBySite: [String: BackendEndpoint] = [:]
+    private var probedEndpointByOrigin: [String: String] = [:]
+    private var domainPoolCache: [String: [BackendEndpoint]] = [:]
 
-    public init(session: URLSession? = nil, textFetcher: CspTextFetcher? = nil) {
+    public init(
+        session: URLSession? = nil,
+        textFetcher: CspTextFetcher? = nil,
+        jarBytesFetcher: CspBytesFetcher? = nil
+    ) {
         if let session = session {
             self.session = session
         } else {
@@ -30,6 +77,7 @@ public final class CspBridge: @unchecked Sendable {
             self.session = URLSession(configuration: cfg)
         }
         self.customFetcher = textFetcher
+        self.customBytesFetcher = jarBytesFetcher
     }
 
     // MARK: - Static Site Classifiers
@@ -172,23 +220,64 @@ public final class CspBridge: @unchecked Sendable {
             || lowerExt.contains("斗鱼")
     }
 
-    public static func isAppYsSite(_ site: CmsSite) -> Bool {
-        let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let backends = backendsForSite(site)
-        guard !backends.isEmpty else { return false }
-        if lowerApi.contains("appys")
-            || lowerApi == "csp_appv1"
-            || lowerApi == "csp_appv2"
-            || lowerApi == "csp_appv3"
-            || lowerApi == "csp_app"
-            || lowerApi == "csp_appv1vod"
-        {
-            return true
+    private static func normalizedBaseApi(_ site: CmsSite) -> String {
+        let lower = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasSuffix("guard") {
+            return String(lower.dropLast(5))
         }
-        return backends.contains { isAppV2Endpoint($0.api) || isAppV1VodEndpoint($0.api) }
+        return lower
+    }
+
+    public static func isAppRjSite(_ site: CmsSite) -> Bool {
+        let base = normalizedBaseApi(site)
+        return base == "csp_apprj" || base.hasPrefix("csp_apprj")
+    }
+
+    public static func isAppFoxSite(_ site: CmsSite) -> Bool {
+        let base = normalizedBaseApi(site)
+        return base == "csp_appfox" || base.hasPrefix("csp_appfox")
+    }
+
+    public static func isNanguaSite(_ site: CmsSite) -> Bool {
+        let base = normalizedBaseApi(site)
+        return base == "csp_nangua" || base.hasPrefix("csp_nangua")
+    }
+
+    public static func isLiteAppleSite(_ site: CmsSite) -> Bool {
+        let base = normalizedBaseApi(site)
+        return base == "csp_liteapple" || base.hasPrefix("csp_liteapple")
+    }
+
+    private static func isExplicitAppApi(_ site: CmsSite) -> Bool {
+        let base = normalizedBaseApi(site)
+        return base == "csp_appv1"
+            || base == "csp_appv2"
+            || base == "csp_appv3"
+            || base == "csp_app"
+            || base == "csp_appys"
+            || base == "csp_appysv2"
+            || base == "csp_appv1vod"
+            || base.hasPrefix("csp_appys")
+            || isAppRjSite(site)
+            || isAppFoxSite(site)
+            || isNanguaSite(site)
+            || isLiteAppleSite(site)
+    }
+
+    public static func isAppYsSite(_ site: CmsSite) -> Bool {
+        if isExplicitAppApi(site) {
+            let backends = structuredBackendsForSite(site)
+            return !backends.isEmpty || !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let backends = structuredBackendsForSite(site)
+        guard !backends.isEmpty else { return false }
+        return backends.contains {
+            isAppV2Endpoint($0.api) || isAppV1VodEndpoint($0.api) || isLiteAppleEndpoint($0.api)
+        }
     }
 
     public static func isNetdiskSite(_ site: CmsSite) -> Bool {
+        if isExplicitAppApi(site) { return false }
         if isMyDriveSite(site) { return true }
         let lowerApi = site.api.lowercased()
         let lowerName = site.name.lowercased()
@@ -236,7 +325,7 @@ public final class CspBridge: @unchecked Sendable {
         {
             return true
         }
-        return !backendsForSite(site).isEmpty
+        return !structuredBackendsForSite(site).isEmpty
     }
 
     /// Selects the default site from `pool` using strict preference order:
@@ -292,11 +381,28 @@ public final class CspBridge: @unchecked Sendable {
         return video.title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Extracts explicitly configured HTTP(S) MacCMS/AppYs backend URLs from `site.api` and `site.ext`.
-    public static func backendsForSite(_ site: CmsSite) -> [(name: String, api: String)] {
-        if site.isGuardPortedSource
+    private static func isDomainPoolUrl(_ urlStr: String) -> Bool {
+        let lower = urlStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pathNoQuery = lower.components(separatedBy: "?").first ?? lower
+        return pathNoQuery.hasSuffix(".txt") || pathNoQuery.hasSuffix(".json")
+    }
+
+    private static func looksLikeUserAgent(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower.contains("mozilla/")
+            || lower.contains("okhttp/")
+            || lower.contains("dalvik/")
+            || lower.contains("applewebkit")
+            || text.contains(" ")
+    }
+
+    /// Extracts structured HTTP(S) MacCMS/AppYs/AppRJ/AppFox/Nangua/LiteApple backend endpoints
+    /// from `site.api` and `site.ext`, cleanly handling pipe-delimited (`host|key|iv` / `host|ua`),
+    /// multi-endpoint (`url1#url2` / `name$url`), JSON, Base64, and `.txt`/`.json` domain-pool URLs.
+    public static func structuredBackendsForSite(_ site: CmsSite) -> [BackendEndpoint] {
+        let explicitApp = isExplicitAppApi(site)
+        if (!explicitApp && (site.isGuardPortedSource || isNetdiskSite(site)))
             || CspRuleEngines.supports(site)
-            || isNetdiskSite(site)
             || isBiliSite(site)
             || isDoubanSite(site)
             || isMyDriveSite(site)
@@ -311,6 +417,7 @@ public final class CspBridge: @unchecked Sendable {
 
         let trimmedApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
         let isHtmlSiteExt: Bool = {
+            if explicitApp { return false }
             guard let re = try? NSRegularExpression(
                 pattern: #"^csp_(?:libvio|newcz|sixv.*|s_zps.*|wogg.*|seedhub.*|ypanso.*|bpanso.*|kkss.*|uuss.*|push.*)$"#,
                 options: [.caseInsensitive]
@@ -318,11 +425,27 @@ public final class CspBridge: @unchecked Sendable {
             return re.firstMatch(in: trimmedApi, range: NSRange(trimmedApi.startIndex..., in: trimmedApi)) != nil
         }()
 
-        var endpoints: [(name: String, api: String)] = []
+        let defaultName = site.name.isEmpty ? "默认线路" : site.name
+        var endpoints: [BackendEndpoint] = []
         var seen = Set<String>()
 
-        func addCandidate(_ raw: String) {
+        func addEndpoint(
+            _ raw: String,
+            name: String? = nil,
+            aesKey: String = "",
+            aesIv: String = "",
+            ua: String = "",
+            token: String = ""
+        ) {
             let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Never accept an unsplit composite string containing pipes, hashes, or whitespace
+            guard !t.isEmpty,
+                  !t.contains("|"),
+                  !t.contains("#"),
+                  !t.contains("\n"),
+                  !t.contains("\r"),
+                  !t.contains(" ")
+            else { return }
             let lower = t.lowercased()
             guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return }
             let pathNoQuery = lower.components(separatedBy: "?").first ?? lower
@@ -330,48 +453,161 @@ public final class CspBridge: @unchecked Sendable {
                 || pathNoQuery.hasSuffix(".js")
                 || pathNoQuery.hasSuffix(".mjs")
                 || pathNoQuery.hasSuffix(".py")
-                || pathNoQuery.hasSuffix(".txt")
             {
                 return
             }
-            if seen.insert(t).inserted {
-                endpoints.append((name: site.name.isEmpty ? "默认线路" : site.name, api: t))
+            let isPool = isDomainPoolUrl(t)
+            let resolvedUa = ua.isEmpty ? site.ua : ua
+            let dedupKey = "\(t)|\(aesKey)|\(aesIv)|\(resolvedUa)|\(token)"
+            if seen.insert(dedupKey).inserted {
+                endpoints.append(
+                    BackendEndpoint(
+                        name: (name?.isEmpty == false ? name! : defaultName),
+                        api: t,
+                        aesKey: aesKey,
+                        aesIv: aesIv,
+                        ua: resolvedUa,
+                        token: token,
+                        isDomainPoolTxt: isPool
+                    )
+                )
             }
         }
 
-        addCandidate(site.api)
-        let ext = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ext.isEmpty && !isHtmlSiteExt {
-            if !ext.hasPrefix("{") {
-                addCandidate(ext)
-                let splitSet = CharacterSet(charactersIn: "$,|; \t\r\n")
-                for part in ext.components(separatedBy: splitSet) {
-                    addCandidate(part)
+        func parseTextSegment(_ rawSegment: String) {
+            let seg = rawSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !seg.isEmpty else { return }
+
+            if seg.contains("|") {
+                let parts = seg.components(separatedBy: "|")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                let first = parts.first ?? ""
+                let firstLower = first.lowercased()
+                let restHasUrl = parts.dropFirst().contains {
+                    let l = $0.lowercased()
+                    return l.hasPrefix("http://") || l.hasPrefix("https://")
+                }
+                if (firstLower.hasPrefix("http://") || firstLower.hasPrefix("https://")) && !restHasUrl {
+                    var aesKey = ""
+                    var aesIv = ""
+                    var ua = ""
+                    var token = ""
+                    for p in parts.dropFirst() where !p.isEmpty {
+                        if looksLikeUserAgent(p) {
+                            if ua.isEmpty { ua = p }
+                        } else if aesKey.isEmpty && (p.count == 16 || p.count == 32) {
+                            aesKey = p
+                        } else if !aesKey.isEmpty && aesIv.isEmpty && (p.count == 16 || p.count == 32) {
+                            aesIv = p
+                        } else if token.isEmpty {
+                            token = p
+                        }
+                    }
+                    if !aesKey.isEmpty && aesIv.isEmpty { aesIv = aesKey }
+                    addEndpoint(first, aesKey: aesKey, aesIv: aesIv, ua: ua, token: token)
+                } else {
+                    for p in parts {
+                        parseTextSegment(p)
+                    }
+                }
+                return
+            }
+
+            if seg.contains("$") {
+                let dollarParts = seg.components(separatedBy: "$")
+                if dollarParts.count == 2 {
+                    let lhs = dollarParts[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rhs = dollarParts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rhsLower = rhs.lowercased()
+                    if rhsLower.hasPrefix("http://") || rhsLower.hasPrefix("https://") {
+                        addEndpoint(rhs, name: lhs.isEmpty ? defaultName : lhs)
+                        return
+                    }
+                }
+                for p in dollarParts {
+                    addEndpoint(p)
+                }
+                return
+            }
+
+            addEndpoint(seg)
+        }
+
+        func parseJsonObject(_ obj: [String: Any]) {
+            let aesKey = stringValue(obj["dataKey"] ?? obj["aesKey"] ?? obj["key"])
+            let aesIv = stringValue(obj["dataIv"] ?? obj["aesIv"] ?? obj["iv"]).nonEmptyOrFallback(aesKey)
+            let ua = stringValue(obj["ua"] ?? obj["userAgent"] ?? obj["User-Agent"])
+            let token = stringValue(obj["token"])
+            for k in ["api", "url", "host", "site", "apiUrl", "domain", "server"] {
+                if let v = obj[k] as? String {
+                    if v.contains("|") || v.contains("#") || v.contains("\n") {
+                        for line in v.components(separatedBy: CharacterSet(charactersIn: "#\r\n")) {
+                            parseTextSegment(line)
+                        }
+                    } else {
+                        addEndpoint(v, aesKey: aesKey, aesIv: aesIv, ua: ua, token: token)
+                    }
                 }
             }
-            if !ext.hasPrefix("{") && !ext.lowercased().hasPrefix("http") {
-                var b64 = ext.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-                while b64.count % 4 != 0 { b64.append("=") }
-                if let data = Data(base64Encoded: b64) {
-                    let decoded = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
-                    addCandidate(decoded)
-                    if decoded.hasPrefix("{"),
-                       let obj = (try? JSONSerialization.jsonObject(with: Data(ConfigDecoder.stripJsonComments(decoded).utf8))) as? [String: Any]
-                    {
-                        for k in ["api", "url", "host", "site"] {
-                            if let v = obj[k] as? String { addCandidate(v) }
+            for arrKey in ["urls", "domains", "hosts", "apis", "list"] {
+                if let arr = obj[arrKey] as? [Any] {
+                    for item in arr {
+                        if let s = item as? String {
+                            addEndpoint(s, aesKey: aesKey, aesIv: aesIv, ua: ua, token: token)
+                        } else if let sub = item as? [String: Any] {
+                            let subName = stringValue(sub["name"])
+                            let subUrl = stringValue(sub["url"] ?? sub["api"] ?? sub["host"])
+                            if !subUrl.isEmpty {
+                                addEndpoint(subUrl, name: subName, aesKey: aesKey, aesIv: aesIv, ua: ua, token: token)
+                            }
                         }
                     }
                 }
-            } else if ext.hasPrefix("{"),
-                      let obj = (try? JSONSerialization.jsonObject(with: Data(ConfigDecoder.stripJsonComments(ext).utf8))) as? [String: Any]
-            {
-                for k in ["api", "url", "host", "site"] {
-                    if let v = obj[k] as? String { addCandidate(v) }
+            }
+        }
+
+        addEndpoint(site.api)
+        let ext = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ext.isEmpty && !isHtmlSiteExt {
+            if ext.hasPrefix("{") {
+                if let obj = (try? JSONSerialization.jsonObject(with: Data(ConfigDecoder.stripJsonComments(ext).utf8))) as? [String: Any] {
+                    parseJsonObject(obj)
+                }
+            } else {
+                let hasRawUrl = ext.lowercased().contains("http://") || ext.lowercased().contains("https://")
+                if hasRawUrl {
+                    let blocks = ext.components(separatedBy: CharacterSet(charactersIn: "#;\r\n,"))
+                    for block in blocks {
+                        parseTextSegment(block)
+                    }
+                } else {
+                    var b64 = ext
+                    if b64.lowercased().hasPrefix("base64://") {
+                        b64 = String(b64.dropFirst("base64://".count))
+                    }
+                    b64 = b64.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                    while b64.count % 4 != 0 { b64.append("=") }
+                    if let data = Data(base64Encoded: b64) {
+                        let decoded = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if decoded.hasPrefix("{"),
+                           let obj = (try? JSONSerialization.jsonObject(with: Data(ConfigDecoder.stripJsonComments(decoded).utf8))) as? [String: Any]
+                        {
+                            parseJsonObject(obj)
+                        } else {
+                            for block in decoded.components(separatedBy: CharacterSet(charactersIn: "#;\r\n,")) {
+                                parseTextSegment(block)
+                            }
+                        }
+                    }
                 }
             }
         }
         return endpoints
+    }
+
+    /// Extracts explicitly configured HTTP(S) MacCMS/AppYs backend URLs from `site.api` and `site.ext`.
+    public static func backendsForSite(_ site: CmsSite) -> [(name: String, api: String)] {
+        structuredBackendsForSite(site).map { (name: $0.name, api: $0.api) }
     }
 
     // MARK: - Public Async Client Methods
@@ -380,7 +616,11 @@ public final class CspBridge: @unchecked Sendable {
         site: CmsSite
     ) async throws -> (categories: [CmsCategory], videos: [CmsVideo], filters: [String: [CmsFilterGroup]]) {
         if CspRuleEngines.supports(site) {
-            let payload = try await CspRuleEngines.homeContent(site: site, fetchText: makeFetcher())
+            let payload = try await CspRuleEngines.homeContent(
+                site: site,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeFetcher()
+            )
             return (payload.categories, payload.listing.videos, payload.listing.filters)
         }
         if Self.isDoubanSite(site) {
@@ -419,6 +659,7 @@ public final class CspBridge: @unchecked Sendable {
                 categoryId: categoryId,
                 page: page,
                 filters: filters,
+                jarBytesFetcher: makeBytesFetcher(),
                 fetchText: makeFetcher()
             )
         }
@@ -458,6 +699,7 @@ public final class CspBridge: @unchecked Sendable {
                 site: site,
                 keyword: trimmed,
                 page: page,
+                jarBytesFetcher: makeBytesFetcher(),
                 fetchText: makeFetcher()
             )
             return CmsListing(page: max(1, page), pageCount: 1, videos: videos)
@@ -484,7 +726,12 @@ public final class CspBridge: @unchecked Sendable {
 
     public func detailContent(site: CmsSite, video fallback: CmsVideo) async throws -> CmsVideo {
         if CspRuleEngines.supports(site) {
-            return try await CspRuleEngines.detailContent(site: site, video: fallback, fetchText: makeFetcher())
+            return try await CspRuleEngines.detailContent(
+                site: site,
+                video: fallback,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeFetcher()
+            )
         }
         if Self.isTuxiaobeiSite(site) {
             let cleanId: String = {
@@ -579,6 +826,7 @@ public final class CspBridge: @unchecked Sendable {
             let resolved = try await CspRuleEngines.resolvePlayUrl(
                 site: site,
                 episodeUrl: episodeUrl,
+                jarBytesFetcher: makeBytesFetcher(),
                 fetchText: makeFetcher()
             )
             return resolved
@@ -1336,7 +1584,7 @@ public final class CspBridge: @unchecked Sendable {
         )
     }
 
-    // MARK: - AppYsV2 / AppYs / AppV1Vod & Configured Multi-Backend Endpoints
+    // MARK: - AppYsV2 / AppYs / AppV1Vod / LiteApple / AppRJ / AppFox / Nangua Backends
 
     private static func isAppV2Endpoint(_ api: String) -> Bool {
         let lower = api.lowercased()
@@ -1344,11 +1592,267 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     private static func isAppV1VodEndpoint(_ api: String) -> Bool {
-        api.lowercased().contains("api.php/v1.vod")
+        let lower = api.lowercased()
+        return lower.contains("api.php/v1.vod") || lower.contains("mogai_api.php/v1.vod")
+    }
+
+    private static func isLiteAppleEndpoint(_ api: String) -> Bool {
+        api.lowercased().contains("api.php/v2.vod")
+    }
+
+    private static func isAppRjEndpoint(_ api: String) -> Bool {
+        let lower = api.lowercased()
+        return lower.hasSuffix("/v3") || lower.contains("/v3/")
+    }
+
+    private static func isBareOriginUrl(_ urlStr: String) -> Bool {
+        guard let url = URL(string: CmsParser.normalizeUrl(urlStr)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil
+        else { return false }
+        let trimmedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trimmedPath.isEmpty && (url.query?.isEmpty ?? true)
+    }
+
+    private static func originString(of urlStr: String) -> String {
+        guard let url = URL(string: CmsParser.normalizeUrl(urlStr)),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(),
+              !host.isEmpty
+        else {
+            return urlStr.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        if let port = url.port {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
     }
 
     private static func backendKey(for site: CmsSite) -> String {
-        "\(site.subscriptionId)|\(site.sourceKey)|\(site.isEffectivelyPrivate)|\(site.api)|\(site.ext)"
+        "\(site.subscriptionId)|\(site.sourceKey)|\(site.isEffectivelyPrivate)|\(site.api)|\(site.ext)|\(site.pluginReference)"
+    }
+
+    private static func headersForBackend(site: CmsSite, backend: BackendEndpoint) -> [String: String] {
+        var headers = site.headers
+        let effectiveUa = backend.ua.nonEmptyOrFallback(site.ua)
+        if !effectiveUa.isEmpty && headers["User-Agent"] == nil && headers["user-agent"] == nil {
+            headers["User-Agent"] = effectiveUa
+        }
+        if !backend.token.isEmpty && headers["token"] == nil && headers["Authorization"] == nil {
+            headers["token"] = backend.token
+        }
+        return headers
+    }
+
+    private func resolveDomainPool(_ endpoint: BackendEndpoint, site: CmsSite) async -> [BackendEndpoint] {
+        backendLock.lock()
+        let cached = domainPoolCache[endpoint.api]
+        backendLock.unlock()
+        if let cached = cached {
+            return cached
+        }
+        guard let raw = try? await fetchText(url: endpoint.api, headers: Self.headersForBackend(site: site, backend: endpoint)) else {
+            return []
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        var urls: [String] = []
+        var seen = Set<String>()
+        func addUrl(_ candidate: String) {
+            let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = clean.lowercased()
+            guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                  !clean.contains(" "),
+                  !clean.contains("|"),
+                  !Self.isDomainPoolUrl(clean)
+            else { return }
+            if seen.insert(clean).inserted {
+                urls.append(clean)
+            }
+        }
+
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            if let data = ConfigDecoder.stripJsonComments(trimmed).data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data)
+            {
+                if let arr = obj as? [Any] {
+                    for item in arr {
+                        if let s = item as? String {
+                            addUrl(s)
+                        } else if let dict = item as? [String: Any] {
+                            for k in ["url", "api", "host", "domain", "site"] {
+                                if let s = dict[k] as? String { addUrl(s) }
+                            }
+                        }
+                    }
+                } else if let dict = obj as? [String: Any] {
+                    for k in ["url", "api", "host", "domain", "site"] {
+                        if let s = dict[k] as? String { addUrl(s) }
+                    }
+                    for arrKey in ["urls", "domains", "hosts", "apis", "list", "data"] {
+                        if let arr = dict[arrKey] as? [Any] {
+                            for item in arr {
+                                if let s = item as? String {
+                                    addUrl(s)
+                                } else if let sub = item as? [String: Any] {
+                                    for k in ["url", "api", "host", "domain", "site"] {
+                                        if let s = sub[k] as? String { addUrl(s) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for line in trimmed.components(separatedBy: CharacterSet(charactersIn: "\r\n,;#")) {
+                let piece = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if piece.isEmpty || piece.hasPrefix("//") { continue }
+                if piece.contains("|") {
+                    if let first = piece.components(separatedBy: "|").first {
+                        addUrl(first)
+                    }
+                } else if piece.contains("$") {
+                    if let last = piece.components(separatedBy: "$").last {
+                        addUrl(last)
+                    }
+                } else {
+                    addUrl(piece)
+                }
+            }
+        }
+
+        let resolved = urls.map { endpoint.withApi($0, isDomainPoolTxt: false) }
+        if !resolved.isEmpty {
+            backendLock.lock()
+            if domainPoolCache.count >= 64, let oldest = domainPoolCache.keys.first {
+                domainPoolCache.removeValue(forKey: oldest)
+            }
+            domainPoolCache[endpoint.api] = resolved
+            backendLock.unlock()
+        }
+        return resolved
+    }
+
+    private func resolveBackends(for site: CmsSite) async -> [BackendEndpoint] {
+        var seeds = Self.structuredBackendsForSite(site)
+        if seeds.isEmpty {
+            let pluginRef = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pluginRef.isEmpty {
+                let bytesFetcher = makeBytesFetcher()
+                if let fetched = try? await JarDexAnalyzer.fetchJarBytes(
+                    reference: pluginRef,
+                    headers: site.headers,
+                    fetcher: bytesFetcher
+                ) {
+                    let analysis = JarDexAnalyzer.analyze(
+                        jarData: fetched.data,
+                        api: site.api,
+                        siteKey: site.sourceKey,
+                        siteName: site.name
+                    )
+                    let defaultName = site.name.isEmpty ? "默认线路" : site.name
+                    let key = analysis.aesKeys.first ?? ""
+                    let iv = analysis.aesIvs.first ?? key
+                    let ua = analysis.userAgents.first ?? site.ua
+                    var seen = Set<String>()
+                    let priorityUrls = analysis.allExtractedUrls.filter { url in
+                        let l = url.lowercased()
+                        return l.contains("api.php/app")
+                            || l.contains("xgapp.php")
+                            || l.contains("api.php/v1.vod")
+                            || l.contains("api.php/v2.vod")
+                            || l.contains("api.php/provide/vod")
+                            || l.contains("/v3/")
+                            || l.hasSuffix(".txt")
+                    }
+                    for url in priorityUrls + analysis.candidateDomains {
+                        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty, seen.insert(clean).inserted else { continue }
+                        seeds.append(
+                            BackendEndpoint(
+                                name: defaultName,
+                                api: clean,
+                                aesKey: key,
+                                aesIv: iv,
+                                ua: ua,
+                                isDomainPoolTxt: Self.isDomainPoolUrl(clean)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        var concrete: [BackendEndpoint] = []
+        var seen = Set<String>()
+        for ep in seeds {
+            if ep.isDomainPoolTxt {
+                let expanded = await resolveDomainPool(ep, site: site)
+                for item in expanded where seen.insert(item.api).inserted {
+                    concrete.append(item)
+                }
+            } else if seen.insert(ep.api).inserted {
+                concrete.append(ep)
+            }
+        }
+        return concrete
+    }
+
+    private func candidateProbes(for site: CmsSite, backend: BackendEndpoint) -> [BackendEndpoint] {
+        guard Self.isBareOriginUrl(backend.api) else {
+            return [backend]
+        }
+        let origin = Self.originString(of: backend.api)
+        backendLock.lock()
+        let cachedEndpoint = probedEndpointByOrigin[origin]
+        backendLock.unlock()
+
+        var paths: [String]
+        if Self.isLiteAppleSite(site) {
+            paths = ["\(origin)/api.php/v2.vod"]
+        } else if Self.isAppRjSite(site) {
+            paths = [
+                "\(origin)/v3",
+                "\(origin)/api.php/v1.vod",
+                "\(origin)/api.php/app/",
+            ]
+        } else if Self.isAppFoxSite(site) {
+            paths = [
+                "\(origin)/api.php/provide/vod/",
+                "\(origin)/api.php/app/",
+                "\(origin)/api.php/v1.vod",
+                "\(origin)/mogai_api.php/v1.vod",
+            ]
+        } else if Self.isNanguaSite(site) {
+            paths = [
+                "\(origin)/api.php/provide/vod/",
+                "\(origin)/api.php/v1.vod",
+                "\(origin)/api.php/app/",
+                "\(origin)/xgapp.php/v2/",
+            ]
+        } else if Self.isExplicitAppApi(site) {
+            paths = [
+                "\(origin)/api.php/app/",
+                "\(origin)/xgapp.php/v2/",
+                "\(origin)/xgapp.php/v1/",
+                "\(origin)/api.php/v1.vod",
+                "\(origin)/api.php/provide/vod/",
+            ]
+        } else {
+            return [backend]
+        }
+
+        var ordered: [String] = []
+        if let cached = cachedEndpoint, !cached.isEmpty {
+            ordered.append(cached)
+        }
+        for p in paths where !ordered.contains(p) {
+            ordered.append(p)
+        }
+        return ordered.map { backend.withApi($0) }
     }
 
     private static func configuredUrl(
@@ -1379,53 +1883,214 @@ public final class CspBridge: @unchecked Sendable {
         return urlStr
     }
 
+    private static func parseFlexibleAppCategories(_ rawJson: String) -> [CmsCategory] {
+        let standard = CmsParser.parseCategories(rawJson)
+        if !standard.isEmpty { return standard }
+        guard let data = ConfigDecoder.stripJsonComments(rawJson).data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return [] }
+
+        let arrays: [[String: Any]] = {
+            if let arr = obj["data"] as? [[String: Any]] { return arr }
+            if let dataMap = obj["data"] as? [String: Any] {
+                for key in ["list", "typelist", "type_list", "classes", "class", "types"] {
+                    if let arr = dataMap[key] as? [[String: Any]] { return arr }
+                }
+            }
+            for key in ["list", "class", "classes", "type_list", "typelist"] {
+                if let arr = obj[key] as? [[String: Any]] { return arr }
+            }
+            return []
+        }()
+
+        var out: [CmsCategory] = []
+        var seen = Set<String>()
+        for item in arrays {
+            let cid = stringValue(item["type_id"] ?? item["id"] ?? item["type"])
+            let name = stringValue(item["type_name"] ?? item["name"] ?? item["title"])
+            guard !cid.isEmpty, !name.isEmpty, seen.insert(cid).inserted else { continue }
+            out.append(CmsCategory(id: cid, name: name))
+        }
+        return out
+    }
+
+    private static func parseFlexibleAppListing(_ rawJson: String, page: Int = 1) -> CmsListing {
+        if let standard = try? CmsParser.parseListing(rawJson), !standard.videos.isEmpty {
+            return standard
+        }
+        guard let data = ConfigDecoder.stripJsonComments(rawJson).data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return CmsListing(page: max(1, page), pageCount: 1, videos: [])
+        }
+
+        var itemDicts: [[String: Any]] = []
+        var pageCount = 1
+        if let dataMap = obj["data"] as? [String: Any] {
+            pageCount = max(1, intValue(dataMap["pagecount"] ?? dataMap["total_page"] ?? dataMap["pages"], fallback: 1))
+            for key in ["list", "vod_list", "videos", "items", "hot", "recommend", "result"] {
+                if let arr = dataMap[key] as? [[String: Any]], !arr.isEmpty {
+                    itemDicts.append(contentsOf: arr)
+                }
+            }
+            if itemDicts.isEmpty, let sections = dataMap["sections"] as? [[String: Any]] {
+                for sec in sections {
+                    if let arr = (sec["list"] ?? sec["vod_list"] ?? sec["items"]) as? [[String: Any]] {
+                        itemDicts.append(contentsOf: arr)
+                    }
+                }
+            }
+            if itemDicts.isEmpty && (dataMap["vod_id"] != nil || dataMap["id"] != nil) {
+                itemDicts = [dataMap]
+            }
+        } else if let arr = obj["data"] as? [[String: Any]] {
+            itemDicts = arr
+        } else if let arr = obj["list"] as? [[String: Any]] {
+            itemDicts = arr
+        }
+
+        var videos: [CmsVideo] = []
+        var seen = Set<String>()
+        for item in itemDicts {
+            let vid = stringValue(item["vod_id"] ?? item["id"])
+            let title = stringValue(item["vod_name"] ?? item["name"] ?? item["title"])
+            guard !vid.isEmpty, !title.isEmpty, seen.insert(vid).inserted else { continue }
+            let pic = CmsParser.cleanPosterUrl(stringValue(item["vod_pic"] ?? item["pic"] ?? item["cover"] ?? item["img"]))
+            let remarks = stringValue(item["vod_remarks"] ?? item["updateInfo"] ?? item["remarks"] ?? item["note"])
+            let year = stringValue(item["vod_year"] ?? item["year"])
+            let area = stringValue(item["vod_area"] ?? item["area"])
+            let actor = stringValue(item["vod_actor"] ?? item["actor"])
+            let director = stringValue(item["vod_director"] ?? item["director"])
+            let desc = CmsParser.cleanHtml(stringValue(item["vod_content"] ?? item["vod_blurb"] ?? item["content"] ?? item["desc"]))
+
+            var lines: [CmsLine] = []
+            if let urls = item["urls"] as? [[String: Any]], !urls.isEmpty {
+                var eps: [CmsEpisode] = []
+                for (idx, u) in urls.enumerated() {
+                    let epName = stringValue(u["key"] ?? u["name"] ?? u["title"]).nonEmptyOrFallback("第\(idx + 1)集")
+                    let epUrl = stringValue(u["url"] ?? u["play_url"])
+                    if !epUrl.isEmpty {
+                        eps.append(CmsEpisode(name: epName, url: epUrl))
+                    }
+                }
+                if !eps.isEmpty {
+                    lines.append(CmsLine(name: "默认线路", episodes: eps))
+                }
+            } else if let playList = (item["vod_play_list"] ?? item["play_list"]) as? [[String: Any]], !playList.isEmpty {
+                for (i, group) in playList.enumerated() {
+                    let lineName = stringValue(
+                        (group["player_info"] as? [String: Any])?["show"]
+                            ?? group["show"]
+                            ?? group["name"]
+                            ?? group["from"]
+                    ).nonEmptyOrFallback("线路 \(i + 1)")
+                    var eps: [CmsEpisode] = []
+                    if let urlItems = (group["urls"] ?? group["url_list"]) as? [[String: Any]] {
+                        for (idx, u) in urlItems.enumerated() {
+                            let epName = stringValue(u["name"] ?? u["title"] ?? u["key"]).nonEmptyOrFallback("第\(idx + 1)集")
+                            let epUrl = stringValue(u["url"] ?? u["play_url"])
+                            if !epUrl.isEmpty {
+                                eps.append(CmsEpisode(name: epName, url: epUrl))
+                            }
+                        }
+                    } else if let rawUrlStr = group["url"] as? String, !rawUrlStr.isEmpty {
+                        for (idx, seg) in rawUrlStr.components(separatedBy: "#").enumerated() {
+                            let pair = seg.components(separatedBy: "$")
+                            if pair.count >= 2 {
+                                let epName = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                                let epUrl = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !epUrl.isEmpty {
+                                    eps.append(CmsEpisode(name: epName.isEmpty ? "第\(idx + 1)集" : epName, url: epUrl))
+                                }
+                            }
+                        }
+                    }
+                    if !eps.isEmpty {
+                        lines.append(CmsLine(name: lineName, episodes: eps))
+                    }
+                }
+            }
+
+            videos.append(
+                CmsVideo(
+                    id: vid,
+                    title: title,
+                    poster: pic,
+                    remarks: remarks,
+                    year: year,
+                    area: area,
+                    actor: actor,
+                    director: director,
+                    description: desc,
+                    lines: lines
+                )
+            )
+        }
+        return CmsListing(
+            page: max(1, page),
+            pageCount: max(pageCount, videos.isEmpty ? 1 : max(1, page) + 1),
+            videos: videos
+        )
+    }
+
     private func fetchConfiguredHome(
         site: CmsSite
     ) async throws -> (categories: [CmsCategory], videos: [CmsVideo], filters: [String: [CmsFilterGroup]]) {
-        let backends = Self.backendsForSite(site)
-        guard !backends.isEmpty else {
+        let resolved = await resolveBackends(for: site)
+        guard !resolved.isEmpty else {
             throw MarcoError.unsupportedSite(site.unsupportedReason)
         }
 
-        for backend in backends.prefix(4) {
-            do {
-                let isAppV2 = Self.isAppV2Endpoint(backend.api)
-                let isAppV1Vod = Self.isAppV1VodEndpoint(backend.api)
-                let listUrl: String
-                let detailUrl: String
-                if isAppV2 {
-                    listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "nav")
-                    detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["pg": "1"], appPath: "video")
-                } else if isAppV1Vod {
-                    listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "types")
-                    detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["limit": "20", "page": "1"])
-                } else {
-                    listUrl = try Self.configuredUrl(api: backend.api, parameters: ["ac": "list"])
-                    detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["ac": "detail"])
-                }
+        for seedBackend in resolved.prefix(4) {
+            let probes = candidateProbes(for: site, backend: seedBackend)
+            for backend in probes {
+                do {
+                    let headers = Self.headersForBackend(site: site, backend: backend)
+                    let listUrl: String
+                    let detailUrl: String
+                    if Self.isLiteAppleEndpoint(backend.api) || Self.isLiteAppleSite(site) {
+                        listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "androidtypes")
+                        detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["page": "1", "limit": "20"], appPath: "androidhome")
+                    } else if Self.isAppRjEndpoint(backend.api) {
+                        listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "type/top_type")
+                        detailUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "home_page")
+                    } else if Self.isAppV2Endpoint(backend.api) {
+                        listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "nav")
+                        detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["pg": "1"], appPath: "video")
+                    } else if Self.isAppV1VodEndpoint(backend.api) {
+                        listUrl = try Self.configuredUrl(api: backend.api, parameters: [:], appPath: "types")
+                        detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["limit": "20", "page": "1"])
+                    } else {
+                        listUrl = try Self.configuredUrl(api: backend.api, parameters: ["ac": "list"])
+                        detailUrl = try Self.configuredUrl(api: backend.api, parameters: ["ac": "detail"])
+                    }
 
-                async let listRaw = fetchText(url: listUrl, headers: site.headers)
-                async let detailRaw = fetchText(url: detailUrl, headers: site.headers)
-                let (catBody, vodBody) = try await (listRaw, detailRaw)
+                    async let listRaw = fetchText(url: listUrl, headers: headers)
+                    async let detailRaw = fetchText(url: detailUrl, headers: headers)
+                    let catBody = (try? await listRaw) ?? ""
+                    let vodBody = (try? await detailRaw) ?? ""
 
-                let categories = CmsParser.parseCategories(catBody)
-                let listing = (try? CmsParser.parseListing(vodBody)) ?? CmsListing()
-                var filters = CmsParser.parseFilters(catBody)
-                if filters.isEmpty {
-                    filters = Self.parseAppV2NavFilters(catBody)
-                }
-                if filters.isEmpty {
-                    filters = listing.filters
-                }
+                    let categories = Self.parseFlexibleAppCategories(catBody)
+                    let listing = Self.parseFlexibleAppListing(vodBody, page: 1)
+                    var filters = CmsParser.parseFilters(catBody)
+                    if filters.isEmpty {
+                        filters = Self.parseAppV2NavFilters(catBody)
+                    }
+                    if filters.isEmpty {
+                        filters = listing.filters
+                    }
 
-                if !categories.isEmpty || !listing.videos.isEmpty {
-                    backendLock.lock()
-                    homeBackendBySite[Self.backendKey(for: site)] = backend.api
-                    backendLock.unlock()
-                    return (categories, listing.videos, filters)
+                    if !categories.isEmpty || !listing.videos.isEmpty {
+                        let origin = Self.originString(of: backend.api)
+                        backendLock.lock()
+                        homeBackendBySite[Self.backendKey(for: site)] = backend
+                        probedEndpointByOrigin[origin] = backend.api
+                        backendLock.unlock()
+                        return (categories, listing.videos, filters)
+                    }
+                } catch {
+                    continue
                 }
-            } catch {
-                continue
             }
         }
         throw MarcoError.networkFailure("无法连接片源服务，请稍后重试")
@@ -1437,7 +2102,7 @@ public final class CspBridge: @unchecked Sendable {
         page: Int,
         filters: [String: String]
     ) async throws -> CmsListing {
-        let all = Self.backendsForSite(site)
+        let all = await resolveBackends(for: site)
         guard !all.isEmpty else {
             throw MarcoError.unsupportedSite(site.unsupportedReason)
         }
@@ -1445,17 +2110,38 @@ public final class CspBridge: @unchecked Sendable {
         let bound = homeBackendBySite[Self.backendKey(for: site)]
         backendLock.unlock()
 
-        var ordered: [(name: String, api: String)] = []
+        var ordered: [BackendEndpoint] = []
         if let bound = bound {
-            ordered.append(contentsOf: all.filter { $0.api == bound })
+            ordered.append(bound)
         }
-        ordered.append(contentsOf: all.filter { $0.api != bound })
+        for ep in all {
+            for probe in candidateProbes(for: site, backend: ep) {
+                if !ordered.contains(where: { $0.api == probe.api }) {
+                    ordered.append(probe)
+                }
+            }
+        }
 
         let pgStr = "\(max(1, page))"
-        for backend in ordered.prefix(3) {
+        for backend in ordered.prefix(4) {
             do {
+                let headers = Self.headersForBackend(site: site, backend: backend)
                 let url: String
-                if Self.isAppV2Endpoint(backend.api) {
+                if Self.isLiteAppleEndpoint(backend.api) || Self.isLiteAppleSite(site) {
+                    var params: [String: String] = ["page": pgStr, "limit": "20"]
+                    if !categoryId.isEmpty { params["type"] = categoryId }
+                    for (fk, fv) in filters where !fv.isEmpty && fv != "全部" {
+                        params[fk] = fv
+                    }
+                    url = try Self.configuredUrl(api: backend.api, parameters: params, appPath: "androidlist")
+                } else if Self.isAppRjEndpoint(backend.api) {
+                    var params: [String: String] = ["page": pgStr, "limit": "20"]
+                    if !categoryId.isEmpty { params["type_id"] = categoryId }
+                    for (fk, fv) in filters where !fv.isEmpty && fv != "全部" {
+                        params[fk] = fv
+                    }
+                    url = try Self.configuredUrl(api: backend.api, parameters: params, appPath: "home/type_search")
+                } else if Self.isAppV2Endpoint(backend.api) {
                     var params: [String: String] = ["pg": pgStr]
                     if !categoryId.isEmpty { params["tid"] = categoryId }
                     for (fk, fv) in filters where !fv.isEmpty && fv != "全部" {
@@ -1477,8 +2163,8 @@ public final class CspBridge: @unchecked Sendable {
                     if !categoryId.isEmpty { params["t"] = categoryId }
                     url = try Self.configuredUrl(api: backend.api, parameters: params)
                 }
-                let raw = try await fetchText(url: url, headers: site.headers)
-                let listing = try CmsParser.parseListing(raw)
+                let raw = try await fetchText(url: url, headers: headers)
+                let listing = Self.parseFlexibleAppListing(raw, page: page)
                 if !listing.videos.isEmpty {
                     return listing
                 }
@@ -1495,15 +2181,42 @@ public final class CspBridge: @unchecked Sendable {
         keyword: String,
         page: Int
     ) async throws -> CmsListing {
-        let backends = Self.backendsForSite(site)
-        guard !backends.isEmpty else {
+        let all = await resolveBackends(for: site)
+        guard !all.isEmpty else {
             throw MarcoError.unsupportedSite(site.unsupportedReason)
         }
+        backendLock.lock()
+        let bound = homeBackendBySite[Self.backendKey(for: site)]
+        backendLock.unlock()
+
+        var ordered: [BackendEndpoint] = []
+        if let bound = bound { ordered.append(bound) }
+        for ep in all {
+            for probe in candidateProbes(for: site, backend: ep) {
+                if !ordered.contains(where: { $0.api == probe.api }) {
+                    ordered.append(probe)
+                }
+            }
+        }
+
         let pgStr = "\(max(1, page))"
-        for backend in backends.prefix(3) {
+        for backend in ordered.prefix(4) {
             do {
+                let headers = Self.headersForBackend(site: site, backend: backend)
                 let url: String
-                if Self.isAppV2Endpoint(backend.api) {
+                if Self.isLiteAppleEndpoint(backend.api) || Self.isLiteAppleSite(site) {
+                    url = try Self.configuredUrl(
+                        api: backend.api,
+                        parameters: ["wd": keyword, "page": pgStr],
+                        appPath: "androidsearch"
+                    )
+                } else if Self.isAppRjEndpoint(backend.api) {
+                    url = try Self.configuredUrl(
+                        api: backend.api,
+                        parameters: ["keyword": keyword, "page": pgStr],
+                        appPath: "home/search"
+                    )
+                } else if Self.isAppV2Endpoint(backend.api) {
                     url = try Self.configuredUrl(
                         api: backend.api,
                         parameters: ["text": keyword, "pg": pgStr],
@@ -1520,8 +2233,8 @@ public final class CspBridge: @unchecked Sendable {
                         parameters: ["ac": "detail", "wd": keyword, "pg": pgStr]
                     )
                 }
-                let raw = try await fetchText(url: url, headers: site.headers)
-                let listing = try CmsParser.parseListing(raw)
+                let raw = try await fetchText(url: url, headers: headers)
+                let listing = Self.parseFlexibleAppListing(raw, page: page)
                 if !listing.videos.isEmpty {
                     return listing
                 }
@@ -1533,43 +2246,66 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     private func fetchConfiguredDetail(site: CmsSite, fallback: CmsVideo) async throws -> CmsVideo {
-        let backends = Self.backendsForSite(site)
-        guard !backends.isEmpty else {
+        let all = await resolveBackends(for: site)
+        guard !all.isEmpty else {
             throw MarcoError.unsupportedSite(site.unsupportedReason)
         }
         backendLock.lock()
         let bound = homeBackendBySite[Self.backendKey(for: site)]
         backendLock.unlock()
 
-        let backend = backends.first(where: { $0.api == bound }) ?? backends[0]
-        let url: String
-        if Self.isAppV2Endpoint(backend.api) {
-            url = try Self.configuredUrl(api: backend.api, parameters: ["id": fallback.id], appPath: "video_detail")
-        } else if Self.isAppV1VodEndpoint(backend.api) {
-            url = try Self.configuredUrl(api: backend.api, parameters: ["vod_id": fallback.id], appPath: "detail")
-        } else {
-            url = try Self.configuredUrl(api: backend.api, parameters: ["ac": "detail", "ids": fallback.id])
+        var candidates: [BackendEndpoint] = []
+        if let bound = bound { candidates.append(bound) }
+        for ep in all {
+            for probe in candidateProbes(for: site, backend: ep) {
+                if !candidates.contains(where: { $0.api == probe.api }) {
+                    candidates.append(probe)
+                }
+            }
         }
-        let raw = try await fetchText(url: url, headers: site.headers)
-        let listing = try CmsParser.parseListing(raw)
-        guard let v = listing.videos.first else {
-            return withoutLines(fallback)
+
+        for backend in candidates.prefix(3) {
+            do {
+                let headers = Self.headersForBackend(site: site, backend: backend)
+                let url: String
+                if Self.isLiteAppleEndpoint(backend.api) || Self.isLiteAppleSite(site) {
+                    url = try Self.configuredUrl(api: backend.api, parameters: ["id": fallback.id], appPath: "androiddetail")
+                } else if Self.isAppRjEndpoint(backend.api) {
+                    url = try Self.configuredUrl(api: backend.api, parameters: ["vod_id": fallback.id], appPath: "home/detail")
+                } else if Self.isAppV2Endpoint(backend.api) {
+                    url = try Self.configuredUrl(api: backend.api, parameters: ["id": fallback.id], appPath: "video_detail")
+                } else if Self.isAppV1VodEndpoint(backend.api) {
+                    url = try Self.configuredUrl(api: backend.api, parameters: ["vod_id": fallback.id], appPath: "detail")
+                } else {
+                    url = try Self.configuredUrl(api: backend.api, parameters: ["ac": "detail", "ids": fallback.id])
+                }
+                let raw = try await fetchText(url: url, headers: headers)
+                let listing = Self.parseFlexibleAppListing(raw, page: 1)
+                guard let v = listing.videos.first else {
+                    if bound != nil { return withoutLines(fallback) }
+                    continue
+                }
+                return CmsVideo(
+                    id: v.id.nonEmptyOrFallback(fallback.id),
+                    title: v.title.nonEmptyOrFallback(fallback.title),
+                    poster: v.poster.nonEmptyOrFallback(fallback.poster),
+                    remarks: v.remarks.nonEmptyOrFallback(fallback.remarks),
+                    year: v.year.nonEmptyOrFallback(fallback.year),
+                    area: v.area.nonEmptyOrFallback(fallback.area),
+                    actor: v.actor.nonEmptyOrFallback(fallback.actor),
+                    director: v.director.nonEmptyOrFallback(fallback.director),
+                    description: v.description.nonEmptyOrFallback(fallback.description),
+                    tag: v.tag.nonEmptyOrFallback(fallback.tag),
+                    doubanScore: v.doubanScore ?? fallback.doubanScore,
+                    rtScore: v.rtScore ?? fallback.rtScore,
+                    lines: v.lines
+                )
+            } catch {
+                if bound != nil { throw error }
+                continue
+            }
         }
-        return CmsVideo(
-            id: v.id.nonEmptyOrFallback(fallback.id),
-            title: v.title.nonEmptyOrFallback(fallback.title),
-            poster: v.poster.nonEmptyOrFallback(fallback.poster),
-            remarks: v.remarks.nonEmptyOrFallback(fallback.remarks),
-            year: v.year.nonEmptyOrFallback(fallback.year),
-            area: v.area.nonEmptyOrFallback(fallback.area),
-            actor: v.actor.nonEmptyOrFallback(fallback.actor),
-            director: v.director.nonEmptyOrFallback(fallback.director),
-            description: v.description.nonEmptyOrFallback(fallback.description),
-            tag: v.tag.nonEmptyOrFallback(fallback.tag),
-            doubanScore: v.doubanScore ?? fallback.doubanScore,
-            rtScore: v.rtScore ?? fallback.rtScore,
-            lines: v.lines
-        )
+        return withoutLines(fallback)
     }
 
     private static func parseAppV2NavFilters(_ rawJson: String) -> [String: [CmsFilterGroup]] {
@@ -1629,6 +2365,37 @@ public final class CspBridge: @unchecked Sendable {
         return { [weak self] url, headers in
             guard let self = self else { throw MarcoError.cancelled }
             return try await self.fetchText(url: url, headers: headers)
+        }
+    }
+
+    private func makeBytesFetcher() -> CspBytesFetcher {
+        return { [weak self] url, headers in
+            guard let self = self else { throw MarcoError.cancelled }
+            if let customBytesFetcher = self.customBytesFetcher {
+                return try await customBytesFetcher(url, headers)
+            }
+            guard let parsed = URL(string: CmsParser.normalizeUrl(url)),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+            else {
+                throw MarcoError.invalidFormat("无效的插件地址：\(url)")
+            }
+            var request = URLRequest(url: parsed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+            request.httpMethod = "GET"
+            for (k, v) in headers {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+            if request.value(forHTTPHeaderField: "User-Agent") == nil {
+                request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
+            }
+            let (data, response) = try await self.session.marcoData(for: request)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw MarcoError.networkFailure("HTTP \(http.statusCode)")
+            }
+            if data.count > JarDexAnalyzer.maxJarBytes {
+                throw MarcoError.invalidFormat("插件体积超过上限 (\(data.count) bytes)")
+            }
+            return data
         }
     }
 

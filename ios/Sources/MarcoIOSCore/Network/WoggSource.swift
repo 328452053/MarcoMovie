@@ -14,13 +14,8 @@ public struct WoggPluginConfiguration: Equatable, Sendable {
         self.userAgent = userAgent
     }
 
-    private static let maxArchiveBytes = 16 * 1024 * 1024
-    private static let maxDexBytes = 16 * 1024 * 1024
-    private static let ftyNativeSize = 102_440
-    private static let ftyNativeShas: Set<String> = [
-        "d5d8adee01e1bdc4c18b445e19ce7c94fb296ca6dce6f18a08786504fc961f01",
-        "fac9e3937d9928e437ebff79bc5164df418a6adb212494ef21c273579b045dcb",
-    ]
+    private static let maxArchiveBytes = 48 * 1024 * 1024
+    private static let maxDexBytes = 24 * 1024 * 1024
 
     private struct PinnedProfile {
         let dexSha256: String
@@ -65,76 +60,74 @@ public struct WoggPluginConfiguration: Equatable, Sendable {
         }
 
         let outerSha = sha256Hex(archiveData)
-        let profile = pinnedProfiles[outerSha]
-
-        let outerEntries: [String: Data]
-        do {
-            outerEntries = try extractZipEntries(from: archiveData, wantedNames: ["assets/ftyguard_v8.so", "assets/ftyshinidie.guard"])
-        } catch {
-            throw MarcoError.invalidFormat(profile == nil ? "此版本玩偶插件尚未完成适配，请保留原订阅并更新应用" : "玩偶插件结构无效")
-        }
-
-        if profile == nil {
-            guard let native = outerEntries["assets/ftyguard_v8.so"],
-                  native.count == ftyNativeSize,
-                  ftyNativeShas.contains(sha256Hex(native))
-            else {
-                throw MarcoError.invalidFormat("此版本玩偶插件尚未完成适配，请保留原订阅并更新应用")
-            }
-        }
-
-        guard let guardRaw = outerEntries["assets/ftyshinidie.guard"] else {
-            throw MarcoError.invalidFormat("玩偶插件结构无效")
-        }
-        var payload = [UInt8](guardRaw)
-        for i in 0..<payload.count {
-            let b = payload[i]
-            if b == 1 || b == 2 || b == 5 || b == 6 {
-                payload[i] = b ^ 7
-            }
-        }
-
-        let innerEntries: [String: Data]
-        do {
-            innerEntries = try extractZipEntries(from: Data(payload), wantedNames: ["classes.dex"])
-        } catch {
-            throw MarcoError.invalidFormat("玩偶插件结构无效")
-        }
-        guard let dex = innerEntries["classes.dex"], dex.count <= maxDexBytes else {
-            throw MarcoError.invalidFormat("玩偶插件结构无效")
-        }
-
-        if let profile = profile {
-            guard sha256Hex(dex) == profile.dexSha256,
-                  profile.offset >= 0,
-                  profile.offset + 1548 * 2 <= dex.count
-            else {
-                throw MarcoError.invalidFormat("玩偶插件数据校验失败")
-            }
-            let bytes = [UInt8](dex)
-            func decodeSlice(_ start: Int, _ length: Int, _ mask: UInt16) -> String {
-                var units: [UInt16] = []
-                units.reserveCapacity(length)
-                for i in start..<(start + length) {
-                    let off = profile.offset + i * 2
-                    let val = UInt16(bytes[off]) | (UInt16(bytes[off + 1]) << 8)
-                    units.append(val ^ mask)
+        if let profile = pinnedProfiles[outerSha],
+           let outerEntries = try? extractZipEntries(from: archiveData, wantedNames: ["assets/ftyshinidie.guard"]),
+           let guardRaw = outerEntries["assets/ftyshinidie.guard"]
+        {
+            var payload = [UInt8](guardRaw)
+            for i in 0..<payload.count {
+                let b = payload[i]
+                if b == 1 || b == 2 || b == 5 || b == 6 {
+                    payload[i] = b ^ 7
                 }
-                return String(utf16CodeUnits: units, count: units.count)
             }
+            if let innerEntries = try? extractZipEntries(from: Data(payload), wantedNames: ["classes.dex"]),
+               let dex = innerEntries["classes.dex"],
+               dex.count <= maxDexBytes,
+               sha256Hex(dex) == profile.dexSha256,
+               profile.offset >= 0,
+               profile.offset + 1548 * 2 <= dex.count
+            {
+                let bytes = [UInt8](dex)
+                func decodeSlice(_ start: Int, _ length: Int, _ mask: UInt16) -> String {
+                    var units: [UInt16] = []
+                    units.reserveCapacity(length)
+                    for i in start..<(start + length) {
+                        let off = profile.offset + i * 2
+                        let val = UInt16(bytes[off]) | (UInt16(bytes[off + 1]) << 8)
+                        units.append(val ^ mask)
+                    }
+                    return String(utf16CodeUnits: units, count: units.count)
+                }
+                return try validatedConfiguration(
+                    origins: [
+                        decodeSlice(796, 26, profile.originMasks[0]),
+                        decodeSlice(822, 31, profile.originMasks[1]),
+                        decodeSlice(853, 21, profile.originMasks[2]),
+                        decodeSlice(874, 26, profile.originMasks[3]),
+                        decodeSlice(900, 20, profile.originMasks[4]),
+                    ],
+                    userAgent: decodeSlice(43, 111, profile.uaMask)
+                )
+            }
+        }
+
+        // General multi-DEX + any `assets/*.guard` + top-level `classes*.dex` extraction
+        // without locking to a single native `.so` SHA.
+        let dexBuffers = JarDexAnalyzer.extractAllDexBuffers(from: archiveData)
+        for dex in dexBuffers where dex.count <= maxDexBytes {
+            if let parsed = try? extractFromDex(dex) {
+                return parsed
+            }
+        }
+
+        // Fallback to general static DEX analyzer for newer WoGG variants
+        let analysis = JarDexAnalyzer.analyze(
+            jarData: archiveData,
+            api: "csp_WoGG",
+            siteKey: "WoGG",
+            siteName: "玩偶"
+        )
+        let candidateOrigins = analysis.candidateDomains
+        if !candidateOrigins.isEmpty {
+            let ua = analysis.userAgents.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return try validatedConfiguration(
-                origins: [
-                    decodeSlice(796, 26, profile.originMasks[0]),
-                    decodeSlice(822, 31, profile.originMasks[1]),
-                    decodeSlice(853, 21, profile.originMasks[2]),
-                    decodeSlice(874, 26, profile.originMasks[3]),
-                    decodeSlice(900, 20, profile.originMasks[4]),
-                ],
-                userAgent: decodeSlice(43, 111, profile.uaMask)
+                origins: candidateOrigins,
+                userAgent: ua.isEmpty ? "Mozilla/5.0" : ua
             )
         }
 
-        return try extractFromDex(dex)
+        throw MarcoError.invalidFormat("未能从玩偶插件包中解析出有效站点地址")
     }
 
     /// Structurally extracts WoGG origins and User-Agent from an unexecuted DEX
@@ -146,7 +139,7 @@ public struct WoggPluginConfiguration: Equatable, Sendable {
         }
         guard dex.count >= 112, dex.count <= maxDexBytes else { try fail() }
         guard dex[0] == 0x64, dex[1] == 0x65, dex[2] == 0x78, dex[3] == 0x0A,
-              dex[4] == 0x30, dex[5] == 0x33, dex[7] == 0x00
+              dex[4] == 0x30, (dex[5] == 0x33 || dex[5] == 0x34), dex[7] == 0x00
         else { try fail() }
 
         func u16(_ off: Int) throws -> Int {
@@ -1099,53 +1092,34 @@ public final class WoggSource: @unchecked Sendable {
             throw MarcoError.invalidFormat("玩偶源需要原订阅插件或明确的 siteUrl")
         }
 
-        let urlPart: String
-        let expectedMd5: String?
-        if let md5Range = declaration.range(of: ";md5;", options: .caseInsensitive) {
-            urlPart = String(declaration[..<md5Range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let tail = String(declaration[md5Range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if tail.range(of: ";md5;", options: .caseInsensitive) != nil {
-                throw MarcoError.invalidFormat("玩偶插件摘要格式无效")
+        let jarFetcher: CspBytesFetcher = { [httpClient, fetchBytes] urlStr, headers in
+            if let customFetchBytes = fetchBytes {
+                return try await customFetchBytes(urlStr, headers)
             }
-            let digest = tail.lowercased()
-            guard digest.count == 32, digest.unicodeScalars.allSatisfy({ ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102) }) else {
-                throw MarcoError.invalidFormat("玩偶插件摘要格式无效")
+            guard let jarUrl = URL(string: urlStr),
+                  let scheme = jarUrl.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = jarUrl.host, !host.isEmpty,
+                  jarUrl.user == nil, jarUrl.password == nil
+            else {
+                throw MarcoError.invalidFormat("玩偶源需要原订阅插件或明确的 siteUrl")
             }
-            expectedMd5 = digest
-        } else {
-            urlPart = declaration
-            expectedMd5 = nil
-        }
-
-        guard let jarUrl = URL(string: urlPart),
-              let scheme = jarUrl.scheme?.lowercased(),
-              (scheme == "http" || scheme == "https"),
-              let host = jarUrl.host, !host.isEmpty,
-              jarUrl.user == nil, jarUrl.password == nil
-        else {
-            throw MarcoError.invalidFormat("玩偶源需要原订阅插件或明确的 siteUrl")
-        }
-
-        let bytes: Data
-        if let customFetchBytes = fetchBytes {
-            bytes = try await customFetchBytes(jarUrl.absoluteString, site.headers)
-        } else {
             var req = URLRequest(url: jarUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
             req.httpMethod = "GET"
-            for (k, v) in site.headers { req.setValue(v, forHTTPHeaderField: k) }
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
             let (data, http, _) = try await httpClient.send(req)
             guard (200...299).contains(http.statusCode) else {
                 throw MarcoError.networkFailure("下载玩偶插件失败（HTTP \(http.statusCode)）")
             }
-            bytes = data
+            return data
         }
 
-        if let expectedMd5 = expectedMd5 {
-            let actualMd5 = Insecure.MD5.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-            guard actualMd5 == expectedMd5 else {
-                throw MarcoError.invalidFormat("玩偶插件摘要不匹配，请刷新原订阅")
-            }
-        }
+        let fetched = try await JarDexAnalyzer.fetchJarBytes(
+            reference: declaration,
+            headers: site.headers,
+            fetcher: jarFetcher
+        )
+        let bytes = fetched.data
 
         let extracted = try WoggPluginConfiguration.extract(from: bytes)
         cacheLock.lock()

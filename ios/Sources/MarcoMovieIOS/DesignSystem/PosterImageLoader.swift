@@ -214,6 +214,9 @@ public final class PosterImageLoader: @unchecked Sendable {
     private var backfillUrlCache: [String: String] = [:]
     private var backfillFailedAt: [String: Date] = [:]
 
+    private let scaleLock = NSLock()
+    private var cachedDisplayScale: CGFloat = 2.0
+
     private let strictDelegate = PosterSessionDelegate(allowInvalidCert: false)
     private let insecureDelegate = PosterSessionDelegate(allowInvalidCert: true)
     private let standardSession: URLSession
@@ -223,6 +226,10 @@ public final class PosterImageLoader: @unchecked Sendable {
     private let diskCacheURL: URL?
 
     private init() {
+        if Thread.isMainThread {
+            self.cachedDisplayScale = Self.readMainThreadScreenScale()
+        }
+
         let stdConfig = URLSessionConfiguration.default
         stdConfig.timeoutIntervalForRequest = 10
         stdConfig.timeoutIntervalForResource = 20
@@ -270,9 +277,45 @@ public final class PosterImageLoader: @unchecked Sendable {
             object: nil
         )
 
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in
+                self?.captureDisplayScaleIfOnMainThread()
+            }
+        }
+
         diskQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             self?.pruneDiskCacheIfNeeded()
         }
+    }
+
+    private static func readMainThreadScreenScale() -> CGFloat {
+        let activeSceneScale = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen.scale
+        return max(activeSceneScale ?? UIScreen.main.scale, 1.0)
+    }
+
+    private func captureDisplayScaleIfOnMainThread() {
+        guard Thread.isMainThread else { return }
+        let scale = Self.readMainThreadScreenScale()
+        scaleLock.lock()
+        cachedDisplayScale = scale
+        scaleLock.unlock()
+    }
+
+    private func currentDisplayScale() -> CGFloat {
+        if Thread.isMainThread {
+            let scale = Self.readMainThreadScreenScale()
+            scaleLock.lock()
+            cachedDisplayScale = scale
+            scaleLock.unlock()
+            return scale
+        }
+        scaleLock.lock()
+        let scale = cachedDisplayScale
+        scaleLock.unlock()
+        return max(scale, 1.0)
     }
 
     @objc private func handleMemoryWarning() {
@@ -299,6 +342,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String?,
         year: String? = nil
     ) -> UIImage? {
+        captureDisplayScaleIfOnMainThread()
         let targetMemoryCache = isPrivate ? privateMemoryCache : standardMemoryCache
         if let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
             let hdKey = Self.cacheKey(urlString: raw, headers: headers, isPrivate: isPrivate, preferHighRes: true) as NSString
@@ -334,6 +378,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         maxPixelDimension: CGFloat = 1280,
         completion: @escaping (UIImage?) -> Void
     ) -> PosterImageLoadToken? {
+        let displayScale = currentDisplayScale()
         let rawTrimmed = (urlString ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let backfillKey: String? = isPrivate ? nil : Self.backfillCacheKey(title: title, year: year)
         let hasDirectSource = !rawTrimmed.isEmpty
@@ -402,6 +447,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     year: year,
                     preferHighRes: preferHighRes,
                     maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale,
                     primaryKey: primaryKey,
                     baseKey: baseKey,
                     backfillKey: backfillKey
@@ -903,6 +949,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferHighRes: Bool,
         maxPixelDimension: CGFloat,
+        displayScale: CGFloat,
         primaryKey: String,
         baseKey: String,
         backfillKey: String?
@@ -911,7 +958,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         let lowerRaw = rawUrlString.lowercased()
         if lowerRaw.hasPrefix("data:image/") {
             if let data = Self.decodeBase64DataUrl(rawUrlString),
-               let image = Self.decodeDownsampledImage(from: data, maxPixelDimension: maxPixelDimension)
+               let image = Self.decodeDownsampledImage(
+                   from: data,
+                   maxPixelDimension: maxPixelDimension,
+                   scale: displayScale
+               )
             {
                 storeInMemory(image, keys: [primaryKey, baseKey], isPrivate: isPrivate)
                 return image
@@ -928,7 +979,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                let data = try? Data(contentsOf: fileURL),
                !data.isEmpty,
                data.count <= Self.maxImageBytes,
-               let image = Self.decodeDownsampledImage(from: data, maxPixelDimension: maxPixelDimension)
+               let image = Self.decodeDownsampledImage(
+                   from: data,
+                   maxPixelDimension: maxPixelDimension,
+                   scale: displayScale
+               )
             {
                 storeInMemory(image, keys: [primaryKey, baseKey], isPrivate: isPrivate)
                 return image
@@ -937,18 +992,30 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         // 3. Disk cache lookup (standard public images ONLY; strictly skipped when isPrivate)
         if !isPrivate {
-            if let diskImg = readFromDiskSync(cacheKey: primaryKey, maxPixelDimension: maxPixelDimension) {
+            if let diskImg = readFromDiskSync(
+                cacheKey: primaryKey,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
+            ) {
                 storeInMemory(diskImg, keys: [primaryKey, baseKey], isPrivate: false)
                 return diskImg
             }
             if !preferHighRes && baseKey != primaryKey,
-               let diskImg = readFromDiskSync(cacheKey: baseKey, maxPixelDimension: maxPixelDimension)
+               let diskImg = readFromDiskSync(
+                   cacheKey: baseKey,
+                   maxPixelDimension: maxPixelDimension,
+                   displayScale: displayScale
+               )
             {
                 storeInMemory(diskImg, keys: [primaryKey, baseKey], isPrivate: false)
                 return diskImg
             }
             if rawUrlString.isEmpty, let bKey = backfillKey,
-               let diskImg = readFromDiskSync(cacheKey: bKey, maxPixelDimension: maxPixelDimension)
+               let diskImg = readFromDiskSync(
+                   cacheKey: bKey,
+                   maxPixelDimension: maxPixelDimension,
+                   displayScale: displayScale
+               )
             {
                 storeInMemory(diskImg, keys: [primaryKey, bKey], isPrivate: false)
                 return diskImg
@@ -970,7 +1037,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     attempts,
                     isPrivate: isPrivate,
                     policy: policy,
-                    maxPixelDimension: maxPixelDimension
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale
                 ) {
                     var memKeys = [primaryKey, baseKey]
                     if let bKey = backfillKey { memKeys.append(bKey) }
@@ -995,7 +1063,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         if !isPrivate, let bKey = backfillKey, let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines), !cleanTitle.isEmpty {
             // Check disk cache for backfill key first (handles broken source URL -> already-backfilled title)
             if !rawUrlString.isEmpty,
-               let diskBackfill = readFromDiskSync(cacheKey: bKey, maxPixelDimension: maxPixelDimension)
+               let diskBackfill = readFromDiskSync(
+                   cacheKey: bKey,
+                   maxPixelDimension: maxPixelDimension,
+                   displayScale: displayScale
+               )
             {
                 storeInMemory(diskBackfill, keys: [primaryKey, baseKey, bKey], isPrivate: false)
                 return diskBackfill
@@ -1009,7 +1081,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 year: year,
                 backfillKey: bKey,
                 preferHighRes: preferHighRes,
-                maxPixelDimension: maxPixelDimension
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
             ) {
                 let resolvedUrlKey = Self.cacheKey(
                     urlString: backfilled.resolvedUrl,
@@ -1048,7 +1121,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         _ attempts: [PosterFetchAttempt],
         isPrivate: Bool,
         policy: MediaServerPolicy,
-        maxPixelDimension: CGFloat
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
     ) async -> (image: UIImage, data: Data)? {
         let session: URLSession
         if isPrivate {
@@ -1072,7 +1146,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                     continue
                 }
-                guard let image = Self.decodeDownsampledImage(from: data, maxPixelDimension: maxPixelDimension) else {
+                guard let image = Self.decodeDownsampledImage(
+                    from: data,
+                    maxPixelDimension: maxPixelDimension,
+                    scale: displayScale
+                ) else {
                     continue
                 }
                 return (image, data)
@@ -1090,7 +1168,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         backfillKey: String,
         preferHighRes: Bool,
-        maxPixelDimension: CGFloat
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
     ) async -> (image: UIImage, data: Data, resolvedUrl: String)? {
         var cachedUrl: String?
         var recentlyFailed = false
@@ -1140,7 +1219,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             attempts,
             isPrivate: false,
             policy: MediaServerPolicy(allowInvalidCert: false, scopedHeaders: [:]),
-            maxPixelDimension: maxPixelDimension
+            maxPixelDimension: maxPixelDimension,
+            displayScale: displayScale
         ) {
             return (fetched.image, fetched.data, targetUrlString)
         }
@@ -1604,7 +1684,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         diskCacheURL?.appendingPathComponent(Self.sha256Hex(cacheKey) + ".img")
     }
 
-    private func readFromDiskSync(cacheKey: String, maxPixelDimension: CGFloat) -> UIImage? {
+    private func readFromDiskSync(
+        cacheKey: String,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) -> UIImage? {
         guard let fileURL = diskFileURL(for: cacheKey),
               let data = try? Data(contentsOf: fileURL),
               !data.isEmpty
@@ -1612,7 +1696,11 @@ public final class PosterImageLoader: @unchecked Sendable {
             return nil
         }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
-        return Self.decodeDownsampledImage(from: data, maxPixelDimension: maxPixelDimension)
+        return Self.decodeDownsampledImage(
+            from: data,
+            maxPixelDimension: maxPixelDimension,
+            scale: displayScale
+        )
     }
 
     private func writeToDisk(data: Data, cacheKey: String) {
@@ -1694,8 +1782,13 @@ public final class PosterImageLoader: @unchecked Sendable {
         return false
     }
 
-    private static func decodeDownsampledImage(from data: Data, maxPixelDimension: CGFloat) -> UIImage? {
+    private static func decodeDownsampledImage(
+        from data: Data,
+        maxPixelDimension: CGFloat,
+        scale: CGFloat = 2.0
+    ) -> UIImage? {
         guard looksLikeImage(data) else { return nil }
+        let resolvedScale = max(scale, 1.0)
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         var decoded: UIImage?
         if let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) {
@@ -1706,11 +1799,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                 kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelDimension),
             ]
             if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) {
-                decoded = UIImage(cgImage: cgThumb)
+                decoded = UIImage(cgImage: cgThumb, scale: resolvedScale, orientation: .up)
             }
         }
         if decoded == nil {
-            decoded = UIImage(data: data)
+            decoded = UIImage(data: data, scale: resolvedScale)
         }
         guard var image = decoded, image.size.width > 0, image.size.height > 0 else {
             return nil

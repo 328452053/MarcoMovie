@@ -27,7 +27,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
     ]
 
     private static let supportedApiPattern = try! NSRegularExpression(
-        pattern: #"^csp_(?:wogg|wobg|wanou|panhub|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|fengye|fengye4k|fengqi4k|kaka|jike|qiwei|leijing|haimian|panta|yiso)(?:guard)?$"#,
+        pattern: #"^csp_(?:wogg|wobg|wanou|panhub|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|fengye|fengye4k|fengqi4k|kaka|jike|qiwei|leijing|haimian|panta|yiso|mogg|tianyi|feimao|ok|pg|qiaoji)(?:guard)?$"#,
         options: [.caseInsensitive]
     )
 
@@ -60,11 +60,13 @@ public final class WoggNetdiskSource: @unchecked Sendable {
 
     private let httpClient: ResilientHttpClient
     private let customPostFetcher: PostFetcher?
+    private let customJarBytesFetcher: CspBytesFetcher?
 
     public init(
         session: URLSession? = nil,
         httpClient: ResilientHttpClient? = nil,
-        postJson: PostFetcher? = nil
+        postJson: PostFetcher? = nil,
+        jarBytesFetcher: CspBytesFetcher? = nil
     ) {
         if let httpClient = httpClient {
             self.httpClient = httpClient
@@ -74,6 +76,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             self.httpClient = .shared
         }
         self.customPostFetcher = postJson
+        self.customJarBytesFetcher = jarBytesFetcher
     }
 
     // MARK: - Site Support & Domain / Remote Config Parsing
@@ -88,6 +91,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             || !parseDomains(from: site.ext, siteKey: site.sourceKey).isEmpty
             || !parseConfigUrls(from: site.ext, siteKey: api).isEmpty
             || !parseConfigUrls(from: site.ext, siteKey: site.sourceKey).isEmpty
+            || !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public static func isConfigFileUrl(_ url: URL) -> Bool {
@@ -536,15 +540,57 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             }
         }
 
+        if domains.isEmpty {
+            let pluginRef = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pluginRef.isEmpty {
+                let bytesFetcher: CspBytesFetcher = { [httpClient, customJarBytesFetcher] urlStr, headers in
+                    if let custom = customJarBytesFetcher {
+                        return try await custom(urlStr, headers)
+                    }
+                    guard let jarUrl = URL(string: CmsParser.normalizeUrl(urlStr)) else {
+                        throw MarcoError.invalidFormat("无效的插件地址：\(urlStr)")
+                    }
+                    var req = URLRequest(url: jarUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+                    req.httpMethod = "GET"
+                    for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                    let (data, http, _) = try await httpClient.send(req)
+                    guard (200...299).contains(http.statusCode) else {
+                        throw MarcoError.networkFailure("HTTP \(http.statusCode)")
+                    }
+                    return data
+                }
+                if let fetched = try? await JarDexAnalyzer.fetchJarBytes(
+                    reference: pluginRef,
+                    headers: site.headers,
+                    fetcher: bytesFetcher
+                ) {
+                    let analysis = JarDexAnalyzer.analyze(
+                        jarData: fetched.data,
+                        api: site.api,
+                        siteKey: site.sourceKey,
+                        siteName: site.name
+                    )
+                    for rawOrigin in analysis.candidateDomains {
+                        guard CloudShareUrlNormalizer.cloudProviderForShare(rawOrigin) == nil,
+                              let u = URL(string: rawOrigin)
+                        else { continue }
+                        if !domains.contains(u) {
+                            domains.append(u)
+                        }
+                    }
+                }
+            }
+        }
+
         let configured = !domains.isEmpty || reachedConfig
-        state.credentialOrigin = credentialOrigin
+        state.credentialOrigin = credentialOrigin ?? domains.first
         var uniqueDomains: [URL] = []
         var seenDom = Set<String>()
         for d in domains where seenDom.insert(d.absoluteString).inserted {
             uniqueDomains.append(d)
             if uniqueDomains.count >= Self.maxDomains { break }
         }
-        return (uniqueDomains, configured, credentialOrigin)
+        return (uniqueDomains, configured, credentialOrigin ?? uniqueDomains.first)
     }
 
     private func executeWithFallback<T>(

@@ -198,6 +198,7 @@ public final class AppStateStore {
         // Keep privacy hygiene strict when moving to background while Privacy Space is locked.
         if !isPrivacySpaceUnlocked {
             PosterImageLoader.shared.purgePrivateMemoryCache()
+            StylizedTitleLogoService.shared.purgePrivateMemoryCache()
         }
     }
 
@@ -837,10 +838,12 @@ public final class AppStateStore {
     public func lockPrivacySpace() {
         guard isPrivacySpaceUnlocked else {
             PosterImageLoader.shared.purgePrivateMemoryCache()
+            StylizedTitleLogoService.shared.purgePrivateMemoryCache()
             return
         }
         isPrivacySpaceUnlocked = false
         PosterImageLoader.shared.purgePrivateMemoryCache()
+        StylizedTitleLogoService.shared.purgePrivateMemoryCache()
         activeSiteHomeVideos = []
         if activeSite?.isEffectivelyPrivate == true {
             activeSite = nil

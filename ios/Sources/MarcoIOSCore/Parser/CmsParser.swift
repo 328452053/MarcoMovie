@@ -1206,6 +1206,13 @@ public enum CmsParser {
                 }
             }
 
+            let backdropUrl = cleanPosterUrl(
+                firstNonEmpty(item["vod_pic_slide"], item["backdrop"], item["backdrop_url"], item["backdropUrl"])
+            )
+            let logoUrl = cleanPosterUrl(
+                firstNonEmpty(item["vod_logo"], item["logo"], item["logo_url"], item["logoUrl"])
+            )
+
             videos.append(
                 CmsVideo(
                     id: id,
@@ -1221,7 +1228,9 @@ public enum CmsParser {
                     doubanScore: douban,
                     rtScore: rtScore,
                     lines: parsedLines,
-                    sourceWarnings: warnings
+                    sourceWarnings: warnings,
+                    backdropUrl: backdropUrl,
+                    logoUrl: logoUrl
                 )
             )
         }
@@ -1618,6 +1627,19 @@ public enum CmsParser {
             let douban = parseDoubanField(extractXmlTag(block, tag: "douban"))
                 ?? MediaBadges.extractDoubanScore(from: "\(remarks) \(desc)")
             let rt = MediaBadges.extractRtScore(from: "\(remarks) \(desc)")
+            let backdropUrl = cleanPosterUrl(
+                firstNonEmpty(
+                    extractXmlTag(block, tag: "pic_slide"),
+                    extractXmlTag(block, tag: "vod_pic_slide"),
+                    extractXmlTag(block, tag: "backdrop")
+                )
+            )
+            let logoUrl = cleanPosterUrl(
+                firstNonEmpty(
+                    extractXmlTag(block, tag: "logo"),
+                    extractXmlTag(block, tag: "vod_logo")
+                )
+            )
             videos.append(
                 CmsVideo(
                     id: id,
@@ -1631,7 +1653,9 @@ public enum CmsParser {
                     description: desc,
                     doubanScore: douban,
                     rtScore: rt,
-                    lines: parseLines(playFrom: fromParts.joined(separator: "$$$"), playUrl: urlParts.joined(separator: "$$$"))
+                    lines: parseLines(playFrom: fromParts.joined(separator: "$$$"), playUrl: urlParts.joined(separator: "$$$")),
+                    backdropUrl: backdropUrl,
+                    logoUrl: logoUrl
                 )
             )
         }

@@ -4,10 +4,12 @@ import CryptoKit
 import Foundation
 
 public typealias CspTextFetcher = @Sendable (_ url: String, _ headers: [String: String]) async throws -> String
+public typealias CspBytesFetcher = @Sendable (_ url: String, _ headers: [String: String]) async throws -> Data
 
-/// Declarative data-only rule engine for TVBox `csp_XBPQ`, `csp_XYQ`, `csp_XPath*`,
-/// and `csp_XBiubiu` subscription sources. Evaluates HTML/JSON extraction templates
-/// from `site.ext` without executing third-party code or bypassing verification challenges.
+/// Declarative data-only rule engine for TVBox `csp_XBPQ*`, `csp_XYQ*` (`XYQHiker`/`XYQBiu`),
+/// `csp_XPath*`, `csp_XBiubiu*`, and `csp_Hiker*` subscription sources. Evaluates HTML/JSON
+/// extraction templates from `site.ext` or embedded JAR `assets/` without executing third-party
+/// code or bypassing verification challenges.
 public final class CspRuleEngines: @unchecked Sendable {
     private static let desktopUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -23,12 +25,21 @@ public final class CspRuleEngines: @unchecked Sendable {
 
     public static func isXbpqSite(_ site: CmsSite) -> Bool {
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return api == "csp_xbpq" || api == "csp_xbpqguard"
+        let allowed: Set<String> = [
+            "csp_xbpq", "csp_xbpqguard",
+            "csp_xbpqfilter", "csp_xbpqfilterguard",
+        ]
+        return allowed.contains(api)
     }
 
     public static func isXyqSite(_ site: CmsSite) -> Bool {
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return api == "csp_xyq" || api == "csp_xyqguard"
+        let allowed: Set<String> = [
+            "csp_xyq", "csp_xyqguard",
+            "csp_xyqhiker", "csp_xyqhikerguard",
+            "csp_xyqbiu", "csp_xyqbiuguard",
+        ]
+        return allowed.contains(api)
     }
 
     public static func isXpathSite(_ site: CmsSite) -> Bool {
@@ -36,19 +47,37 @@ public final class CspRuleEngines: @unchecked Sendable {
         let allowed: Set<String> = [
             "csp_xpath", "csp_xpathguard",
             "csp_xpathfilter", "csp_xpathfilterguard",
-            "csp_xpathmac", "csp_xpathmacfilter", "csp_xpathmacguard",
+            "csp_xpathmac", "csp_xpathmacguard",
+            "csp_xpathmacfilter", "csp_xpathmacfilterguard",
         ]
         return allowed.contains(api)
     }
 
     public static func isXbiubiuSite(_ site: CmsSite) -> Bool {
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return api == "csp_xbiubiu" || api == "csp_biubiu" || api == "csp_xbiubiuguard"
+        let allowed: Set<String> = [
+            "csp_xbiubiu", "csp_biubiu",
+            "csp_xbiubiuguard", "csp_biubiuguard",
+            "csp_xbiubiu2", "csp_xbiubiu2guard",
+            "csp_biubiu2", "csp_biubiu2guard",
+        ]
+        return allowed.contains(api)
+    }
+
+    public static func isHikerSite(_ site: CmsSite) -> Bool {
+        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return api == "csp_hiker" || api == "csp_hikerguard"
     }
 
     public static func supports(_ site: CmsSite) -> Bool {
-        guard !site.ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return isXbpqSite(site) || isXyqSite(site) || isXpathSite(site) || isXbiubiuSite(site)
+        let hasExt = !site.ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasPlugin = !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasExt || hasPlugin else { return false }
+        return isXbpqSite(site)
+            || isXyqSite(site)
+            || isXpathSite(site)
+            || isXbiubiuSite(site)
+            || isHikerSite(site)
     }
 
     public static func clearCacheForTesting() {
@@ -59,7 +88,7 @@ public final class CspRuleEngines: @unchecked Sendable {
     }
 
     /// Strips UTF-8 BOM, `//` and `/* ... */` comments, and trailing commas outside string
-    /// literals, which are commonplace in community XBPQ / XYQ / XPath / XBiubiu rules.
+    /// literals, which are commonplace in community XBPQ / XYQ / XPath / XBiubiu / Hiker rules.
     public static func parseLenientJsonObject(_ raw: String) throws -> [String: Any] {
         let strippedBom = raw.hasPrefix("\u{FEFF}") ? String(raw.dropFirst()) : raw
         let trimmed = strippedBom.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -84,7 +113,7 @@ public final class CspRuleEngines: @unchecked Sendable {
     // MARK: - Deterministic SHA-256 LRU Rule Cache
 
     private static func cacheKey(for site: CmsSite) -> String {
-        let material = "\(site.subscriptionId)|\(site.sourceKey)|\(site.isEffectivelyPrivate)|\(site.api.lowercased())|\(site.ext)"
+        let material = "\(site.subscriptionId)|\(site.sourceKey)|\(site.isEffectivelyPrivate)|\(site.api.lowercased())|\(site.ext)|\(site.pluginReference)"
         let digest = SHA256.hash(data: Data(material.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -115,88 +144,219 @@ public final class CspRuleEngines: @unchecked Sendable {
         cacheOrder.append(key)
     }
 
-    private static func loadRule(site: CmsSite, fetchText: CspTextFetcher) async throws -> [String: Any] {
+    private static func looksLikeJarAssetExt(_ ext: String) -> Bool {
+        if ext.isEmpty { return true }
+        let lower = ext.lowercased()
+        if lower.hasPrefix("assets://")
+            || lower.hasPrefix("clan://")
+            || lower.hasPrefix("file://")
+            || ext.hasPrefix("./")
+        {
+            return true
+        }
+        if !ext.hasPrefix("{")
+            && !lower.hasPrefix("http://")
+            && !lower.hasPrefix("https://")
+            && !lower.hasPrefix("base64://")
+            && (lower.hasSuffix(".json") || lower.contains(".json?"))
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func loadRuleFromJarAsset(
+        site: CmsSite,
+        extHint: String,
+        jarBytesFetcher: CspBytesFetcher?
+    ) async -> [String: Any]? {
+        guard let bytesFetcher = jarBytesFetcher else { return nil }
+        let pluginRef = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pluginRef.isEmpty else { return nil }
+        guard let fetched = try? await JarDexAnalyzer.fetchJarBytes(
+            reference: pluginRef,
+            headers: site.headers,
+            fetcher: bytesFetcher
+        ) else {
+            return nil
+        }
+        guard let ruleText = JarDexAnalyzer.extractRuleAsset(
+            jarData: fetched.data,
+            api: site.api,
+            siteKey: site.sourceKey,
+            siteName: site.name,
+            extHint: extHint
+        ) else {
+            return nil
+        }
+        return try? parseLenientJsonObject(ruleText)
+    }
+
+    private static func loadRule(
+        site: CmsSite,
+        fetchText: CspTextFetcher,
+        jarBytesFetcher: CspBytesFetcher? = nil
+    ) async throws -> [String: Any] {
         let key = cacheKey(for: site)
         if let cached = cachedRule(forKey: key) {
             return cached
         }
 
         let ext = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ext.isEmpty else {
-            throw MarcoError.invalidFormat("缺少规则扩展配置")
+        var loaded: [String: Any]?
+
+        if looksLikeJarAssetExt(ext) {
+            if let fromJar = await loadRuleFromJarAsset(site: site, extHint: ext, jarBytesFetcher: jarBytesFetcher) {
+                loaded = fromJar
+            }
         }
 
-        var loaded: [String: Any]?
-        if ext.hasPrefix("{") {
-            let parsed = try parseLenientJsonObject(ext)
-            let remoteUrl = firstString(parsed, keys: ["url", "rule", "json"])
-            let lowerRemote = remoteUrl.lowercased()
-            let hasInlineRuleKeys = parsed["分类url"] != nil
-                || parsed["分类链接"] != nil
-                || parsed["cateUrl"] != nil
-                || parsed["fenlei"] != nil
-                || parsed["jiequshuzuqian"] != nil
-                || parsed["数组"] != nil
-                || parsed["列表数组规则"] != nil
-                || parsed["homeVodNode"] != nil
-            if (lowerRemote.hasPrefix("http://") || lowerRemote.hasPrefix("https://"))
-                && parsed.count <= 3
-                && !hasInlineRuleKeys
-            {
-                let remoteRaw = try await fetchText(remoteUrl, site.headers)
-                var merged = try parseLenientJsonObject(remoteRaw)
-                for (k, v) in parsed { merged[k] = v }
-                loaded = merged
-            } else {
-                loaded = parsed
-            }
-        } else if ext.lowercased().hasPrefix("http://") || ext.lowercased().hasPrefix("https://") {
-            let remoteRaw = try await fetchText(ext, site.headers)
-            loaded = try parseLenientJsonObject(remoteRaw)
-        } else {
-            var b64Raw = ext
-            if b64Raw.lowercased().hasPrefix("base64://") {
-                b64Raw = String(b64Raw.dropFirst("base64://".count))
-            }
-            if let data = decodeBase64Flexible(b64Raw) {
-                let decoded = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
-                if decoded.hasPrefix("{") {
-                    loaded = try parseLenientJsonObject(decoded)
-                } else if decoded.lowercased().hasPrefix("http://") || decoded.lowercased().hasPrefix("https://") {
-                    let remoteRaw = try await fetchText(decoded, site.headers)
+        if loaded == nil && !ext.isEmpty {
+            if ext.hasPrefix("{") {
+                let parsed = try parseLenientJsonObject(ext)
+                let remoteUrl = firstString(parsed, keys: ["url", "rule", "json"])
+                let lowerRemote = remoteUrl.lowercased()
+                let hasInlineRuleKeys = parsed["分类url"] != nil
+                    || parsed["分类链接"] != nil
+                    || parsed["cateUrl"] != nil
+                    || parsed["fenlei"] != nil
+                    || parsed["jiequshuzuqian"] != nil
+                    || parsed["zhuyejiequshuzuqian"] != nil
+                    || parsed["数组"] != nil
+                    || parsed["列表数组规则"] != nil
+                    || parsed["首页片单列表数组规则"] != nil
+                    || parsed["分类列表数组规则"] != nil
+                    || parsed["homeVodNode"] != nil
+                    || parsed["find_rule"] != nil
+                    || parsed["class_name"] != nil
+                if (lowerRemote.hasPrefix("http://") || lowerRemote.hasPrefix("https://"))
+                    && parsed.count <= 3
+                    && !hasInlineRuleKeys
+                {
+                    if let remoteRaw = try? await fetchText(remoteUrl, site.headers),
+                       var merged = try? parseLenientJsonObject(remoteRaw)
+                    {
+                        for (k, v) in parsed { merged[k] = v }
+                        loaded = merged
+                    } else if let fromJar = await loadRuleFromJarAsset(site: site, extHint: remoteUrl, jarBytesFetcher: jarBytesFetcher) {
+                        var merged = fromJar
+                        for (k, v) in parsed { merged[k] = v }
+                        loaded = merged
+                    } else {
+                        let remoteRaw = try await fetchText(remoteUrl, site.headers)
+                        var merged = try parseLenientJsonObject(remoteRaw)
+                        for (k, v) in parsed { merged[k] = v }
+                        loaded = merged
+                    }
+                } else {
+                    loaded = parsed
+                }
+            } else if ext.lowercased().hasPrefix("http://") || ext.lowercased().hasPrefix("https://") {
+                do {
+                    let remoteRaw = try await fetchText(ext, site.headers)
                     loaded = try parseLenientJsonObject(remoteRaw)
+                } catch {
+                    if let fromJar = await loadRuleFromJarAsset(site: site, extHint: ext, jarBytesFetcher: jarBytesFetcher) {
+                        loaded = fromJar
+                    } else {
+                        throw error
+                    }
+                }
+            } else {
+                var b64Raw = ext
+                if b64Raw.lowercased().hasPrefix("base64://") {
+                    b64Raw = String(b64Raw.dropFirst("base64://".count))
+                }
+                if let data = decodeBase64Flexible(b64Raw) {
+                    let decoded = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if decoded.hasPrefix("{") {
+                        loaded = try parseLenientJsonObject(decoded)
+                    } else if decoded.lowercased().hasPrefix("http://") || decoded.lowercased().hasPrefix("https://") {
+                        let remoteRaw = try await fetchText(decoded, site.headers)
+                        loaded = try parseLenientJsonObject(remoteRaw)
+                    }
                 }
             }
         }
 
+        if loaded == nil {
+            loaded = await loadRuleFromJarAsset(site: site, extHint: ext, jarBytesFetcher: jarBytesFetcher)
+        }
+
         guard let rule = loaded else {
-            throw MarcoError.invalidFormat("无法解析规则扩展配置")
+            throw MarcoError.invalidFormat(ext.isEmpty ? "缺少规则扩展配置" : "无法解析规则扩展配置")
         }
 
         storeCachedRule(rule, forKey: key)
         return rule
     }
 
+    private enum RuleFamily {
+        case xbpq
+        case xyq
+        case xpath
+        case xbiubiu
+        case hiker
+    }
+
+    private static func resolveRuleFamily(site: CmsSite, rule: [String: Any]) -> RuleFamily? {
+        if isXbpqSite(site) { return .xbpq }
+        if isXyqSite(site) { return .xyq }
+        if isXpathSite(site) { return .xpath }
+        if isXbiubiuSite(site) { return .xbiubiu }
+        if isHikerSite(site) { return .hiker }
+
+        // Infer family from rule JSON keys for dynamic JAR-asset fallback
+        if rule["homeVodNode"] != nil || rule["cateNode"] != nil || rule["dtUrlNode"] != nil || rule["cateManual"] != nil {
+            return .xpath
+        }
+        if rule["列表数组规则"] != nil || rule["分类列表数组规则"] != nil || rule["首页片单列表数组规则"] != nil
+            || rule["分类链接"] != nil || rule["片单标题"] != nil
+        {
+            return .xyq
+        }
+        if rule["jiequshuzuqian"] != nil || rule["zhuyejiequshuzuqian"] != nil || rule["fenlei"] != nil || rule["bfjiequshuzuqian"] != nil {
+            return .xbiubiu
+        }
+        if rule["find_rule"] != nil || rule["sdetail_find_rule"] != nil || rule["class_name"] != nil {
+            return .hiker
+        }
+        if rule["数组"] != nil || rule["分类url"] != nil || rule["主页url"] != nil || rule["分类"] != nil {
+            return .xbpq
+        }
+        return nil
+    }
+
     // MARK: - Public CMS Operations
 
     public static func homeContent(
         site: CmsSite,
+        jarBytesFetcher: CspBytesFetcher? = nil,
         fetchText: CspTextFetcher
     ) async throws -> SiteHomePayload {
-        let rule = try await loadRule(site: site, fetchText: fetchText)
-        if isXbpqSite(site) {
+        let rule = try await loadRule(site: site, fetchText: fetchText, jarBytesFetcher: jarBytesFetcher)
+        return try await homeContent(site: site, preloadedRule: rule, fetchText: fetchText)
+    }
+
+    public static func homeContent(
+        site: CmsSite,
+        preloadedRule rule: [String: Any],
+        fetchText: CspTextFetcher
+    ) async throws -> SiteHomePayload {
+        switch resolveRuleFamily(site: site, rule: rule) {
+        case .xbpq:
             return try await xbpqHome(site: site, rule: rule, fetchText: fetchText)
-        }
-        if isXyqSite(site) {
+        case .xyq:
             return try await xyqHome(site: site, rule: rule, fetchText: fetchText)
-        }
-        if isXpathSite(site) {
+        case .xpath:
             return try await xpathHome(site: site, rule: rule, fetchText: fetchText)
-        }
-        if isXbiubiuSite(site) {
+        case .xbiubiu:
             return try await xbiubiuHome(site: site, rule: rule, fetchText: fetchText)
+        case .hiker:
+            return try await hikerHome(site: site, rule: rule, fetchText: fetchText)
+        case nil:
+            throw MarcoError.unsupportedSite("不支持的规则类型: \(site.api)")
         }
-        throw MarcoError.unsupportedSite("不支持的规则类型: \(site.api)")
     }
 
     public static func categoryContent(
@@ -204,10 +364,30 @@ public final class CspRuleEngines: @unchecked Sendable {
         categoryId: String,
         page: Int = 1,
         filters: [String: String] = [:],
+        jarBytesFetcher: CspBytesFetcher? = nil,
         fetchText: CspTextFetcher
     ) async throws -> CmsListing {
-        let rule = try await loadRule(site: site, fetchText: fetchText)
-        if isXbpqSite(site) {
+        let rule = try await loadRule(site: site, fetchText: fetchText, jarBytesFetcher: jarBytesFetcher)
+        return try await categoryContent(
+            site: site,
+            preloadedRule: rule,
+            categoryId: categoryId,
+            page: page,
+            filters: filters,
+            fetchText: fetchText
+        )
+    }
+
+    public static func categoryContent(
+        site: CmsSite,
+        preloadedRule rule: [String: Any],
+        categoryId: String,
+        page: Int = 1,
+        filters: [String: String] = [:],
+        fetchText: CspTextFetcher
+    ) async throws -> CmsListing {
+        switch resolveRuleFamily(site: site, rule: rule) {
+        case .xbpq:
             return try await xbpqCategory(
                 site: site,
                 rule: rule,
@@ -216,8 +396,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                 filters: filters,
                 fetchText: fetchText
             )
-        }
-        if isXyqSite(site) {
+        case .xyq:
             return try await xyqCategory(
                 site: site,
                 rule: rule,
@@ -226,8 +405,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                 filters: filters,
                 fetchText: fetchText
             )
-        }
-        if isXpathSite(site) {
+        case .xpath:
             return try await xpathCategory(
                 site: site,
                 rule: rule,
@@ -236,8 +414,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                 filters: filters,
                 fetchText: fetchText
             )
-        }
-        if isXbiubiuSite(site) {
+        case .xbiubiu:
             return try await xbiubiuCategory(
                 site: site,
                 rule: rule,
@@ -245,65 +422,117 @@ public final class CspRuleEngines: @unchecked Sendable {
                 page: page,
                 fetchText: fetchText
             )
+        case .hiker:
+            return try await hikerCategory(
+                site: site,
+                rule: rule,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                fetchText: fetchText
+            )
+        case nil:
+            return CmsListing(page: max(1, page), pageCount: 1, videos: [])
         }
-        return CmsListing(page: max(1, page), pageCount: 1, videos: [])
     }
 
     public static func searchContent(
         site: CmsSite,
         keyword: String,
         page: Int = 1,
+        jarBytesFetcher: CspBytesFetcher? = nil,
         fetchText: CspTextFetcher
     ) async throws -> [CmsVideo] {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let rule = try await loadRule(site: site, fetchText: fetchText)
-        if isXbpqSite(site) {
+        let rule = try await loadRule(site: site, fetchText: fetchText, jarBytesFetcher: jarBytesFetcher)
+        return try await searchContent(site: site, preloadedRule: rule, keyword: trimmed, page: page, fetchText: fetchText)
+    }
+
+    public static func searchContent(
+        site: CmsSite,
+        preloadedRule rule: [String: Any],
+        keyword: String,
+        page: Int = 1,
+        fetchText: CspTextFetcher
+    ) async throws -> [CmsVideo] {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        switch resolveRuleFamily(site: site, rule: rule) {
+        case .xbpq:
             return try await xbpqSearch(site: site, rule: rule, keyword: trimmed, page: page, fetchText: fetchText)
-        }
-        if isXyqSite(site) {
+        case .xyq:
             return try await xyqSearch(site: site, rule: rule, keyword: trimmed, page: page, fetchText: fetchText)
-        }
-        if isXpathSite(site) {
+        case .xpath:
             return try await xpathSearch(site: site, rule: rule, keyword: trimmed, page: page, fetchText: fetchText)
-        }
-        if isXbiubiuSite(site) {
+        case .xbiubiu:
             return try await xbiubiuSearch(site: site, rule: rule, keyword: trimmed, page: page, fetchText: fetchText)
+        case .hiker:
+            return try await hikerSearch(site: site, rule: rule, keyword: trimmed, page: page, fetchText: fetchText)
+        case nil:
+            return []
         }
-        return []
     }
 
     public static func detailContent(
         site: CmsSite,
         video: CmsVideo,
+        jarBytesFetcher: CspBytesFetcher? = nil,
         fetchText: CspTextFetcher
     ) async throws -> CmsVideo {
-        let rule = try await loadRule(site: site, fetchText: fetchText)
-        if isXbpqSite(site) {
+        let rule = try await loadRule(site: site, fetchText: fetchText, jarBytesFetcher: jarBytesFetcher)
+        return try await detailContent(site: site, preloadedRule: rule, video: video, fetchText: fetchText)
+    }
+
+    public static func detailContent(
+        site: CmsSite,
+        preloadedRule rule: [String: Any],
+        video: CmsVideo,
+        fetchText: CspTextFetcher
+    ) async throws -> CmsVideo {
+        switch resolveRuleFamily(site: site, rule: rule) {
+        case .xbpq:
             return try await xbpqDetail(site: site, rule: rule, fallback: video, fetchText: fetchText)
-        }
-        if isXyqSite(site) {
+        case .xyq:
             return try await xyqDetail(site: site, rule: rule, fallback: video, fetchText: fetchText)
-        }
-        if isXpathSite(site) {
+        case .xpath:
             return try await xpathDetail(site: site, rule: rule, fallback: video, fetchText: fetchText)
-        }
-        if isXbiubiuSite(site) {
+        case .xbiubiu:
             return try await xbiubiuDetail(site: site, rule: rule, fallback: video, fetchText: fetchText)
+        case .hiker:
+            return try await hikerDetail(site: site, rule: rule, fallback: video, fetchText: fetchText)
+        case nil:
+            return video
         }
-        return video
     }
 
     public static func resolvePlayUrl(
         site: CmsSite,
         episodeUrl: String,
+        jarBytesFetcher: CspBytesFetcher? = nil,
+        fetchText: CspTextFetcher
+    ) async throws -> (url: String, headers: [String: String]) {
+        let rule = (try? await loadRule(site: site, fetchText: fetchText, jarBytesFetcher: jarBytesFetcher)) ?? [:]
+        return try await resolvePlayUrl(site: site, preloadedRule: rule, episodeUrl: episodeUrl, fetchText: fetchText)
+    }
+
+    public static func resolvePlayUrl(
+        site: CmsSite,
+        preloadedRule rule: [String: Any],
+        episodeUrl: String,
         fetchText: CspTextFetcher
     ) async throws -> (url: String, headers: [String: String]) {
         let rawEpisode = episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rule = (try? await loadRule(site: site, fetchText: fetchText)) ?? [:]
         let origin = originOf(rule)
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
-        let targetUrl = resolveHref(baseOrigin: origin, raw: rawEpisode)
+        let directPlayPrefix = firstString(rule, keys: ["直接播放链接加前缀"])
+        let directPlaySuffix = firstString(rule, keys: ["直接播放链接加后缀"])
+        let targetUrl = resolveHref(
+            baseOrigin: origin,
+            raw: rawEpisode,
+            prefix: firstString(rule, keys: ["链接是否直接播放"]) == "1" ? directPlayPrefix : "",
+            suffix: firstString(rule, keys: ["链接是否直接播放"]) == "1" ? directPlaySuffix : ""
+        )
 
         // Skip HTML fetch when URL is already a direct media stream.
         if isDirectStreamUrl(targetUrl) {
@@ -465,12 +694,38 @@ public final class CspRuleEngines: @unchecked Sendable {
         var out: [String: String] = ["User-Agent": desktopUA]
         for (k, v) in site.headers { out[k] = v }
 
+        // Parse dictionary `headers` / `header` (JSON object or serialized JSON string)
+        for hKey in ["headers", "header", "请求头字典"] {
+            if let dict = rule[hKey] as? [String: Any] {
+                for (k, v) in dict {
+                    let hk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hv = stringVal(v)
+                    if !hk.isEmpty && !hv.isEmpty { out[hk] = hv }
+                }
+            } else if let str = rule[hKey] as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("{"), let dict = try? parseLenientJsonObject(trimmed) {
+                    for (k, v) in dict {
+                        let hk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hv = stringVal(v)
+                        if !hk.isEmpty && !hv.isEmpty { out[hk] = hv }
+                    }
+                }
+            }
+        }
+
         let rawUa = firstString(rule, keys: ["请求头", "请求头参数", "ua", "User-Agent", "User"])
         let lowerUa = rawUa.lowercased()
         if rawUa == "手机" || lowerUa == "mobile" || rawUa == "MOBILE_UA" {
             out["User-Agent"] = mobileUA
         } else if rawUa == "电脑" || lowerUa == "pc" || rawUa == "PC_UA" {
             out["User-Agent"] = desktopUA
+        } else if rawUa.hasPrefix("{"), let dict = try? parseLenientJsonObject(rawUa) {
+            for (k, v) in dict {
+                let hk = k.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hv = stringVal(v)
+                if !hk.isEmpty && !hv.isEmpty { out[hk] = hv }
+            }
         } else if rawUa.contains("#") {
             for part in rawUa.components(separatedBy: "#") {
                 if let sep = part.firstIndex(of: "$") {
@@ -479,7 +734,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                     if !hk.isEmpty && !hv.isEmpty { out[hk] = hv }
                 }
             }
-        } else if rawUa.hasPrefix("Mozilla/") || rawUa.hasPrefix("okhttp/") {
+        } else if rawUa.hasPrefix("Mozilla/") || rawUa.hasPrefix("okhttp/") || rawUa.hasPrefix("Dalvik/") {
             out["User-Agent"] = rawUa
         }
 
@@ -493,10 +748,10 @@ public final class CspRuleEngines: @unchecked Sendable {
 
     private static func originOf(_ rule: [String: Any]) -> String {
         let keys = [
-            "主页url", "首页推荐链接", "homeUrl",
-            "分类url", "分类链接", "cateUrl",
+            "主页url", "首页推荐链接", "homeUrl", "shouye",
+            "分类url", "分类链接", "cateUrl", "filterUrl",
             "搜索url", "搜索链接", "searchUrl",
-            "url",
+            "url", "class_url",
         ]
         guard let re = try? NSRegularExpression(pattern: #"^(https?://[^/?#\s\[]+)"#, options: [.caseInsensitive]) else {
             return ""
@@ -549,10 +804,11 @@ public final class CspRuleEngines: @unchecked Sendable {
         cateId: String = "",
         page: Int = 1,
         keyword: String = "",
-        filters: [String: String] = [:]
+        filters: [String: String] = [:],
+        allowZeroPage: Bool = false
     ) -> String {
         var raw = template.trimmingCharacters(in: .whitespacesAndNewlines)
-        let safePage = max(1, page)
+        let safePage = allowZeroPage ? max(0, page) : max(1, page)
 
         // 1. Handle `[firstPage=...]` alternative template
         var firstPageAlt: String?
@@ -564,7 +820,7 @@ public final class CspRuleEngines: @unchecked Sendable {
             firstPageAlt = String(raw[altRange]).trimmingCharacters(in: .whitespacesAndNewlines)
             raw.replaceSubrange(fullRange, with: "")
         }
-        if safePage == 1, let alt = firstPageAlt, !alt.isEmpty {
+        if (allowZeroPage ? safePage == 0 : safePage == 1), let alt = firstPageAlt, !alt.isEmpty {
             raw = alt
         }
 
@@ -580,7 +836,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                 guard let fullR = Range(m.range, in: raw),
                       let innerR = Range(m.range(at: 1), in: raw)
                 else { continue }
-                if safePage <= 1 {
+                if safePage <= (allowZeroPage ? 0 : 1) {
                     raw.replaceSubrange(fullR, with: "")
                 } else {
                     let expandedInner = String(raw[innerR])
@@ -611,14 +867,18 @@ public final class CspRuleEngines: @unchecked Sendable {
 
         raw = raw
             .replacingOccurrences(of: "{cateId}", with: pathComponentEncode(cateId))
+            .replacingOccurrences(of: "fyclass", with: pathComponentEncode(cateId))
             .replacingOccurrences(of: "{catePg}", with: "\(safePage)")
             .replacingOccurrences(of: "{pg}", with: "\(safePage)")
             .replacingOccurrences(of: "fypage", with: "\(safePage)")
             .replacingOccurrences(of: "{wd}", with: queryEncode(keyword))
             .replacingOccurrences(of: "**", with: queryEncode(keyword))
             .replacingOccurrences(of: "{area}", with: pathComponentEncode(areaVal))
+            .replacingOccurrences(of: "fyarea", with: pathComponentEncode(areaVal))
             .replacingOccurrences(of: "{year}", with: pathComponentEncode(yearVal))
+            .replacingOccurrences(of: "fyyear", with: pathComponentEncode(yearVal))
             .replacingOccurrences(of: "{by}", with: pathComponentEncode(byVal))
+            .replacingOccurrences(of: "fysort", with: pathComponentEncode(byVal))
             .replacingOccurrences(of: "{class}", with: pathComponentEncode(classVal))
             .replacingOccurrences(of: "{lang}", with: pathComponentEncode(langVal))
             .replacingOccurrences(of: "{letter}", with: pathComponentEncode(letterVal))
@@ -1356,8 +1616,52 @@ public final class CspRuleEngines: @unchecked Sendable {
     }
 
     // =========================================================================
-    // MARK: - 2. XYQ Engine (Pure-Swift CSS Selector + JSoup `&&` / `--`)
+    // MARK: - 2. XYQ / XYQHiker / XYQBiu Engine (CSS Selector + JSoup + Hybrid)
     // =========================================================================
+
+    private static func splitCommaIndex(_ raw: String) -> (selector: String, index: Int?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", nil) }
+        var bracketDepth = 0
+        var parenDepth = 0
+        var quote: Character?
+        var lastTopComma: String.Index?
+
+        for idx in trimmed.indices {
+            let ch = trimmed[idx]
+            if let q = quote {
+                if ch == q { quote = nil }
+                continue
+            }
+            if ch == "\"" || ch == "'" {
+                quote = ch
+                continue
+            }
+            if ch == "[" { bracketDepth += 1 }
+            else if ch == "]" { bracketDepth = max(0, bracketDepth - 1) }
+            else if ch == "(" { parenDepth += 1 }
+            else if ch == ")" { parenDepth = max(0, parenDepth - 1) }
+            else if ch == "," && bracketDepth == 0 && parenDepth == 0 {
+                lastTopComma = idx
+            }
+        }
+
+        guard let comma = lastTopComma else { return (trimmed, nil) }
+        let suffix = String(trimmed[trimmed.index(after: comma)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !suffix.isEmpty, let index = Int(suffix) else {
+            return (trimmed, nil)
+        }
+        let mainSel = String(trimmed[..<comma]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (mainSel, index)
+    }
+
+    private static func applyIndexFilter(_ nodes: [SimpleHtmlNode], index: Int?) -> [SimpleHtmlNode] {
+        guard let rawIdx = index else { return nodes }
+        guard !nodes.isEmpty else { return [] }
+        let resolved = rawIdx < 0 ? nodes.count + rawIdx : rawIdx
+        guard resolved >= 0 && resolved < nodes.count else { return [] }
+        return [nodes[resolved]]
+    }
 
     private static func jsoupSelectAll(_ root: SimpleHtmlNode, expr: String) -> [SimpleHtmlNode] {
         guard !expr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -1370,16 +1674,21 @@ public final class CspRuleEngines: @unchecked Sendable {
             let parts = clean.components(separatedBy: "&&")
             var current: [SimpleHtmlNode] = [root]
             for part in parts {
-                let (sel, excludes) = splitExclusionSelector(part)
-                if sel.isEmpty { continue }
+                let (selWithIdx, excludes) = splitExclusionSelector(part)
+                let (sel, commaIdx) = splitCommaIndex(selWithIdx)
+                if sel.isEmpty {
+                    current = applyIndexFilter(current, index: commaIdx)
+                    continue
+                }
                 var next: [SimpleHtmlNode] = []
                 var seen = Set<ObjectIdentifier>()
                 for el in current {
-                    let matched = SimpleCssSelector.selectAll(in: el, selector: sel, includeSelf: true)
+                    var matched = SimpleCssSelector.selectAll(in: el, selector: sel, includeSelf: true)
+                    if !excludes.isEmpty {
+                        matched = matched.filter { !matchesAnyExclusion($0, excludes: excludes) }
+                    }
+                    matched = applyIndexFilter(matched, index: commaIdx)
                     for node in matched {
-                        if !excludes.isEmpty && matchesAnyExclusion(node, excludes: excludes) {
-                            continue
-                        }
                         if seen.insert(ObjectIdentifier(node)).inserted {
                             next.append(node)
                         }
@@ -1399,28 +1708,46 @@ public final class CspRuleEngines: @unchecked Sendable {
             let clean = alt.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { continue }
             let parts = clean.components(separatedBy: "&&")
-            var target: SimpleHtmlNode? = root
+            var candidates: [SimpleHtmlNode] = [root]
             var activeExcludes: [String] = []
 
             if parts.count > 1 {
                 for i in 0..<(parts.count - 1) {
-                    let (sel, excludes) = splitExclusionSelector(parts[i])
+                    let (selWithIdx, excludes) = splitExclusionSelector(parts[i])
                     if !excludes.isEmpty { activeExcludes.append(contentsOf: excludes) }
-                    if sel.isEmpty { continue }
-                    guard let current = target else { break }
-                    target = SimpleCssSelector.selectFirst(in: current, selector: sel, includeSelf: true)
-                    if target == nil { break }
+                    let (sel, commaIdx) = splitCommaIndex(selWithIdx)
+                    if sel.isEmpty {
+                        candidates = applyIndexFilter(candidates, index: commaIdx)
+                        continue
+                    }
+                    var next: [SimpleHtmlNode] = []
+                    for cur in candidates {
+                        var matched = SimpleCssSelector.selectAll(in: cur, selector: sel, includeSelf: true)
+                        matched = applyIndexFilter(matched, index: commaIdx)
+                        next.append(contentsOf: matched)
+                    }
+                    candidates = next
+                    if candidates.isEmpty { break }
                 }
             }
-            guard let resolved = target else { continue }
+            guard let resolved = candidates.first else { continue }
 
-            let (rawAttr, tailExcludes) = splitExclusionSelector(parts.last ?? "")
+            let (rawAttrWithBang, tailExcludes) = splitExclusionSelector(parts.last ?? "")
             if !tailExcludes.isEmpty { activeExcludes.append(contentsOf: tailExcludes) }
-            let attr = rawAttr.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lowerAttr = attr.lowercased()
 
-            let val: String
-            if attr.isEmpty || lowerAttr == "text" {
+            let attrPart: String
+            let stripPattern: String
+            if let bangIdx = rawAttrWithBang.firstIndex(of: "!") {
+                attrPart = String(rawAttrWithBang[..<bangIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+                stripPattern = String(rawAttrWithBang[rawAttrWithBang.index(after: bangIdx)...])
+            } else {
+                attrPart = rawAttrWithBang.trimmingCharacters(in: .whitespacesAndNewlines)
+                stripPattern = ""
+            }
+            let lowerAttr = attrPart.lowercased()
+
+            var val: String
+            if attrPart.isEmpty || lowerAttr == "text" {
                 val = resolved.textContent(excludingSelectors: activeExcludes)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
             } else if lowerAttr == "html" {
@@ -1428,6 +1755,16 @@ public final class CspRuleEngines: @unchecked Sendable {
             } else {
                 val = (resolved.attributes[lowerAttr] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             }
+
+            if !stripPattern.isEmpty && !val.isEmpty {
+                if let re = try? NSRegularExpression(pattern: stripPattern, options: []) {
+                    val = re.stringByReplacingMatches(in: val, range: NSRange(val.startIndex..., in: val), withTemplate: "")
+                } else {
+                    val = val.replacingOccurrences(of: stripPattern, with: "")
+                }
+                val = val.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
             if !val.isEmpty { return val }
         }
         return ""
@@ -1475,37 +1812,194 @@ public final class CspRuleEngines: @unchecked Sendable {
         return cats
     }
 
+    private static func xyqIsJsoupEnabled(_ rule: [String: Any], modeKeys: [String]) -> Bool {
+        for k in modeKeys + ["是否Jsoup写法"] {
+            let flag = stringVal(rule[k]).lowercased()
+            if flag == "0" || flag == "false" || flag == "否" {
+                return false
+            }
+            if flag == "1" || flag == "true" || flag == "是" {
+                return true
+            }
+        }
+        return true
+    }
+
+    private static func xyqParseJsonVideos(
+        _ rawJson: String,
+        rule: [String: Any],
+        origin: String,
+        isHome: Bool = false,
+        isSearch: Bool = false
+    ) -> [CmsVideo] {
+        guard let data = rawJson.data(using: .utf8),
+              let rootObj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        else {
+            return []
+        }
+
+        let listPath: String = {
+            if isSearch { return firstString(rule, keys: ["搜索列表数组规则", "列表数组规则"]) }
+            if isHome { return firstString(rule, keys: ["首页片单列表数组规则", "首页列表数组规则", "列表数组规则"]) }
+            return firstString(rule, keys: ["分类列表数组规则", "列表数组规则"])
+        }()
+
+        var items: [[String: Any]] = []
+        if !listPath.isEmpty {
+            let cleanPath = listPath.hasPrefix("json:") ? String(listPath.dropFirst(5)) : listPath
+            if let resolved = extractJsonPath(rootObj, path: cleanPath) as? [Any] {
+                items = resolved.compactMap { $0 as? [String: Any] }
+            }
+        }
+        if items.isEmpty, let obj = rootObj as? [String: Any] {
+            if let arr = (obj["list"] ?? obj["data"] ?? obj["items"]) as? [Any] {
+                items = arr.compactMap { $0 as? [String: Any] }
+            } else if let dataMap = obj["data"] as? [String: Any],
+                      let arr = (dataMap["list"] ?? dataMap["items"] ?? dataMap["vod_list"]) as? [Any]
+            {
+                items = arr.compactMap { $0 as? [String: Any] }
+            }
+        } else if items.isEmpty, let arr = rootObj as? [Any] {
+            items = arr.compactMap { $0 as? [String: Any] }
+        }
+
+        let titleField = isSearch
+            ? firstString(rule, keys: ["搜索片单标题", "片单标题", "标题规则"])
+            : firstString(rule, keys: ["分类片单标题", "片单标题", "标题规则"])
+        let linkField = isSearch
+            ? firstString(rule, keys: ["搜索片单链接", "片单链接", "链接规则"])
+            : firstString(rule, keys: ["分类片单链接", "片单链接", "链接规则"])
+        let picField = isSearch
+            ? firstString(rule, keys: ["搜索片单图片", "片单图片", "图片规则"])
+            : firstString(rule, keys: ["分类片单图片", "片单图片", "图片规则"])
+        let remField = isSearch
+            ? firstString(rule, keys: ["搜索片单副标题", "片单副标题", "集数规则"])
+            : firstString(rule, keys: ["分类片单副标题", "片单副标题", "集数规则"])
+        let pre = isSearch
+            ? firstString(rule, keys: ["搜索片单链接加前缀", "片单链接加前缀", "链接前缀"])
+            : firstString(rule, keys: ["分类片单链接加前缀", "片单链接加前缀", "链接前缀"])
+        let suf = isSearch
+            ? firstString(rule, keys: ["搜索片单链接加后缀", "片单链接加后缀", "链接后缀"])
+            : firstString(rule, keys: ["分类片单链接加后缀", "片单链接加后缀", "链接后缀"])
+        let picPre = isSearch
+            ? firstString(rule, keys: ["搜索片单图片加前缀", "片单图片加前缀"])
+            : firstString(rule, keys: ["分类片单图片加前缀", "片单图片加前缀"])
+        let picSuf = isSearch
+            ? firstString(rule, keys: ["搜索片单图片加后缀", "片单图片加后缀"])
+            : firstString(rule, keys: ["分类片单图片加后缀", "片单图片加后缀"])
+
+        if items.isEmpty {
+            return parseMacCmsJsonSearch(rawJson, origin: origin, prefix: pre, suffix: suf)
+        }
+
+        var out: [CmsVideo] = []
+        var seen = Set<String>()
+        for item in items {
+            let title = (!titleField.isEmpty && !titleField.contains("&&") ? stringVal(extractJsonPath(item, path: titleField)) : "")
+                .nonEmptyOr(firstString(item, keys: ["vod_name", "name", "title"]))
+            let rawLink = (!linkField.isEmpty && !linkField.contains("&&") ? stringVal(extractJsonPath(item, path: linkField)) : "")
+                .nonEmptyOr(firstString(item, keys: ["vod_id", "id", "url"]))
+            guard !title.isEmpty, !rawLink.isEmpty else { continue }
+            let vid = resolveHref(baseOrigin: origin, raw: rawLink, prefix: pre, suffix: suf)
+            guard !vid.isEmpty, seen.insert(vid).inserted else { continue }
+            let rawPic = (!picField.isEmpty && !picField.contains("&&") ? stringVal(extractJsonPath(item, path: picField)) : "")
+                .nonEmptyOr(firstString(item, keys: ["vod_pic", "pic", "img"]))
+            let pic = safePic(baseOrigin: origin, raw: resolveHref(baseOrigin: origin, raw: rawPic, prefix: picPre, suffix: picSuf))
+            let rem = (!remField.isEmpty && !remField.contains("&&") ? stringVal(extractJsonPath(item, path: remField)) : "")
+                .nonEmptyOr(firstString(item, keys: ["vod_remarks", "remarks", "note"]))
+            out.append(CmsVideo(id: vid, title: title, poster: pic, remarks: rem))
+        }
+        return out
+    }
+
     private static func xyqParseVideos(
         _ html: String,
         rule: [String: Any],
         origin: String,
+        isHome: Bool = false,
         isSearch: Bool = false
     ) -> [CmsVideo] {
-        let listSel = isSearch
-            ? firstString(rule, keys: ["搜索列表数组规则", "列表数组规则"])
-            : firstString(rule, keys: ["列表数组规则"])
+        let trimmedBody = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        let jsonModeFlag: String = {
+            if isSearch { return firstString(rule, keys: ["搜索截取模式"]) }
+            if isHome { return firstString(rule, keys: ["首页截取模式"]) }
+            return firstString(rule, keys: ["分类截取模式"])
+        }()
+        if jsonModeFlag == "0" || trimmedBody.hasPrefix("{") || trimmedBody.hasPrefix("[") {
+            let jsonVideos = xyqParseJsonVideos(trimmedBody, rule: rule, origin: origin, isHome: isHome, isSearch: isSearch)
+            if !jsonVideos.isEmpty {
+                return jsonVideos
+            }
+        }
+
+        let listSel: String = {
+            if isSearch {
+                return firstString(rule, keys: ["搜索列表数组规则", "分类列表数组规则", "列表数组规则"])
+            }
+            if isHome {
+                return firstString(rule, keys: ["首页片单列表数组规则", "首页列表数组规则", "分类列表数组规则", "列表数组规则"])
+            }
+            return firstString(rule, keys: ["分类列表数组规则", "列表数组规则", "首页片单列表数组规则"])
+        }()
         guard !listSel.isEmpty else { return [] }
+
+        let titleR = (isSearch
+            ? firstString(rule, keys: ["搜索片单标题", "片单标题", "分类片单标题", "标题规则"])
+            : firstString(rule, keys: ["分类片单标题", "片单标题", "标题规则"]))
+            .nonEmptyOr("a&&title||a&&Text")
+        let picR = (isSearch
+            ? firstString(rule, keys: ["搜索片单图片", "片单图片", "分类片单图片", "图片规则"])
+            : firstString(rule, keys: ["分类片单图片", "片单图片", "图片规则"]))
+            .nonEmptyOr("img&&data-original||img&&data-src||img&&src")
+        let remR = isSearch
+            ? firstString(rule, keys: ["搜索片单副标题", "片单副标题", "分类片单副标题", "集数规则"])
+            : firstString(rule, keys: ["分类片单副标题", "片单副标题", "集数规则"])
+        let linkR = (isSearch
+            ? firstString(rule, keys: ["搜索片单链接", "片单链接", "分类片单链接", "链接规则"])
+            : firstString(rule, keys: ["分类片单链接", "片单链接", "链接规则"]))
+            .nonEmptyOr("a&&href")
+        let pre = isSearch
+            ? firstString(rule, keys: ["搜索片单链接加前缀", "片单链接加前缀", "分类片单链接加前缀", "链接前缀"])
+            : firstString(rule, keys: ["分类片单链接加前缀", "片单链接加前缀", "链接前缀"])
+        let suf = isSearch
+            ? firstString(rule, keys: ["搜索片单链接加后缀", "片单链接加后缀", "分类片单链接加后缀", "链接后缀"])
+            : firstString(rule, keys: ["分类片单链接加后缀", "片单链接加后缀", "链接后缀"])
+        let picPre = isSearch
+            ? firstString(rule, keys: ["搜索片单图片加前缀", "片单图片加前缀", "分类片单图片加前缀"])
+            : firstString(rule, keys: ["分类片单图片加前缀", "片单图片加前缀"])
+        let picSuf = isSearch
+            ? firstString(rule, keys: ["搜索片单图片加后缀", "片单图片加后缀", "分类片单图片加后缀"])
+            : firstString(rule, keys: ["分类片单图片加后缀", "片单图片加后缀"])
+
+        let jsoupModeKeys: [String] = isSearch
+            ? ["搜索片单是否Jsoup写法"]
+            : (isHome ? ["首页片单是否Jsoup写法", "分类片单是否Jsoup写法"] : ["分类片单是否Jsoup写法"])
+        let useJsoup = xyqIsJsoupEnabled(rule, modeKeys: jsoupModeKeys)
+
+        if !useJsoup {
+            // Hybrid non-JSoup string-slicing mode (XYQHiker / XYQBiu `*是否Jsoup写法 == "0"`)
+            let blocks = xbpqSplitArray(html, rule: listSel)
+            var out: [CmsVideo] = []
+            var seen = Set<String>()
+            for block in blocks {
+                let title = xbpqBetween(block, rule: titleR, stripTags: true)
+                let rawHref = xbpqBetween(block, rule: linkR)
+                guard !title.isEmpty, !rawHref.isEmpty else { continue }
+                if rawHref.lowercased().hasPrefix("javascript:") || rawHref == "#" { continue }
+                let vid = resolveHref(baseOrigin: origin, raw: rawHref, prefix: pre, suffix: suf)
+                guard !vid.isEmpty, seen.insert(vid).inserted else { continue }
+                let rawPic = xbpqBetween(block, rule: picR)
+                let pic = safePic(baseOrigin: origin, raw: resolveHref(baseOrigin: origin, raw: rawPic, prefix: picPre, suffix: picSuf))
+                let rem = remR.isEmpty ? "" : xbpqBetween(block, rule: remR, stripTags: true)
+                out.append(CmsVideo(id: vid, title: title, poster: pic, remarks: rem))
+            }
+            return out
+        }
 
         let doc = SimpleHtmlParser.parse(html)
         let body = doc.bodyOrSelf()
         let nodes = jsoupSelectAll(body, expr: listSel)
         guard !nodes.isEmpty else { return [] }
-
-        let titleR = (isSearch ? firstString(rule, keys: ["搜索片单标题", "标题规则"]) : firstString(rule, keys: ["标题规则"]))
-            .nonEmptyOr("a&&title||a&&Text")
-        let picR = (isSearch ? firstString(rule, keys: ["搜索片单图片", "图片规则"]) : firstString(rule, keys: ["图片规则"]))
-            .nonEmptyOr("img&&data-original||img&&data-src||img&&src")
-        let remR = isSearch
-            ? firstString(rule, keys: ["搜索片单副标题", "集数规则"])
-            : firstString(rule, keys: ["集数规则"])
-        let linkR = (isSearch ? firstString(rule, keys: ["搜索片单链接", "链接规则"]) : firstString(rule, keys: ["链接规则"]))
-            .nonEmptyOr("a&&href")
-        let pre = isSearch
-            ? firstString(rule, keys: ["搜索片单链接加前缀", "链接前缀"])
-            : firstString(rule, keys: ["链接前缀"])
-        let suf = isSearch
-            ? firstString(rule, keys: ["搜索片单链接加后缀", "链接后缀"])
-            : firstString(rule, keys: ["链接后缀"])
 
         var out: [CmsVideo] = []
         var seen = Set<String>()
@@ -1516,7 +2010,8 @@ public final class CspRuleEngines: @unchecked Sendable {
             if rawHref.lowercased().hasPrefix("javascript:") || rawHref == "#" { continue }
             let vid = resolveHref(baseOrigin: origin, raw: rawHref, prefix: pre, suffix: suf)
             guard !vid.isEmpty, seen.insert(vid).inserted else { continue }
-            let pic = safePic(baseOrigin: origin, raw: jsoupSelectValue(el, expr: picR))
+            let rawPic = jsoupSelectValue(el, expr: picR)
+            let pic = safePic(baseOrigin: origin, raw: resolveHref(baseOrigin: origin, raw: rawPic, prefix: picPre, suffix: picSuf))
             let rem = remR.isEmpty ? "" : stripHtml(jsoupSelectValue(el, expr: remR))
             out.append(CmsVideo(id: vid, title: title, poster: pic, remarks: rem))
         }
@@ -1534,17 +2029,13 @@ public final class CspRuleEngines: @unchecked Sendable {
         let ruleFilters = extractRuleFilters(rule, categories: cats)
 
         var videos: [CmsVideo] = []
+        let fetchHomeEnabled = firstString(rule, keys: ["是否开启获取首页数据"]).lowercased() != "0"
         let homeUrl = resolveHref(baseOrigin: origin, raw: firstString(rule, keys: ["首页推荐链接"]).nonEmptyOr(origin))
-        if homeUrl.lowercased().hasPrefix("http") {
+        if fetchHomeEnabled && homeUrl.lowercased().hasPrefix("http") {
             do {
                 let html = try await fetchText(homeUrl, headers)
                 try checkChallenge(html, site: site)
-                var homeRule = rule
-                let homeArr = firstString(rule, keys: ["首页列表数组规则"])
-                if !homeArr.isEmpty {
-                    homeRule["列表数组规则"] = homeArr
-                }
-                videos = xyqParseVideos(html, rule: homeRule, origin: origin)
+                videos = xyqParseVideos(html, rule: rule, origin: origin, isHome: true)
             } catch let verifyErr as SourceVerificationError {
                 throw verifyErr
             } catch let marcoErr as MarcoError {
@@ -1584,6 +2075,8 @@ public final class CspRuleEngines: @unchecked Sendable {
         fetchText: CspTextFetcher
     ) async throws -> CmsListing {
         let safePage = max(1, page)
+        let startPage = Int(firstString(rule, keys: ["分类起始页码"])) ?? 1
+        let effectivePage = startPage == 0 ? (safePage - 1) : (safePage + startPage - 1)
         let origin = originOf(rule)
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
         let cats = xyqParseCategories(rule)
@@ -1592,7 +2085,13 @@ public final class CspRuleEngines: @unchecked Sendable {
         guard !tpl.isEmpty else {
             return CmsListing(page: safePage, pageCount: 1, videos: [], filters: ruleFilters)
         }
-        let expanded = expandUrlTemplate(tpl, cateId: categoryId, page: safePage, filters: filters)
+        let expanded = expandUrlTemplate(
+            tpl,
+            cateId: categoryId,
+            page: effectivePage,
+            filters: filters,
+            allowZeroPage: startPage == 0
+        )
         let url = resolveHref(baseOrigin: origin, raw: expanded)
         guard url.lowercased().hasPrefix("http") else {
             return CmsListing(page: safePage, pageCount: 1, videos: [], filters: ruleFilters)
@@ -1629,19 +2128,6 @@ public final class CspRuleEngines: @unchecked Sendable {
         guard url.lowercased().hasPrefix("http") else { return [] }
         let body = try await fetchText(url, headers)
         try checkChallenge(body, site: site)
-
-        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            let jsonVideos = parseMacCmsJsonSearch(
-                trimmed,
-                origin: origin,
-                prefix: firstString(rule, keys: ["搜索片单链接加前缀", "链接前缀"]),
-                suffix: firstString(rule, keys: ["搜索片单链接加后缀", "链接后缀"])
-            )
-            if !jsonVideos.isEmpty {
-                return jsonVideos
-            }
-        }
         return xyqParseVideos(body, rule: rule, origin: origin, isSearch: true)
     }
 
@@ -1653,13 +2139,43 @@ public final class CspRuleEngines: @unchecked Sendable {
     ) async throws -> CmsVideo {
         let origin = originOf(rule)
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
+
+        // Direct-play link mode (`链接是否直接播放 == "1"`)
+        if firstString(rule, keys: ["链接是否直接播放"]) == "1" {
+            let directPrefix = firstString(rule, keys: ["直接播放链接加前缀"])
+            let directSuffix = firstString(rule, keys: ["直接播放链接加后缀"])
+            let playTarget = resolveHref(baseOrigin: origin, raw: fallback.id, prefix: directPrefix, suffix: directSuffix)
+            let epTitle = fallback.title.isEmpty ? "正片" : fallback.title
+            let directLine = CmsLine(
+                name: "直连播放",
+                episodes: [CmsEpisode(name: epTitle, url: playTarget, headers: headers)]
+            )
+            return CmsVideo(
+                id: fallback.id,
+                title: fallback.title,
+                poster: fallback.poster,
+                remarks: fallback.remarks,
+                year: fallback.year,
+                area: fallback.area,
+                actor: fallback.actor,
+                director: fallback.director,
+                description: fallback.description,
+                tag: fallback.tag,
+                doubanScore: fallback.doubanScore,
+                rtScore: fallback.rtScore,
+                lines: [directLine]
+            )
+        }
+
         let url = resolveHref(baseOrigin: origin, raw: fallback.id)
         guard url.lowercased().hasPrefix("http") else { return fallback }
         let html = try await fetchText(url, headers)
         try validateRuleDetailHtml(html, site: site)
 
-        let doc = SimpleHtmlParser.parse(html)
-        let body = doc.bodyOrSelf()
+        let reverseEpisodes: Bool = {
+            let v = firstString(rule, keys: ["是否反转选集序列", "选集倒序"]).lowercased()
+            return v == "1" || v == "true" || v == "是"
+        }()
 
         let tabSel = firstString(rule, keys: ["线路列表数组规则"]).nonEmptyOr(".module-tab-item")
         let tabTitleR = firstString(rule, keys: ["线路标题"]).nonEmptyOr("Text")
@@ -1670,55 +2186,94 @@ public final class CspRuleEngines: @unchecked Sendable {
         let epPre = firstString(rule, keys: ["选集链接加前缀"])
         let epSuf = firstString(rule, keys: ["选集链接加后缀"])
 
-        let tabEls = jsoupSelectAll(body, expr: tabSel)
-        let tabNames = tabEls
-            .map { stripHtml(jsoupSelectValue($0, expr: tabTitleR)) }
-            .filter { !$0.isEmpty }
+        let useDetailJsoup = xyqIsJsoupEnabled(rule, modeKeys: ["详情是否Jsoup写法"])
+        let useEpJsoup = xyqIsJsoupEnabled(rule, modeKeys: ["选集是否Jsoup写法", "详情是否Jsoup写法"])
 
-        let playEls = jsoupSelectAll(body, expr: playSel)
         var lines: [CmsLine] = []
-        for (i, playEl) in playEls.enumerated() {
-            let epEls = jsoupSelectAll(playEl, expr: epSel)
-            var episodes: [CmsEpisode] = []
-            for (j, epEl) in epEls.enumerated() {
-                let rawHref = jsoupSelectValue(epEl, expr: epLinkR)
-                let lowerHref = rawHref.lowercased()
-                if rawHref.isEmpty
-                    || rawHref == "#"
-                    || lowerHref.hasPrefix("javascript:")
-                    || lowerHref.hasPrefix("magnet:")
-                {
-                    continue
+        if !useEpJsoup {
+            let tabBlocks = xbpqSplitArray(html, rule: tabSel)
+            let tabNames = tabBlocks.map { xbpqBetween($0, rule: tabTitleR, stripTags: true) }.filter { !$0.isEmpty }
+            let playBlocks = xbpqSplitArray(html, rule: playSel)
+            for (i, block) in playBlocks.enumerated() {
+                let epBlocks = xbpqSplitArray(block, rule: epSel)
+                var episodes: [CmsEpisode] = []
+                for (j, epBlock) in epBlocks.enumerated() {
+                    let rawHref = xbpqBetween(epBlock, rule: epLinkR)
+                    let lowerHref = rawHref.lowercased()
+                    if rawHref.isEmpty || rawHref == "#" || lowerHref.hasPrefix("javascript:") || lowerHref.hasPrefix("magnet:") {
+                        continue
+                    }
+                    let epName = xbpqBetween(epBlock, rule: epTitleR, stripTags: true)
+                    let epUrl = resolveHref(baseOrigin: origin, raw: rawHref, prefix: epPre, suffix: epSuf)
+                    guard !epUrl.isEmpty else { continue }
+                    episodes.append(CmsEpisode(
+                        name: epName.isEmpty ? "第\(j + 1)集" : epName,
+                        url: epUrl,
+                        headers: headers
+                    ))
                 }
-                let epName = stripHtml(jsoupSelectValue(epEl, expr: epTitleR))
-                let epUrl = resolveHref(baseOrigin: origin, raw: rawHref, prefix: epPre, suffix: epSuf)
-                guard !epUrl.isEmpty else { continue }
-                episodes.append(CmsEpisode(
-                    name: epName.isEmpty ? "第\(j + 1)集" : epName,
-                    url: epUrl,
-                    headers: headers
-                ))
+                if reverseEpisodes { episodes.reverse() }
+                if !episodes.isEmpty {
+                    let name = i < tabNames.count ? tabNames[i] : "线路 \(lines.count + 1)"
+                    lines.append(CmsLine(name: name, episodes: episodes))
+                }
             }
-            if !episodes.isEmpty {
-                let name = i < tabNames.count ? tabNames[i] : "线路 \(lines.count + 1)"
-                lines.append(CmsLine(name: name, episodes: episodes))
+        } else {
+            let doc = SimpleHtmlParser.parse(html)
+            let body = doc.bodyOrSelf()
+            let tabEls = jsoupSelectAll(body, expr: tabSel)
+            let tabNames = tabEls
+                .map { stripHtml(jsoupSelectValue($0, expr: tabTitleR)) }
+                .filter { !$0.isEmpty }
+
+            let playEls = jsoupSelectAll(body, expr: playSel)
+            for (i, playEl) in playEls.enumerated() {
+                let epEls = jsoupSelectAll(playEl, expr: epSel)
+                var episodes: [CmsEpisode] = []
+                for (j, epEl) in epEls.enumerated() {
+                    let rawHref = jsoupSelectValue(epEl, expr: epLinkR)
+                    let lowerHref = rawHref.lowercased()
+                    if rawHref.isEmpty
+                        || rawHref == "#"
+                        || lowerHref.hasPrefix("javascript:")
+                        || lowerHref.hasPrefix("magnet:")
+                    {
+                        continue
+                    }
+                    let epName = stripHtml(jsoupSelectValue(epEl, expr: epTitleR))
+                    let epUrl = resolveHref(baseOrigin: origin, raw: rawHref, prefix: epPre, suffix: epSuf)
+                    guard !epUrl.isEmpty else { continue }
+                    episodes.append(CmsEpisode(
+                        name: epName.isEmpty ? "第\(j + 1)集" : epName,
+                        url: epUrl,
+                        headers: headers
+                    ))
+                }
+                if reverseEpisodes { episodes.reverse() }
+                if !episodes.isEmpty {
+                    let name = i < tabNames.count ? tabNames[i] : "线路 \(lines.count + 1)"
+                    lines.append(CmsLine(name: name, episodes: episodes))
+                }
             }
         }
 
-        let descSel = firstString(rule, keys: ["详情内容", "简介"]).nonEmptyOr(".video-info-content&&Text")
-        let desc = stripHtml(jsoupSelectValue(body, expr: descSel))
-        let actor = firstString(rule, keys: ["详情演员", "主演"]).isEmpty
-            ? ""
-            : stripHtml(jsoupSelectValue(body, expr: firstString(rule, keys: ["详情演员", "主演"])))
-        let director = firstString(rule, keys: ["详情导演", "导演"]).isEmpty
-            ? ""
-            : stripHtml(jsoupSelectValue(body, expr: firstString(rule, keys: ["详情导演", "导演"])))
-        let year = firstString(rule, keys: ["详情年代", "年份"]).isEmpty
-            ? ""
-            : stripHtml(jsoupSelectValue(body, expr: firstString(rule, keys: ["详情年代", "年份"])))
-        let area = firstString(rule, keys: ["详情地区", "地区"]).isEmpty
-            ? ""
-            : stripHtml(jsoupSelectValue(body, expr: firstString(rule, keys: ["详情地区", "地区"])))
+        let doc = SimpleHtmlParser.parse(html)
+        let body = doc.bodyOrSelf()
+        func extractDetailField(_ keys: [String], defaultSelector: String = "") -> String {
+            let expr = firstString(rule, keys: keys).nonEmptyOr(defaultSelector)
+            guard !expr.isEmpty else { return "" }
+            if !useDetailJsoup {
+                return xbpqBetween(html, rule: expr, stripTags: true)
+            }
+            return stripHtml(jsoupSelectValue(body, expr: expr))
+        }
+
+        let desc = extractDetailField(["简介详情", "详情内容", "简介"], defaultSelector: ".video-info-content&&Text")
+        let actor = extractDetailField(["演员详情", "详情演员", "主演"])
+        let director = extractDetailField(["导演详情", "详情导演", "导演"])
+        let year = extractDetailField(["年代详情", "详情年代", "年份"])
+        let area = extractDetailField(["地区详情", "详情地区", "地区"])
+        let tag = extractDetailField(["类型详情", "详情类型", "类型"])
 
         return CmsVideo(
             id: fallback.id,
@@ -1730,7 +2285,7 @@ public final class CspRuleEngines: @unchecked Sendable {
             actor: actor.nonEmptyOr(fallback.actor),
             director: director.nonEmptyOr(fallback.director),
             description: desc.nonEmptyOr(fallback.description),
-            tag: fallback.tag,
+            tag: tag.nonEmptyOr(fallback.tag),
             doubanScore: fallback.doubanScore,
             rtScore: fallback.rtScore,
             lines: lines.isEmpty ? fallback.lines : lines
@@ -1744,14 +2299,21 @@ public final class CspRuleEngines: @unchecked Sendable {
     private static func xpathParseCategories(_ rule: [String: Any], homeHtml: String) -> [CmsCategory] {
         var cats: [CmsCategory] = []
         if let manual = rule["cateManual"] as? [String: Any], !manual.isEmpty {
-            // Preserve deterministic order by sorting keys only when needed or iterating
-            for (k, v) in manual {
+            let pairs: [(name: String, cid: String)] = manual.compactMap { k, v in
                 let n = k.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cid = stringVal(v)
-                if !n.isEmpty && !cid.isEmpty {
-                    cats.append(CmsCategory(id: cid, name: n))
-                }
+                guard !n.isEmpty, !cid.isEmpty else { return nil }
+                return (n, cid)
             }
+            let sorted = pairs.sorted { lhs, rhs in
+                let li = Int(lhs.cid)
+                let ri = Int(rhs.cid)
+                if let a = li, let b = ri, a != b { return a < b }
+                if (li != nil) != (ri != nil) { return li != nil }
+                if lhs.cid != rhs.cid { return lhs.cid < rhs.cid }
+                return lhs.name < rhs.name
+            }
+            cats = sorted.map { CmsCategory(id: $0.cid, name: $0.name) }
         }
         if cats.isEmpty && !homeHtml.isEmpty {
             let cateNodeXp = firstString(rule, keys: ["cateNode"])
@@ -1929,7 +2491,10 @@ public final class CspRuleEngines: @unchecked Sendable {
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
         let cats = xpathParseCategories(rule, homeHtml: "")
         let ruleFilters = extractRuleFilters(rule, categories: cats)
-        let tpl = firstString(rule, keys: ["cateUrl"])
+        let activeFilter = hasActiveFilters(filters)
+        let tpl = activeFilter
+            ? firstString(rule, keys: ["filterUrl", "cateUrl"])
+            : firstString(rule, keys: ["cateUrl", "filterUrl"])
         guard !tpl.isEmpty else {
             return CmsListing(page: safePage, pageCount: 1, videos: [], filters: ruleFilters)
         }
@@ -1945,7 +2510,7 @@ public final class CspRuleEngines: @unchecked Sendable {
             page: safePage,
             pageCount: videos.isEmpty ? safePage : safePage + 1,
             videos: videos,
-            sourceFiltered: hasActiveFilters(filters),
+            sourceFiltered: activeFilter,
             filters: ruleFilters
         )
     }
@@ -1960,7 +2525,11 @@ public final class CspRuleEngines: @unchecked Sendable {
         let safePage = max(1, page)
         let origin = originOf(rule)
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
-        let tpl = firstString(rule, keys: ["searchUrl"])
+        var tpl = firstString(rule, keys: ["searchUrl"])
+        if tpl.isEmpty && !origin.isEmpty {
+            // Standard XPathMac / MacCMS suggest fallback when `searchUrl` is omitted
+            tpl = "\(origin)/index.php/ajax/suggest?mid=1&wd={wd}"
+        }
         guard !tpl.isEmpty else { return [] }
         let expanded = expandUrlTemplate(tpl, page: safePage, keyword: keyword)
         let url = resolveHref(baseOrigin: origin, raw: expanded)
@@ -2120,37 +2689,76 @@ public final class CspRuleEngines: @unchecked Sendable {
         _ html: String,
         rule: [String: Any],
         origin: String,
-        isSearch: Bool = false
+        isSearch: Bool = false,
+        isHome: Bool = false
     ) -> [CmsVideo] {
-        let secondFlag = isSearch
-            ? firstString(rule, keys: ["ssshifouercijiequ", "shifouercijiequ"])
-            : firstString(rule, keys: ["shifouercijiequ"])
-        let secondStart = isSearch
-            ? firstString(rule, keys: ["ssjiequqian", "jiequqian"])
-            : firstString(rule, keys: ["jiequqian"])
-        let secondEnd = isSearch
-            ? firstString(rule, keys: ["ssjiequhou", "jiequhou"])
-            : firstString(rule, keys: ["jiequhou"])
+        func xKey(_ searchKeys: [String], _ homeKeys: [String], _ catKeys: [String]) -> String {
+            if isSearch {
+                return firstString(rule, keys: searchKeys)
+            }
+            if isHome {
+                return firstString(rule, keys: homeKeys)
+            }
+            return firstString(rule, keys: catKeys)
+        }
+
+        let secondFlag = xKey(
+            ["ssshifouercijiequ", "shifouercijiequ"],
+            ["zhuyeshifouercijiequ", "shifouercijiequ"],
+            ["fenleishifouercijiequ", "shifouercijiequ"]
+        )
+        let secondStart = xKey(
+            ["ssjiequqian", "jiequqian"],
+            ["zhuyejiequqian", "jiequqian"],
+            ["fenleijiequqian", "jiequqian"]
+        )
+        let secondEnd = xKey(
+            ["ssjiequhou", "jiequhou"],
+            ["zhuyejiequhou", "jiequhou"],
+            ["fenleijiequhou", "jiequhou"]
+        )
         let scope = xbiubiuSlice(html, enabledFlag: secondFlag, startMarker: secondStart, endMarker: secondEnd)
 
-        let arrStart = isSearch
-            ? firstString(rule, keys: ["ssjiequshuzuqian", "jiequshuzuqian"])
-            : firstString(rule, keys: ["jiequshuzuqian"])
-        let arrEnd = isSearch
-            ? firstString(rule, keys: ["ssjiequshuzuhou", "jiequshuzuhou"])
-            : firstString(rule, keys: ["jiequshuzuhou"])
+        let arrStart = xKey(
+            ["ssjiequshuzuqian", "jiequshuzuqian"],
+            ["zhuyejiequshuzuqian", "jiequshuzuqian"],
+            ["fenleijiequshuzuqian", "jiequshuzuqian"]
+        )
+        let arrEnd = xKey(
+            ["ssjiequshuzuhou", "jiequshuzuhou"],
+            ["zhuyejiequshuzuhou", "jiequshuzuhou"],
+            ["fenleijiequshuzuhou", "jiequshuzuhou"]
+        )
         guard !arrStart.isEmpty else { return [] }
 
-        let titleStart = isSearch ? firstString(rule, keys: ["ssbiaotiqian", "biaotiqian"]) : firstString(rule, keys: ["biaotiqian"])
-        let titleEnd = isSearch ? firstString(rule, keys: ["ssbiaotihou", "biaotihou"]) : firstString(rule, keys: ["biaotihou"])
-        let picStart = isSearch ? firstString(rule, keys: ["sstupianqian", "tupianqian"]) : firstString(rule, keys: ["tupianqian"])
-        let picEnd = isSearch ? firstString(rule, keys: ["sstupianhou", "tupianhou"]) : firstString(rule, keys: ["tupianhou"])
-        let linkStart = isSearch ? firstString(rule, keys: ["sslianjieqian", "lianjieqian"]) : firstString(rule, keys: ["lianjieqian"])
-        let linkEnd = isSearch ? firstString(rule, keys: ["sslianjiehou", "lianjiehou"]) : firstString(rule, keys: ["lianjiehou"])
-        let remStart = isSearch ? firstString(rule, keys: ["ssfubiaotiqian", "fubiaotiqian"]) : firstString(rule, keys: ["fubiaotiqian"])
-        let remEnd = isSearch ? firstString(rule, keys: ["ssfubiaotihou", "fubiaotihou"]) : firstString(rule, keys: ["fubiaotihou"])
-        let linkPrefix = isSearch ? firstString(rule, keys: ["sslianjieqianzhui", "lianjieqianzhui"]) : firstString(rule, keys: ["lianjieqianzhui"])
-        let picPrefix = isSearch ? firstString(rule, keys: ["sstupianqianzhui", "tupianqianzhui"]) : firstString(rule, keys: ["tupianqianzhui"])
+        let titleStart = xKey(["ssbiaotiqian", "biaotiqian"], ["zhuyebiaotiqian", "biaotiqian"], ["fenleibiaotiqian", "biaotiqian"])
+        let titleEnd = xKey(["ssbiaotihou", "biaotihou"], ["zhuyebiaotihou", "biaotihou"], ["fenleibiaotihou", "biaotihou"])
+        let picStart = xKey(["sstupianqian", "tupianqian"], ["zhuyetupianqian", "tupianqian"], ["fenleitupianqian", "tupianqian"])
+        let picEnd = xKey(["sstupianhou", "tupianhou"], ["zhuyetupianhou", "tupianhou"], ["fenleitupianhou", "tupianhou"])
+        let linkStart = xKey(["sslianjieqian", "lianjieqian"], ["zhuyelianjieqian", "lianjieqian"], ["fenleilianjieqian", "lianjieqian"])
+        let linkEnd = xKey(["sslianjiehou", "lianjiehou"], ["zhuyelianjiehou", "lianjiehou"], ["fenleilianjiehou", "lianjiehou"])
+        let remStart = xKey(["ssfubiaotiqian", "fubiaotiqian"], ["zhuyefubiaotiqian", "fubiaotiqian"], ["fenleifubiaotiqian", "fubiaotiqian"])
+        let remEnd = xKey(["ssfubiaotihou", "fubiaotihou"], ["zhuyefubiaotihou", "fubiaotihou"], ["fenleifubiaotihou", "fubiaotihou"])
+        let linkPrefix = xKey(
+            ["sslianjieqianzhui", "sousuohouzhui", "lianjieqianzhui"],
+            ["zhuyelianjieqianzhui", "lianjieqianzhui"],
+            ["fenleilianjieqianzhui", "lianjieqianzhui"]
+        )
+        let linkSuffix = xKey(
+            ["sslianjiehouzhui", "ssljhouzhui", "lianjiehouzhui"],
+            ["zhuyelianjiehouzhui", "lianjiehouzhui"],
+            ["fenleilianjiehouzhui", "lianjiehouzhui"]
+        )
+        let picPrefix = xKey(
+            ["sstupianqianzhui", "tupianqianzhui"],
+            ["zhuyetupianqianzhui", "tupianqianzhui"],
+            ["fenleitupianqianzhui", "tupianqianzhui"]
+        )
+        let picSuffix = xKey(
+            ["sstupianhouzhui", "tupianhouzhui"],
+            ["zhuyetupianhouzhui", "tupianhouzhui"],
+            ["fenleitupianhouzhui", "tupianhouzhui"]
+        )
 
         let chunks = xbpqSplitByPair(scope, left: arrStart, right: arrEnd)
         var out: [CmsVideo] = []
@@ -2160,12 +2768,15 @@ public final class CspRuleEngines: @unchecked Sendable {
             let rawLink = xbpqSingleBetween(chunk, rule: "\(linkStart)&&\(linkEnd)")
             guard !title.isEmpty, !rawLink.isEmpty else { continue }
             if rawLink.lowercased().hasPrefix("javascript:") || rawLink == "#" { continue }
-            let vid = resolveHref(baseOrigin: origin, raw: rawLink, prefix: linkPrefix)
+            let vid = resolveHref(baseOrigin: origin, raw: rawLink, prefix: linkPrefix, suffix: linkSuffix)
             guard !vid.isEmpty, seen.insert(vid).inserted else { continue }
             let rawPic = (!picStart.isEmpty || !picEnd.isEmpty)
                 ? xbpqSingleBetween(chunk, rule: "\(picStart)&&\(picEnd)")
                 : ""
-            let pic = safePic(baseOrigin: origin, raw: resolveHref(baseOrigin: origin, raw: rawPic, prefix: picPrefix))
+            let pic = safePic(
+                baseOrigin: origin,
+                raw: resolveHref(baseOrigin: origin, raw: rawPic, prefix: picPrefix, suffix: picSuffix)
+            )
             let rem = (!remStart.isEmpty || !remEnd.isEmpty)
                 ? stripHtml(xbpqSingleBetween(chunk, rule: "\(remStart)&&\(remEnd)"))
                 : ""
@@ -2184,11 +2795,13 @@ public final class CspRuleEngines: @unchecked Sendable {
         let cats = xbiubiuCategories(rule)
         var videos: [CmsVideo] = []
 
-        if origin.lowercased().hasPrefix("http") {
+        let rawHome = firstString(rule, keys: ["shouye", "url"]).nonEmptyOr(origin)
+        let homeUrl = resolveHref(baseOrigin: origin, raw: rawHome)
+        if homeUrl.lowercased().hasPrefix("http") {
             do {
-                let html = try await fetchText(origin, headers)
+                let html = try await fetchText(homeUrl, headers)
                 try checkChallenge(html, site: site)
-                videos = xbiubiuParseVideos(html, rule: rule, origin: origin)
+                videos = xbiubiuParseVideos(html, rule: rule, origin: origin, isHome: true)
             } catch let verifyErr as SourceVerificationError {
                 throw verifyErr
             } catch let marcoErr as MarcoError {
@@ -2223,13 +2836,18 @@ public final class CspRuleEngines: @unchecked Sendable {
         let safePage = max(1, page)
         let origin = originOf(rule)
         let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
-        let suffix = firstString(rule, keys: ["houzhui"])
+        let suffix = firstString(rule, keys: ["fenleihouzhui", "houzhui"])
         let startPage = Int(firstString(rule, keys: ["qishiye"])) ?? 1
         let effectivePage = startPage == 0 ? (safePage - 1) : safePage
 
         let rawPath: String
         if categoryId.contains("{catePg}") || categoryId.contains("{pg}") || categoryId.contains("fypage") {
-            rawPath = expandUrlTemplate(categoryId, cateId: categoryId, page: effectivePage)
+            rawPath = expandUrlTemplate(
+                categoryId,
+                cateId: categoryId,
+                page: effectivePage,
+                allowZeroPage: startPage == 0
+            )
         } else if !suffix.isEmpty && categoryId.hasSuffix(suffix) {
             rawPath = categoryId
         } else {
@@ -2269,8 +2887,8 @@ public final class CspRuleEngines: @unchecked Sendable {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = firstString(rule, keys: ["sousuomoshi"])
         if mode == "0" || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
-            let detailPrefix = firstString(rule, keys: ["sousuohouzhui"])
-            let detailSuffix = firstString(rule, keys: ["ssljhouzhui", "houzhui"])
+            let detailPrefix = firstString(rule, keys: ["sousuohouzhui", "sslianjieqianzhui"])
+            let detailSuffix = firstString(rule, keys: ["sslianjiehouzhui", "ssljhouzhui", "houzhui"])
             let jsonVideos = parseMacCmsJsonSearch(
                 trimmed,
                 origin: origin,
@@ -2335,6 +2953,8 @@ public final class CspRuleEngines: @unchecked Sendable {
         let epLinkStart = firstString(rule, keys: ["bflianjieqian"]).nonEmptyOr("href=\"")
         let epLinkEnd = firstString(rule, keys: ["bflianjiehou"]).nonEmptyOr("\"")
         let epPrefix = firstString(rule, keys: ["bfqianzhui", "bflianjieqianzhui"])
+        let epSuffix = firstString(rule, keys: ["bflianjiehouzhui", "bfhouzhui"])
+        let reverseEpisodes = firstString(rule, keys: ["daoxu", "bfdaoxu", "shifoudaoxu"]) == "1"
 
         var lines: [CmsLine] = []
         for (i, block) in playBlocks.enumerated() {
@@ -2357,13 +2977,16 @@ public final class CspRuleEngines: @unchecked Sendable {
                     continue
                 }
                 let epName = stripHtml(xbpqSingleBetween(epChunk, rule: "\(epTitleStart)&&\(epTitleEnd)"))
-                let epUrl = resolveHref(baseOrigin: origin, raw: rawHref, prefix: epPrefix)
+                let epUrl = resolveHref(baseOrigin: origin, raw: rawHref, prefix: epPrefix, suffix: epSuffix)
                 guard !epUrl.isEmpty else { continue }
                 episodes.append(CmsEpisode(
                     name: epName.isEmpty ? "第\(j + 1)集" : epName,
                     url: epUrl,
                     headers: headers
                 ))
+            }
+            if reverseEpisodes {
+                episodes.reverse()
             }
             if !episodes.isEmpty {
                 let name = i < tabNames.count ? tabNames[i] : "线路 \(lines.count + 1)"
@@ -2379,6 +3002,9 @@ public final class CspRuleEngines: @unchecked Sendable {
         }
 
         let remarks = extractMeta("zhuangtaiqian", "zhuangtaihou")
+        let year = extractMeta("niandaiqian", "niandaihou")
+        let area = extractMeta("diquqian", "diquhou")
+        let tag = extractMeta("leixingqian", "leixinghou")
         let director = extractMeta("daoyanqian", "daoyanhou")
         let actor = extractMeta("zhuyanqian", "zhuyanhou")
         let desc = extractMeta("juqingqian", "juqinghou")
@@ -2388,11 +3014,324 @@ public final class CspRuleEngines: @unchecked Sendable {
             title: fallback.title,
             poster: fallback.poster,
             remarks: remarks.nonEmptyOr(fallback.remarks),
-            year: fallback.year,
-            area: fallback.area,
+            year: year.nonEmptyOr(fallback.year),
+            area: area.nonEmptyOr(fallback.area),
             actor: actor.nonEmptyOr(fallback.actor),
             director: director.nonEmptyOr(fallback.director),
             description: desc.nonEmptyOr(fallback.description),
+            tag: tag.nonEmptyOr(fallback.tag),
+            doubanScore: fallback.doubanScore,
+            rtScore: fallback.rtScore,
+            lines: lines.isEmpty ? fallback.lines : lines
+        )
+    }
+
+    // =========================================================================
+    // MARK: - 5. Hiker Engine (`csp_Hiker` / `csp_HikerGuard`)
+    // =========================================================================
+
+    private static func hikerIsScriptRule(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("js:") || lower.hasPrefix("x5rule:")
+    }
+
+    private static func hikerCategories(_ rule: [String: Any]) -> [CmsCategory] {
+        let namesRaw = firstString(rule, keys: ["class_name", "分类名称"])
+        let urlsRaw = firstString(rule, keys: ["class_url", "分类值"])
+        if !namesRaw.isEmpty && !urlsRaw.isEmpty {
+            let names = namesRaw.components(separatedBy: "&")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let ids = urlsRaw.components(separatedBy: "&")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var cats: [CmsCategory] = []
+            for i in 0..<min(names.count, ids.count) {
+                cats.append(CmsCategory(id: ids[i], name: names[i]))
+            }
+            if !cats.isEmpty { return cats }
+        }
+        return xbiubiuCategories(rule)
+    }
+
+    private static func hikerExpandUrl(
+        _ template: String,
+        cateId: String = "",
+        page: Int = 1,
+        keyword: String = "",
+        filters: [String: String] = [:]
+    ) -> String {
+        var out = template
+        // Strip optional Hiker page-1 conditional blocks like `[;page=fypage]` when page == 1
+        if page <= 1, let re = try? NSRegularExpression(pattern: #"\[[^\]]*fypage[^\]]*\]"#, options: [.caseInsensitive]) {
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")
+        } else {
+            out = out.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
+        }
+        // Strip `;get;utf-8;{...}` Hiker request suffix if present
+        if let semiRange = out.range(of: ";get;", options: [.caseInsensitive])
+            ?? out.range(of: ";post;", options: [.caseInsensitive])
+        {
+            out = String(out[..<semiRange.lowerBound])
+        }
+        if !keyword.isEmpty {
+            out = out.replacingOccurrences(of: "**", with: queryEncode(keyword))
+        }
+        return expandUrlTemplate(
+            out,
+            cateId: cateId,
+            page: page,
+            keyword: keyword,
+            filters: filters
+        )
+    }
+
+    private static func hikerExtractField(
+        _ node: SimpleHtmlNode,
+        selector: String,
+        defaultAttr: String,
+        origin: String,
+        isUrl: Bool = false
+    ) -> String {
+        let trimmed = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "*", !hikerIsScriptRule(trimmed) else { return "" }
+        let parts = trimmed.components(separatedBy: "&&").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let lastLower = (parts.last ?? "").lowercased()
+        let hasTerminalToken = lastLower == "text"
+            || lastLower.hasPrefix("text!")
+            || lastLower == "html"
+            || lastLower == "href"
+            || lastLower == "src"
+            || lastLower == "title"
+            || lastLower == "alt"
+            || lastLower.hasPrefix("data-")
+        let effectiveSelector = hasTerminalToken ? trimmed : "\(trimmed)&&\(defaultAttr)"
+        let raw = jsoupSelectValue(node, expr: effectiveSelector)
+        if isUrl {
+            return resolveHref(baseOrigin: origin, raw: raw)
+        }
+        return stripHtml(raw)
+    }
+
+    private static func hikerParseVideos(
+        _ html: String,
+        findRule: String,
+        origin: String
+    ) -> [CmsVideo] {
+        let trimmedRule = findRule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRule.isEmpty, !hikerIsScriptRule(trimmedRule) else { return [] }
+        let parts = trimmedRule.components(separatedBy: ";")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count >= 2 else { return [] }
+
+        let listSel = parts[0]
+        let titleSel = parts.count > 1 ? parts[1] : ""
+        let picSel: String
+        let descSel: String
+        let urlSel: String
+        if parts.count >= 5 {
+            picSel = parts[2]
+            descSel = parts[3]
+            urlSel = parts[4]
+        } else if parts.count == 4 {
+            picSel = parts[2]
+            descSel = ""
+            urlSel = parts[3]
+        } else if parts.count == 3 {
+            picSel = ""
+            descSel = ""
+            urlSel = parts[2]
+        } else {
+            picSel = ""
+            descSel = ""
+            urlSel = "a&&href"
+        }
+
+        let doc = SimpleHtmlParser.parse(html)
+        let body = doc.bodyOrSelf()
+        let items = jsoupSelectAll(body, expr: listSel)
+        var out: [CmsVideo] = []
+        var seen = Set<String>()
+        for itemNode in items {
+            let title = hikerExtractField(itemNode, selector: titleSel, defaultAttr: "Text", origin: origin)
+            let link = hikerExtractField(itemNode, selector: urlSel, defaultAttr: "href", origin: origin, isUrl: true)
+            guard !title.isEmpty, !link.isEmpty else { continue }
+            if link.lowercased().hasPrefix("javascript:") || link == "#" { continue }
+            guard seen.insert(link).inserted else { continue }
+            let picRaw = hikerExtractField(itemNode, selector: picSel, defaultAttr: "src", origin: origin, isUrl: true)
+            let pic = safePic(baseOrigin: origin, raw: picRaw)
+            let desc = hikerExtractField(itemNode, selector: descSel, defaultAttr: "Text", origin: origin)
+            out.append(CmsVideo(id: link, title: title, poster: pic, remarks: desc))
+        }
+        return out
+    }
+
+    private static func hikerHome(
+        site: CmsSite,
+        rule: [String: Any],
+        fetchText: CspTextFetcher
+    ) async throws -> SiteHomePayload {
+        let origin = originOf(rule)
+        let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
+        let cats = hikerCategories(rule)
+        let findRule = firstString(rule, keys: ["home_find_rule", "find_rule"])
+        var videos: [CmsVideo] = []
+
+        let rawTemplate = firstString(rule, keys: ["homeUrl", "home_url", "url"])
+        let firstCid = cats.first?.id ?? ""
+        let expanded = rawTemplate.isEmpty ? origin : hikerExpandUrl(rawTemplate, cateId: firstCid, page: 1)
+        let homeUrl = resolveHref(baseOrigin: origin, raw: expanded)
+        if homeUrl.lowercased().hasPrefix("http"), !hikerIsScriptRule(findRule), !findRule.isEmpty {
+            do {
+                let html = try await fetchText(homeUrl, headers)
+                try checkChallenge(html, site: site)
+                videos = hikerParseVideos(html, findRule: findRule, origin: origin)
+            } catch let verifyErr as SourceVerificationError {
+                throw verifyErr
+            } catch let marcoErr as MarcoError {
+                throw marcoErr
+            } catch {
+                // Fallback to first category below
+            }
+        }
+        if videos.isEmpty, let firstCat = cats.first {
+            let listing = try await hikerCategory(
+                site: site,
+                rule: rule,
+                categoryId: firstCat.id,
+                page: 1,
+                filters: [:],
+                fetchText: fetchText
+            )
+            videos = listing.videos
+        }
+        return SiteHomePayload(
+            categories: cats,
+            listing: CmsListing(page: 1, pageCount: videos.isEmpty ? 1 : 2, videos: videos)
+        )
+    }
+
+    private static func hikerCategory(
+        site: CmsSite,
+        rule: [String: Any],
+        categoryId: String,
+        page: Int,
+        filters: [String: String],
+        fetchText: CspTextFetcher
+    ) async throws -> CmsListing {
+        let safePage = max(1, page)
+        let origin = originOf(rule)
+        let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
+        let findRule = firstString(rule, keys: ["find_rule"])
+        guard !findRule.isEmpty, !hikerIsScriptRule(findRule) else {
+            return CmsListing(page: safePage, pageCount: 1, videos: [])
+        }
+        let template = firstString(rule, keys: ["url", "class_url_template"])
+        guard !template.isEmpty else {
+            return CmsListing(page: safePage, pageCount: 1, videos: [])
+        }
+        let expanded = hikerExpandUrl(template, cateId: categoryId, page: safePage, filters: filters)
+        let url = resolveHref(baseOrigin: origin, raw: expanded)
+        guard url.lowercased().hasPrefix("http") else {
+            return CmsListing(page: safePage, pageCount: 1, videos: [])
+        }
+        let html = try await fetchText(url, headers)
+        try checkChallenge(html, site: site)
+        let videos = hikerParseVideos(html, findRule: findRule, origin: origin)
+        return CmsListing(page: safePage, pageCount: videos.isEmpty ? safePage : safePage + 1, videos: videos)
+    }
+
+    private static func hikerSearch(
+        site: CmsSite,
+        rule: [String: Any],
+        keyword: String,
+        page: Int,
+        fetchText: CspTextFetcher
+    ) async throws -> [CmsVideo] {
+        let safePage = max(1, page)
+        let origin = originOf(rule)
+        let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
+        let searchTpl = firstString(rule, keys: ["search_url", "searchUrl"])
+        guard !searchTpl.isEmpty else { return [] }
+        let expanded = hikerExpandUrl(searchTpl, page: safePage, keyword: keyword)
+        let url = resolveHref(baseOrigin: origin, raw: expanded)
+        guard url.lowercased().hasPrefix("http") else { return [] }
+        let body = try await fetchText(url, headers)
+        try checkChallenge(body, site: site)
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            let jsonVideos = parseMacCmsJsonSearch(trimmed, origin: origin, prefix: "", suffix: "")
+            if !jsonVideos.isEmpty { return jsonVideos }
+        }
+        let searchRule = firstString(rule, keys: ["searchFind", "search_find_rule", "find_rule"])
+        return hikerParseVideos(body, findRule: searchRule, origin: origin)
+    }
+
+    private static func hikerDetail(
+        site: CmsSite,
+        rule: [String: Any],
+        fallback: CmsVideo,
+        fetchText: CspTextFetcher
+    ) async throws -> CmsVideo {
+        let origin = originOf(rule)
+        let headers = headersForRule(site: site, rule: rule, refererOrigin: origin)
+        let detailUrl = resolveHref(baseOrigin: origin, raw: fallback.id)
+        guard detailUrl.lowercased().hasPrefix("http") else { return fallback }
+        let html = try await fetchText(detailUrl, headers)
+        try validateRuleDetailHtml(html, site: site)
+
+        var lines: [CmsLine] = []
+        let detailRule = firstString(rule, keys: ["sdetail_find_rule", "detail_find_rule"])
+        if !detailRule.isEmpty && !hikerIsScriptRule(detailRule) && detailRule != "*" {
+            let parsed = hikerParseVideos(html, findRule: detailRule, origin: origin)
+            if !parsed.isEmpty {
+                let eps = parsed.enumerated().map { idx, item in
+                    CmsEpisode(
+                        name: item.title.isEmpty ? "第\(idx + 1)集" : item.title,
+                        url: item.id,
+                        headers: headers
+                    )
+                }
+                lines.append(CmsLine(name: "默认线路", episodes: eps))
+            }
+        }
+
+        if lines.isEmpty {
+            // Declarative fallback: harvest common play links from anchor tags
+            let doc = SimpleHtmlParser.parse(html)
+            let anchors = jsoupSelectAll(doc.bodyOrSelf(), expr: "a")
+            var episodes: [CmsEpisode] = []
+            var seen = Set<String>()
+            for a in anchors {
+                let rawHref = jsoupSelectValue(a, expr: "a&&href")
+                let lower = rawHref.lowercased()
+                guard !rawHref.isEmpty,
+                      lower.contains("/vodplay/") || lower.contains("/play/") || lower.contains(".m3u8") || lower.contains(".mp4")
+                else { continue }
+                let fullUrl = resolveHref(baseOrigin: origin, raw: rawHref)
+                guard !fullUrl.isEmpty, seen.insert(fullUrl).inserted else { continue }
+                let title = stripHtml(jsoupSelectValue(a, expr: "a&&Text"))
+                episodes.append(CmsEpisode(
+                    name: title.isEmpty ? "第\(episodes.count + 1)集" : title,
+                    url: fullUrl,
+                    headers: headers
+                ))
+            }
+            if !episodes.isEmpty {
+                lines.append(CmsLine(name: "默认线路", episodes: episodes))
+            }
+        }
+
+        return CmsVideo(
+            id: fallback.id,
+            title: fallback.title,
+            poster: fallback.poster,
+            remarks: fallback.remarks,
+            year: fallback.year,
+            area: fallback.area,
+            actor: fallback.actor,
+            director: fallback.director,
+            description: fallback.description,
             tag: fallback.tag,
             doubanScore: fallback.doubanScore,
             rtScore: fallback.rtScore,

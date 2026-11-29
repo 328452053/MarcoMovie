@@ -104,17 +104,498 @@ private final class MarcoCircleMaterialBackdropView: UIView {
     }
 }
 
+// MARK: - Rex Sculpted Solid + Inter-Layer Shadow 3D Tab Icons
+
+/// CoreGraphics-rendered multi-layer solid geometric tab icon with real inter-layer cast shadows
+/// (`CGContext.setShadow`) cached per `(kind, isSelected, isDark, scale)` for zero-allocation 120Hz scrubbing.
+private final class MarcoRexSculptedTabIconView: UIView {
+    enum TabKind: Hashable {
+        case home
+        case live
+        case library
+        case settings
+
+        init(section: AppSection) {
+            switch section {
+            case .home, .discover, .search: self = .home
+            case .live: self = .live
+            case .library: self = .library
+            case .settings: self = .settings
+            }
+        }
+    }
+
+    private struct CacheKey: Hashable {
+        let kind: TabKind
+        let isSelected: Bool
+        let isDark: Bool
+        let scaleTenths: Int
+    }
+
+    private static var renderCache: [CacheKey: UIImage] = [:]
+    private static let canvasSize = CGSize(width: 26, height: 24)
+
+    let kind: TabKind
+    private let imageView = UIImageView()
+    private var isSelectedState: Bool = false
+
+    init(kind: TabKind) {
+        self.kind = kind
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = false
+        addSubview(imageView)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: topAnchor),
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        refreshRenderedIcon()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: CGSize {
+        Self.canvasSize
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            refreshRenderedIcon()
+        }
+    }
+
+    func setSelected(_ selected: Bool) {
+        isSelectedState = selected
+        refreshRenderedIcon()
+    }
+
+    func refreshRenderedIcon() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 2.0)
+        imageView.image = Self.cachedIconImage(
+            kind: kind,
+            isSelected: isSelectedState,
+            isDark: isDark,
+            scale: scale
+        )
+    }
+
+    private static func cachedIconImage(
+        kind: TabKind,
+        isSelected: Bool,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> UIImage {
+        let key = CacheKey(
+            kind: kind,
+            isSelected: isSelected,
+            isDark: isDark,
+            scaleTenths: Int((scale * 10.0).rounded())
+        )
+        if let hit = renderCache[key] {
+            return hit
+        }
+        let image = renderIconImage(kind: kind, isSelected: isSelected, isDark: isDark, scale: scale)
+        renderCache[key] = image
+        return image
+    }
+
+    private static func blended(_ color: UIColor, toward other: UIColor, fraction: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        let t = max(0, min(1, fraction))
+        return UIColor(
+            red: r1 + (r2 - r1) * t,
+            green: g1 + (g2 - g1) * t,
+            blue: b1 + (b2 - b1) * t,
+            alpha: a1 + (a2 - a1) * t
+        )
+    }
+
+    private static func roundedPlayTrianglePath(in rect: CGRect, cornerRadius: CGFloat) -> CGPath {
+        let p0 = CGPoint(x: rect.minX, y: rect.minY)
+        let p1 = CGPoint(x: rect.maxX, y: rect.midY)
+        let p2 = CGPoint(x: rect.minX, y: rect.maxY)
+        let path = CGMutablePath()
+        let start = CGPoint(x: (p2.x + p0.x) * 0.5, y: (p2.y + p0.y) * 0.5)
+        path.move(to: start)
+        path.addArc(tangent1End: p0, tangent2End: p1, radius: cornerRadius)
+        path.addArc(tangent1End: p1, tangent2End: p2, radius: cornerRadius)
+        path.addArc(tangent1End: p2, tangent2End: p0, radius: cornerRadius)
+        path.closeSubpath()
+        return path
+    }
+
+    private static func drawSculptedLayer(
+        path: CGPath,
+        in ctx: CGContext,
+        fillColor: UIColor,
+        specularTop: UIColor? = nil,
+        specularBottom: UIColor? = nil,
+        shadowOffset: CGSize? = nil,
+        shadowBlur: CGFloat = 0,
+        shadowColor: UIColor? = nil
+    ) {
+        ctx.saveGState()
+        if let offset = shadowOffset, let sColor = shadowColor {
+            ctx.setShadow(offset: offset, blur: shadowBlur, color: sColor.cgColor)
+        }
+        ctx.setFillColor(fillColor.cgColor)
+        ctx.addPath(path)
+        ctx.fillPath()
+        ctx.restoreGState()
+
+        if let top = specularTop, let bottom = specularBottom {
+            let bbox = path.boundingBoxOfPath
+            if bbox.width > 0.5, bbox.height > 0.5,
+               let grad = CGGradient(
+                   colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                   colors: [top.cgColor, bottom.cgColor] as CFArray,
+                   locations: [0.0, 1.0]
+               )
+            {
+                ctx.saveGState()
+                ctx.addPath(path)
+                ctx.clip()
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: bbox.midX, y: bbox.minY),
+                    end: CGPoint(x: bbox.midX, y: bbox.maxY),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        }
+    }
+
+    private static func renderIconImage(
+        kind: TabKind,
+        isSelected: Bool,
+        isDark: Bool,
+        scale: CGFloat
+    ) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+
+        let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+        let accent = MarcoColors.accentTint.resolvedColor(with: traits)
+        let ink = MarcoColors.primaryText.resolvedColor(with: traits)
+
+        let backFill: UIColor
+        let midFill: UIColor
+        let frontFill: UIColor
+        let specularTop: UIColor
+        let specularBottom: UIColor
+        let emblemFill: UIColor
+        let shadowColor: UIColor
+
+        if isSelected {
+            backFill = accent.withAlphaComponent(isDark ? 0.55 : 0.44)
+            midFill = accent.withAlphaComponent(isDark ? 0.74 : 0.66)
+            frontFill = accent
+            specularTop = blended(accent, toward: .white, fraction: isDark ? 0.30 : 0.24)
+            specularBottom = blended(accent, toward: .black, fraction: isDark ? 0.06 : 0.10)
+            emblemFill = UIColor.white.withAlphaComponent(0.96)
+            shadowColor = UIColor.black.withAlphaComponent(isDark ? 0.48 : 0.28)
+        } else {
+            backFill = ink.withAlphaComponent(isDark ? 0.26 : 0.22)
+            midFill = ink.withAlphaComponent(isDark ? 0.42 : 0.36)
+            frontFill = ink.withAlphaComponent(isDark ? 0.58 : 0.56)
+            specularTop = ink.withAlphaComponent(isDark ? 0.68 : 0.62)
+            specularBottom = ink.withAlphaComponent(isDark ? 0.50 : 0.48)
+            emblemFill = isDark
+                ? UIColor.white.withAlphaComponent(0.86)
+                : UIColor.white.withAlphaComponent(0.94)
+            shadowColor = UIColor.black.withAlphaComponent(isDark ? 0.40 : 0.20)
+        }
+
+        let renderer = UIGraphicsImageRenderer(size: canvasSize, format: format)
+        let rendered = renderer.image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+
+            // Selected radial ambient halo glow
+            if isSelected,
+               let halo = CGGradient(
+                   colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                   colors: [
+                       accent.withAlphaComponent(isDark ? 0.28 : 0.16).cgColor,
+                       accent.withAlphaComponent(0.0).cgColor,
+                   ] as CFArray,
+                   locations: [0.0, 1.0]
+               )
+            {
+                let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                ctx.drawRadialGradient(
+                    halo,
+                    startCenter: center,
+                    startRadius: 1.0,
+                    endCenter: center,
+                    endRadius: 12.0,
+                    options: []
+                )
+            }
+
+            switch kind {
+            case .home:
+                // Layer 1: Semi-translucent solid rounded house/cinema body slab
+                let housePath = CGMutablePath()
+                housePath.move(to: CGPoint(x: 13.0, y: 2.0))
+                housePath.addArc(
+                    tangent1End: CGPoint(x: 23.8, y: 10.2),
+                    tangent2End: CGPoint(x: 22.0, y: 21.8),
+                    radius: 2.8
+                )
+                housePath.addArc(
+                    tangent1End: CGPoint(x: 22.0, y: 21.8),
+                    tangent2End: CGPoint(x: 4.0, y: 21.8),
+                    radius: 3.4
+                )
+                housePath.addArc(
+                    tangent1End: CGPoint(x: 4.0, y: 21.8),
+                    tangent2End: CGPoint(x: 2.2, y: 10.2),
+                    radius: 3.4
+                )
+                housePath.addArc(
+                    tangent1End: CGPoint(x: 2.2, y: 10.2),
+                    tangent2End: CGPoint(x: 13.0, y: 2.0),
+                    radius: 2.8
+                )
+                housePath.addArc(
+                    tangent1End: CGPoint(x: 13.0, y: 2.0),
+                    tangent2End: CGPoint(x: 23.8, y: 10.2),
+                    radius: 2.4
+                )
+                housePath.closeSubpath()
+
+                drawSculptedLayer(
+                    path: housePath,
+                    in: ctx,
+                    fillColor: backFill
+                )
+
+                // Layer 2: Foreground pure solid rounded-arch play core casting real shadow onto house slab
+                let playCore = roundedPlayTrianglePath(
+                    in: CGRect(x: 10.1, y: 10.2, width: 7.4, height: 8.2),
+                    cornerRadius: 1.7
+                )
+                drawSculptedLayer(
+                    path: playCore,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 2.0),
+                    shadowBlur: 3.5,
+                    shadowColor: shadowColor
+                )
+
+            case .live:
+                // Layer 1: Sculpted solid pedestal base + neck
+                let pedestal = UIBezierPath(
+                    roundedRect: CGRect(x: 8.4, y: 19.6, width: 9.2, height: 2.6),
+                    cornerRadius: 1.3
+                ).cgPath
+                drawSculptedLayer(path: pedestal, in: ctx, fillColor: backFill)
+
+                let neck = UIBezierPath(
+                    roundedRect: CGRect(x: 11.4, y: 17.2, width: 3.2, height: 3.0),
+                    cornerRadius: 1.0
+                ).cgPath
+                drawSculptedLayer(path: neck, in: ctx, fillColor: backFill)
+
+                // Layer 2: Pure solid rounded widescreen monitor body casting shadow onto pedestal
+                let monitor = UIBezierPath(
+                    roundedRect: CGRect(x: 2.2, y: 2.8, width: 21.6, height: 15.2),
+                    cornerRadius: 4.4
+                ).cgPath
+                drawSculptedLayer(
+                    path: monitor,
+                    in: ctx,
+                    fillColor: backFill,
+                    shadowOffset: CGSize(width: 0, height: 1.5),
+                    shadowBlur: 2.5,
+                    shadowColor: shadowColor.withAlphaComponent(isDark ? 0.32 : 0.16)
+                )
+
+                // Layer 3: Foreground solid play triangle + curved broadcast signal arc casting inter-layer shadow
+                let screenPlay = roundedPlayTrianglePath(
+                    in: CGRect(x: 7.8, y: 7.0, width: 6.6, height: 7.0),
+                    cornerRadius: 1.5
+                )
+                drawSculptedLayer(
+                    path: screenPlay,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 2.0),
+                    shadowBlur: 3.5,
+                    shadowColor: shadowColor
+                )
+
+                let arcCenter = CGPoint(x: 15.2, y: 10.5)
+                let waveArc = CGMutablePath()
+                waveArc.addArc(
+                    center: arcCenter,
+                    radius: 3.4,
+                    startAngle: -.pi * 0.34,
+                    endAngle: .pi * 0.34,
+                    clockwise: false
+                )
+                let thickWave = waveArc.copy(
+                    strokingWithWidth: 2.1,
+                    lineCap: .round,
+                    lineJoin: .round,
+                    miterLimit: 2.0
+                )
+                drawSculptedLayer(
+                    path: thickWave,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 1.8),
+                    shadowBlur: 3.0,
+                    shadowColor: shadowColor
+                )
+
+            case .library:
+                // Layer 1: Back stacked film slab (smallest / softest)
+                let slab1 = UIBezierPath(
+                    roundedRect: CGRect(x: 6.2, y: 2.2, width: 13.6, height: 5.4),
+                    cornerRadius: 2.4
+                ).cgPath
+                drawSculptedLayer(path: slab1, in: ctx, fillColor: backFill)
+
+                // Layer 2: Middle stacked slab casting soft shadow onto Layer 1
+                let slab2 = UIBezierPath(
+                    roundedRect: CGRect(x: 4.2, y: 5.2, width: 17.6, height: 7.2),
+                    cornerRadius: 3.0
+                ).cgPath
+                drawSculptedLayer(
+                    path: slab2,
+                    in: ctx,
+                    fillColor: midFill,
+                    shadowOffset: CGSize(width: 0, height: 1.6),
+                    shadowBlur: 2.8,
+                    shadowColor: shadowColor
+                )
+
+                // Layer 3: Front full solid slab casting shadow onto Layer 2
+                let slab3 = UIBezierPath(
+                    roundedRect: CGRect(x: 2.2, y: 8.6, width: 21.6, height: 13.4),
+                    cornerRadius: 3.8
+                ).cgPath
+                drawSculptedLayer(
+                    path: slab3,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 2.0),
+                    shadowBlur: 3.5,
+                    shadowColor: shadowColor
+                )
+
+                // Layer 4: Foreground solid play emblem casting crisp shadow onto front slab
+                let libPlay = roundedPlayTrianglePath(
+                    in: CGRect(x: 10.6, y: 12.2, width: 6.0, height: 6.4),
+                    cornerRadius: 1.3
+                )
+                drawSculptedLayer(
+                    path: libPlay,
+                    in: ctx,
+                    fillColor: emblemFill,
+                    shadowOffset: CGSize(width: 0, height: 1.6),
+                    shadowBlur: 2.8,
+                    shadowColor: shadowColor
+                )
+
+            case .settings:
+                // Layer 1: Pure solid rounded squircle control base plate
+                let plate = UIBezierPath(
+                    roundedRect: CGRect(x: 2.6, y: 2.6, width: 20.8, height: 18.8),
+                    cornerRadius: 5.8
+                ).cgPath
+                drawSculptedLayer(path: plate, in: ctx, fillColor: backFill)
+
+                // Layer 2: Twin precision recessed slider tracks
+                let trackColor = isSelected
+                    ? blended(accent, toward: .black, fraction: isDark ? 0.35 : 0.25).withAlphaComponent(0.34)
+                    : UIColor.black.withAlphaComponent(isDark ? 0.26 : 0.14)
+                let trackTop = UIBezierPath(
+                    roundedRect: CGRect(x: 5.8, y: 7.4, width: 14.4, height: 2.8),
+                    cornerRadius: 1.4
+                ).cgPath
+                let trackBottom = UIBezierPath(
+                    roundedRect: CGRect(x: 5.8, y: 13.8, width: 14.4, height: 2.8),
+                    cornerRadius: 1.4
+                ).cgPath
+                drawSculptedLayer(path: trackTop, in: ctx, fillColor: trackColor)
+                drawSculptedLayer(path: trackBottom, in: ctx, fillColor: trackColor)
+
+                // Layer 3: Two pure-solid circular slider knobs casting real 3D inter-layer shadows
+                let knobTop = UIBezierPath(
+                    ovalIn: CGRect(x: 13.3, y: 5.9, width: 5.8, height: 5.8)
+                ).cgPath
+                let knobBottom = UIBezierPath(
+                    ovalIn: CGRect(x: 6.9, y: 12.3, width: 5.8, height: 5.8)
+                ).cgPath
+                drawSculptedLayer(
+                    path: knobTop,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 1.8),
+                    shadowBlur: 3.2,
+                    shadowColor: shadowColor
+                )
+                drawSculptedLayer(
+                    path: knobBottom,
+                    in: ctx,
+                    fillColor: frontFill,
+                    specularTop: specularTop,
+                    specularBottom: specularBottom,
+                    shadowOffset: CGSize(width: 0, height: 1.8),
+                    shadowBlur: 3.2,
+                    shadowColor: shadowColor
+                )
+            }
+        }
+        return rendered.withRenderingMode(.alwaysOriginal)
+    }
+}
+
 // MARK: - Native Liquid Glass 4-Tab Capsule
 
 private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionDelegate {
     private final class SlotView: UIView {
         let section: AppSection
-        let iconView = UIImageView()
+        let rexIconView: MarcoRexSculptedTabIconView
         let titleLabel = UILabel()
         private let stack = UIStackView()
 
         init(section: AppSection, identifier: String) {
             self.section = section
+            self.rexIconView = MarcoRexSculptedTabIconView(kind: MarcoRexSculptedTabIconView.TabKind(section: section))
             super.init(frame: .zero)
             accessibilityIdentifier = identifier
             isAccessibilityElement = true
@@ -131,9 +612,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             stack.isUserInteractionEnabled = false
             addSubview(stack)
 
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.contentMode = .scaleAspectFit
-            iconView.isUserInteractionEnabled = false
+            rexIconView.translatesAutoresizingMaskIntoConstraints = false
 
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             titleLabel.text = section.title
@@ -143,7 +622,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             titleLabel.lineBreakMode = .byTruncatingTail
             titleLabel.isUserInteractionEnabled = false
 
-            stack.addArrangedSubview(iconView)
+            stack.addArrangedSubview(rexIconView)
             stack.addArrangedSubview(titleLabel)
 
             NSLayoutConstraint.activate([
@@ -151,8 +630,8 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
                 stack.centerYAnchor.constraint(equalTo: centerYAnchor),
                 stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
                 stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
-                iconView.widthAnchor.constraint(equalToConstant: 22),
-                iconView.heightAnchor.constraint(equalToConstant: 22),
+                rexIconView.widthAnchor.constraint(equalToConstant: 26),
+                rexIconView.heightAnchor.constraint(equalToConstant: 24),
             ])
         }
 
@@ -162,30 +641,27 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         }
 
         func updateSelected(_ selected: Bool, activeTint: UIColor, inactiveTint: UIColor) {
-            let color = selected ? activeTint : inactiveTint
-            let symbol = selected ? section.selectedSymbolName : section.symbolName
-            iconView.image = MarcoSymbols.image(
-                symbol,
-                pointSize: 18.5,
-                weight: selected ? .semibold : .medium,
-                hierarchicalColor: color
-            )
-            iconView.tintColor = color
-            titleLabel.textColor = color
+            rexIconView.setSelected(selected)
+            titleLabel.textColor = selected ? activeTint : inactiveTint
             accessibilityTraits = selected ? [.button, .selected] : .button
         }
 
+        func refreshTheme() {
+            rexIconView.refreshRenderedIcon()
+        }
+
         func playSelectMotion() {
-            MarcoSymbols.bounce(iconView)
             guard !UIAccessibility.isReduceMotionEnabled else { return }
+            rexIconView.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
             titleLabel.transform = CGAffineTransform(translationX: 0, y: 1.4).scaledBy(x: 0.94, y: 0.94)
             UIView.animate(
-                withDuration: 0.30,
+                withDuration: 0.32,
                 delay: 0,
-                usingSpringWithDamping: 0.72,
-                initialSpringVelocity: 0.6,
+                usingSpringWithDamping: 0.64,
+                initialSpringVelocity: 0.7,
                 options: [.beginFromCurrentState, .allowUserInteraction],
                 animations: {
+                    self.rexIconView.transform = .identity
                     self.titleLabel.transform = .identity
                 }
             )
@@ -202,15 +678,22 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
     }
 
     private let effectView: UIVisualEffectView
-    private let refractiveLensEffectView: UIVisualEffectView
+    private let restingSelectionPill = UIView()
     private let slotsStack = UIStackView()
     private var slotViews: [SlotView] = []
+
+    /// Top-Z protruding Liquid Glass scrubbing loupe mounted directly on `self` (unclipped by `effectView`).
+    let scrubbingLoupeShadowView = UIView()
+    private let scrubbingLoupeGlassView: UIVisualEffectView
+    private let scrubbingLoupeSpecularLayer = CAGradientLayer()
 
     private(set) var selectedIndex: Int = 0
     private var highlightedIndex: Int = 0
     private var isScrubbing: Bool = false
     private var scrubCancelledByExit: Bool = false
     private var scrubContinuousSlot: CGFloat?
+    private var touchDownPoint: CGPoint?
+    private var hasDraggedHorizontally: Bool = false
     private var lastScrubX: CGFloat?
     private var lastScrubTimestamp: TimeInterval = 0
     private var scrubVelocityX: CGFloat = 0
@@ -220,12 +703,18 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
     private var tabMenuLongPress: UILongPressGestureRecognizer?
     private weak var tabMenuAnchorButton: MarcoEphemeralMenuAnchorButton?
     private let legacyMenuAnchorDotView = UIView()
+    private var legacyContextMenuInteraction: UIContextMenuInteraction?
     private var contextMenuActive: Bool = false
 
     private let selectionFeedback = UISelectionFeedbackGenerator()
 
     var onSelectSection: ((AppSection) -> Void)?
     var menuProvider: ((AppSection) -> UIMenu?)?
+    var onScrubbingStateChanged: ((Bool) -> Void)?
+
+    var hasRexSculptedIcons: Bool {
+        !slotViews.isEmpty && slotViews.allSatisfy { $0.rexIconView.superview != nil }
+    }
 
     override init(frame: CGRect) {
         #if compiler(>=6.2)
@@ -234,16 +723,16 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             capsuleGlass.isInteractive = true
             self.effectView = UIVisualEffectView(effect: capsuleGlass)
 
-            let lensGlass = UIGlassEffect(style: .clear)
-            lensGlass.isInteractive = true
-            self.refractiveLensEffectView = UIVisualEffectView(effect: lensGlass)
+            let loupeGlass = UIGlassEffect(style: .clear)
+            loupeGlass.isInteractive = true
+            self.scrubbingLoupeGlassView = UIVisualEffectView(effect: loupeGlass)
         } else {
             self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-            self.refractiveLensEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+            self.scrubbingLoupeGlassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         }
         #else
         self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-        self.refractiveLensEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        self.scrubbingLoupeGlassView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
         #endif
 
         super.init(frame: frame)
@@ -263,6 +752,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
+        layer.shadowOpacity = 0
         isMultipleTouchEnabled = false
         isExclusiveTouch = true
 
@@ -282,21 +772,11 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         #endif
         addSubview(effectView)
 
-        // True refractive optical lens (UIGlassEffect(.clear) on iOS 26+, systemThinMaterial on iOS 14-25)
-        refractiveLensEffectView.backgroundColor = .clear
-        refractiveLensEffectView.isUserInteractionEnabled = false
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            refractiveLensEffectView.cornerConfiguration = .capsule()
-        } else {
-            refractiveLensEffectView.layer.cornerCurve = .continuous
-            refractiveLensEffectView.clipsToBounds = true
-        }
-        #else
-        refractiveLensEffectView.layer.cornerCurve = .continuous
-        refractiveLensEffectView.clipsToBounds = true
-        #endif
-        effectView.contentView.addSubview(refractiveLensEffectView)
+        // Lightweight resting selection backdrop inside capsule (below slotsStack)
+        restingSelectionPill.isUserInteractionEnabled = false
+        restingSelectionPill.layer.cornerCurve = .continuous
+        restingSelectionPill.clipsToBounds = true
+        effectView.contentView.addSubview(restingSelectionPill)
 
         slotsStack.translatesAutoresizingMaskIntoConstraints = false
         slotsStack.axis = .horizontal
@@ -318,6 +798,36 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             slotsStack.addArrangedSubview(slot)
         }
 
+        // Top-Z protruding Liquid Glass scrubbing loupe (above BOTH effectView & slotsStack, unclipped!)
+        scrubbingLoupeShadowView.backgroundColor = .clear
+        scrubbingLoupeShadowView.isOpaque = false
+        scrubbingLoupeShadowView.clipsToBounds = false
+        scrubbingLoupeShadowView.isUserInteractionEnabled = false
+        scrubbingLoupeShadowView.alpha = 0
+        scrubbingLoupeShadowView.layer.shadowRadius = 16
+        scrubbingLoupeShadowView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        scrubbingLoupeShadowView.layer.shadowColor = UIColor.black.cgColor
+        addSubview(scrubbingLoupeShadowView)
+
+        scrubbingLoupeGlassView.backgroundColor = .clear
+        scrubbingLoupeGlassView.isUserInteractionEnabled = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            scrubbingLoupeGlassView.cornerConfiguration = .capsule()
+        } else {
+            scrubbingLoupeGlassView.layer.cornerCurve = .continuous
+            scrubbingLoupeGlassView.clipsToBounds = true
+        }
+        #else
+        scrubbingLoupeGlassView.layer.cornerCurve = .continuous
+        scrubbingLoupeGlassView.clipsToBounds = true
+        #endif
+        scrubbingLoupeShadowView.addSubview(scrubbingLoupeGlassView)
+
+        scrubbingLoupeSpecularLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        scrubbingLoupeSpecularLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        scrubbingLoupeGlassView.contentView.layer.addSublayer(scrubbingLoupeSpecularLayer)
+
         NSLayoutConstraint.activate([
             effectView.topAnchor.constraint(equalTo: topAnchor),
             effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -336,8 +846,8 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
                 action: #selector(handleTabMenuLongPress(_:))
             )
             longPress.minimumPressDuration = 0.4
-            longPress.allowableMovement = 12.0
-            longPress.cancelsTouchesInView = true
+            longPress.allowableMovement = 8.0
+            longPress.cancelsTouchesInView = false
             longPress.delaysTouchesBegan = false
             longPress.delaysTouchesEnded = false
             addGestureRecognizer(longPress)
@@ -349,7 +859,9 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             legacyMenuAnchorDotView.isAccessibilityElement = false
             legacyMenuAnchorDotView.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
             addSubview(legacyMenuAnchorDotView)
-            addInteraction(UIContextMenuInteraction(delegate: self))
+            let interaction = UIContextMenuInteraction(delegate: self)
+            addInteraction(interaction)
+            legacyContextMenuInteraction = interaction
         }
 
         NotificationCenter.default.addObserver(
@@ -370,18 +882,18 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             effectView.effect = capsuleGlass
             effectView.cornerConfiguration = .capsule()
 
-            let lensGlass = UIGlassEffect(style: .clear)
-            lensGlass.isInteractive = true
-            refractiveLensEffectView.effect = lensGlass
-            refractiveLensEffectView.cornerConfiguration = .capsule()
+            let loupeGlass = UIGlassEffect(style: .clear)
+            loupeGlass.isInteractive = true
+            scrubbingLoupeGlassView.effect = loupeGlass
+            scrubbingLoupeGlassView.cornerConfiguration = .capsule()
         } else {
             effectView.effect = UIBlurEffect(style: .systemChromeMaterial)
             effectView.layer.cornerCurve = .continuous
             effectView.clipsToBounds = true
 
-            refractiveLensEffectView.effect = UIBlurEffect(style: .systemThinMaterial)
-            refractiveLensEffectView.layer.cornerCurve = .continuous
-            refractiveLensEffectView.clipsToBounds = true
+            scrubbingLoupeGlassView.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+            scrubbingLoupeGlassView.layer.cornerCurve = .continuous
+            scrubbingLoupeGlassView.clipsToBounds = true
         }
         #endif
         refreshAppearance()
@@ -391,7 +903,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil {
-            tearDownTabMenuAnchor()
+            dismissActiveTabMenu()
         }
     }
 
@@ -409,7 +921,8 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             effectView.layer.cornerRadius = bounds.height * 0.5
         }
         let targetSlot = scrubContinuousSlot ?? CGFloat(selectedIndex)
-        positionLens(slotPosition: targetSlot, animated: false, lifted: isScrubbing)
+        positionRestingPill(slotPosition: CGFloat(selectedIndex), animated: false)
+        positionScrubbingLoupe(slotPosition: targetSlot, animated: false, visible: isScrubbing && !scrubCancelledByExit)
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -424,24 +937,41 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let pixel = 1.0 / max(scale, 1.0)
 
+        restingSelectionPill.backgroundColor = isDark
+            ? UIColor.white.withAlphaComponent(0.11)
+            : UIColor.black.withAlphaComponent(0.065)
+
+        scrubbingLoupeShadowView.layer.shadowOpacity = isDark ? 0.22 : 0.14
+
         if Self.usesNativeGlass26 {
             effectView.layer.borderWidth = 0
             effectView.layer.borderColor = nil
-            refractiveLensEffectView.layer.borderWidth = 0
-            refractiveLensEffectView.layer.borderColor = nil
-            refractiveLensEffectView.contentView.backgroundColor = .clear
+            scrubbingLoupeGlassView.layer.borderWidth = 0
+            scrubbingLoupeGlassView.layer.borderColor = nil
+            scrubbingLoupeGlassView.contentView.backgroundColor = .clear
+            scrubbingLoupeSpecularLayer.isHidden = true
         } else {
             effectView.layer.borderWidth = pixel
             effectView.layer.borderColor = (isDark ? UIColor.white : UIColor.black)
                 .withAlphaComponent(isDark ? 0.16 : 0.10)
                 .cgColor
-            refractiveLensEffectView.layer.borderWidth = 0.5
-            refractiveLensEffectView.layer.borderColor = (isDark ? UIColor.white : UIColor.black)
-                .withAlphaComponent(isDark ? 0.18 : 0.08)
+
+            scrubbingLoupeGlassView.layer.borderWidth = isDark ? 1.0 : 1.0
+            scrubbingLoupeGlassView.layer.borderColor = UIColor.white
+                .withAlphaComponent(isDark ? 0.42 : 0.85)
                 .cgColor
-            refractiveLensEffectView.contentView.backgroundColor = isDark
-                ? UIColor.white.withAlphaComponent(0.06)
-                : UIColor.white.withAlphaComponent(0.45)
+            scrubbingLoupeGlassView.contentView.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+            scrubbingLoupeSpecularLayer.isHidden = false
+            scrubbingLoupeSpecularLayer.colors = [
+                UIColor.white.withAlphaComponent(isDark ? 0.24 : 0.40).cgColor,
+                UIColor.white.withAlphaComponent(0.02).cgColor,
+                UIColor.white.withAlphaComponent(isDark ? 0.10 : 0.18).cgColor,
+            ]
+            scrubbingLoupeSpecularLayer.locations = [0.0, 0.52, 1.0]
+        }
+
+        for slot in slotViews {
+            slot.refreshTheme()
         }
         applySlotAppearances(activeIndex: isScrubbing ? highlightedIndex : selectedIndex)
     }
@@ -452,7 +982,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         highlightedIndex = idx
         if !isScrubbing {
             applySlotAppearances(activeIndex: idx)
-            positionLens(slotPosition: CGFloat(idx), animated: animated, lifted: false)
+            positionRestingPill(slotPosition: CGFloat(idx), animated: animated)
         }
     }
 
@@ -472,7 +1002,31 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
                 ? .identity
                 : CGAffineTransform(translationX: pullX, y: 0.0).scaledBy(x: scale, y: scale)
         }
-        refractiveLensEffectView.alpha = isScrubbing ? 1.0 : max(0.0, 1.0 - p * 1.35)
+        restingSelectionPill.alpha = isScrubbing ? 0.0 : max(0.0, 1.0 - p * 1.35)
+        if p > 0.01 && isScrubbing {
+            resetScrubbingState(animated: false)
+        }
+    }
+
+    func setScrubbingPreviewForTesting(active: Bool, slotIndex: Int) {
+        guard !slotViews.isEmpty else { return }
+        let clampedIdx = max(0, min(slotIndex, slotViews.count - 1))
+        layoutIfNeeded()
+        if active {
+            isScrubbing = true
+            scrubCancelledByExit = false
+            contextMenuActive = false
+            highlightedIndex = clampedIdx
+            scrubContinuousSlot = CGFloat(clampedIdx)
+            scrubVelocityX = 0
+            onScrubbingStateChanged?(true)
+            applySlotAppearances(activeIndex: clampedIdx)
+            applySlotMagnification(continuousIndex: CGFloat(clampedIdx), animated: false)
+            positionRestingPill(slotPosition: CGFloat(clampedIdx), animated: false)
+            positionScrubbingLoupe(slotPosition: CGFloat(clampedIdx), animated: false, visible: true)
+        } else {
+            resetScrubbingState(animated: false)
+        }
     }
 
     private func applySlotAppearances(activeIndex: Int) {
@@ -483,7 +1037,39 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         }
     }
 
-    private func slotMetrics(for slotPosition: CGFloat) -> (center: CGPoint, bounds: CGRect)? {
+    private func applySlotMagnification(continuousIndex: CGFloat?, animated: Bool) {
+        guard scrollCollapseProgress <= 0.001 else { return }
+        let apply = {
+            for (idx, slot) in self.slotViews.enumerated() {
+                if let c = continuousIndex {
+                    let dist = abs(CGFloat(idx) - c)
+                    let proximity = max(0.0, 1.0 - dist)
+                    let eased = proximity * proximity * (3.0 - 2.0 * proximity)
+                    let scale = 1.0 + 0.15 * eased
+                    slot.transform = CGAffineTransform(scaleX: scale, y: scale)
+                } else {
+                    slot.transform = .identity
+                }
+            }
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.76,
+                initialSpringVelocity: 0.3,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: apply
+            )
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply()
+            CATransaction.commit()
+        }
+    }
+
+    private func slotMetrics(for slotPosition: CGFloat) -> (center: CGPoint, slotWidth: CGFloat, pillBounds: CGRect)? {
         guard !slotViews.isEmpty, slotsStack.bounds.width > 1.0 else { return nil }
         let stackFrame = slotsStack.frame
         let slotW = stackFrame.width / CGFloat(slotViews.count)
@@ -493,45 +1079,27 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         let height = max(stackFrame.height, 44.0)
         let centerX = stackFrame.minX + (clamped + 0.5) * slotW
         let centerY = stackFrame.midY
-        return (CGPoint(x: centerX, y: centerY), CGRect(x: 0, y: 0, width: width, height: height))
+        return (CGPoint(x: centerX, y: centerY), slotW, CGRect(x: 0, y: 0, width: width, height: height))
     }
 
-    private func positionLens(slotPosition: CGFloat, animated: Bool, lifted: Bool) {
+    private func positionRestingPill(slotPosition: CGFloat, animated: Bool) {
         guard let metrics = slotMetrics(for: slotPosition) else { return }
-
-        let targetBounds: CGRect
-        let targetTransform: CGAffineTransform
-        if lifted {
-            let speedNorm = min(abs(scrubVelocityX) / 1400.0, 1.0)
-            let stretchX: CGFloat = 1.06 + speedNorm * 0.08
-            let stretchY: CGFloat = 1.08 - speedNorm * 0.03
-            targetBounds = CGRect(
-                x: 0,
-                y: 0,
-                width: metrics.bounds.width + 6.0,
-                height: metrics.bounds.height + 4.0
-            )
-            targetTransform = CGAffineTransform(scaleX: stretchX, y: stretchY)
-        } else {
-            targetBounds = metrics.bounds
-            targetTransform = .identity
-        }
+        let pillAlpha: CGFloat = (isScrubbing && !scrubCancelledByExit)
+            ? 0.0
+            : max(0.0, 1.0 - scrollCollapseProgress * 1.35)
 
         let apply = {
-            self.refractiveLensEffectView.bounds = targetBounds
-            self.refractiveLensEffectView.center = metrics.center
-            if !Self.usesNativeGlass26 {
-                self.refractiveLensEffectView.layer.cornerRadius = targetBounds.height * 0.5
-            }
-            self.refractiveLensEffectView.transform = targetTransform
-            self.refractiveLensEffectView.alpha = lifted ? 1.0 : max(0.0, 1.0 - self.scrollCollapseProgress * 1.35)
+            self.restingSelectionPill.bounds = metrics.pillBounds
+            self.restingSelectionPill.center = metrics.center
+            self.restingSelectionPill.layer.cornerRadius = metrics.pillBounds.height * 0.5
+            self.restingSelectionPill.alpha = pillAlpha
         }
 
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: lifted ? 0.22 : 0.34,
+                withDuration: 0.32,
                 delay: 0,
-                usingSpringWithDamping: lifted ? 0.76 : 0.80,
+                usingSpringWithDamping: 0.80,
                 initialSpringVelocity: 0.35,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: apply
@@ -540,6 +1108,71 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             apply()
+            CATransaction.commit()
+        }
+    }
+
+    private func positionScrubbingLoupe(slotPosition: CGFloat, animated: Bool, visible: Bool) {
+        guard let metrics = slotMetrics(for: slotPosition) else { return }
+        let loupeW = metrics.slotWidth + 28.0
+        let loupeH = max(bounds.height, MarcoFloatingDockView.expandedHeight) + 20.0
+        let targetBounds = CGRect(x: 0, y: 0, width: loupeW, height: loupeH)
+        let targetCenter = CGPoint(x: metrics.center.x, y: bounds.midY)
+
+        let targetTransform: CGAffineTransform
+        if visible {
+            let speedNorm = min(abs(scrubVelocityX) / 1400.0, 1.0)
+            let stretchX: CGFloat = 1.0 + speedNorm * 0.12
+            let stretchY: CGFloat = 1.0 - speedNorm * 0.05
+            targetTransform = CGAffineTransform(scaleX: stretchX, y: stretchY)
+        } else {
+            targetTransform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+        }
+
+        let applyGeometry = {
+            self.scrubbingLoupeShadowView.bounds = targetBounds
+            self.scrubbingLoupeShadowView.center = targetCenter
+            self.scrubbingLoupeShadowView.layer.shadowPath = UIBezierPath(
+                roundedRect: targetBounds,
+                cornerRadius: targetBounds.height * 0.5
+            ).cgPath
+            self.scrubbingLoupeGlassView.frame = targetBounds
+            if !Self.usesNativeGlass26 {
+                self.scrubbingLoupeGlassView.layer.cornerRadius = targetBounds.height * 0.5
+            }
+            self.scrubbingLoupeSpecularLayer.frame = targetBounds
+        }
+
+        let applyVisuals = {
+            self.scrubbingLoupeShadowView.transform = targetTransform
+            self.scrubbingLoupeShadowView.alpha = visible ? 1.0 : 0.0
+        }
+
+        if visible && scrubbingLoupeShadowView.alpha < 0.02 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            scrubbingLoupeShadowView.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+            applyGeometry()
+            CATransaction.commit()
+        }
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: visible ? 0.22 : 0.26,
+                delay: 0,
+                usingSpringWithDamping: visible ? 0.74 : 0.82,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    applyGeometry()
+                    applyVisuals()
+                }
+            )
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            applyGeometry()
+            applyVisuals()
             CATransaction.commit()
         }
     }
@@ -554,13 +1187,15 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         return (nearest, clamped)
     }
 
-    // MARK: - Direct Touch & Refractive Scrubbing
+    // MARK: - Direct Touch & Oversized Protruding Liquid Glass Scrubbing
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        tearDownTabMenuAnchor()
+        dismissActiveTabMenu()
         guard let touch = touches.first, !slotViews.isEmpty else { return }
         let pt = touch.location(in: self)
         let (idx, continuous) = indexForX(pt.x)
+        touchDownPoint = pt
+        hasDraggedHorizontally = false
         isScrubbing = true
         scrubCancelledByExit = false
         scrubContinuousSlot = continuous
@@ -569,21 +1204,45 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         scrubVelocityX = 0
         highlightedIndex = idx
         selectionFeedback.prepare()
+        onScrubbingStateChanged?(true)
         applySlotAppearances(activeIndex: idx)
-        positionLens(slotPosition: continuous, animated: true, lifted: true)
+        applySlotMagnification(continuousIndex: continuous, animated: true)
+        positionRestingPill(slotPosition: CGFloat(idx), animated: false)
+        positionScrubbingLoupe(slotPosition: continuous, animated: true, visible: true)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard isScrubbing, !contextMenuActive, let touch = touches.first else { return }
+        guard let touch = touches.first, !slotViews.isEmpty else { return }
         let pt = touch.location(in: self)
-        let commitZone = bounds.insetBy(dx: -24.0, dy: -28.0)
+
+        if let start = touchDownPoint, abs(pt.x - start.x) > 8.0 {
+            hasDraggedHorizontally = true
+            if contextMenuActive || tabMenuAnchorButton != nil {
+                dismissActiveTabMenu()
+            }
+            if let longPress = tabMenuLongPress, longPress.state == .began || longPress.state == .changed {
+                longPress.isEnabled = false
+                longPress.isEnabled = true
+            }
+            if !isScrubbing {
+                isScrubbing = true
+                onScrubbingStateChanged?(true)
+            }
+        }
+
+        guard isScrubbing, !contextMenuActive else { return }
+
+        let commitZone = bounds.insetBy(dx: -24.0, dy: -32.0)
         if !commitZone.contains(pt) {
             scrubCancelledByExit = true
             applySlotAppearances(activeIndex: selectedIndex)
-            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+            applySlotMagnification(continuousIndex: nil, animated: true)
+            positionRestingPill(slotPosition: CGFloat(selectedIndex), animated: true)
+            positionScrubbingLoupe(slotPosition: CGFloat(selectedIndex), animated: true, visible: false)
             return
         }
         scrubCancelledByExit = false
+
         let dt = max(0.004, touch.timestamp - lastScrubTimestamp)
         if let prevX = lastScrubX {
             let instantV = (pt.x - prevX) / CGFloat(dt)
@@ -599,39 +1258,41 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             selectionFeedback.selectionChanged()
             applySlotAppearances(activeIndex: idx)
         }
-        positionLens(slotPosition: continuous, animated: false, lifted: true)
+        applySlotMagnification(continuousIndex: continuous, animated: false)
+        positionRestingPill(slotPosition: CGFloat(idx), animated: false)
+        positionScrubbingLoupe(slotPosition: continuous, animated: false, visible: true)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchDownPoint = nil
+        hasDraggedHorizontally = false
         guard isScrubbing else { return }
         let shouldCommit = !scrubCancelledByExit && !contextMenuActive
         let chosenIndex = highlightedIndex
-        resetScrubbingState(animated: false)
-        guard shouldCommit, chosenIndex >= 0, chosenIndex < slotViews.count else {
-            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
-            return
-        }
-        let chosenSlot = slotViews[chosenIndex]
-        if chosenIndex == selectedIndex {
-            chosenSlot.playSelectMotion()
-            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
-            onSelectSection?(chosenSlot.section)
-        } else {
+        if shouldCommit, chosenIndex >= 0, chosenIndex < slotViews.count {
+            let didChange = (chosenIndex != selectedIndex)
             selectedIndex = chosenIndex
             highlightedIndex = chosenIndex
-            applySlotAppearances(activeIndex: chosenIndex)
+            resetScrubbingState(animated: true)
+            let chosenSlot = slotViews[chosenIndex]
             chosenSlot.playSelectMotion()
-            selectionFeedback.selectionChanged()
-            positionLens(slotPosition: CGFloat(chosenIndex), animated: true, lifted: false)
+            if didChange {
+                selectionFeedback.selectionChanged()
+            }
             onSelectSection?(chosenSlot.section)
+        } else {
+            resetScrubbingState(animated: true)
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touchDownPoint = nil
+        hasDraggedHorizontally = false
         resetScrubbingState(animated: true)
     }
 
     private func resetScrubbingState(animated: Bool) {
+        let wasScrubbing = isScrubbing
         isScrubbing = false
         scrubCancelledByExit = false
         scrubContinuousSlot = nil
@@ -639,12 +1300,21 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         scrubVelocityX = 0
         highlightedIndex = selectedIndex
         applySlotAppearances(activeIndex: selectedIndex)
-        if animated {
-            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+        applySlotMagnification(continuousIndex: nil, animated: animated)
+        positionRestingPill(slotPosition: CGFloat(selectedIndex), animated: animated)
+        positionScrubbingLoupe(slotPosition: CGFloat(selectedIndex), animated: animated, visible: false)
+        if wasScrubbing {
+            onScrubbingStateChanged?(false)
         }
     }
 
     // MARK: - Non-Lifting Long-Press Menu (MarcoEphemeralMenuAnchorButton)
+
+    private func dismissActiveTabMenu() {
+        tabMenuAnchorButton?.contextMenuInteraction?.dismissMenu()
+        legacyContextMenuInteraction?.dismissMenu()
+        tearDownTabMenuAnchor()
+    }
 
     private func tearDownTabMenuAnchor() {
         tabMenuAnchorButton?.removeFromSuperview()
@@ -656,15 +1326,25 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         guard let longPress = tabMenuLongPress, gestureRecognizer === longPress else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
-        guard !slotViews.isEmpty, !isHidden, alpha > 0.5, window != nil else { return false }
-        let (idx, _) = indexForX(longPress.location(in: self).x)
+        guard !hasDraggedHorizontally, !slotViews.isEmpty, !isHidden, alpha > 0.5, window != nil else {
+            return false
+        }
+        let loc = longPress.location(in: self)
+        if let start = touchDownPoint, abs(loc.x - start.x) > 8.0 {
+            return false
+        }
+        let (idx, _) = indexForX(loc.x)
         guard idx >= 0, idx < slotViews.count else { return false }
         return menuProvider?(slotViews[idx].section) != nil
     }
 
     @objc private func handleTabMenuLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began else { return }
-        let (idx, _) = indexForX(gesture.location(in: self).x)
+        guard gesture.state == .began, !hasDraggedHorizontally else { return }
+        let loc = gesture.location(in: self)
+        if let start = touchDownPoint, abs(loc.x - start.x) > 8.0 {
+            return
+        }
+        let (idx, _) = indexForX(loc.x)
         if #available(iOS 17.4, *) {
             presentTabMenuAnchored(at: idx)
         }
@@ -682,7 +1362,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         resetScrubbingState(animated: true)
 
         let anchorBtn = MarcoEphemeralMenuAnchorButton(type: .system)
-        let anchorW = min(max(metrics.bounds.width * 0.36, 16.0), 28.0)
+        let anchorW = min(max(metrics.pillBounds.width * 0.36, 16.0), 28.0)
         // Strictly above top rim of the bottom Dock so UIMenu pops upward without covering or lifting the Dock.
         anchorBtn.frame = CGRect(
             x: metrics.center.x - anchorW * 0.5,
@@ -722,7 +1402,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard !slotViews.isEmpty, !isHidden, alpha > 0.5 else { return nil }
+        guard !hasDraggedHorizontally, !slotViews.isEmpty, !isHidden, alpha > 0.5 else { return nil }
         let (idx, _) = indexForX(location.x)
         guard idx >= 0, idx < slotViews.count else { return nil }
         let section = slotViews[idx].section
@@ -828,6 +1508,7 @@ public final class MarcoFloatingDockView: UIView {
     private var logoMaterialBackdrop: MarcoCircleMaterialBackdropView?
     private var settleAnimator: UIViewPropertyAnimator?
     private var hasAppliedInitialMorph = false
+    private var isTabCapsuleScrubbing = false
 
     /// Direct children inside the `UIGlassContainerEffect` contentView (exposed for structural QA assertions).
     public var dockGlassContentSubviews: [UIView] {
@@ -842,6 +1523,22 @@ public final class MarcoFloatingDockView: UIView {
     /// Detached circular Search glass button.
     public var searchActionButton: UIButton {
         searchButton
+    }
+
+    /// Oversized protruding Liquid Glass scrubbing loupe view (exposed for Simulator QA assertions).
+    public var scrubbingLoupeViewForTesting: UIView {
+        tabCapsule.scrubbingLoupeShadowView
+    }
+
+    /// Confirms all 4 Dock tab slots mount sculpted Rex 3D solid+shadow icons (exposed for Simulator QA assertions).
+    public var hasRexSculptedTabIconsForTesting: Bool {
+        tabCapsule.hasRexSculptedIcons
+    }
+
+    /// Deterministic Simulator QA hook to activate/deactivate the oversized protruding Liquid Glass loupe.
+    public func setScrubbingPreviewForTesting(active: Bool, slotIndex: Int = 0) {
+        layoutIfNeeded()
+        tabCapsule.setScrubbingPreviewForTesting(active: active, slotIndex: slotIndex)
     }
 
     private static var usesNativeGlass26: Bool {
@@ -879,6 +1576,9 @@ public final class MarcoFloatingDockView: UIView {
         accessibilityIdentifier = "marco.dock.container"
 
         glassContainer.translatesAutoresizingMaskIntoConstraints = false
+        glassContainer.clipsToBounds = false
+        glassContainer.subviews.forEach { $0.clipsToBounds = false }
+        glassContainer.contentView.clipsToBounds = false
         addSubview(glassContainer)
         NSLayoutConstraint.activate([
             glassContainer.topAnchor.constraint(equalTo: topAnchor),
@@ -892,6 +1592,8 @@ public final class MarcoFloatingDockView: UIView {
         // (ZERO intermediate UIView wrapper so iOS 26 optical glass merging remains intact).
         let contentParent = glassContainer.contentView
 
+        tabCapsule.clipsToBounds = false
+        tabCapsule.layer.shadowOpacity = 0
         tabCapsule.onSelectSection = { [weak self] section in
             guard let self = self else { return }
             self.selectedTab = section
@@ -902,17 +1604,30 @@ public final class MarcoFloatingDockView: UIView {
         tabCapsule.menuProvider = { [weak self] section in
             self?.makeMenu(for: section)
         }
+        tabCapsule.onScrubbingStateChanged = { [weak self] active in
+            guard let self = self else { return }
+            self.isTabCapsuleScrubbing = active
+            let host = self.glassContainer.contentView
+            if active && self.collapseProgress < 0.05 {
+                host.bringSubviewToFront(self.tabCapsule)
+            } else {
+                host.bringSubviewToFront(self.searchButton)
+                host.bringSubviewToFront(self.logoButton)
+            }
+        }
         contentParent.addSubview(tabCapsule)
 
         searchButton.accessibilityIdentifier = "marco.dock.search"
         searchButton.accessibilityLabel = "搜索"
         searchButton.isExclusiveTouch = true
+        searchButton.layer.shadowOpacity = 0
         searchButton.addTarget(self, action: #selector(handleSearchTapped), for: .touchUpInside)
         contentParent.addSubview(searchButton)
 
         logoButton.accessibilityIdentifier = "marco.dock.collapsed_logo"
         logoButton.accessibilityLabel = "快捷导航"
         logoButton.isExclusiveTouch = true
+        logoButton.layer.shadowOpacity = 0
         logoButton.showsMenuAsPrimaryAction = true
         if #available(iOS 16.0, *) {
             logoButton.preferredMenuElementOrder = .fixed
@@ -1038,8 +1753,12 @@ public final class MarcoFloatingDockView: UIView {
         logoMaterialBackdrop?.frame = logoButton.bounds
 
         let contentParent = glassContainer.contentView
-        contentParent.bringSubviewToFront(searchButton)
-        contentParent.bringSubviewToFront(logoButton)
+        if isTabCapsuleScrubbing && collapseProgress < 0.05 {
+            contentParent.bringSubviewToFront(tabCapsule)
+        } else {
+            contentParent.bringSubviewToFront(searchButton)
+            contentParent.bringSubviewToFront(logoButton)
+        }
 
         applyScrollMorph(progress: collapseProgress)
         hasAppliedInitialMorph = true

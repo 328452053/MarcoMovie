@@ -353,7 +353,9 @@ public enum ExternalMediaLibraryDispatcher {
                 doubanScore: fallback.doubanScore,
                 rtScore: fallback.rtScore,
                 lines: [line],
-                sourceWarnings: fallback.sourceWarnings
+                sourceWarnings: fallback.sourceWarnings,
+                backdropUrl: fallback.backdropUrl,
+                logoUrl: fallback.logoUrl
             )
         }
         return fallback
@@ -492,6 +494,77 @@ public enum ExternalMediaLibraryDispatcher {
         return SiteHomePayload(categories: cats, listing: firstListing)
     }
 
+    private static func embyEnsureApiKey(_ url: String, cleanBase: String, token: String) -> String {
+        guard !url.isEmpty else { return "" }
+        if !token.isEmpty && !url.lowercased().contains("api_key=") && url.hasPrefix(cleanBase) {
+            let sep = url.contains("?") ? "&" : "?"
+            return "\(url)\(sep)api_key=\(qEnc(token))"
+        }
+        return url
+    }
+
+    private static func embyBackdropAndLogo(
+        item: [String: Any],
+        itemId: String,
+        cleanBase: String,
+        token: String,
+        fallbackBackdrop: String = "",
+        fallbackLogo: String = ""
+    ) -> (backdropUrl: String, logoUrl: String) {
+        let imageTags = item["ImageTags"] as? [String: Any]
+        let hasBackdrop = ((item["BackdropImageTags"] as? [String])?.isEmpty == false)
+        let parentBackdropId = (item["ParentBackdropItemId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let backdropUrl: String
+        if hasBackdrop {
+            backdropUrl = embyImageUrl(
+                baseUrl: cleanBase,
+                itemId: itemId,
+                imageType: "Backdrop",
+                maxHeight: 1080,
+                token: token
+            )
+        } else if !parentBackdropId.isEmpty {
+            backdropUrl = embyImageUrl(
+                baseUrl: cleanBase,
+                itemId: parentBackdropId,
+                imageType: "Backdrop",
+                maxHeight: 1080,
+                token: token
+            )
+        } else {
+            backdropUrl = embyEnsureApiKey(fallbackBackdrop, cleanBase: cleanBase, token: token)
+        }
+
+        let hasLogo = (imageTags?["Logo"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .isEmpty == false
+        let parentLogoId = (item["ParentLogoItemId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let logoUrl: String
+        if hasLogo {
+            logoUrl = embyImageUrl(
+                baseUrl: cleanBase,
+                itemId: itemId,
+                imageType: "Logo",
+                maxHeight: 400,
+                token: token
+            )
+        } else if !parentLogoId.isEmpty {
+            logoUrl = embyImageUrl(
+                baseUrl: cleanBase,
+                itemId: parentLogoId,
+                imageType: "Logo",
+                maxHeight: 400,
+                token: token
+            )
+        } else {
+            logoUrl = embyEnsureApiKey(fallbackLogo, cleanBase: cleanBase, token: token)
+        }
+
+        return (backdropUrl, logoUrl)
+    }
+
     private static func embyOrJellyfinList(
         baseUrl: String,
         userId: String,
@@ -518,6 +591,12 @@ public enum ExternalMediaLibraryDispatcher {
             let hasBackdrop = ((item["BackdropImageTags"] as? [String])?.isEmpty == false)
             let imageType = (!hasPrimary && hasBackdrop) ? "Backdrop" : "Primary"
             let poster = embyImageUrl(baseUrl: cleanBase, itemId: id, imageType: imageType, maxHeight: 600, token: token)
+            let artwork = embyBackdropAndLogo(
+                item: item,
+                itemId: id,
+                cleanBase: cleanBase,
+                token: token
+            )
             let year = (item["ProductionYear"] as? NSNumber)?.stringValue ?? ""
             let overview = (item["Overview"] as? String) ?? ""
             let score = (item["CommunityRating"] as? NSNumber)?.doubleValue
@@ -529,7 +608,9 @@ public enum ExternalMediaLibraryDispatcher {
                 remarks: typeName == "Series" ? "剧集" : "电影",
                 year: year,
                 description: overview,
-                doubanScore: score
+                doubanScore: score,
+                backdropUrl: artwork.backdropUrl,
+                logoUrl: artwork.logoUrl
             )
         }
         return CmsListing(page: max(1, page), pageCount: max(1, (total + limit - 1) / limit), videos: videos)
@@ -579,14 +660,18 @@ public enum ExternalMediaLibraryDispatcher {
 
         let poster: String = {
             if !fallback.poster.isEmpty {
-                if !token.isEmpty && !fallback.poster.lowercased().contains("api_key=") && fallback.poster.hasPrefix(cleanBase) {
-                    let sep = fallback.poster.contains("?") ? "&" : "?"
-                    return "\(fallback.poster)\(sep)api_key=\(qEnc(token))"
-                }
-                return fallback.poster
+                return embyEnsureApiKey(fallback.poster, cleanBase: cleanBase, token: token)
             }
             return embyImageUrl(baseUrl: cleanBase, itemId: fallback.id, imageType: "Primary", maxHeight: 600, token: token)
         }()
+        let artwork = embyBackdropAndLogo(
+            item: item,
+            itemId: fallback.id,
+            cleanBase: cleanBase,
+            token: token,
+            fallbackBackdrop: fallback.backdropUrl,
+            fallbackLogo: fallback.logoUrl
+        )
 
         return CmsVideo(
             id: fallback.id,
@@ -596,7 +681,9 @@ public enum ExternalMediaLibraryDispatcher {
             year: (item["ProductionYear"] as? NSNumber)?.stringValue ?? fallback.year,
             description: (item["Overview"] as? String) ?? fallback.description,
             doubanScore: (item["CommunityRating"] as? NSNumber)?.doubleValue ?? fallback.doubanScore,
-            lines: lines
+            lines: lines,
+            backdropUrl: artwork.backdropUrl,
+            logoUrl: artwork.logoUrl
         )
     }
 
@@ -621,6 +708,49 @@ public enum ExternalMediaLibraryDispatcher {
         return SiteHomePayload(categories: cats, listing: listing)
     }
 
+    private static func plexImageUrl(cleanBase: String, rawPath: String, token: String) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        let full: String
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            full = trimmed
+        } else if trimmed.hasPrefix("/") {
+            full = "\(cleanBase)\(trimmed)"
+        } else {
+            full = "\(cleanBase)/\(trimmed)"
+        }
+        guard !token.isEmpty,
+              full.hasPrefix(cleanBase),
+              !full.lowercased().contains("x-plex-token=")
+        else {
+            return full
+        }
+        let sep = full.contains("?") ? "&" : "?"
+        return "\(full)\(sep)X-Plex-Token=\(qEnc(token))"
+    }
+
+    private static func plexBackdropUrl(from item: [String: Any], cleanBase: String, token: String) -> String {
+        guard let art = item["art"] as? String else { return "" }
+        return plexImageUrl(cleanBase: cleanBase, rawPath: art, token: token)
+    }
+
+    private static func plexLogoUrl(from item: [String: Any], cleanBase: String, token: String) -> String {
+        if let images = item["Image"] as? [[String: Any]] {
+            for img in images {
+                let kind = ((img["type"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if kind == "clearlogo", let rawUrl = img["url"] as? String {
+                    let resolved = plexImageUrl(cleanBase: cleanBase, rawPath: rawUrl, token: token)
+                    if !resolved.isEmpty { return resolved }
+                }
+            }
+        }
+        if let direct = (item["clearLogo"] as? String) ?? (item["clearlogo"] as? String) {
+            return plexImageUrl(cleanBase: cleanBase, rawPath: direct, token: token)
+        }
+        return ""
+    }
+
     private static func plexList(
         baseUrl: String,
         token: String,
@@ -643,6 +773,8 @@ public enum ExternalMediaLibraryDispatcher {
         let videos: [CmsVideo] = items.compactMap { item in
             guard let rk = item["ratingKey"] as? String, let title = item["title"] as? String else { return nil }
             let thumb = (item["thumb"] as? String).map { "\(cleanBase)\($0)?X-Plex-Token=\(qEnc(token))" } ?? ""
+            let backdropUrl = plexBackdropUrl(from: item, cleanBase: cleanBase, token: token)
+            let logoUrl = plexLogoUrl(from: item, cleanBase: cleanBase, token: token)
             let itemType = ((item["type"] as? String) ?? "").lowercased()
             var lines: [CmsLine] = []
             if let medias = item["Media"] as? [[String: Any]],
@@ -666,7 +798,9 @@ public enum ExternalMediaLibraryDispatcher {
                 year: (item["year"] as? NSNumber)?.stringValue ?? "",
                 description: (item["summary"] as? String) ?? "",
                 doubanScore: (item["audienceRating"] as? NSNumber)?.doubleValue ?? (item["rating"] as? NSNumber)?.doubleValue,
-                lines: lines
+                lines: lines,
+                backdropUrl: backdropUrl,
+                logoUrl: logoUrl
             )
         }
         return CmsListing(page: 1, pageCount: 1, videos: videos)
@@ -746,6 +880,10 @@ public enum ExternalMediaLibraryDispatcher {
         }
 
         let poster = (meta["thumb"] as? String).map { "\(cleanBase)\($0)?X-Plex-Token=\(qEnc(token))" } ?? fallback.poster
+        let parsedBackdrop = plexBackdropUrl(from: meta, cleanBase: cleanBase, token: token)
+        let backdropUrl = !parsedBackdrop.isEmpty ? parsedBackdrop : fallback.backdropUrl
+        let parsedLogo = plexLogoUrl(from: meta, cleanBase: cleanBase, token: token)
+        let logoUrl = !parsedLogo.isEmpty ? parsedLogo : fallback.logoUrl
         let title = (meta["title"] as? String) ?? fallback.title
         let year = (meta["year"] as? NSNumber)?.stringValue ?? fallback.year
         let summary = (meta["summary"] as? String) ?? fallback.description
@@ -761,7 +899,9 @@ public enum ExternalMediaLibraryDispatcher {
             year: year,
             description: summary,
             doubanScore: score,
-            lines: lines
+            lines: lines,
+            backdropUrl: backdropUrl,
+            logoUrl: logoUrl
         )
     }
 

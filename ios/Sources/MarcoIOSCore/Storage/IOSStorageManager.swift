@@ -667,6 +667,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     private static let accountAiOAuthSession = "marco_ai_oauth_session_v1"
     private static let accountAiLabToken = "marco_ai_lab_token_v1"
     private static let accountDanmuAppSecret = "danmu_app_secret_v1"
+    private static let tmdbApiKeyAccount = "marco_tmdb_api_key_v1"
 
     public static let maxSyncTombstones = 300
     public static let maxVideoSkipRecords = 500
@@ -2500,6 +2501,28 @@ public final class IOSStorageManager: @unchecked Sendable {
         }
     }
 
+    public func tmdbApiKey() -> String {
+        guard let data = try? keychain.data(forAccount: Self.tmdbApiKeyAccount),
+              let raw = String(data: data, encoding: .utf8)
+        else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func saveTmdbApiKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? keychain.removeData(forAccount: Self.tmdbApiKeyAccount)
+        } else {
+            try? keychain.setData(Data(trimmed.utf8), forAccount: Self.tmdbApiKeyAccount)
+        }
+    }
+
+    public var hasTmdbApiKey: Bool {
+        !tmdbApiKey().isEmpty
+    }
+
     public func embyAccounts() -> [EmbyAccount] {
         lock.lock()
         defer { lock.unlock() }
@@ -3001,6 +3024,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? keychain.removeData(forAccount: Self.accountAiOAuthSession)
         try? keychain.removeData(forAccount: Self.accountAiLabToken)
         try? keychain.removeData(forAccount: Self.accountDanmuAppSecret)
+        try? keychain.removeData(forAccount: Self.tmdbApiKeyAccount)
         for acc in mediaAccountsToClear {
             try? keychain.removeData(forAccount: acc.secretKeychainKey)
             try? keychain.removeData(forAccount: Self.webDavPasswordKeychainAccount(forAccountId: acc.key))

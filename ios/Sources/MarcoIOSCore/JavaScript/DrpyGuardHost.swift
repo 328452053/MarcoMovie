@@ -84,7 +84,7 @@ public enum CatPawAssetLoader {
 /// Runs the verbatim `shared/catpaw/drpy-*-extractor.cjs` & `drpy-*-adapter.cjs`
 /// pipeline inside a short-lived `QuickJSBridge` (`CQuickJS`) on iOS & macOS.
 public enum GuardPluginExtractor {
-    public static let maxArtifactBytes = 16 * 1024 * 1024
+    public static let maxArtifactBytes = 48 * 1024 * 1024
 
     public struct ExtractedRule: Sendable {
         public let rule: String
@@ -124,6 +124,151 @@ public enum GuardPluginExtractor {
         }
     }
 
+    /// Resiliently downloads a `;md5;`-annotated plugin artifact using `JarDexAnalyzer.fetchJarBytes`:
+    /// performs one cache-busted refresh on MD5 mismatch, then warns and proceeds with the latest bytes.
+    public static func fetchAndVerifyArtifact(
+        reference: String,
+        headers: [String: String] = [:],
+        fetcher: @escaping CspBytesFetcher
+    ) async throws -> (data: Data, md5Matched: Bool, warning: String?) {
+        try await JarDexAnalyzer.fetchJarBytes(reference: reference, headers: headers, fetcher: fetcher)
+    }
+
+    /// Purely in-memory iOS relaxation patch for bundled `drpy-*-extractor.cjs` assets
+    /// (raises archive/ZIP ceilings for 48MB aggregated JARs and removes hard native `.so` SHA lock
+    /// without modifying `shared/catpaw/*.cjs`).
+    private static func patchGuardExtractorSource(named rawName: String, source: String) -> String {
+        var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasPrefix("./") { name = String(name.dropFirst(2)) }
+        var patched = source
+
+        if name == "drpy-guard-extractor.cjs" {
+            patched = patched.replacingOccurrences(
+                of: "const MAX = 16 * 1024 * 1024;",
+                with: "const MAX = 48 * 1024 * 1024;"
+            )
+            patched = patched.replacingOccurrences(
+                of: "if (count !== bytes.readUInt16LE(end + 8) || !count || count > 2048 || central + centralSize !== end) fail();",
+                with: "if (count !== bytes.readUInt16LE(end + 8) || !count || count > 65535 || central + centralSize > end) fail();"
+            )
+            patched = patched.replacingOccurrences(
+                of: "if ((budget.entries += count) > 2048) fail();",
+                with: "if ((budget.entries += count) > 65535) fail();"
+            )
+            patched = patched.replacingOccurrences(
+                of: "if ((budget.bytes += size) > 64 * 1024 * 1024) fail();",
+                with: "if ((budget.bytes += size) > 128 * 1024 * 1024) fail();"
+            )
+            let originalReadFty = """
+            function readFtyGuardArtifact(bytes, needDex = true) {
+              const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
+              if (artifactSha && needDex) {
+                const cached = ftyArtifactCache.get(artifactSha);
+                if (cached && cached.reader) return cached;
+              }
+              const budget = { bytes: 0, entries: 0 };
+              let native;
+              try {
+                native = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
+              } catch (_) {
+                throw Error('guard_artifact_unsupported');
+              }
+              const nativeSha = sha(native);
+              if (native.length !== 102440 || !Object.hasOwn(FTY_NATIVE_MASKS, nativeSha)) {
+                throw Error('guard_artifact_unsupported');
+              }
+              const result = { native, nativeSha, mask: FTY_NATIVE_MASKS[nativeSha] };
+              if (!needDex) return result;
+              const payload = zipMember(bytes, 'assets/ftyshinidie.guard', budget);
+              const dex = zipMember(unwrapGuard(payload), 'classes.dex', budget);
+              const full = { ...result, reader: new Dex(dex) };
+              if (artifactSha) {
+                if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
+                ftyArtifactCache.set(artifactSha, full);
+              }
+              return full;
+            }
+            """
+            let relaxedReadFty = """
+            function __marcoFindGuardMemberName(bytes) {
+              if (!Buffer.isBuffer(bytes) || bytes.length < 22) return null;
+              let end = -1;
+              for (let p = bytes.length - 22; p >= Math.max(0, bytes.length - 65557); p--) {
+                if (bytes.readUInt32LE(p) === 0x06054b50 && p + 22 + bytes.readUInt16LE(p + 20) === bytes.length) { end = p; break; }
+              }
+              if (end < 0) return null;
+              const count = bytes.readUInt16LE(end + 10);
+              let p = bytes.readUInt32LE(end + 16);
+              for (let i = 0; i < count && p + 46 <= end; i++) {
+                if (bytes.readUInt32LE(p) !== 0x02014b50) break;
+                const nl = bytes.readUInt16LE(p + 28), ex = bytes.readUInt16LE(p + 30), cm = bytes.readUInt16LE(p + 32);
+                const nm = bytes.subarray(p + 46, p + 46 + nl).toString('utf8');
+                if (nm.startsWith('assets/') && nm.endsWith('.guard')) return nm;
+                p += 46 + nl + ex + cm;
+              }
+              return null;
+            }
+            function readFtyGuardArtifact(bytes, needDex = true) {
+              const artifactSha = Buffer.isBuffer(bytes) && bytes.length <= MAX ? sha(bytes) : '';
+              if (artifactSha && needDex) {
+                const cached = ftyArtifactCache.get(artifactSha);
+                if (cached && cached.reader) return cached;
+              }
+              const budget = { bytes: 0, entries: 0 };
+              let native = null;
+              let nativeSha = '';
+              let mask = 0;
+              try {
+                const candidate = zipMember(bytes, 'assets/ftyguard_v8.so', budget);
+                const cSha = sha(candidate);
+                if (candidate.length === 102440 && Object.hasOwn(FTY_NATIVE_MASKS, cSha)) {
+                  native = candidate;
+                  nativeSha = cSha;
+                  mask = FTY_NATIVE_MASKS[cSha];
+                }
+              } catch (_) {}
+              const result = { native, nativeSha, mask };
+              if (!needDex) return result;
+              let dex = null;
+              try {
+                const payload = zipMember(bytes, 'assets/ftyshinidie.guard', budget);
+                dex = zipMember(unwrapGuard(payload), 'classes.dex', budget);
+              } catch (_) {
+                const altGuard = __marcoFindGuardMemberName(bytes);
+                if (altGuard) {
+                  try {
+                    const altPayload = zipMember(bytes, altGuard, budget);
+                    const unwrapped = unwrapGuard(altPayload);
+                    try { dex = zipMember(unwrapped, 'classes.dex', budget); } catch (__) { dex = zipMember(altPayload, 'classes.dex', budget); }
+                  } catch (__) {}
+                }
+                if (!dex) {
+                  dex = zipMember(bytes, 'classes.dex', budget);
+                }
+              }
+              const full = { ...result, reader: new Dex(dex) };
+              if (artifactSha) {
+                if (ftyArtifactCache.size >= 2) ftyArtifactCache.delete(ftyArtifactCache.keys().next().value);
+                ftyArtifactCache.set(artifactSha, full);
+              }
+              return full;
+            }
+            """
+            patched = patched.replacingOccurrences(of: originalReadFty, with: relaxedReadFty)
+        } else if name == "drpy-fty-extractor.cjs" {
+            patched = patched.replacingOccurrences(
+                of: "const key = elfBytes(native, 0x19198, 13).map(v => v ^ mask);",
+                with: "const key = (native && native.length >= 0x191a5) ? elfBytes(native, 0x19198, 13).map(v => v ^ mask) : Buffer.alloc(13);"
+            )
+        } else if name == "drpy-t4-extractor.cjs" {
+            patched = patched.replacingOccurrences(
+                of: "const key = elfBytes(native, 0x19198, 13).map(value => value ^ mask);",
+                with: "const key = (native && native.length >= 0x191a5) ? elfBytes(native, 0x19198, 13).map(value => value ^ mask) : Buffer.alloc(13);"
+            )
+        }
+        return patched
+    }
+
     public static func extract(
         artifactBytes: Data,
         adapter: String,
@@ -133,14 +278,17 @@ public enum GuardPluginExtractor {
             throw MarcoError.scriptExecutionFailed("插件包文件大小无效")
         }
         let bridge = try QuickJSBridge(
-            memoryLimitBytes: 96 * 1024 * 1024,
+            memoryLimitBytes: 160 * 1024 * 1024,
             maxStackBytes: 2 * 1024 * 1024
         )
         defer { bridge.close() }
 
         bridge.configureBootstrapContext(
             artifactBytes: artifactBytes,
-            assetReader: { name in CatPawAssetLoader.loadAsset(named: name) }
+            assetReader: { name in
+                guard let raw = CatPawAssetLoader.loadAsset(named: name) else { return nil }
+                return patchGuardExtractorSource(named: name, source: raw)
+            }
         )
 
         let runner = #"""
@@ -175,7 +323,8 @@ public enum GuardPluginExtractor {
             };
             var nodeZlib = {
                 inflateRawSync: function(buf, opts) {
-                    var maxOut = (opts && typeof opts.maxOutputLength === "number") ? opts.maxOutputLength : (8 * 1024 * 1024);
+                    var requested = (opts && typeof opts.maxOutputLength === "number") ? opts.maxOutputLength : (16 * 1024 * 1024);
+                    var maxOut = Math.min(Math.max(1, requested), 16 * 1024 * 1024);
                     var b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
                     return Buffer.from(__hostZlib("inflateRaw", toArrayBuffer(b), maxOut));
                 }

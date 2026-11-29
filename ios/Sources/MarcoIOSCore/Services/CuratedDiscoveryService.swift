@@ -379,6 +379,10 @@ public enum CuratedDiscoveryService {
     }
 
     public static func backdropFor(_ video: CmsVideo) -> String {
+        let direct = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !direct.isEmpty {
+            return direct
+        }
         state.lock.lock()
         let hit = state.backdropById[video.id]
         state.lock.unlock()
@@ -837,7 +841,8 @@ public enum CuratedDiscoveryService {
                     area: parsedArea,
                     actor: actor,
                     description: cardSub,
-                    doubanScore: score
+                    doubanScore: score,
+                    backdropUrl: backdrop
                 )
             )
             if out.count >= 16 { break }
@@ -915,6 +920,8 @@ public enum CuratedDiscoveryService {
             "title": v.title,
         ]
         if !v.poster.isEmpty { out["poster"] = v.poster }
+        if !v.backdropUrl.isEmpty { out["backdropUrl"] = v.backdropUrl }
+        if !v.logoUrl.isEmpty { out["logoUrl"] = v.logoUrl }
         if !v.remarks.isEmpty { out["remarks"] = v.remarks }
         if !v.year.isEmpty { out["year"] = v.year }
         if !v.area.isEmpty { out["area"] = v.area }
@@ -940,7 +947,9 @@ public enum CuratedDiscoveryService {
             description: stringValue(dict["description"]),
             tag: stringValue(dict["tag"]),
             doubanScore: (dict["doubanScore"] as? NSNumber)?.doubleValue,
-            rtScore: (dict["rtScore"] as? NSNumber)?.intValue
+            rtScore: (dict["rtScore"] as? NSNumber)?.intValue,
+            backdropUrl: stringValue(dict["backdropUrl"]),
+            logoUrl: stringValue(dict["logoUrl"])
         )
     }
 }

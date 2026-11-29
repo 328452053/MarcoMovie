@@ -400,18 +400,33 @@ public enum EpisodeScraperService {
         pattern: #"https?://baike\.so\.com/doc/\d+-\d+\.html"#,
         options: [.caseInsensitive]
     )
+    private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
+    private static let sharedBingSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 12
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieAcceptPolicy = .always
+        if cfg.httpCookieStorage == nil {
+            cfg.httpCookieStorage = HTTPCookieStorage()
+        }
+        return URLSession(configuration: cfg)
+    }()
     private static let bingCardRegex = try! NSRegularExpression(
-        pattern: #"m=(?:"|&quot;)(\{[^"]*?\})(?:"|&quot;)"#,
+        pattern: #"m=(?:"(\{[^"]*?\})"|'(\{[^']*?\})')"#,
         options: []
     )
-    private static let bingOipRegex = try! NSRegularExpression(
-        pattern: #"OIP(?:-C)?\.([A-Za-z0-9_-]+)"#,
+    private static let bingThumbIdRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[/="'&]|id=|&quot;)((?:OIP|R)(?:-C)?\.([A-Za-z0-9_-]+))"#,
         options: []
     )
     private static let bingPortraitOipSuffixRegex = try! NSRegularExpression(
         pattern: #"Ha[KNLMP][A-Za-z0-9]$"#,
         options: []
     )
+    private static let bingIgnoredThumbExtensions: Set<String> = [
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "html", "htm", "php", "asp",
+    ]
     private static let yearPrefixRegex = try! NSRegularExpression(pattern: #"^((?:19|20)\d{2})"#, options: [])
     private static let firstDigitsRegex = try! NSRegularExpression(pattern: #"\d+"#, options: [])
 
@@ -641,33 +656,115 @@ public enum EpisodeScraperService {
         )
     }
 
-    // MARK: - Live Episode Metadata Aggregation (360 Baike + Bangumi + Bilibili PGC)
+    // MARK: - Live Episode Metadata Aggregation (TMDB + 360 Baike + Bangumi + Bilibili PGC)
+
+    /// Fetches official TMDB TV season episodes (titles, overviews, w780 stills, air dates, runtimes, ratings)
+    /// when the user provides a personal TMDB API Key.
+    public static func fetchTmdbSeasonEpisodes(
+        title: String,
+        season: Int = 1,
+        year: String = "",
+        tmdbApiKey: String,
+        session: URLSession? = nil
+    ) async -> [Int: EpisodeRichMetadata] {
+        let cleaned = cleanSeriesTitle(title)
+        let cleanKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !cleanKey.isEmpty else { return [:] }
+        let safeSeason = max(1, season)
+        let activeSession = session ?? makeDefaultSession()
+        let encKey = encodeQueryParam(cleanKey)
+        let encQuery = encodeQueryParam(cleaned)
+
+        guard let searchUrl = URL(
+            string: "https://api.themoviedb.org/3/search/tv?api_key=\(encKey)&query=\(encQuery)&language=zh-CN"
+        ) else {
+            return [:]
+        }
+
+        var searchReq = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        searchReq.httpMethod = "GET"
+        searchReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (searchData, searchResp) = try? await activeSession.marcoData(for: searchReq),
+              let searchHttp = searchResp as? HTTPURLResponse,
+              (200...299).contains(searchHttp.statusCode),
+              let tvId = pickBestTmdbTvId(data: searchData, title: cleaned, year: year),
+              let seasonUrl = URL(
+                  string: "https://api.themoviedb.org/3/tv/\(tvId)/season/\(safeSeason)?api_key=\(encKey)&language=zh-CN"
+              )
+        else {
+            return [:]
+        }
+
+        var seasonReq = URLRequest(url: seasonUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        seasonReq.httpMethod = "GET"
+        seasonReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        seasonReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (seasonData, seasonResp) = try? await activeSession.marcoData(for: seasonReq),
+              let seasonHttp = seasonResp as? HTTPURLResponse,
+              (200...299).contains(seasonHttp.statusCode)
+        else {
+            return [:]
+        }
+        return parseTmdbSeasonEpisodes(data: seasonData, season: safeSeason)
+    }
 
     public static func fetchEpisodeMetadata(
         title: String,
         season: Int = 1,
         year: String = "",
+        tmdbApiKey: String = "",
         session: URLSession? = nil
     ) async -> [EpisodeRichMetadata] {
         let cleaned = cleanSeriesTitle(title)
         guard !cleaned.isEmpty else { return [] }
         let safeSeason = max(1, season)
         let activeSession = session ?? makeDefaultSession()
+        let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        async let tmdbTask: [Int: EpisodeRichMetadata] = trimmedTmdbKey.isEmpty
+            ? [:]
+            : fetchTmdbSeasonEpisodes(
+                title: cleaned,
+                season: safeSeason,
+                year: year,
+                tmdbApiKey: trimmedTmdbKey,
+                session: activeSession
+            )
         async let baikeTask = fetch360BaikeEpisodes(title: cleaned, season: safeSeason, session: activeSession)
         async let bangumiTask = fetchBangumiEpisodes(title: cleaned, season: safeSeason, year: year, session: activeSession)
         async let bilibiliTask = fetchBilibiliPgcEpisodes(title: cleaned, season: safeSeason, year: year, session: activeSession)
 
-        let (baikeEps, bangumiEps, bilibiliEps) = await (baikeTask, bangumiTask, bilibiliTask)
+        let (tmdbMap, baikeEps, bangumiEps, bilibiliEps) = await (tmdbTask, baikeTask, bangumiTask, bilibiliTask)
 
         var mergedByEp: [Int: EpisodeRichMetadata] = [:]
-        func upsert(_ incoming: EpisodeRichMetadata) {
+        var lockedOverviewEps = Set<Int>()
+
+        func isGenericTitle(_ value: String, epNum: Int) -> Bool {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return true }
+            return trimmed == "第 \(epNum) 集"
+                || trimmed == "第\(epNum)集"
+                || trimmed.lowercased() == "episode \(epNum)"
+        }
+
+        func upsert(_ incoming: EpisodeRichMetadata, isAuthoritativeTmdb: Bool = false) {
             guard incoming.episodeNumber > 0 else { return }
+            if isAuthoritativeTmdb && !incoming.overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lockedOverviewEps.insert(incoming.episodeNumber)
+            }
             if let existing = mergedByEp[incoming.episodeNumber] {
-                let title = !existing.title.isEmpty && existing.title != "第 \(incoming.episodeNumber) 集"
+                let title = !isGenericTitle(existing.title, epNum: incoming.episodeNumber)
                     ? existing.title
                     : (!incoming.title.isEmpty ? incoming.title : existing.title)
-                let overview = existing.overview.count >= incoming.overview.count ? existing.overview : incoming.overview
+                let overview: String
+                if lockedOverviewEps.contains(incoming.episodeNumber) && !existing.overview.isEmpty {
+                    overview = existing.overview
+                } else {
+                    overview = existing.overview.count >= incoming.overview.count ? existing.overview : incoming.overview
+                }
                 let stillUrl = !existing.stillUrl.isEmpty ? existing.stillUrl : incoming.stillUrl
                 let airDate = !existing.airDate.isEmpty ? existing.airDate : incoming.airDate
                 let runtime = existing.runtimeMinutes ?? incoming.runtimeMinutes
@@ -687,6 +784,11 @@ public enum EpisodeScraperService {
             }
         }
 
+        for epNum in tmdbMap.keys.sorted() {
+            if let ep = tmdbMap[epNum] {
+                upsert(ep, isAuthoritativeTmdb: true)
+            }
+        }
         for ep in baikeEps { upsert(ep) }
         for ep in bilibiliEps { upsert(ep) }
         for ep in bangumiEps { upsert(ep) }
@@ -694,41 +796,84 @@ public enum EpisodeScraperService {
         return mergedByEp.values.sorted { $0.episodeNumber < $1.episodeNumber }
     }
 
-    // MARK: - Live 16:9 Widescreen Episode Stills (Bing Images Async)
+    // MARK: - Live 16:9 Widescreen Episode Stills (4-Tier Waterfall: TMDB -> Bilibili -> Douban -> Bing)
 
     public static func fetchEpisodeStills(
         title: String,
         count: Int = 20,
         year: String = "",
+        tmdbApiKey: String = "",
+        season: Int = 1,
         session: URLSession? = nil
     ) async -> [String] {
         let cleaned = cleanSeriesTitle(title)
         let targetCount = max(1, min(count, 35))
         guard !cleaned.isEmpty else { return [] }
+        let safeSeason = max(1, season)
         let activeSession = session ?? makeDefaultSession()
+        let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let yearHint = year.trimmingCharacters(in: .whitespacesAndNewlines)
-        let queryText = yearHint.isEmpty
-            ? "\"\(cleaned)\" 电视剧 剧照 画面 -动态漫画 -模板 -素材"
-            : "\"\(cleaned)\" \(yearHint) 电视剧 剧照 画面 -动态漫画 -模板 -素材"
-        let encoded = encodeQueryParam(queryText)
-        guard let url = URL(string: "https://cn.bing.com/images/async?q=\(encoded)&first=1&count=35&qft=+filterui:aspect-wide") else {
-            return []
+        var collected: [String] = []
+        var seen = Set<String>()
+        func appendUnique(_ urls: [String]) {
+            for raw in urls {
+                if collected.count >= targetCount { break }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+                collected.append(trimmed)
+            }
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        req.httpMethod = "GET"
-        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://cn.bing.com/", forHTTPHeaderField: "Referer")
-        req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
-
-        guard let (data, resp) = try? await activeSession.marcoData(for: req),
-              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
-        else {
-            return []
+        // Tier 1: Personal TMDB API Key
+        if !trimmedTmdbKey.isEmpty {
+            let tmdbMap = await fetchTmdbSeasonEpisodes(
+                title: cleaned,
+                season: safeSeason,
+                year: year,
+                tmdbApiKey: trimmedTmdbKey,
+                session: activeSession
+            )
+            let tmdbStills = tmdbMap.keys.sorted().compactMap { tmdbMap[$0]?.stillUrl }.filter { !$0.isEmpty }
+            appendUnique(tmdbStills)
+            if collected.count >= targetCount { return collected }
         }
-        let html = String(decoding: data, as: UTF8.self)
-        return parseBingWidescreenStills(html: html, count: targetCount)
+
+        // Tier 2: Bilibili PGC per-episode covers
+        let bilibiliEps = await fetchBilibiliPgcEpisodes(
+            title: cleaned,
+            season: safeSeason,
+            year: year,
+            session: activeSession
+        )
+        let bilibiliStills = bilibiliEps
+            .sorted { $0.episodeNumber < $1.episodeNumber }
+            .map(\.stillUrl)
+            .filter { !$0.isEmpty }
+        appendUnique(bilibiliStills)
+        if collected.count >= targetCount { return collected }
+
+        // Tier 3: Douban Official Stills Library (photos?type=S)
+        let doubanStills = await fetchDoubanOfficialStills(
+            title: cleaned,
+            year: year,
+            count: targetCount - collected.count,
+            session: activeSession
+        )
+        appendUnique(doubanStills)
+        if collected.count >= targetCount { return collected }
+
+        // Tier 4: Bing Widescreen Stills with ephemeral in-memory cookie session
+        let bingSession = session ?? sharedBingSession
+        let bingStills = await fetchBingWidescreenStills(
+            cleanedTitle: cleaned,
+            year: year,
+            count: targetCount - collected.count,
+            session: bingSession,
+            allowWarmupRetry: session == nil
+        )
+        appendUnique(bingStills)
+
+        return collected
     }
 
     // MARK: - Pure Static Parsers (Deterministic & Testable)
@@ -1097,25 +1242,52 @@ public enum EpisodeScraperService {
         return out.sorted { $0.episodeNumber < $1.episodeNumber }
     }
 
-    public static func parseBilibiliPgcEpisodes(data: Data, title: String, season: Int = 1) -> [EpisodeRichMetadata] {
+    private static func matchBilibiliSearchItem(data: Data, title: String) -> [String: Any]? {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let dataMap = decoded["data"] as? [String: Any],
-              let list = dataMap["result"] as? [[String: Any]]
-        else { return [] }
+              let list = dataMap["result"] as? [[String: Any]],
+              !list.isEmpty
+        else { return nil }
         let targetKey = CuratedDiscoveryService.normalizeMatchKey(title)
-        let matched = list.first { item in
+        return list.first { item in
+            let rawTitle = stringVal(item["title"])
             let raw = htmlTagRegex.stringByReplacingMatches(
-                in: stringVal(item["title"]),
-                range: NSRange(location: 0, length: (stringVal(item["title"]) as NSString).length),
+                in: rawTitle,
+                range: NSRange(location: 0, length: (rawTitle as NSString).length),
                 withTemplate: ""
             )
             let candKey = CuratedDiscoveryService.normalizeMatchKey(raw)
             return !candKey.isEmpty && (candKey == targetKey || candKey.contains(targetKey) || targetKey.contains(candKey))
         } ?? list.first
+    }
 
-        guard let eps = matched?["eps"] as? [[String: Any]] else { return [] }
+    public static func parseBilibiliPgcEpisodes(data: Data, title: String, season: Int = 1) -> [EpisodeRichMetadata] {
+        guard let matched = matchBilibiliSearchItem(data: data, title: title),
+              let eps = matched["eps"] as? [[String: Any]]
+        else { return [] }
+        return parseBilibiliEpisodeArray(eps, season: season)
+    }
+
+    /// Parses `https://api.bilibili.com/pgc/view/web/season?season_id=...` JSON payload into episode metadata.
+    public static func parseBilibiliSeasonEpisodes(data: Data, season: Int = 1) -> [EpisodeRichMetadata] {
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return []
+        }
+        let resultMap = (decoded["result"] as? [String: Any]) ?? (decoded["data"] as? [String: Any])
+        guard let eps = resultMap?["episodes"] as? [[String: Any]] else {
+            return []
+        }
+        return parseBilibiliEpisodeArray(eps, season: season)
+    }
+
+    private static func parseBilibiliEpisodeArray(_ eps: [[String: Any]], season: Int) -> [EpisodeRichMetadata] {
         var out: [EpisodeRichMetadata] = []
+        var seenNums = Set<Int>()
         for (idx, ep) in eps.enumerated() {
+            let badge = stringVal(ep["badge"])
+            if badge.contains("预告") || badge.uppercased() == "PV" {
+                continue
+            }
             let rawIdx = !stringVal(ep["title"]).isEmpty ? stringVal(ep["title"]) : stringVal(ep["index_title"])
             let epNum: Int = {
                 if let m = firstDigitsRegex.firstMatch(in: rawIdx, range: NSRange(rawIdx.startIndex..., in: rawIdx)),
@@ -1126,6 +1298,7 @@ public enum EpisodeScraperService {
                 }
                 return idx + 1
             }()
+            guard seenNums.insert(epNum).inserted else { continue }
             let rawLong = stringVal(ep["long_title"])
             let longTitle = htmlTagRegex.stringByReplacingMatches(
                 in: rawLong,
@@ -1133,16 +1306,118 @@ public enum EpisodeScraperService {
                 withTemplate: ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
             let cover = SeriesScraperService.upgradeCoverUrl(stringVal(ep["cover"]))
+            let runtimeMinutes: Int? = {
+                guard let durVal = (ep["duration"] as? NSNumber)?.doubleValue, durVal > 0 else {
+                    return nil
+                }
+                if durVal >= 60_000 {
+                    return max(1, Int((durVal / 60_000.0).rounded()))
+                }
+                if durVal >= 60 {
+                    return max(1, Int((durVal / 60.0).rounded()))
+                }
+                return Int(durVal.rounded())
+            }()
+            let airDate: String = {
+                if let pubTime = (ep["pub_time"] as? NSNumber)?.doubleValue, pubTime > 0 {
+                    return formatUnixDate(pubTime)
+                }
+                return ""
+            }()
             out.append(
                 EpisodeRichMetadata(
                     seasonNumber: max(1, season),
                     episodeNumber: epNum,
                     title: longTitle.isEmpty ? "第 \(epNum) 集" : longTitle,
-                    stillUrl: cover
+                    stillUrl: cover,
+                    airDate: airDate,
+                    runtimeMinutes: runtimeMinutes
                 )
             )
         }
         return out.sorted { $0.episodeNumber < $1.episodeNumber }
+    }
+
+    /// Parses TMDB `/3/tv/{id}/season/{season}` JSON payload into episode metadata keyed by episode number.
+    public static func parseTmdbSeasonEpisodes(data: Data, season: Int = 1) -> [Int: EpisodeRichMetadata] {
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let episodes = decoded["episodes"] as? [[String: Any]]
+        else {
+            return [:]
+        }
+        let safeSeason = max(1, season)
+        var out: [Int: EpisodeRichMetadata] = [:]
+        for ep in episodes {
+            guard let epNum = (ep["episode_number"] as? NSNumber)?.intValue, epNum > 0 else {
+                continue
+            }
+            let name = stringVal(ep["name"])
+            let overview = stringVal(ep["overview"])
+            let rawStillPath = stringVal(ep["still_path"])
+            let stillUrl: String
+            if !rawStillPath.isEmpty {
+                let normalizedPath = rawStillPath.hasPrefix("/") ? rawStillPath : "/\(rawStillPath)"
+                stillUrl = "https://image.tmdb.org/t/p/w780\(normalizedPath)"
+            } else {
+                stillUrl = ""
+            }
+            let airDate = stringVal(ep["air_date"])
+            let rawRuntime = (ep["runtime"] as? NSNumber)?.intValue
+            let runtime = (rawRuntime != nil && rawRuntime! > 0) ? rawRuntime : nil
+            let rawVote = (ep["vote_average"] as? NSNumber)?.doubleValue
+            let vote = (rawVote != nil && rawVote! > 0) ? rawVote : nil
+
+            out[epNum] = EpisodeRichMetadata(
+                seasonNumber: safeSeason,
+                episodeNumber: epNum,
+                title: name.isEmpty ? "第 \(epNum) 集" : name,
+                overview: overview,
+                stillUrl: stillUrl,
+                airDate: airDate,
+                runtimeMinutes: runtime,
+                voteAverage: vote
+            )
+        }
+        return out
+    }
+
+    /// Parses Douban Rexxar `photos?type=S` official stills JSON, filtering strictly for landscape stills
+    /// (`width > height`) and upgrading cover image URLs.
+    public static func parseDoubanOfficialStills(data: Data, count: Int) -> [String] {
+        guard count > 0,
+              let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let photos = decoded["photos"] as? [[String: Any]]
+        else {
+            return []
+        }
+        var stills: [String] = []
+        var seen = Set<String>()
+        for photo in photos {
+            if stills.count >= count { break }
+            guard let img = photo["image"] as? [String: Any] else { continue }
+            let large = img["large"] as? [String: Any]
+            let normal = img["normal"] as? [String: Any]
+            let largeUrl = stringVal(large?["url"])
+            let normalUrl = stringVal(normal?["url"])
+            let chosen = !largeUrl.isEmpty ? large : normal
+            let rawUrl = !largeUrl.isEmpty ? largeUrl : normalUrl
+            guard !rawUrl.isEmpty else { continue }
+
+            let w = (chosen?["width"] as? NSNumber)?.intValue
+                ?? (large?["width"] as? NSNumber)?.intValue
+                ?? (normal?["width"] as? NSNumber)?.intValue
+                ?? 0
+            let h = (chosen?["height"] as? NSNumber)?.intValue
+                ?? (large?["height"] as? NSNumber)?.intValue
+                ?? (normal?["height"] as? NSNumber)?.intValue
+                ?? 0
+            guard w > h, h > 0, (Double(w) / Double(h)) <= 2.8 else { continue }
+
+            let upgraded = SeriesScraperService.upgradeCoverUrl(rawUrl)
+            guard !upgraded.isEmpty, seen.insert(upgraded).inserted else { continue }
+            stills.append(upgraded)
+        }
+        return stills
     }
 
     public static func parseBingWidescreenStills(html: String, count: Int = 20) -> [String] {
@@ -1154,22 +1429,36 @@ public enum EpisodeScraperService {
         let range = NSRange(html.startIndex..., in: html)
         for cardMatch in bingCardRegex.matches(in: html, range: range) {
             if stills.count >= count { break }
-            guard let attrRange = Range(cardMatch.range(at: 1), in: html) else { continue }
-            let cardAttr = String(html[attrRange])
-            guard let oipMatch = bingOipRegex.firstMatch(in: cardAttr, range: NSRange(cardAttr.startIndex..., in: cardAttr)),
-                  let fullRange = Range(oipMatch.range(at: 0), in: cardAttr),
-                  let coreRange = Range(oipMatch.range(at: 1), in: cardAttr)
-            else { continue }
-
-            let fullId = String(cardAttr[fullRange])
-            let coreId = String(cardAttr[coreRange])
-            if bingPortraitOipSuffixRegex.firstMatch(in: coreId, range: NSRange(coreId.startIndex..., in: coreId)) != nil {
+            let captureRange: NSRange
+            if cardMatch.range(at: 1).location != NSNotFound {
+                captureRange = cardMatch.range(at: 1)
+            } else if cardMatch.range(at: 2).location != NSNotFound {
+                captureRange = cardMatch.range(at: 2)
+            } else {
                 continue
             }
-            guard seenCoreIds.insert(coreId).inserted else { continue }
-            let stillUrl = "https://tse1-mm.cn.bing.net/th/id/\(fullId)?w=640&h=360&c=7&r=0&o=5&pid=1.7"
-            if seenUrls.insert(stillUrl).inserted {
-                stills.append(stillUrl)
+            guard let attrRange = Range(captureRange, in: html) else { continue }
+            let cardAttr = String(html[attrRange])
+
+            for thumbMatch in bingThumbIdRegex.matches(in: cardAttr, range: NSRange(cardAttr.startIndex..., in: cardAttr)) {
+                guard let fullRange = Range(thumbMatch.range(at: 1), in: cardAttr),
+                      let coreRange = Range(thumbMatch.range(at: 2), in: cardAttr)
+                else { continue }
+
+                let fullId = String(cardAttr[fullRange])
+                let coreId = String(cardAttr[coreRange])
+                if coreId.count < 4 || bingIgnoredThumbExtensions.contains(coreId.lowercased()) {
+                    continue
+                }
+                if bingPortraitOipSuffixRegex.firstMatch(in: coreId, range: NSRange(coreId.startIndex..., in: coreId)) != nil {
+                    break
+                }
+                guard seenCoreIds.insert(coreId).inserted else { break }
+                let stillUrl = "https://tse1-mm.cn.bing.net/th/id/\(fullId)?w=640&h=360&c=7&r=0&o=5&pid=1.7"
+                if seenUrls.insert(stillUrl).inserted {
+                    stills.append(stillUrl)
+                }
+                break
             }
         }
         return stills
@@ -1194,6 +1483,169 @@ public enum EpisodeScraperService {
             out.append(chars[Int.random(in: 0..<chars.count, using: &rng)])
         }
         return out
+    }
+
+    private static func pickBestTmdbTvId(data: Data, title: String, year: String) -> Int? {
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let results = decoded["results"] as? [[String: Any]],
+              !results.isEmpty
+        else {
+            return nil
+        }
+        let targetYearInt = Int(year.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        var best: (id: Int, score: Double)?
+
+        for item in results {
+            guard let tvId = (item["id"] as? NSNumber)?.intValue, tvId > 0 else { continue }
+            let names = [stringVal(item["name"]), stringVal(item["original_name"])].filter { !$0.isEmpty }
+            var titleScore = 0
+            for cand in names {
+                titleScore = max(
+                    titleScore,
+                    CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: cand)
+                )
+            }
+            var yearBonus = 0.0
+            if let ty = targetYearInt {
+                let airDate = stringVal(item["first_air_date"])
+                if let cy = Int(airDate.prefix(4)) {
+                    if cy == ty {
+                        yearBonus = 50.0
+                    } else if abs(cy - ty) == 1 {
+                        yearBonus = 15.0
+                    }
+                }
+            }
+            let popularity = (item["popularity"] as? NSNumber)?.doubleValue ?? 0
+            let score = Double(titleScore) + yearBonus + min(popularity, 200.0) * 0.05
+            if best == nil || score > best!.score {
+                best = (tvId, score)
+            }
+        }
+        return best?.id
+    }
+
+    private static func fetchDoubanOfficialStills(
+        title: String,
+        year: String,
+        count: Int,
+        session: URLSession
+    ) async -> [String] {
+        guard count > 0 else { return [] }
+        let q = encodeQueryParam(title)
+        guard let searchUrl = URL(string: "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(q)&count=8") else {
+            return []
+        }
+        let bidCookie = "bid=\(randomBid())"
+        var searchReq = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        searchReq.httpMethod = "GET"
+        searchReq.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        searchReq.setValue("https://m.douban.com/", forHTTPHeaderField: "Referer")
+        searchReq.setValue(bidCookie, forHTTPHeaderField: "Cookie")
+        searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (searchData, searchResp) = try? await session.marcoData(for: searchReq),
+              let searchHttp = searchResp as? HTTPURLResponse,
+              (200...299).contains(searchHttp.statusCode)
+        else {
+            return []
+        }
+
+        let candidates = parseDoubanCandidates(data: searchData)
+        guard !candidates.isEmpty else { return [] }
+        let yearHint = year.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var bestCandidate: SeriesMetadataCandidate?
+        var bestScore = -1
+        for cand in candidates {
+            let matchScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: cand.title)
+            let yearBonus = (!yearHint.isEmpty && cand.year == yearHint) ? 40 : 0
+            let tvBonus = cand.isTv ? 10 : 0
+            let total = matchScore + yearBonus + tvBonus
+            if total > bestScore {
+                bestScore = total
+                bestCandidate = cand
+            }
+        }
+
+        guard let picked = bestCandidate,
+              (CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: picked.title) > 0
+                  || SeriesScraperService.areWorkTitlesCompatible(title, picked.title))
+        else {
+            return []
+        }
+
+        let kind = picked.isTv ? "tv" : "movie"
+        guard let photosUrl = URL(
+            string: "https://m.douban.com/rexxar/api/v2/\(kind)/\(encodePathSegment(picked.subjectId))/photos?type=S&start=0&count=35"
+        ) else {
+            return []
+        }
+        var photosReq = URLRequest(url: photosUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        photosReq.httpMethod = "GET"
+        photosReq.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+        photosReq.setValue("https://m.douban.com/movie/subject/\(picked.subjectId)/", forHTTPHeaderField: "Referer")
+        photosReq.setValue(bidCookie, forHTTPHeaderField: "Cookie")
+        photosReq.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (photosData, photosResp) = try? await session.marcoData(for: photosReq),
+              let photosHttp = photosResp as? HTTPURLResponse,
+              (200...299).contains(photosHttp.statusCode)
+        else {
+            return []
+        }
+        return parseDoubanOfficialStills(data: photosData, count: count)
+    }
+
+    private static func fetchBingWidescreenStills(
+        cleanedTitle: String,
+        year: String,
+        count: Int,
+        session: URLSession,
+        allowWarmupRetry: Bool
+    ) async -> [String] {
+        guard count > 0 else { return [] }
+        let yearHint = year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryText = yearHint.isEmpty
+            ? "\"\(cleanedTitle)\" 电视剧 剧照 画面 -动态漫画 -模板 -素材"
+            : "\"\(cleanedTitle)\" \(yearHint) 电视剧 剧照 画面 -动态漫画 -模板 -素材"
+        let encoded = encodeQueryParam(queryText)
+        guard let url = URL(
+            string: "https://cn.bing.com/images/async?q=\(encoded)&first=1&count=35&qft=+filterui:aspect-wide"
+        ) else {
+            return []
+        }
+
+        func fetchOnce() async -> [String] {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            req.httpMethod = "GET"
+            req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://cn.bing.com/", forHTTPHeaderField: "Referer")
+            req.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+            req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+            guard let (data, resp) = try? await session.marcoData(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode)
+            else {
+                return []
+            }
+            let html = String(decoding: data, as: UTF8.self)
+            return parseBingWidescreenStills(html: html, count: count)
+        }
+
+        let first = await fetchOnce()
+        if !first.isEmpty || !allowWarmupRetry {
+            return first
+        }
+        if let warmUrl = URL(string: "https://cn.bing.com/") {
+            var warmReq = URLRequest(url: warmUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+            warmReq.httpMethod = "GET"
+            warmReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            warmReq.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+            _ = try? await session.marcoData(for: warmReq)
+        }
+        return await fetchOnce()
     }
 
     private static func fetchDoubanCandidates(query: String, session: URLSession) async -> [SeriesMetadataCandidate] {
@@ -1281,6 +1733,8 @@ public enum EpisodeScraperService {
             req.httpMethod = "GET"
             req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://search.bilibili.com/", forHTTPHeaderField: "Referer")
+            req.setValue("https://search.bilibili.com", forHTTPHeaderField: "Origin")
+            req.setValue(bilibiliBuvidCookie, forHTTPHeaderField: "Cookie")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             guard let (data, resp) = try? await session.marcoData(for: req),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
@@ -1353,14 +1807,61 @@ public enum EpisodeScraperService {
             req.httpMethod = "GET"
             req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://search.bilibili.com/", forHTTPHeaderField: "Referer")
+            req.setValue("https://search.bilibili.com", forHTTPHeaderField: "Origin")
+            req.setValue(bilibiliBuvidCookie, forHTTPHeaderField: "Cookie")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             guard let (data, resp) = try? await session.marcoData(for: req),
                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
             else { continue }
-            let eps = parseBilibiliPgcEpisodes(data: data, title: title, season: season)
-            if !eps.isEmpty { return eps }
+
+            let inlineEps = parseBilibiliPgcEpisodes(data: data, title: title, season: season)
+            let hasCovers = inlineEps.contains { !$0.stillUrl.isEmpty }
+            if !inlineEps.isEmpty && hasCovers {
+                return inlineEps
+            }
+
+            if let matched = matchBilibiliSearchItem(data: data, title: title) {
+                let seasonId = !stringVal(matched["season_id"]).isEmpty
+                    ? stringVal(matched["season_id"])
+                    : stringVal(matched["media_id"])
+                if !seasonId.isEmpty,
+                   let seasonUrl = URL(
+                       string: "https://api.bilibili.com/pgc/view/web/season?season_id=\(encodeQueryParam(seasonId))"
+                   )
+                {
+                    var seasonReq = URLRequest(url: seasonUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+                    seasonReq.httpMethod = "GET"
+                    seasonReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                    seasonReq.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+                    seasonReq.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+                    seasonReq.setValue(bilibiliBuvidCookie, forHTTPHeaderField: "Cookie")
+                    seasonReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                    if let (seasonData, seasonResp) = try? await session.marcoData(for: seasonReq),
+                       let seasonHttp = seasonResp as? HTTPURLResponse,
+                       (200...299).contains(seasonHttp.statusCode)
+                    {
+                        let seasonEps = parseBilibiliSeasonEpisodes(data: seasonData, season: season)
+                        if !seasonEps.isEmpty {
+                            return seasonEps
+                        }
+                    }
+                }
+            }
+
+            if !inlineEps.isEmpty {
+                return inlineEps
+            }
         }
         return []
+    }
+
+    private static func formatUnixDate(_ unixSeconds: Double) -> String {
+        guard unixSeconds > 0 else { return "" }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? TimeZone(secondsFromGMT: 0)!
+        let comps = cal.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: unixSeconds))
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return "" }
+        return String(format: "%04d-%02d-%02d", y, m, d)
     }
 
     // MARK: - Formatting Helpers

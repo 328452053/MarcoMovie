@@ -317,6 +317,7 @@ private final class SettingsCategoryCell: UITableViewCell {
 public final class SettingsSplitViewController: UIViewController,
     UITableViewDataSource,
     UITableViewDelegate,
+    UISearchBarDelegate,
     UISearchResultsUpdating {
 
     /// Set `true` when presenting inside an iPad `.formSheet` modal (where UIKit reports `.compact` horizontal size class)
@@ -331,6 +332,8 @@ public final class SettingsSplitViewController: UIViewController,
 
     private let store: AppStateStore
 
+    private let inlineHeaderView = MarcoInlinePageHeaderView(title: "设置")
+    private let inlineSearchBar = UISearchBar()
     private let masterTableView = UITableView(frame: .zero, style: .insetGrouped)
     private let verticalDivider = UIView()
     private let detailContainerView = UIView()
@@ -345,6 +348,10 @@ public final class SettingsSplitViewController: UIViewController,
 
     private var searchQuery: String = ""
     private var filteredSearchHits: [SettingsSearchEntry] = []
+
+    public var pageTitleTopViewForTesting: UIView {
+        inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
+    }
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -363,7 +370,7 @@ public final class SettingsSplitViewController: UIViewController,
     public override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "设置"
-        navigationItem.largeTitleDisplayMode = prefersTwoColumnModalLayout ? .never : .automatic
+        navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
         setupSearchController()
@@ -428,17 +435,27 @@ public final class SettingsSplitViewController: UIViewController,
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.hidesNavigationBarDuringPresentation = false
         searchController.searchBar.placeholder = "搜索设置项（如：弹幕、夸克、WebDAV、首页、工具栏）"
-        navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
     }
 
     private func setupViews() {
+        inlineHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(inlineHeaderView)
+
+        inlineSearchBar.translatesAutoresizingMaskIntoConstraints = false
+        inlineSearchBar.searchBarStyle = .minimal
+        inlineSearchBar.placeholder = "搜索设置项（如：弹幕、夸克、WebDAV...）"
+        inlineSearchBar.returnKeyType = .search
+        inlineSearchBar.delegate = self
+        view.addSubview(inlineSearchBar)
+
         masterTableView.translatesAutoresizingMaskIntoConstraints = false
         masterTableView.backgroundColor = MarcoColors.canvasBackground
         masterTableView.keyboardDismissMode = .onDrag
         masterTableView.rowHeight = UITableView.automaticDimension
         masterTableView.estimatedRowHeight = 52
+        masterTableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 6))
         masterTableView.contentInset.bottom = 16
         masterTableView.verticalScrollIndicatorInsets.bottom = 16
         masterTableView.dataSource = self
@@ -470,8 +487,19 @@ public final class SettingsSplitViewController: UIViewController,
         let guide = view.safeAreaLayoutGuide
         let pixelW = 1.0 / max(UIScreen.main.scale, 1.0)
 
+        NSLayoutConstraint.activate([
+            inlineHeaderView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            inlineHeaderView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+
+            inlineSearchBar.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 10),
+            inlineSearchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
+            inlineSearchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+            inlineSearchBar.heightAnchor.constraint(equalToConstant: 38),
+        ])
+
         compactConstraints = [
-            masterTableView.topAnchor.constraint(equalTo: view.topAnchor),
+            masterTableView.topAnchor.constraint(equalTo: inlineSearchBar.bottomAnchor, constant: 4),
             masterTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             masterTableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             masterTableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -511,6 +539,15 @@ public final class SettingsSplitViewController: UIViewController,
 
         NSLayoutConstraint.deactivate(isRegular ? compactConstraints : regularConstraints)
         NSLayoutConstraint.activate(isRegular ? regularConstraints : compactConstraints)
+
+        inlineHeaderView.isHidden = isRegular
+        inlineSearchBar.isHidden = isRegular
+        navigationItem.searchController = isRegular ? searchController : nil
+        if isRegular {
+            searchController.searchBar.text = searchQuery
+        } else {
+            inlineSearchBar.text = searchQuery
+        }
 
         verticalDivider.isHidden = !isRegular
         detailContainerView.isHidden = !isRegular
@@ -602,8 +639,8 @@ public final class SettingsSplitViewController: UIViewController,
         !searchQuery.isEmpty
     }
 
-    public func updateSearchResults(for searchController: UISearchController) {
-        let q = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    private func applySearchQuery(_ rawText: String) {
+        let q = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q != searchQuery else { return }
         searchQuery = q
         if q.isEmpty {
@@ -614,8 +651,27 @@ public final class SettingsSplitViewController: UIViewController,
         masterTableView.reloadData()
     }
 
+    public func updateSearchResults(for searchController: UISearchController) {
+        applySearchQuery(searchController.searchBar.text ?? "")
+    }
+
+    public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        applySearchQuery(searchText)
+    }
+
+    public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.resignFirstResponder()
+    }
+
+    public func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.text = ""
+        searchBar.resignFirstResponder()
+        applySearchQuery("")
+    }
+
     private func handleSearchHit(_ hit: SettingsSearchEntry) {
         searchController.searchBar.resignFirstResponder()
+        inlineSearchBar.resignFirstResponder()
         let isRegular = isRegularSplitActive == true
         let targetNav: UINavigationController? = isRegular ? detailNavController : navigationController
 

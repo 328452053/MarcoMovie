@@ -551,8 +551,14 @@ public final class LiveTvViewController: UIViewController,
 
     private let store: AppStateStore
 
-    /// Native navigation bar search controller for filtering channels, groups, and EPG programmes.
+    /// Native navigation bar search controller for filtering channels, groups, and EPG programmes (iPad regular).
     private let searchController = UISearchController(searchResultsController: nil)
+
+    /// Compact iPhone inline single-row header & minimal search bar (replaces tall large-title nav bar).
+    private let inlineHeaderView = MarcoInlinePageHeaderView(title: "电视直播")
+    private let inlineSearchBar = UISearchBar()
+    private var compactTopBarTopConstraint: NSLayoutConstraint?
+    private var regularTopBarTopConstraint: NSLayoutConstraint?
 
     /// Live source selector & probe progress bar with deterministic `.required` horizontal bounds.
     private let topBarWrapper = UIView()
@@ -615,6 +621,10 @@ public final class LiveTvViewController: UIViewController,
     private var epgLoadTask: Task<Void, Never>?
     private var isProbingChannels = false
 
+    public var pageTitleTopViewForTesting: UIView {
+        inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
+    }
+
     public init(store: AppStateStore = .shared) {
         self.store = store
         super.init(nibName: nil, bundle: nil)
@@ -663,13 +673,13 @@ public final class LiveTvViewController: UIViewController,
     public override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "电视直播"
+        navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
         searchController.searchBar.placeholder = "筛选频道名称、分组或节目名"
         searchController.searchBar.delegate = self
-        navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
 
@@ -796,11 +806,44 @@ public final class LiveTvViewController: UIViewController,
         }
 
         navigationItem.rightBarButtonItems = [manageItem, probeItem]
+
+        let probeGlassBtn: UIView
+        if isProbingChannels {
+            probeGlassBtn = MarcoInlinePageHeaderView.makeGlassSpinnerButton(
+                accessibilityLabel: "停止频道测速",
+                tintColor: MarcoColors.accentTint
+            ) { [weak self] in
+                self?.toggleChannelProbeTapped()
+            }
+        } else {
+            probeGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+                symbol: "speedometer",
+                accessibilityLabel: "五档测速并智能排序"
+            ) { [weak self] in
+                self?.toggleChannelProbeTapped()
+            }
+        }
+        let manageGlassBtn = MarcoInlinePageHeaderView.makeGlassActionButton(
+            symbol: "ellipsis",
+            accessibilityLabel: "直播源与分组选项",
+            menu: manageMenu
+        )
+        inlineHeaderView.setTrailingViews([probeGlassBtn, manageGlassBtn])
     }
 
     // MARK: - View Construction
 
     private func setupBoundedTopControls() {
+        inlineHeaderView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(inlineHeaderView)
+
+        inlineSearchBar.translatesAutoresizingMaskIntoConstraints = false
+        inlineSearchBar.searchBarStyle = .minimal
+        inlineSearchBar.placeholder = "筛选频道名称、分组或节目名"
+        inlineSearchBar.returnKeyType = .search
+        inlineSearchBar.delegate = self
+        view.addSubview(inlineSearchBar)
+
         topBarWrapper.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topBarWrapper)
 
@@ -846,8 +889,19 @@ public final class LiveTvViewController: UIViewController,
         topBarLeadingConstraint = leadingC
         topBarTrailingConstraint = trailingC
 
+        compactTopBarTopConstraint = topBarWrapper.topAnchor.constraint(equalTo: inlineSearchBar.bottomAnchor, constant: 8)
+        regularTopBarTopConstraint = topBarWrapper.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6)
+
         NSLayoutConstraint.activate([
-            topBarWrapper.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            inlineHeaderView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
+            inlineHeaderView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+
+            inlineSearchBar.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 10),
+            inlineSearchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
+            inlineSearchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+            inlineSearchBar.heightAnchor.constraint(equalToConstant: 38),
+
             leadingC,
             trailingC,
 
@@ -959,6 +1013,7 @@ public final class LiveTvViewController: UIViewController,
         channelsCollectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         channelsCollectionView.translatesAutoresizingMaskIntoConstraints = false
         channelsCollectionView.backgroundColor = .clear
+        channelsCollectionView.keyboardDismissMode = .onDrag
         channelsCollectionView.delegate = self
         channelsCollectionView.register(LiveChannelCardCell.self, forCellWithReuseIdentifier: LiveChannelCardCell.reuseIdentifier)
         view.addSubview(channelsCollectionView)
@@ -1134,6 +1189,9 @@ public final class LiveTvViewController: UIViewController,
             channelsCollectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             channelsCollectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
+        if let compactTop = compactTopBarTopConstraint {
+            compactLayoutConstraints.insert(compactTop, at: 0)
+        }
 
         regularLayoutConstraints = [
             groupTreeCollectionView.topAnchor.constraint(equalTo: topBarWrapper.bottomAnchor, constant: 8),
@@ -1151,6 +1209,9 @@ public final class LiveTvViewController: UIViewController,
             channelsCollectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             channelsCollectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
+        if let regularTop = regularTopBarTopConstraint {
+            regularLayoutConstraints.insert(regularTop, at: 0)
+        }
     }
 
     private func configureMiniControlButton(_ btn: UIButton, symbol: String, tint: UIColor, bg: UIColor) {
@@ -1167,6 +1228,15 @@ public final class LiveTvViewController: UIViewController,
 
         NSLayoutConstraint.deactivate(isRegular ? compactLayoutConstraints : regularLayoutConstraints)
         NSLayoutConstraint.activate(isRegular ? regularLayoutConstraints : compactLayoutConstraints)
+
+        inlineHeaderView.isHidden = isRegular
+        inlineSearchBar.isHidden = isRegular
+        navigationItem.searchController = isRegular ? searchController : nil
+        if isRegular {
+            searchController.searchBar.text = filterText
+        } else {
+            inlineSearchBar.text = filterText
+        }
 
         compactGroupScroll.isHidden = isRegular
         groupTreeCollectionView.isHidden = !isRegular
@@ -1698,6 +1768,14 @@ public final class LiveTvViewController: UIViewController,
 
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         searchBar.resignFirstResponder()
+    }
+
+    public func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.text = ""
+        searchBar.resignFirstResponder()
+        guard !filterText.isEmpty else { return }
+        filterText = ""
+        applyGroupsAndChannels()
     }
 
     public func collectionView(

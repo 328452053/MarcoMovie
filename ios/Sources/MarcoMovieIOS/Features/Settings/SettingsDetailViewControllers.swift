@@ -2004,16 +2004,22 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         }
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "深浅外观模式"
         case 1: return "首页排版与海报网格"
         case 2: return "环境光晕（Ambient Mesh Glow）"
-        case 3: return "图像与规则缓存"
+        case 3: return "片方艺术字标与高清剧照"
+        case 4: return "图像与规则缓存"
         default: return nil
         }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 3 else { return nil }
+        return "可选填写个人 TMDB v3 API Key 以优先拉取高清官方 clearlogo 透明片名与分集剧照；留空也可免 Key 自动匹配，绝不内置第三方密钥。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -2022,6 +2028,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case 1: return 3
         case 2: return 3
         case 3: return 1
+        case 4: return 1
         default: return 0
         }
     }
@@ -2070,6 +2077,16 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                     NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 }
             }
+
+        case 3:
+            let configured = store.storage.hasTmdbApiKey
+            let cell = makeValueCell(
+                title: "个人 TMDB API Key（可选）",
+                detail: configured ? "已配置" : "未填写（免 Key 模式）",
+                accessory: .disclosureIndicator
+            )
+            cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
+            return cell
 
         default:
             return makeValueCell(title: "清理海报与广告拦截缓存", detail: cacheSizeText, accessory: .disclosureIndicator)
@@ -2133,16 +2150,55 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             present(sheet, animated: true)
 
         case (3, 0):
+            promptTmdbApiKey()
+
+        case (4, 0):
+            StylizedTitleLogoService.shared.clearAllCaches()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
                 HeadlessMediaWebSniffer.clearAdBlockCache {
                     self?.refreshCacheSize()
-                    self?.showMessage(title: "已清理", message: "海报磁盘缓存与广告拦截规则缓存已清空。")
+                    self?.showMessage(title: "已清理", message: "海报磁盘缓存、艺术字标缓存与广告拦截规则缓存已清空。")
                 }
             }
 
         default:
             break
         }
+    }
+
+    private func promptTmdbApiKey() {
+        let hasKey = store.storage.hasTmdbApiKey
+        let alert = UIAlertController(
+            title: "个人 TMDB API Key（可选）",
+            message: "可选填写个人 TMDB v3 API Key 以优先拉取高清官方 clearlogo 透明片名与分集剧照；密钥仅加密存储于系统 Keychain，留空也可免 Key 自动匹配。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = hasKey ? "已配置（重新输入以覆盖）" : "输入 TMDB v3 API Key"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if hasKey {
+            alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.saveTmdbApiKey("")
+                StylizedTitleLogoService.shared.clearAllCaches()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.store.storage.saveTmdbApiKey(raw)
+            StylizedTitleLogoService.shared.clearAllCaches()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
     }
 }
 

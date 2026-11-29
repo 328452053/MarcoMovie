@@ -920,16 +920,7 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var isCspRuleEngine: Bool {
-        let lower = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let engines: Set<String> = [
-            "csp_xbpq", "csp_xbpqguard",
-            "csp_xyq", "csp_xyqguard",
-            "csp_xpath", "csp_xpathguard",
-            "csp_xpathfilter", "csp_xpathfilterguard",
-            "csp_xpathmac", "csp_xpathmacfilter",
-            "csp_xbiubiu", "csp_biubiu", "csp_xbiubiuguard",
-        ]
-        return engines.contains(lower) && !ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        CspRuleEngines.supports(self)
     }
 
     public var isWoggSource: Bool {
@@ -938,6 +929,28 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
 
     public var isWoggNetdiskSource: Bool {
         WoggNetdiskSource.supports(self) || WoggSource.supports(self)
+    }
+
+    public var isAppGetNativeSource: Bool {
+        AppGetNativeClient.supports(self)
+    }
+
+    public var isNetdiskSearchSource: Bool {
+        NetdiskSearchSource.supports(self)
+    }
+
+    public var isMacCmsHtmlFallbackSource: Bool {
+        MacCmsHtmlFallbackSource.supports(self)
+    }
+
+    public var isPureP2PMagnetApi: Bool {
+        JarDexAnalyzer.isPureP2POnlyApi(api)
+    }
+
+    public var hasJarDexFallback: Bool {
+        !pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (type == 3 || isScriptOrJarApi)
+            && !isPureP2PMagnetApi
     }
 
     public var isCspBridgeBuiltin: Bool {
@@ -1150,7 +1163,13 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         if isPythonSource {
             return MarcoBuildCapabilities.hasCPython ? Self.statusOk : Self.statusPythonRuntimeRequired
         }
-        if isCspRuleEngine || isWoggNetdiskSource || isCspBridgeBuiltin {
+        if isCspRuleEngine
+            || isWoggNetdiskSource
+            || isAppGetNativeSource
+            || isNetdiskSearchSource
+            || isMacCmsHtmlFallbackSource
+            || isCspBridgeBuiltin
+        {
             return Self.statusOk
         }
         if (type == 3 || isScriptOrJarApi) && hasQuickJsAdapter {
@@ -1164,6 +1183,12 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         }
         if key == "mydrive" {
             return Self.statusUnsupportedType
+        }
+        if isPureP2PMagnetApi {
+            return Self.statusNeedsJar
+        }
+        if hasJarDexFallback {
+            return Self.statusOk
         }
         if (type == 3 || isScriptOrJarApi) && isNetdiskSite {
             return Self.statusAdapterMissing
@@ -1210,7 +1235,11 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var unsupportedReason: String {
-        Self.capabilityReason(capabilityStatus)
+        let status = capabilityStatus
+        if status == Self.statusNeedsJar && isPureP2PMagnetApi {
+            return "此来源依赖 Android 私有 P2P / 磁力底层库，iOS 沙盒暂不支持直连，可配置蜘蛛网关运行"
+        }
+        return Self.capabilityReason(status)
     }
 
     public var isBannerNoticeSite: Bool {
@@ -1505,10 +1534,13 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
     public var rtScore: Int?
     public var lines: [CmsLine]
     public var sourceWarnings: [String]
+    public var backdropUrl: String
+    public var logoUrl: String
 
     private enum CodingKeys: String, CodingKey {
         case id, title, poster, remarks, year, area, actor, director
         case description, tag, doubanScore, rtScore, lines, sourceWarnings
+        case backdropUrl, logoUrl
     }
 
     public init(
@@ -1525,7 +1557,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         doubanScore: Double? = nil,
         rtScore: Int? = nil,
         lines: [CmsLine] = [],
-        sourceWarnings: [String] = []
+        sourceWarnings: [String] = [],
+        backdropUrl: String = "",
+        logoUrl: String = ""
     ) {
         self.id = id
         self.title = title
@@ -1541,6 +1575,8 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.rtScore = rtScore
         self.lines = lines
         self.sourceWarnings = sourceWarnings
+        self.backdropUrl = backdropUrl
+        self.logoUrl = logoUrl
     }
 
     public init(from decoder: Decoder) throws {
@@ -1559,6 +1595,8 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.rtScore = try c.decodeIfPresent(Int.self, forKey: .rtScore)
         self.lines = try c.decodeIfPresent([CmsLine].self, forKey: .lines) ?? []
         self.sourceWarnings = try c.decodeIfPresent([String].self, forKey: .sourceWarnings) ?? []
+        self.backdropUrl = try c.decodeIfPresent(String.self, forKey: .backdropUrl) ?? ""
+        self.logoUrl = try c.decodeIfPresent(String.self, forKey: .logoUrl) ?? ""
     }
 }
 
@@ -2650,6 +2688,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
     public var isMotionComic: Bool
     public var posterUrl: String
     public var backdropUrl: String
+    public var logoUrl: String
     public var synopsis: String
     public var doubanScore: Double?
     public var episodeOffset: Int
@@ -2665,7 +2704,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case matchedTitle, matchedYear, source, subjectId, isTv, isMotionComic
-        case posterUrl, backdropUrl, synopsis, doubanScore, episodeOffset, sortByScrapedEpisode
+        case posterUrl, backdropUrl, logoUrl, synopsis, doubanScore, episodeOffset, sortByScrapedEpisode
         case hideSpecials, danmuTitleOverride, danmuAnimeId, danmuOrigin
         case episodeNumberOverrides, episodeCalibrations, updatedAtMs, rawJson
     }
@@ -2679,6 +2718,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
         isMotionComic: Bool = false,
         posterUrl: String = "",
         backdropUrl: String = "",
+        logoUrl: String = "",
         synopsis: String = "",
         doubanScore: Double? = nil,
         episodeOffset: Int = 0,
@@ -2700,6 +2740,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
         self.isMotionComic = isMotionComic
         self.posterUrl = posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         self.backdropUrl = backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.logoUrl = logoUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         self.synopsis = synopsis
         self.doubanScore = doubanScore
         self.episodeOffset = episodeOffset
@@ -2725,6 +2766,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
             isMotionComic: try c.decodeIfPresent(Bool.self, forKey: .isMotionComic) ?? false,
             posterUrl: try c.decodeIfPresent(String.self, forKey: .posterUrl) ?? "",
             backdropUrl: try c.decodeIfPresent(String.self, forKey: .backdropUrl) ?? "",
+            logoUrl: try c.decodeIfPresent(String.self, forKey: .logoUrl) ?? "",
             synopsis: try c.decodeIfPresent(String.self, forKey: .synopsis) ?? "",
             doubanScore: try c.decodeIfPresent(Double.self, forKey: .doubanScore),
             episodeOffset: try c.decodeIfPresent(Int.self, forKey: .episodeOffset) ?? 0,
@@ -2745,6 +2787,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
             && subjectId.isEmpty
             && posterUrl.isEmpty
             && backdropUrl.isEmpty
+            && logoUrl.isEmpty
             && episodeOffset == 0
             && sortByScrapedEpisode == nil
             && !hideSpecials
@@ -2777,6 +2820,8 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
             }
             return ""
         }()
+        let camelLogo = (dict["logoUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedLogoUrl = !camelLogo.isEmpty ? camelLogo : ((dict["logo_url"] as? String) ?? "")
         return SeriesScrapeOverride(
             matchedTitle: (dict["matchedTitle"] as? String) ?? "",
             matchedYear: (dict["matchedYear"] as? String) ?? "",
@@ -2786,6 +2831,7 @@ public struct SeriesScrapeOverride: Codable, Hashable, Sendable {
             isMotionComic: (dict["isMotionComic"] as? Bool) ?? false,
             posterUrl: (dict["posterUrl"] as? String) ?? "",
             backdropUrl: (dict["backdropUrl"] as? String) ?? "",
+            logoUrl: resolvedLogoUrl,
             synopsis: (dict["synopsis"] as? String) ?? "",
             doubanScore: (dict["doubanScore"] as? NSNumber)?.doubleValue,
             episodeOffset: (dict["episodeOffset"] as? NSNumber)?.intValue ?? 0,

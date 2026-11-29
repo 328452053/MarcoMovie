@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Adaptive iPhone/iPadOS Modal Presentation & iOS 18+ Zoom Transitions
 
+import ObjectiveC
 import UIKit
 
 // MARK: - Modal Sheet Configuration
@@ -192,17 +193,339 @@ public enum MarcoModalPresenter {
     }
 }
 
-// MARK: - iOS 18+ Zoom Transition Helper
+// MARK: - iOS 18+ Native Zoom & iOS 14–17 120Hz Spring Card Transition Helper
 
-/// Attaches fluid iOS 18+ Apple TV-style poster zoom transitions with graceful fallback on iOS 14–17.
+private var marcoZoomSourceProviderAssocKey: UInt8 = 0
+
+private final class MarcoZoomSourceProviderBox: NSObject {
+    let sourceViewProvider: () -> UIView?
+    let dimmingColor: UIColor?
+
+    init(sourceViewProvider: @escaping () -> UIView?, dimmingColor: UIColor?) {
+        self.sourceViewProvider = sourceViewProvider
+        self.dimmingColor = dimmingColor
+    }
+}
+
+/// 120Hz spring shared-card expand/collapse transition animator for iOS 14–17 when native iOS 18+
+/// `.zoom` transitions are unavailable. Respects Reduce Motion with a clean 0.20s cross-dissolve.
+private final class MarcoSpringCardTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    private let operation: UINavigationController.Operation
+    private weak var sourceView: UIView?
+    private let dimmingColor: UIColor
+
+    init(operation: UINavigationController.Operation, sourceView: UIView, dimmingColor: UIColor?) {
+        self.operation = operation
+        self.sourceView = sourceView
+        self.dimmingColor = dimmingColor ?? UIColor.black.withAlphaComponent(0.28)
+        super.init()
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
+        UIAccessibility.isReduceMotionEnabled ? 0.20 : 0.42
+    }
+
+    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+        guard let fromVC = transitionContext.viewController(forKey: .from),
+              let toVC = transitionContext.viewController(forKey: .to),
+              let fromView = transitionContext.view(forKey: .from) ?? fromVC.view,
+              let toView = transitionContext.view(forKey: .to) ?? toVC.view
+        else {
+            transitionContext.completeTransition(false)
+            return
+        }
+
+        let containerView = transitionContext.containerView
+        let finalFrame = transitionContext.finalFrame(for: toVC)
+        let duration = transitionDuration(using: transitionContext)
+
+        if UIAccessibility.isReduceMotionEnabled {
+            animateReduceMotionCrossDissolve(
+                containerView: containerView,
+                fromView: fromView,
+                toView: toView,
+                finalFrame: finalFrame,
+                duration: duration,
+                context: transitionContext
+            )
+            return
+        }
+
+        guard let sourceView = sourceView,
+              sourceView.window != nil,
+              sourceView.bounds.width > 1,
+              sourceView.bounds.height > 1
+        else {
+            animateReduceMotionCrossDissolve(
+                containerView: containerView,
+                fromView: fromView,
+                toView: toView,
+                finalFrame: finalFrame,
+                duration: 0.22,
+                context: transitionContext
+            )
+            return
+        }
+
+        let rawSourceFrame = sourceView.convert(sourceView.bounds, to: containerView)
+        guard rawSourceFrame.width > 1,
+              rawSourceFrame.height > 1,
+              rawSourceFrame.intersects(containerView.bounds.insetBy(dx: -80, dy: -80))
+        else {
+            animateReduceMotionCrossDissolve(
+                containerView: containerView,
+                fromView: fromView,
+                toView: toView,
+                finalFrame: finalFrame,
+                duration: 0.22,
+                context: transitionContext
+            )
+            return
+        }
+
+        let sourceRadius = sourceView.layer.cornerRadius > 0 ? sourceView.layer.cornerRadius : MarcoRadii.card
+
+        switch operation {
+        case .push:
+            animatePush(
+                containerView: containerView,
+                toView: toView,
+                finalFrame: finalFrame,
+                sourceView: sourceView,
+                sourceFrame: rawSourceFrame,
+                sourceRadius: sourceRadius,
+                duration: duration,
+                context: transitionContext
+            )
+        case .pop:
+            animatePop(
+                containerView: containerView,
+                fromView: fromView,
+                toView: toView,
+                finalFrame: finalFrame,
+                sourceView: sourceView,
+                sourceFrame: rawSourceFrame,
+                sourceRadius: sourceRadius,
+                duration: duration,
+                context: transitionContext
+            )
+        default:
+            transitionContext.completeTransition(false)
+        }
+    }
+
+    private func animateReduceMotionCrossDissolve(
+        containerView: UIView,
+        fromView: UIView,
+        toView: UIView,
+        finalFrame: CGRect,
+        duration: TimeInterval,
+        context: UIViewControllerContextTransitioning
+    ) {
+        toView.frame = finalFrame
+        toView.alpha = 0.0
+        if operation == .pop {
+            containerView.insertSubview(toView, belowSubview: fromView)
+            toView.alpha = 1.0
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.curveEaseInOut],
+                animations: {
+                    fromView.alpha = 0.0
+                },
+                completion: { _ in
+                    fromView.alpha = 1.0
+                    context.completeTransition(!context.transitionWasCancelled)
+                }
+            )
+        } else {
+            containerView.addSubview(toView)
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.curveEaseInOut],
+                animations: {
+                    toView.alpha = 1.0
+                },
+                completion: { _ in
+                    context.completeTransition(!context.transitionWasCancelled)
+                }
+            )
+        }
+    }
+
+    private func animatePush(
+        containerView: UIView,
+        toView: UIView,
+        finalFrame: CGRect,
+        sourceView: UIView,
+        sourceFrame: CGRect,
+        sourceRadius: CGFloat,
+        duration: TimeInterval,
+        context: UIViewControllerContextTransitioning
+    ) {
+        let dimmingView = UIView(frame: containerView.bounds)
+        dimmingView.backgroundColor = dimmingColor
+        dimmingView.alpha = 0.0
+        containerView.addSubview(dimmingView)
+
+        let sourceSnapshot = sourceView.snapshotView(afterScreenUpdates: false)
+        let originalSourceAlpha = sourceView.alpha
+        sourceView.alpha = 0.0
+
+        let morphContainer = UIView(frame: sourceFrame)
+        morphContainer.backgroundColor = .clear
+        morphContainer.clipsToBounds = true
+        morphContainer.layer.cornerRadius = sourceRadius
+        morphContainer.layer.cornerCurve = .continuous
+        containerView.addSubview(morphContainer)
+
+        toView.frame = CGRect(origin: .zero, size: finalFrame.size)
+        toView.layoutIfNeeded()
+
+        let scaleX = sourceFrame.width / max(finalFrame.width, 1.0)
+        let scaleY = sourceFrame.height / max(finalFrame.height, 1.0)
+        toView.center = CGPoint(x: morphContainer.bounds.midX, y: morphContainer.bounds.midY)
+        toView.transform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+        toView.alpha = 0.0
+        morphContainer.addSubview(toView)
+
+        if let snapshot = sourceSnapshot {
+            snapshot.frame = morphContainer.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            morphContainer.addSubview(snapshot)
+        }
+
+        let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.86) {
+            dimmingView.alpha = 1.0
+            morphContainer.frame = finalFrame
+            morphContainer.layer.cornerRadius = 0.0
+            toView.transform = .identity
+            toView.frame = morphContainer.bounds
+            toView.alpha = 1.0
+            sourceSnapshot?.alpha = 0.0
+        }
+
+        animator.addCompletion { _ in
+            let cancelled = context.transitionWasCancelled
+            sourceView.alpha = originalSourceAlpha
+            dimmingView.removeFromSuperview()
+            sourceSnapshot?.removeFromSuperview()
+            toView.transform = .identity
+            toView.alpha = 1.0
+
+            if !cancelled {
+                toView.removeFromSuperview()
+                toView.frame = finalFrame
+                containerView.addSubview(toView)
+            } else {
+                toView.removeFromSuperview()
+            }
+            morphContainer.removeFromSuperview()
+            context.completeTransition(!cancelled)
+        }
+        animator.startAnimation()
+    }
+
+    private func animatePop(
+        containerView: UIView,
+        fromView: UIView,
+        toView: UIView,
+        finalFrame: CGRect,
+        sourceView: UIView,
+        sourceFrame: CGRect,
+        sourceRadius: CGFloat,
+        duration: TimeInterval,
+        context: UIViewControllerContextTransitioning
+    ) {
+        toView.frame = finalFrame
+        containerView.insertSubview(toView, belowSubview: fromView)
+
+        let dimmingView = UIView(frame: containerView.bounds)
+        dimmingView.backgroundColor = dimmingColor
+        dimmingView.alpha = 1.0
+        containerView.insertSubview(dimmingView, aboveSubview: toView)
+
+        let sourceSnapshot = sourceView.snapshotView(afterScreenUpdates: false)
+        let originalSourceAlpha = sourceView.alpha
+        sourceView.alpha = 0.0
+
+        let initialFrame = fromView.frame
+        let morphContainer = UIView(frame: initialFrame)
+        morphContainer.backgroundColor = .clear
+        morphContainer.clipsToBounds = true
+        morphContainer.layer.cornerRadius = 0.0
+        morphContainer.layer.cornerCurve = .continuous
+        containerView.addSubview(morphContainer)
+
+        fromView.removeFromSuperview()
+        fromView.frame = morphContainer.bounds
+        morphContainer.addSubview(fromView)
+
+        if let snapshot = sourceSnapshot {
+            snapshot.frame = morphContainer.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            snapshot.alpha = 0.0
+            morphContainer.addSubview(snapshot)
+        }
+
+        let targetScaleX = sourceFrame.width / max(initialFrame.width, 1.0)
+        let targetScaleY = sourceFrame.height / max(initialFrame.height, 1.0)
+
+        let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.86) {
+            dimmingView.alpha = 0.0
+            morphContainer.frame = sourceFrame
+            morphContainer.layer.cornerRadius = sourceRadius
+            fromView.transform = CGAffineTransform(scaleX: targetScaleX, y: targetScaleY)
+            fromView.center = CGPoint(x: sourceFrame.width * 0.5, y: sourceFrame.height * 0.5)
+            fromView.alpha = 0.0
+            sourceSnapshot?.alpha = 1.0
+        }
+
+        animator.addCompletion { _ in
+            let cancelled = context.transitionWasCancelled
+            sourceView.alpha = originalSourceAlpha
+            dimmingView.removeFromSuperview()
+            sourceSnapshot?.removeFromSuperview()
+            fromView.transform = .identity
+            fromView.alpha = 1.0
+
+            if cancelled {
+                fromView.removeFromSuperview()
+                fromView.frame = initialFrame
+                containerView.addSubview(fromView)
+                toView.removeFromSuperview()
+            } else {
+                fromView.removeFromSuperview()
+            }
+            morphContainer.removeFromSuperview()
+            context.completeTransition(!cancelled)
+        }
+        animator.startAnimation()
+    }
+}
+
+/// Attaches fluid iOS 18+ Apple TV-style poster zoom transitions and 120Hz spring card transitions on iOS 14–17.
 public enum MarcoZoomTransitionHelper {
     /// Configures `destination.preferredTransition = .zoom(...)` on iOS 18+ so the detail screen zooms
-    /// directly out of the tapped poster card, and performs a clean no-op on iOS 14–17.
+    /// directly out of the tapped poster card, and retains the source view provider for iOS 14–17 spring transitions.
     public static func configureZoomTransition(
         for destination: UIViewController,
         dimmingColor: UIColor? = nil,
         sourceViewProvider: @escaping () -> UIView?
     ) {
+        let box = MarcoZoomSourceProviderBox(
+            sourceViewProvider: sourceViewProvider,
+            dimmingColor: dimmingColor
+        )
+        objc_setAssociatedObject(
+            destination,
+            &marcoZoomSourceProviderAssocKey,
+            box,
+            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
+
         if #available(iOS 18.0, *) {
             let options = UIViewController.Transition.ZoomOptions()
             if let dimmingColor = dimmingColor {
@@ -214,7 +537,55 @@ public enum MarcoZoomTransitionHelper {
         }
     }
 
-    /// Configures zoom transition on iOS 18+ and pushes `destination` onto `navigationController`.
+    /// Supplies a 120Hz spring shared-card expand/collapse animator on iOS 14–17 for non-interactive push/pop.
+    /// Returns `nil` on iOS 18+ (where native `.zoom` runs), during interactive left-edge swipe pops, or
+    /// when no visible source view is available in the window.
+    public static func animationController(
+        for navigationController: UINavigationController,
+        operation: UINavigationController.Operation,
+        from fromVC: UIViewController,
+        to toVC: UIViewController
+    ) -> UIViewControllerAnimatedTransitioning? {
+        if #available(iOS 18.0, *) {
+            return nil
+        }
+
+        if operation == .pop,
+           let popState = navigationController.interactivePopGestureRecognizer?.state,
+           popState == .began || popState == .changed
+        {
+            return nil
+        }
+
+        let targetVC: UIViewController
+        switch operation {
+        case .push:
+            targetVC = toVC
+        case .pop:
+            targetVC = fromVC
+        default:
+            return nil
+        }
+
+        guard let box = objc_getAssociatedObject(targetVC, &marcoZoomSourceProviderAssocKey) as? MarcoZoomSourceProviderBox,
+              let sourceView = box.sourceViewProvider(),
+              sourceView.window != nil,
+              !sourceView.isHidden,
+              sourceView.alpha > 0.01,
+              sourceView.bounds.width > 1,
+              sourceView.bounds.height > 1
+        else {
+            return nil
+        }
+
+        return MarcoSpringCardTransitionAnimator(
+            operation: operation,
+            sourceView: sourceView,
+            dimmingColor: box.dimmingColor
+        )
+    }
+
+    /// Configures zoom transition on iOS 18+ (and spring card transition on iOS 14–17) and pushes `destination`.
     public static func push(
         _ destination: UIViewController,
         on navigationController: UINavigationController?,

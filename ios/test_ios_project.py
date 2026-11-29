@@ -793,6 +793,35 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertTrue((IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoGradientViews.swift").is_file())
         self.assertTrue((IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoResourceBrandIcons.swift").is_file())
 
+        # V3 guardrails: Home Rex seamless fusion & borderless top feather (zero blur header / bottom dissolve seam)
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("bottomDissolveLayer", home_src, "HomeViewController must not reintroduce per-cell bottomDissolveLayer seam")
+        self.assertNotIn("headerBlurView", home_src, "HomeViewController must not mount a top headerBlurView bar")
+        self.assertNotIn("headerHairline", home_src, "HomeViewController must not mount a top headerHairline separator")
+        self.assertIn("CinemaDepthTitleView", home_src, "HomeViewController hero must mount CinemaDepthTitleView")
+        self.assertIn("topEdgeFeatherLayer", home_src, "HomeViewController must use hairline-free topEdgeFeatherLayer")
+
+        # V3 guardrails: Rex sculpted 4 tab icons & oversized protruding Liquid Glass scrubbing loupe
+        self.assertIn("MarcoRexSculptedTabIconView", dock_src, "MarcoFloatingDockView must use MarcoRexSculptedTabIconView for left 4 tabs")
+        self.assertIn("scrubbingLoupeShadowView", dock_src, "MarcoFloatingDockView must expose oversized protruding scrubbingLoupeShadowView")
+        self.assertIn("cancelsTouchesInView = false", dock_src, "Dock long-press recognizer must keep cancelsTouchesInView = false for immediate scrubbing")
+
+        # V3 guardrails: required native core & UI feature modules exist
+        v3_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "JarDexAnalyzer.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "AppGetNativeClient.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskSearchSource.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "MacCmsHtmlFallbackSource.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "CinemaDepthTitleView.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "StudioRibbonHelixViewController.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoInlinePageHeaderView.swift",
+        )
+        for v3_src in v3_required_sources:
+            self.assertTrue(v3_src.is_file(), f"Missing required V3 source file: {v3_src.relative_to(IOS_DIR)}")
+
         # Verify Info.plist generator keeps 120Hz ProMotion enabled
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
         self.assertIn("CADisableMinimumFrameDurationOnPhone", prep_src)

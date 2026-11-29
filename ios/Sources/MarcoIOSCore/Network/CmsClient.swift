@@ -93,6 +93,11 @@ public final class CmsClient: @unchecked Sendable {
     private let cspBridge: CspBridge
     private let woggSource: WoggSource
     private let woggNetdiskSource: WoggNetdiskSource
+    private let appGetClient: AppGetNativeClient
+    private let netdiskSearchSource: NetdiskSearchSource
+    private let htmlFallbackSource: MacCmsHtmlFallbackSource
+    private let jarFallbackLock = NSLock()
+    private var jarFallbackRouteBySite: [String: JarFallbackRoute] = [:]
     private let jsHostLock = NSLock()
     private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
     private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
@@ -140,6 +145,9 @@ public final class CmsClient: @unchecked Sendable {
         self.cspBridge = CspBridge(session: effectiveSession)
         self.woggSource = WoggSource(httpClient: resilient, cloudShareClient: shareClient)
         self.woggNetdiskSource = WoggNetdiskSource(httpClient: resilient)
+        self.appGetClient = AppGetNativeClient(session: effectiveSession)
+        self.netdiskSearchSource = NetdiskSearchSource(session: effectiveSession)
+        self.htmlFallbackSource = MacCmsHtmlFallbackSource(session: effectiveSession)
         self.pythonHost = pythonHost
         self.catpawHost = catpawHost
         self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: effectiveSession)
@@ -984,7 +992,11 @@ public final class CmsClient: @unchecked Sendable {
             let src = try await loadPythonSource(for: site)
             payload = try await pythonHost.homeContent(site: site, scriptSource: src)
         } else if site.isCspRuleEngine {
-            payload = try await CspRuleEngines.homeContent(site: site, fetchText: makeTextFetcher())
+            payload = try await CspRuleEngines.homeContent(
+                site: site,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeTextFetcher()
+            )
         } else if site.isWoggSource {
             payload = try await woggSource.homeContent(
                 site: site,
@@ -993,15 +1005,35 @@ public final class CmsClient: @unchecked Sendable {
             )
         } else if site.isWoggNetdiskSource {
             payload = try await woggNetdiskSource.homeContent(site: site)
+        } else if site.isAppGetNativeSource {
+            payload = try await appGetClient.fetchHome(site: site)
+        } else if site.isNetdiskSearchSource {
+            payload = try await netdiskSearchSource.fetchHome(site: site)
         } else if site.isCspBridgeBuiltin {
             let result = try await cspBridge.homeContent(site: site)
             let listing = CmsListing(page: 1, pageCount: 1, videos: result.videos, filters: result.filters)
             payload = SiteHomePayload(categories: result.categories, listing: listing, filters: result.filters)
         } else if site.hasQuickJsAdapter {
-            switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): payload = try await host.homeContent(filter: true)
-            case .drpy(let host): payload = try await host.homeContent(filter: true)
+            do {
+                switch try await getOrCreateScriptHost(for: site) {
+                case .js(let host): payload = try await host.homeContent(filter: true)
+                case .drpy(let host): payload = try await host.homeContent(filter: true)
+                }
+            } catch {
+                if site.isGuardPortedSource, site.hasJarDexFallback,
+                   let fallbackPayload = try? await fetchHomeViaJarFallback(site: site)
+                {
+                    payload = fallbackPayload
+                } else {
+                    throw error
+                }
             }
+        } else if site.isMacCmsHtmlFallbackSource {
+            payload = try await htmlFallbackSource.fetchHome(site: site)
+        } else if site.hasJarDexFallback,
+                  let fallbackPayload = try? await fetchHomeViaJarFallback(site: site)
+        {
+            payload = fallbackPayload
         } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let gwConfig = storage.spiderGatewayConfig()
             let raw = try await gatewayClient.invoke(
@@ -1067,7 +1099,7 @@ public final class CmsClient: @unchecked Sendable {
         // Unified post-fetch fallback: if home returned categories but empty videos,
         // probe the first category (and second category for spider/script/T4/external adapters)
         // without throwing if the fallback itself fails.
-        if !site.isM3uVodApi && payload.listing.videos.isEmpty && !payload.categories.isEmpty {
+        if !site.isM3uVodApi && !site.isNetdiskSearchSource && payload.listing.videos.isEmpty && !payload.categories.isEmpty {
             let maxCategoryProbes = isClassicMacCms ? 1 : min(2, payload.categories.count)
             for idx in 0..<maxCategoryProbes {
                 let catId = payload.categories[idx].id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1140,7 +1172,14 @@ public final class CmsClient: @unchecked Sendable {
             return try await pythonHost.categoryContent(site: site, scriptSource: src, tid: categoryId, page: page, extend: filters)
         }
         if site.isCspRuleEngine {
-            return try await CspRuleEngines.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters, fetchText: makeTextFetcher())
+            return try await CspRuleEngines.categoryContent(
+                site: site,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeTextFetcher()
+            )
         }
         if site.isWoggSource {
             return try await woggSource.categoryContent(
@@ -1155,14 +1194,37 @@ public final class CmsClient: @unchecked Sendable {
         if site.isWoggNetdiskSource {
             return try await woggNetdiskSource.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters)
         }
+        if site.isAppGetNativeSource {
+            return try await appGetClient.fetchCategory(site: site, categoryId: categoryId, page: page, filters: filters)
+        }
+        if site.isNetdiskSearchSource {
+            return try await netdiskSearchSource.fetchCategory(site: site, categoryId: categoryId, page: page, filters: filters)
+        }
         if site.isCspBridgeBuiltin {
             return try await cspBridge.categoryContent(site: site, categoryId: categoryId, page: page, filters: filters)
         }
         if site.hasQuickJsAdapter {
-            switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): return try await host.categoryContent(tid: categoryId, page: page, filter: true, extend: filters)
-            case .drpy(let host): return try await host.categoryContent(tid: categoryId, page: page, filter: true, extend: filters)
+            do {
+                switch try await getOrCreateScriptHost(for: site) {
+                case .js(let host): return try await host.categoryContent(tid: categoryId, page: page, filter: true, extend: filters)
+                case .drpy(let host): return try await host.categoryContent(tid: categoryId, page: page, filter: true, extend: filters)
+                }
+            } catch {
+                if site.isGuardPortedSource, site.hasJarDexFallback,
+                   let fallbackListing = try? await fetchCategoryViaJarFallback(site: site, categoryId: categoryId, page: page, filters: filters)
+                {
+                    return fallbackListing
+                }
+                throw error
             }
+        }
+        if site.isMacCmsHtmlFallbackSource {
+            return try await htmlFallbackSource.fetchCategory(site: site, categoryId: categoryId, page: page, filters: filters)
+        }
+        if site.hasJarDexFallback,
+           let fallbackListing = try? await fetchCategoryViaJarFallback(site: site, categoryId: categoryId, page: page, filters: filters)
+        {
+            return fallbackListing
         }
         if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
@@ -1248,7 +1310,12 @@ public final class CmsClient: @unchecked Sendable {
                 detailed = video
             }
         } else if site.isCspRuleEngine {
-            detailed = try await CspRuleEngines.detailContent(site: site, video: video, fetchText: makeTextFetcher())
+            detailed = try await CspRuleEngines.detailContent(
+                site: site,
+                video: video,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeTextFetcher()
+            )
         } else if site.isWoggSource {
             detailed = try await woggSource.detailContent(
                 site: site,
@@ -1259,19 +1326,48 @@ public final class CmsClient: @unchecked Sendable {
             )
         } else if site.isWoggNetdiskSource {
             detailed = try await woggNetdiskSource.detailContent(site: site, video: video)
+        } else if site.isAppGetNativeSource {
+            detailed = mergeVideoFallback(
+                primary: try await appGetClient.fetchDetail(site: site, video: video),
+                fallback: video
+            )
+        } else if site.isNetdiskSearchSource {
+            detailed = mergeVideoFallback(
+                primary: try await netdiskSearchSource.fetchDetail(site: site, video: video),
+                fallback: video
+            )
         } else if site.isCspBridgeBuiltin {
             detailed = try await cspBridge.detailContent(site: site, video: video)
         } else if site.hasQuickJsAdapter {
-            let parsed: CmsVideo?
-            switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): parsed = try await host.detailContent(ids: [video.id])
-            case .drpy(let host): parsed = try await host.detailContent(ids: [video.id])
+            do {
+                let parsed: CmsVideo?
+                switch try await getOrCreateScriptHost(for: site) {
+                case .js(let host): parsed = try await host.detailContent(ids: [video.id])
+                case .drpy(let host): parsed = try await host.detailContent(ids: [video.id])
+                }
+                if let parsed = parsed {
+                    detailed = mergeVideoFallback(primary: parsed, fallback: video)
+                } else {
+                    detailed = video
+                }
+            } catch {
+                if site.isGuardPortedSource, site.hasJarDexFallback,
+                   let fallbackDetail = try? await fetchDetailViaJarFallback(site: site, video: video)
+                {
+                    detailed = mergeVideoFallback(primary: fallbackDetail, fallback: video)
+                } else {
+                    throw error
+                }
             }
-            if let parsed = parsed {
-                detailed = mergeVideoFallback(primary: parsed, fallback: video)
-            } else {
-                detailed = video
-            }
+        } else if site.isMacCmsHtmlFallbackSource {
+            detailed = mergeVideoFallback(
+                primary: try await htmlFallbackSource.fetchDetail(site: site, video: video),
+                fallback: video
+            )
+        } else if site.hasJarDexFallback,
+                  let fallbackDetail = try? await fetchDetailViaJarFallback(site: site, video: video)
+        {
+            detailed = mergeVideoFallback(primary: fallbackDetail, fallback: video)
         } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
@@ -1828,7 +1924,13 @@ public final class CmsClient: @unchecked Sendable {
             return try await pythonHost.searchContent(site: site, scriptSource: src, keyword: trimmed, page: page)
         }
         if site.isCspRuleEngine {
-            return try await CspRuleEngines.searchContent(site: site, keyword: trimmed, page: page, fetchText: makeTextFetcher())
+            return try await CspRuleEngines.searchContent(
+                site: site,
+                keyword: trimmed,
+                page: page,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeTextFetcher()
+            )
         }
         if site.isWoggSource {
             return try await woggSource.searchContent(
@@ -1842,14 +1944,37 @@ public final class CmsClient: @unchecked Sendable {
         if site.isWoggNetdiskSource {
             return try await woggNetdiskSource.searchContent(site: site, keyword: trimmed, page: page).videos
         }
+        if site.isAppGetNativeSource {
+            return try await appGetClient.search(site: site, keyword: trimmed, page: page)
+        }
+        if site.isNetdiskSearchSource {
+            return try await netdiskSearchSource.search(site: site, keyword: trimmed, page: page)
+        }
         if site.isCspBridgeBuiltin {
             return try await cspBridge.searchContent(site: site, keyword: trimmed, page: page).videos
         }
         if site.hasQuickJsAdapter {
-            switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): return try await host.searchContent(keyword: trimmed, quick: false, page: page)
-            case .drpy(let host): return try await host.searchContent(keyword: trimmed, quick: false, page: page)
+            do {
+                switch try await getOrCreateScriptHost(for: site) {
+                case .js(let host): return try await host.searchContent(keyword: trimmed, quick: false, page: page)
+                case .drpy(let host): return try await host.searchContent(keyword: trimmed, quick: false, page: page)
+                }
+            } catch {
+                if site.isGuardPortedSource, site.hasJarDexFallback,
+                   let fallbackResults = try? await searchViaJarFallback(site: site, keyword: trimmed, page: page)
+                {
+                    return fallbackResults
+                }
+                throw error
             }
+        }
+        if site.isMacCmsHtmlFallbackSource {
+            return try await htmlFallbackSource.search(site: site, keyword: trimmed, page: page)
+        }
+        if site.hasJarDexFallback,
+           let fallbackResults = try? await searchViaJarFallback(site: site, keyword: trimmed, page: page)
+        {
+            return fallbackResults
         }
         if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
@@ -2052,8 +2177,19 @@ public final class CmsClient: @unchecked Sendable {
         var mergedHeaders = LiveCatalogParser.mergeHeaders([site.headers, episode.headers])
         var forceParseOrSniff = false
 
-        if site.isCspBridgeBuiltin,
-           let bridgeResolved = try await cspBridge.resolvePlayUrl(site: site, episodeUrl: urlStr)
+        let lowerUrlStr = urlStr.lowercased()
+        if lowerUrlStr.hasPrefix("mmappget://") || (site.isAppGetNativeSource && !episode.isDirectPlayable) {
+            if let resolved = try await appGetClient.resolvePlayUrl(site: site, episodeUrl: urlStr) {
+                urlStr = resolved.url
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+            }
+        } else if lowerUrlStr.hasPrefix("mmhtml://") || (site.isMacCmsHtmlFallbackSource && !episode.isDirectPlayable) {
+            if let resolved = try await htmlFallbackSource.resolvePlayUrl(site: site, episodeUrl: urlStr) {
+                urlStr = resolved.url
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+            }
+        } else if site.isCspBridgeBuiltin,
+                  let bridgeResolved = try await cspBridge.resolvePlayUrl(site: site, episodeUrl: urlStr)
         {
             urlStr = bridgeResolved.url
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, bridgeResolved.headers])
@@ -2084,18 +2220,39 @@ public final class CmsClient: @unchecked Sendable {
             if resolved.parse != 0 { forceParseOrSniff = true }
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
         } else if site.isCspRuleEngine && !episode.isDirectPlayable {
-            let resolved = try await CspRuleEngines.resolvePlayUrl(site: site, episodeUrl: urlStr, fetchText: makeTextFetcher())
+            let resolved = try await CspRuleEngines.resolvePlayUrl(
+                site: site,
+                episodeUrl: urlStr,
+                jarBytesFetcher: makeBytesFetcher(),
+                fetchText: makeTextFetcher()
+            )
             urlStr = resolved.url
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
         } else if site.hasQuickJsAdapter && (!episode.isDirectPlayable || episode.isScriptEpisode) {
-            let resolved: JsResolvedPlayStream
-            switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
-            case .drpy(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
+            do {
+                let resolved: JsResolvedPlayStream
+                switch try await getOrCreateScriptHost(for: site) {
+                case .js(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
+                case .drpy(let host): resolved = try await host.playerContent(flag: effectiveFlag, id: urlStr)
+                }
+                if !resolved.url.isEmpty { urlStr = resolved.url }
+                if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
+                mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+            } catch {
+                if site.isGuardPortedSource, site.hasJarDexFallback,
+                   let fallbackResolved = try? await resolvePlayViaJarFallback(site: site, episodeUrl: urlStr)
+                {
+                    urlStr = fallbackResolved.url
+                    mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
+                } else {
+                    throw error
+                }
             }
-            if !resolved.url.isEmpty { urlStr = resolved.url }
-            if resolved.parse != 0 || resolved.jx != 0 { forceParseOrSniff = true }
-            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
+        } else if site.hasJarDexFallback && !episode.isDirectPlayable,
+                  let fallbackResolved = try? await resolvePlayViaJarFallback(site: site, episodeUrl: urlStr)
+        {
+            urlStr = fallbackResolved.url
+            mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, fallbackResolved.headers])
         } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
             let raw = try await gatewayClient.invoke(
                 config: storage.spiderGatewayConfig(),
@@ -2427,11 +2584,242 @@ public final class CmsClient: @unchecked Sendable {
         return extra
     }
 
-    // MARK: - Private Script Host & Parse Helpers
+    // MARK: - Private Script Host, Dynamic JAR Fallback & Parse Helpers
 
     private enum ScriptHost {
         case js(JsSourceHost)
         case drpy(DrpySourceHost)
+    }
+
+    private enum JarFallbackRoute: Sendable {
+        case ruleAsset(String)
+        case appGet(AppGetNativeClient.AppGetConfig)
+        case cspApp(CmsSite)
+        case html([String])
+    }
+
+    private static func looksLikeDeclarativeRuleJson(_ obj: [String: Any]) -> Bool {
+        let ruleKeys = [
+            "分类url", "分类链接", "主页url", "数组", "列表数组规则", "首页片单列表数组规则",
+            "分类列表数组规则", "homeVodNode", "cateNode", "cateManual", "dtUrlNode",
+            "jiequshuzuqian", "zhuyejiequshuzuqian", "fenlei", "bfjiequshuzuqian",
+            "find_rule", "sdetail_find_rule", "class_name",
+        ]
+        return ruleKeys.contains { obj[$0] != nil }
+    }
+
+    private func resolveJarFallbackRoute(for site: CmsSite) async -> JarFallbackRoute? {
+        jarFallbackLock.lock()
+        let cached = jarFallbackRouteBySite[site.key]
+        jarFallbackLock.unlock()
+        if let cached = cached {
+            return cached
+        }
+
+        let pluginRef = site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pluginRef.isEmpty else { return nil }
+        guard let fetched = try? await JarDexAnalyzer.fetchJarBytes(
+            reference: pluginRef,
+            headers: site.headers,
+            fetcher: makeBytesFetcher()
+        ) else {
+            return nil
+        }
+
+        let route: JarFallbackRoute?
+        if let ruleText = JarDexAnalyzer.extractRuleAsset(
+            jarData: fetched.data,
+            api: site.api,
+            siteKey: site.sourceKey,
+            siteName: site.name,
+            extHint: site.ext
+        ),
+           let data = ConfigDecoder.stripJsonComments(ruleText).data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           Self.looksLikeDeclarativeRuleJson(obj)
+        {
+            route = .ruleAsset(ruleText)
+        } else {
+            let analysis = JarDexAnalyzer.analyze(
+                jarData: fetched.data,
+                api: site.api,
+                siteKey: site.sourceKey,
+                siteName: site.name
+            )
+            let hasAppGetPath = analysis.apiPaths.contains(where: { p in
+                let l = p.lowercased()
+                return l.contains("initv119") || l.contains("getappapi") || l.contains("qijiappapi")
+            }) || analysis.allExtractedUrls.contains(where: { u in
+                let l = u.lowercased()
+                return l.contains("initv119") || l.contains("getappapi") || l.contains("qijiappapi")
+            })
+
+            let appApiUrl = analysis.allExtractedUrls.first(where: { u in
+                let l = u.lowercased()
+                return l.contains("api.php/app")
+                    || l.contains("xgapp.php")
+                    || l.contains("api.php/v1.vod")
+                    || l.contains("api.php/v2.vod")
+                    || l.contains("api.php/provide/vod")
+            })
+
+            if hasAppGetPath, let firstOrigin = analysis.candidateDomains.first {
+                let isQiji = analysis.apiPaths.contains(where: { $0.lowercased().contains("qijiappapi") })
+                    || analysis.allExtractedUrls.contains(where: { $0.lowercased().contains("qijiappapi") })
+                let key = analysis.aesKeys.first ?? ""
+                let iv = analysis.aesIvs.first ?? key
+                let ua = analysis.userAgents.first ?? site.ua
+                route = .appGet(
+                    AppGetNativeClient.AppGetConfig(
+                        origin: firstOrigin,
+                        dataKey: key,
+                        dataIv: iv,
+                        flavor: isQiji ? .qiji : .getApp,
+                        ua: ua
+                    )
+                )
+            } else if let appApiUrl = appApiUrl {
+                var synth = site
+                synth.ext = appApiUrl
+                route = .cspApp(synth)
+            } else if !analysis.candidateDomains.isEmpty {
+                route = .html(analysis.candidateDomains)
+            } else {
+                route = nil
+            }
+        }
+
+        if let route = route {
+            jarFallbackLock.lock()
+            if jarFallbackRouteBySite.count >= 64, let oldest = jarFallbackRouteBySite.keys.first {
+                jarFallbackRouteBySite.removeValue(forKey: oldest)
+            }
+            jarFallbackRouteBySite[site.key] = route
+            jarFallbackLock.unlock()
+        }
+        return route
+    }
+
+    private func parseRuleDict(_ ruleText: String) -> [String: Any]? {
+        guard let data = ConfigDecoder.stripJsonComments(ruleText).data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return obj
+    }
+
+    private func fetchHomeViaJarFallback(site: CmsSite) async throws -> SiteHomePayload? {
+        guard let route = await resolveJarFallbackRoute(for: site) else { return nil }
+        switch route {
+        case .ruleAsset(let ruleText):
+            guard let rule = parseRuleDict(ruleText) else { return nil }
+            return try await CspRuleEngines.homeContent(site: site, preloadedRule: rule, fetchText: makeTextFetcher())
+        case .appGet(let cfg):
+            return try await appGetClient.fetchHome(site: site, overrideConfig: cfg)
+        case .cspApp(let synth):
+            let res = try await cspBridge.homeContent(site: synth)
+            let listing = CmsListing(page: 1, pageCount: 1, videos: res.videos, filters: res.filters)
+            return SiteHomePayload(categories: res.categories, listing: listing, filters: res.filters)
+        case .html(let origins):
+            return try await htmlFallbackSource.fetchHome(site: site, overrideOrigins: origins)
+        }
+    }
+
+    private func fetchCategoryViaJarFallback(
+        site: CmsSite,
+        categoryId: String,
+        page: Int,
+        filters: [String: String]
+    ) async throws -> CmsListing? {
+        guard let route = await resolveJarFallbackRoute(for: site) else { return nil }
+        switch route {
+        case .ruleAsset(let ruleText):
+            guard let rule = parseRuleDict(ruleText) else { return nil }
+            return try await CspRuleEngines.categoryContent(
+                site: site,
+                preloadedRule: rule,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                fetchText: makeTextFetcher()
+            )
+        case .appGet(let cfg):
+            return try await appGetClient.fetchCategory(
+                site: site,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                overrideConfig: cfg
+            )
+        case .cspApp(let synth):
+            return try await cspBridge.categoryContent(site: synth, categoryId: categoryId, page: page, filters: filters)
+        case .html(let origins):
+            return try await htmlFallbackSource.fetchCategory(
+                site: site,
+                categoryId: categoryId,
+                page: page,
+                filters: filters,
+                overrideOrigins: origins
+            )
+        }
+    }
+
+    private func fetchDetailViaJarFallback(site: CmsSite, video: CmsVideo) async throws -> CmsVideo? {
+        guard let route = await resolveJarFallbackRoute(for: site) else { return nil }
+        switch route {
+        case .ruleAsset(let ruleText):
+            guard let rule = parseRuleDict(ruleText) else { return nil }
+            return try await CspRuleEngines.detailContent(site: site, preloadedRule: rule, video: video, fetchText: makeTextFetcher())
+        case .appGet(let cfg):
+            return try await appGetClient.fetchDetail(site: site, video: video, overrideConfig: cfg)
+        case .cspApp(let synth):
+            return try await cspBridge.detailContent(site: synth, video: video)
+        case .html(let origins):
+            return try await htmlFallbackSource.fetchDetail(site: site, video: video, overrideOrigins: origins)
+        }
+    }
+
+    private func searchViaJarFallback(site: CmsSite, keyword: String, page: Int) async throws -> [CmsVideo]? {
+        guard let route = await resolveJarFallbackRoute(for: site) else { return nil }
+        switch route {
+        case .ruleAsset(let ruleText):
+            guard let rule = parseRuleDict(ruleText) else { return nil }
+            return try await CspRuleEngines.searchContent(
+                site: site,
+                preloadedRule: rule,
+                keyword: keyword,
+                page: page,
+                fetchText: makeTextFetcher()
+            )
+        case .appGet(let cfg):
+            return try await appGetClient.search(site: site, keyword: keyword, page: page, overrideConfig: cfg)
+        case .cspApp(let synth):
+            return try await cspBridge.searchContent(site: synth, keyword: keyword, page: page).videos
+        case .html(let origins):
+            return try await htmlFallbackSource.search(site: site, keyword: keyword, page: page, overrideOrigins: origins)
+        }
+    }
+
+    private func resolvePlayViaJarFallback(
+        site: CmsSite,
+        episodeUrl: String
+    ) async throws -> (url: String, headers: [String: String])? {
+        guard let route = await resolveJarFallbackRoute(for: site) else { return nil }
+        switch route {
+        case .ruleAsset(let ruleText):
+            guard let rule = parseRuleDict(ruleText) else { return nil }
+            return try await CspRuleEngines.resolvePlayUrl(
+                site: site,
+                preloadedRule: rule,
+                episodeUrl: episodeUrl,
+                fetchText: makeTextFetcher()
+            )
+        case .appGet(let cfg):
+            return try await appGetClient.resolvePlayUrl(site: site, episodeUrl: episodeUrl, overrideConfig: cfg)
+        case .cspApp(let synth):
+            return try await cspBridge.resolvePlayUrl(site: synth, episodeUrl: episodeUrl)
+        case .html:
+            return try await htmlFallbackSource.resolvePlayUrl(site: site, episodeUrl: episodeUrl)
+        }
     }
 
     private func makeTextFetcher() -> CspTextFetcher {
@@ -2447,7 +2835,7 @@ public final class CmsClient: @unchecked Sendable {
             let (data, _) = try await self.fetchRawData(
                 from: url,
                 headers: headers,
-                maxBytes: GuardPluginExtractor.maxArtifactBytes
+                maxBytes: JarDexAnalyzer.maxJarBytes
             )
             return data
         }
@@ -2503,16 +2891,15 @@ public final class CmsClient: @unchecked Sendable {
         jsHostLock.unlock()
 
         if let adapter = site.guardAdapterKey,
-           let parsedRef = GuardPluginExtractor.parsePluginReference(site.pluginReference)
+           !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
-            let (jarBytes, _) = try await fetchRawData(
-                from: parsedRef.url,
+            let fetched = try await GuardPluginExtractor.fetchAndVerifyArtifact(
+                reference: site.pluginReference,
                 headers: site.headers,
-                maxBytes: GuardPluginExtractor.maxArtifactBytes
+                fetcher: makeBytesFetcher()
             )
-            try GuardPluginExtractor.verifyOptionalMd5(data: jarBytes, expectedMd5: parsedRef.expectedMd5)
             let extracted = try GuardPluginExtractor.extract(
-                artifactBytes: jarBytes,
+                artifactBytes: fetched.data,
                 adapter: adapter,
                 extension: site.rawExtension ?? (site.ext.isEmpty ? nil : site.ext)
             )
@@ -2707,7 +3094,9 @@ public final class CmsClient: @unchecked Sendable {
             doubanScore: primary.doubanScore ?? fallback.doubanScore,
             rtScore: primary.rtScore ?? fallback.rtScore,
             lines: primary.lines.isEmpty ? fallback.lines : primary.lines,
-            sourceWarnings: primary.sourceWarnings.isEmpty ? fallback.sourceWarnings : primary.sourceWarnings
+            sourceWarnings: primary.sourceWarnings.isEmpty ? fallback.sourceWarnings : primary.sourceWarnings,
+            backdropUrl: primary.backdropUrl.isEmpty ? fallback.backdropUrl : primary.backdropUrl,
+            logoUrl: primary.logoUrl.isEmpty ? fallback.logoUrl : primary.logoUrl
         )
     }
 
