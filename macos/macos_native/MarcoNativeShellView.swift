@@ -1883,22 +1883,24 @@ struct MarcoPosterImageView: View {
     return h > w * 1.04
   }
 
-  var body: some View {
-    let activeImage: NSImage?
+  private var resolvedActiveImage: NSImage? {
     if loadedKey == identityKey, let ready = loadedImage {
-      activeImage = ready
-    } else {
-      let syncCached = MarcoPosterImageCache.shared.cachedImageSync(
-        rawUrl: urlString,
-        title: title,
-        year: year,
-        preferHd: preferHd,
-        isLandscape: isLandscape,
-        tier: effectiveTier,
-        allowSmallerFallback: true
-      )
-      activeImage = syncCached ?? loadedImage
+      return ready
     }
+    let syncCached = MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: urlString,
+      title: title,
+      year: year,
+      preferHd: preferHd,
+      isLandscape: isLandscape,
+      tier: effectiveTier,
+      allowSmallerFallback: true
+    )
+    return syncCached ?? loadedImage
+  }
+
+  var body: some View {
+    let activeImage = resolvedActiveImage
 
     ZStack {
       posterPlaceholder
