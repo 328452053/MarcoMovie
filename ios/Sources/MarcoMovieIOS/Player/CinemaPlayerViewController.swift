@@ -1428,19 +1428,11 @@ public final class CinemaPlayerViewController: UIViewController,
         scrubPreviewBubble.contentView.addSubview(scrubPreviewLabel)
         hudContainerView.addSubview(scrubPreviewBubble)
 
-        let previewCenterX = scrubPreviewBubble.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 40)
-        previewCenterX.priority = .defaultHigh
-        scrubPreviewCenterXConstraint = previewCenterX
-
         NSLayoutConstraint.activate([
             scrubPreviewLabel.topAnchor.constraint(equalTo: scrubPreviewBubble.contentView.topAnchor, constant: 6),
             scrubPreviewLabel.bottomAnchor.constraint(equalTo: scrubPreviewBubble.contentView.bottomAnchor, constant: -6),
             scrubPreviewLabel.leadingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.leadingAnchor, constant: 12),
             scrubPreviewLabel.trailingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.trailingAnchor, constant: -12),
-            previewCenterX,
-            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
-            scrubPreviewBubble.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
         ])
 
         // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar
@@ -1532,6 +1524,10 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomVStack.spacing = 8
         bottomBarSurface.contentView.addSubview(bottomVStack)
 
+        let previewCenterX = scrubPreviewBubble.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 40)
+        previewCenterX.priority = .defaultHigh
+        scrubPreviewCenterXConstraint = previewCenterX
+
         NSLayoutConstraint.activate([
             bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.contentView.topAnchor, constant: 10),
             bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.contentView.bottomAnchor, constant: -10),
@@ -1541,6 +1537,11 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
             bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
             bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+
+            previewCenterX,
+            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
+            scrubPreviewBubble.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
         ])
 
         refreshDanmakuButtonAppearance()
