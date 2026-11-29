@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Pure UIKit/WebKit Netdisk OAuth/Cookie Authorization Modal (Quark / UC / Baidu / Ali / 115)
+// Marco Movie iOS — Pure UIKit/WebKit Netdisk OAuth/Cookie Authorization Modal (All 11 Mainstream Drives)
 
+import MarcoIOSCore
 import UIKit
 import WebKit
 
@@ -9,23 +10,49 @@ import WebKit
 public enum NetdiskDriveKind: String, CaseIterable, Sendable {
     case quark = "quark"
     case uc = "uc"
-    case baidu = "baidu"
     case ali = "ali"
+    case baidu = "baidu"
     case drive115 = "drive115"
+    case xunlei = "xunlei"
+    case guangya = "guangya"
+    case tianyi = "tianyi"
+    case yidong = "yidong"
+    case pan123 = "pan123"
+    case pikpak = "pikpak"
 
-    /// Flexible initializer accepting common provider identifiers (`quark`, `uc`, `baidu`, `ali`, `115`, `drive115`).
+    /// Canonical `NetdiskProvider.rawValue` key used by `NetdiskSessionValidator` and `IOSStorageManager`.
+    public var providerKey: String {
+        switch self {
+        case .drive115: return "115"
+        default: return rawValue
+        }
+    }
+
+    /// Flexible initializer accepting common provider identifiers and aliases across all 11 mainstream drives.
     public init?(identifier: String) {
         switch identifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "quark":
+        case "quark", "夸克":
             self = .quark
-        case "uc":
+        case "uc", "优汐":
             self = .uc
-        case "baidu":
-            self = .baidu
-        case "ali", "aliyun", "alipan":
+        case "ali", "aliyun", "alipan", "aliyundrive", "阿里":
             self = .ali
-        case "drive115", "115", "115pan":
+        case "baidu", "bd", "baidupan", "百度":
+            self = .baidu
+        case "drive115", "115", "115pan", "pan115":
             self = .drive115
+        case "xunlei", "xl", "thunder", "xunleipan", "迅雷":
+            self = .xunlei
+        case "guangya", "gy", "guangyapan", "光鸭":
+            self = .guangya
+        case "tianyi", "189", "cloud189", "ty", "tianyipan", "天翼":
+            self = .tianyi
+        case "yidong", "139", "caiyun", "yun139", "yd", "cmcc", "移动":
+            self = .yidong
+        case "pan123", "123", "123pan", "drive123", "123云盘":
+            self = .pan123
+        case "pikpak", "mypikpak", "pp":
+            self = .pikpak
         default:
             return nil
         }
@@ -35,9 +62,15 @@ public enum NetdiskDriveKind: String, CaseIterable, Sendable {
         switch self {
         case .quark: return "夸克网盘"
         case .uc: return "UC网盘"
-        case .baidu: return "百度网盘"
         case .ali: return "阿里云盘"
+        case .baidu: return "百度网盘"
         case .drive115: return "115网盘"
+        case .xunlei: return "迅雷云盘"
+        case .guangya: return "光鸭网盘"
+        case .tianyi: return "天翼云盘"
+        case .yidong: return "移动云盘"
+        case .pan123: return "123云盘"
+        case .pikpak: return "PikPak"
         }
     }
 
@@ -61,11 +94,37 @@ public enum NetdiskDriveKind: String, CaseIterable, Sendable {
             comps.host = "115.com"
             comps.path = "/"
             return comps.url?.absoluteString ?? ""
+        case .xunlei:
+            return "https://pan.xunlei.com/"
+        case .guangya:
+            return "https://pan.guangyapan.com/"
+        case .tianyi:
+            return "https://cloud.189.cn/"
+        case .yidong:
+            return "https://yun.139.com/"
+        case .pan123:
+            return "https://www.123pan.com/"
+        case .pikpak:
+            return "https://mypikpak.com/"
         }
     }
 
     public var prefersMobileUserAgent: Bool {
         self == .baidu || self == .ali
+    }
+
+    /// Drives whose web portals persist OAuth/JWT tokens in `localStorage` or XHR/fetch responses.
+    internal var usesTokenCaptureScript: Bool {
+        switch self {
+        case .xunlei, .guangya, .yidong, .pan123, .pikpak:
+            return true
+        default:
+            return false
+        }
+    }
+
+    internal var supportsLocalStorageTokenScan: Bool {
+        self == .ali || usesTokenCaptureScript
     }
 }
 
@@ -249,6 +308,171 @@ public final class NetdiskWebAuthViewController: UIViewController,
     })();
     """#
 
+    private static let genericTokenHookScript = #"""
+    (function() {
+      function post(payload) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.marcoAuth) {
+            window.webkit.messageHandlers.marcoAuth.postMessage(payload);
+          }
+        } catch (_) {}
+      }
+      function cleanToken(val) {
+        if (typeof val !== 'string') return '';
+        var s = val.trim();
+        if (s.toLowerCase().indexOf('bearer ') === 0) {
+          s = s.slice(7).trim();
+        }
+        if (s.length < 16 || s.length > 8192) return '';
+        if (s.indexOf('\r') !== -1 || s.indexOf('\n') !== -1) return '';
+        return s;
+      }
+      function inspectPayload(raw, keyHint) {
+        if (!raw) return;
+        var obj = raw;
+        if (typeof obj === 'string') {
+          var trimmed = obj.trim();
+          if (trimmed.charCodeAt(0) === 123) {
+            try { obj = JSON.parse(trimmed); } catch (_) { obj = trimmed; }
+          } else {
+            var direct = cleanToken(trimmed);
+            if (direct && keyHint) {
+              post({ type: 'tokenPayload', rawToken: direct, tokenKey: String(keyHint) });
+            }
+            return;
+          }
+        }
+        if (!obj || typeof obj !== 'object') return;
+        var d = obj.data && typeof obj.data === 'object' ? obj.data : obj;
+        var ti = obj.tokenInfo && typeof obj.tokenInfo === 'object' ? obj.tokenInfo : null;
+        var rt = cleanToken(
+          (ti && (ti.refresh_token || ti.refreshToken))
+          || obj.refresh_token || obj.refreshToken
+          || d.refresh_token || d.refreshToken || ''
+        );
+        var at = cleanToken(
+          (ti && (ti.access_token || ti.accessToken))
+          || obj.access_token || obj.accessToken
+          || d.access_token || d.accessToken
+          || obj.authorToken || d.authorToken
+          || obj.authToken || d.authToken
+          || obj.token || d.token || ''
+        );
+        if (rt || at) {
+          post({
+            type: 'tokenPayload',
+            refreshToken: rt,
+            accessToken: at,
+            tokenKey: String(keyHint || '')
+          });
+        }
+      }
+      function isTokenKey(k) {
+        if (!k) return false;
+        var kl = String(k).toLowerCase();
+        return kl.indexOf('credentials_') === 0
+          || kl === 'authortoken'
+          || kl === 'token'
+          || kl === 'access_token'
+          || kl === 'refresh_token'
+          || kl === 'auth_token'
+          || kl === 'authtoken'
+          || kl === 'authorization'
+          || kl === 'xunlei_token'
+          || kl === 'xl_token'
+          || kl === 'gy_token'
+          || kl === 'pikpak_token'
+          || kl === 'orches-c-token'
+          || kl === 'userinfo'
+          || kl === 'user_info';
+      }
+      try {
+        var origSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(k, v) {
+          try {
+            if (isTokenKey(k) && typeof v === 'string') inspectPayload(v, k);
+          } catch (_) {}
+          return origSetItem.apply(this, arguments);
+        };
+      } catch (_) {}
+      try {
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function(m, u) {
+          this.__marcoUrl = String(u || '').toLowerCase();
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function() {
+          this.addEventListener('load', function() {
+            try {
+              var u = this.__marcoUrl || '';
+              if (u.indexOf('token') !== -1 || u.indexOf('login') !== -1 || u.indexOf('oauth') !== -1 || u.indexOf('auth') !== -1 || u.indexOf('signin') !== -1) {
+                inspectPayload(this.responseText, 'xhr');
+              }
+            } catch (_) {}
+          });
+          return origSend.apply(this, arguments);
+        };
+      } catch (_) {}
+      try {
+        if (window.fetch) {
+          var origFetch = window.fetch;
+          window.fetch = function() {
+            var first = arguments[0];
+            var u = String(first && first.url ? first.url : first || '').toLowerCase();
+            return origFetch.apply(this, arguments).then(function(res) {
+              try {
+                if (u.indexOf('token') !== -1 || u.indexOf('login') !== -1 || u.indexOf('oauth') !== -1 || u.indexOf('auth') !== -1 || u.indexOf('signin') !== -1) {
+                  res.clone().text().then(function(txt) { inspectPayload(txt, 'fetch'); }).catch(function() {});
+                }
+              } catch (_) {}
+              return res;
+            });
+          };
+        }
+      } catch (_) {}
+    })();
+    """#
+
+    private static let localStorageScanScript = #"""
+    (function() {
+      var found = [];
+      function scan(storage) {
+        if (!storage) return;
+        try {
+          for (var i = 0; i < storage.length; i++) {
+            var k = storage.key(i);
+            if (!k) continue;
+            var kl = String(k).toLowerCase();
+            if (kl.indexOf('credentials_') === 0
+                || kl === 'token'
+                || kl === 'authortoken'
+                || kl === 'access_token'
+                || kl === 'refresh_token'
+                || kl === 'auth_token'
+                || kl === 'authtoken'
+                || kl === 'authorization'
+                || kl === 'xunlei_token'
+                || kl === 'xl_token'
+                || kl === 'gy_token'
+                || kl === 'pikpak_token'
+                || kl === 'orches-c-token'
+                || kl === 'userinfo'
+                || kl === 'user_info') {
+              var v = storage.getItem(k);
+              if (typeof v === 'string' && v.trim().length >= 16) {
+                found.push({ key: k, value: v.trim() });
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      scan(window.localStorage);
+      scan(window.sessionStorage);
+      return found;
+    })();
+    """#
+
     public let drive: NetdiskDriveKind
     public let initialUrlString: String
     public let qrUrlString: String
@@ -329,7 +553,7 @@ public final class NetdiskWebAuthViewController: UIViewController,
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
+        // Inherit dynamic appearance from window / MarcoThemeManager without locking a stale style.
         view.backgroundColor = MarcoColors.canvasBackground
         navigationItem.title = drive.authSheetTitle
         navigationItem.largeTitleDisplayMode = .never
@@ -373,6 +597,10 @@ public final class NetdiskWebAuthViewController: UIViewController,
         } else if drive == .baidu {
             contentController.addUserScript(
                 WKUserScript(source: Self.baiduAppJumpScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+        } else if drive.usesTokenCaptureScript {
+            contentController.addUserScript(
+                WKUserScript(source: Self.genericTokenHookScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
             )
         }
         config.userContentController = contentController
@@ -507,6 +735,18 @@ public final class NetdiskWebAuthViewController: UIViewController,
             return "登录 115 网盘账号或扫码授权后，将自动捕获会话凭证并同步返回"
         case .quark, .uc:
             return "登录完成后将自动同步网盘状态并返回"
+        case .xunlei:
+            return "登录迅雷云盘账号或扫码后，将自动捕获 Cookie / Token 凭证并返回"
+        case .guangya:
+            return "登录光鸭网盘账号后，将自动捕获会话 Cookie / Token 并同步返回"
+        case .tianyi:
+            return "登录天翼云盘（189）账号或扫码后，将自动捕获会话 Cookie 并返回"
+        case .yidong:
+            return "登录移动云盘（139）账号或验证码登录后，将自动捕获凭证并返回"
+        case .pan123:
+            return "登录 123 云盘账号后，将自动捕获 authorToken 与会话凭证并返回"
+        case .pikpak:
+            return "登录 PikPak 账号后，将自动捕获 OAuth Token 与会话凭证并返回"
         }
     }
 
@@ -536,6 +776,7 @@ public final class NetdiskWebAuthViewController: UIViewController,
             )
         }
         inspectCookies()
+        inspectLocalStorageTokens()
     }
 
     // MARK: - WKWebView Delegates
@@ -596,6 +837,7 @@ public final class NetdiskWebAuthViewController: UIViewController,
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         inspectCookies()
+        inspectLocalStorageTokens()
     }
 
     public func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
@@ -612,15 +854,200 @@ public final class NetdiskWebAuthViewController: UIViewController,
             return
         }
         if type == "credential", let cred = body["credential"] as? String, !cred.isEmpty {
-            MarcoHaptics.success()
-            finish(with: .credential(cred), dismissModal: true)
+            _ = acceptCredentialIfUsable([cred])
         } else if type == "bizExt", let biz = body["bizExt"] as? String, !biz.isEmpty {
             MarcoHaptics.success()
             finish(with: .bizExt(biz), dismissModal: true)
+        } else if type == "tokenPayload" {
+            let rt = (body["refreshToken"] as? String) ?? ""
+            let at = (body["accessToken"] as? String) ?? ""
+            let raw = (body["rawToken"] as? String) ?? ""
+            let key = (body["tokenKey"] as? String) ?? ""
+            handleTokenPayload(refreshToken: rt, accessToken: at, rawToken: raw, tokenKey: key)
         }
     }
 
-    // MARK: - Cookie Evaluation (All 5 Providers)
+    // MARK: - Unified Validation & Token Extraction (All 11 Providers)
+
+    @discardableResult
+    private func acceptCredentialIfUsable(_ candidates: [String]) -> Bool {
+        guard !completed else { return false }
+        let key = drive.providerKey
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let normalized = NetdiskSessionValidator.normalizeCredential(
+                driveKey: key,
+                rawCredential: trimmed
+            )
+            if NetdiskSessionValidator.isUsable(driveKey: key, credential: normalized) {
+                MarcoHaptics.success()
+                finish(with: .credential(normalized), dismissModal: true)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func cleanBearerToken(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("bearer ") {
+            s = String(s.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard s.count >= 16, s.count <= 8_192, !s.contains("\r"), !s.contains("\n") else {
+            return ""
+        }
+        return s
+    }
+
+    private func handleTokenPayload(
+        refreshToken: String,
+        accessToken: String,
+        rawToken: String,
+        tokenKey: String
+    ) {
+        guard !completed else { return }
+        let rt = cleanBearerToken(refreshToken)
+        let at = cleanBearerToken(accessToken)
+        let raw = cleanBearerToken(rawToken)
+        let primary = !rt.isEmpty ? rt : (!at.isEmpty ? at : raw)
+        guard !primary.isEmpty else { return }
+
+        var candidates: [String] = []
+        switch drive {
+        case .ali:
+            if !rt.isEmpty {
+                candidates.append("ali_token=\(rt)")
+            }
+        case .xunlei:
+            if !at.isEmpty && !rt.isEmpty {
+                candidates.append("access_token=\(at); refresh_token=\(rt)")
+            }
+            if !rt.isEmpty {
+                candidates.append("refresh_token=\(rt)")
+                candidates.append("xunlei_token=\(rt)")
+                candidates.append(rt)
+            }
+            if !at.isEmpty {
+                candidates.append("access_token=\(at)")
+                candidates.append("token=\(at)")
+                candidates.append(at)
+            }
+            if !raw.isEmpty {
+                candidates.append("token=\(raw)")
+                candidates.append(raw)
+            }
+        case .guangya:
+            if !at.isEmpty {
+                candidates.append("token=\(at)")
+                candidates.append("gy_token=\(at)")
+                candidates.append(at)
+            }
+            if !rt.isEmpty {
+                candidates.append("refresh_token=\(rt)")
+                candidates.append(rt)
+            }
+            if !raw.isEmpty {
+                candidates.append("token=\(raw)")
+                candidates.append(raw)
+            }
+        case .yidong:
+            let tok = !at.isEmpty ? at : (!raw.isEmpty ? raw : rt)
+            if tokenKey.lowercased() == "orches-c-token" {
+                candidates.append("ORCHES-C-TOKEN=\(tok)")
+            }
+            candidates.append("authorization=\(tok)")
+            candidates.append("token=\(tok)")
+            candidates.append(tok)
+        case .pan123:
+            let tok = !at.isEmpty ? at : (!raw.isEmpty ? raw : rt)
+            candidates.append("authorToken=\(tok)")
+            candidates.append("token=\(tok)")
+            if !rt.isEmpty && rt != tok {
+                candidates.append("refresh_token=\(rt)")
+            }
+            candidates.append(tok)
+        case .pikpak:
+            if !at.isEmpty && !rt.isEmpty {
+                candidates.append("access_token=\(at); refresh_token=\(rt)")
+            }
+            if !rt.isEmpty {
+                candidates.append("refresh_token=\(rt)")
+                candidates.append("pikpak_token=\(rt)")
+                candidates.append(rt)
+            }
+            if !at.isEmpty {
+                candidates.append("access_token=\(at)")
+                candidates.append("token=\(at)")
+                candidates.append(at)
+            }
+            if !raw.isEmpty {
+                candidates.append("token=\(raw)")
+                candidates.append(raw)
+            }
+        default:
+            candidates.append("token=\(primary)")
+            candidates.append(primary)
+        }
+        _ = acceptCredentialIfUsable(candidates)
+    }
+
+    private func inspectLocalStorageTokens() {
+        guard !completed, drive.supportsLocalStorageTokenScan, let wv = webView else { return }
+        wv.evaluateJavaScript(Self.localStorageScanScript) { [weak self] result, _ in
+            guard let self = self, !self.completed,
+                  let entries = result as? [[String: Any]], !entries.isEmpty else {
+                return
+            }
+            for entry in entries {
+                guard !self.completed else { return }
+                let key = (entry["key"] as? String) ?? ""
+                let value = ((entry["value"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard value.count >= 16 else { continue }
+
+                if value.hasPrefix("{"),
+                   let data = value.data(using: .utf8),
+                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    let nestedData = (dict["data"] as? [String: Any]) ?? [:]
+                    let tokenInfo = (dict["tokenInfo"] as? [String: Any]) ?? [:]
+                    let pdsLogin = (dict["pds_login_result"] as? [String: Any]) ?? [:]
+
+                    let rt = (tokenInfo["refresh_token"] as? String)
+                        ?? (tokenInfo["refreshToken"] as? String)
+                        ?? (dict["refresh_token"] as? String)
+                        ?? (dict["refreshToken"] as? String)
+                        ?? (pdsLogin["refreshToken"] as? String)
+                        ?? (pdsLogin["refresh_token"] as? String)
+                        ?? (nestedData["refresh_token"] as? String)
+                        ?? (nestedData["refreshToken"] as? String)
+                        ?? ""
+                    let at = (tokenInfo["access_token"] as? String)
+                        ?? (tokenInfo["accessToken"] as? String)
+                        ?? (dict["access_token"] as? String)
+                        ?? (dict["accessToken"] as? String)
+                        ?? (dict["authorToken"] as? String)
+                        ?? (nestedData["authorToken"] as? String)
+                        ?? (dict["authToken"] as? String)
+                        ?? (nestedData["authToken"] as? String)
+                        ?? (dict["token"] as? String)
+                        ?? (nestedData["token"] as? String)
+                        ?? ""
+                    if !rt.isEmpty || !at.isEmpty {
+                        self.handleTokenPayload(refreshToken: rt, accessToken: at, rawToken: "", tokenKey: key)
+                    } else if self.drive == .ali,
+                              let biz = (dict["bizExt"] as? String) ?? (nestedData["bizExt"] as? String),
+                              biz.count >= 16 {
+                        MarcoHaptics.success()
+                        self.finish(with: .bizExt(biz), dismissModal: true)
+                    }
+                } else {
+                    self.handleTokenPayload(refreshToken: "", accessToken: value, rawToken: value, tokenKey: key)
+                }
+            }
+        }
+    }
+
+    // MARK: - Cookie Evaluation (All 11 Providers)
 
     private func inspectCookies() {
         guard !completed, let store = dataStore?.httpCookieStore else { return }
@@ -642,9 +1069,59 @@ public final class NetdiskWebAuthViewController: UIViewController,
             case .drive115:
                 self.evaluate115Cookies(valid)
             case .ali:
-                break
+                self.inspectLocalStorageTokens()
+            case .xunlei:
+                self.evaluateXunleiCookies(valid)
+                if !self.completed { self.inspectLocalStorageTokens() }
+            case .guangya:
+                self.evaluateGuangyaCookies(valid)
+                if !self.completed { self.inspectLocalStorageTokens() }
+            case .tianyi:
+                self.evaluateTianyiCookies(valid)
+            case .yidong:
+                self.evaluateYidongCookies(valid)
+                if !self.completed { self.inspectLocalStorageTokens() }
+            case .pan123:
+                self.evaluatePan123Cookies(valid)
+                if !self.completed { self.inspectLocalStorageTokens() }
+            case .pikpak:
+                self.evaluatePikpakCookies(valid)
+                if !self.completed { self.inspectLocalStorageTokens() }
             }
         }
+    }
+
+    private func domainMatches(_ rawDomain: String, suffixes: [String]) -> Bool {
+        let dom = rawDomain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        for suffix in suffixes {
+            if dom == suffix || dom.hasSuffix(".\(suffix)") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func collectCookies(_ valid: [HTTPCookie], domainSuffixes: [String]) -> [String: String] {
+        var map: [String: String] = [:]
+        for c in valid where domainMatches(c.domain, suffixes: domainSuffixes) {
+            map[c.name] = c.value
+        }
+        return map
+    }
+
+    private func formatCookieHeader(_ map: [String: String]) -> String {
+        map.keys.sorted().compactMap { key in
+            map[key].map { "\(key)=\($0)" }
+        }.joined(separator: "; ")
+    }
+
+    private func hasAnyNonEmptyCookie(_ map: [String: String], lowercaseNames: Set<String>) -> Bool {
+        for (name, val) in map where !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if lowercaseNames.contains(name.lowercased()) {
+                return true
+            }
+        }
+        return false
     }
 
     private func evaluateBaiduCookies(_ valid: [HTTPCookie]) {
@@ -727,55 +1204,28 @@ public final class NetdiskWebAuthViewController: UIViewController,
                 parts.append("\(key)=\(v)")
             }
         }
-        MarcoHaptics.success()
-        finish(with: .credential(parts.joined(separator: "; ")), dismissModal: true)
+        _ = acceptCredentialIfUsable([parts.joined(separator: "; ")])
     }
 
     private func evaluateQuarkCookies(_ valid: [HTTPCookie]) {
-        var map: [String: String] = [:]
-        for c in valid {
-            let dom = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            if dom == "quark.cn" || dom.hasSuffix(".quark.cn") {
-                map[c.name] = c.value
-            }
-        }
+        let map = collectCookies(valid, domainSuffixes: ["quark.cn"])
         guard let pus = map["__pus"], !pus.isEmpty,
               let puus = map["__puus"], !puus.isEmpty else {
             return
         }
-        let header = map.keys.sorted().compactMap { key in
-            map[key].map { "\(key)=\($0)" }
-        }.joined(separator: "; ")
-        MarcoHaptics.success()
-        finish(with: .credential(header), dismissModal: true)
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
     }
 
     private func evaluateUcCookies(_ valid: [HTTPCookie]) {
-        var map: [String: String] = [:]
-        for c in valid {
-            let dom = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            if dom == "uc.cn" || dom.hasSuffix(".uc.cn") {
-                map[c.name] = c.value
-            }
-        }
+        let map = collectCookies(valid, domainSuffixes: ["uc.cn"])
         let pus = map["__pus"] ?? ""
         let puus = map["__puus"] ?? ""
         guard !pus.isEmpty || !puus.isEmpty else { return }
-        let header = map.keys.sorted().compactMap { key in
-            map[key].map { "\(key)=\($0)" }
-        }.joined(separator: "; ")
-        MarcoHaptics.success()
-        finish(with: .credential(header), dismissModal: true)
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
     }
 
     private func evaluate115Cookies(_ valid: [HTTPCookie]) {
-        var map: [String: String] = [:]
-        for c in valid {
-            let dom = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-            if dom == "115.com" || dom.hasSuffix(".115.com") {
-                map[c.name] = c.value
-            }
-        }
+        let map = collectCookies(valid, domainSuffixes: ["115.com"])
         guard let uid = map["UID"], !uid.isEmpty,
               let cid = map["CID"], !cid.isEmpty,
               let seid = map["SEID"], !seid.isEmpty else {
@@ -789,8 +1239,70 @@ public final class NetdiskWebAuthViewController: UIViewController,
         if let kid = map["KID"], !kid.isEmpty {
             parts.append("KID=\(kid)")
         }
-        MarcoHaptics.success()
-        finish(with: .credential(parts.joined(separator: "; ")), dismissModal: true)
+        _ = acceptCredentialIfUsable([parts.joined(separator: "; ")])
+    }
+
+    private func evaluateXunleiCookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(valid, domainSuffixes: ["xunlei.com", "sandai.net", "xunleipan.com"])
+        let authKeys: Set<String> = [
+            "sessionid", "lsessionid", "loginkey", "xunlei_session", "credentials",
+            "xl_token", "xunlei_token", "access_token", "refresh_token",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
+    }
+
+    private func evaluateGuangyaCookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(valid, domainSuffixes: ["guangyapan.com", "guangya.com"])
+        let authKeys: Set<String> = [
+            "token", "auth_token", "access_token", "refresh_token",
+            "session", "sessionid", "gy_session", "gy_token", "satoken", "authorization",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
+    }
+
+    private func evaluateTianyiCookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(valid, domainSuffixes: ["189.cn"])
+        let authKeys: Set<String> = [
+            "cookie_login_user", "cookie_login_update", "session_key", "sessionkey",
+            "ssologinstate", "sson", "loginuser", "accesstoken",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
+    }
+
+    private func evaluateYidongCookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(valid, domainSuffixes: ["139.com"])
+        let authKeys: Set<String> = [
+            "orches-c-token", "orches-c-account", "orches-i-account-encrypt",
+            "authorization", "authtoken", "sso_token",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
+    }
+
+    private func evaluatePan123Cookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(
+            valid,
+            domainSuffixes: ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com"]
+        )
+        let authKeys: Set<String> = [
+            "authortoken", "ssotoken", "authorization", "token",
+            "access_token", "auth_token", "passport_token", "refresh_token",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
+    }
+
+    private func evaluatePikpakCookies(_ valid: [HTTPCookie]) {
+        let map = collectCookies(valid, domainSuffixes: ["mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.com"])
+        let authKeys: Set<String> = [
+            "access_token", "refresh_token", "authorization", "session", "session_id",
+            "pp_token", "pikpak_token", "auth_token",
+        ]
+        guard hasAnyNonEmptyCookie(map, lowercaseNames: authKeys) else { return }
+        _ = acceptCredentialIfUsable([formatCookieHeader(map)])
     }
 
     // MARK: - Teardown

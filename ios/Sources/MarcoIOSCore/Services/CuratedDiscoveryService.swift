@@ -706,7 +706,230 @@ public enum CuratedDiscoveryService {
         return nil
     }
 
-    private static func normalizeDoubanImageUrl(_ raw: String) -> String {
+    public struct DoubanCardSubtitleMeta: Equatable, Sendable {
+        public let year: String
+        public let area: String
+        public let tag: String
+        public let shortGenre: String
+        public let director: String
+        public let actor: String
+
+        public var hasStructuredMeta: Bool {
+            !year.isEmpty || !area.isEmpty || !tag.isEmpty || !director.isEmpty || !actor.isEmpty
+        }
+
+        public init(
+            year: String = "",
+            area: String = "",
+            tag: String = "",
+            shortGenre: String = "",
+            director: String = "",
+            actor: String = ""
+        ) {
+            self.year = year
+            self.area = area
+            self.tag = tag
+            self.shortGenre = shortGenre
+            self.director = director
+            self.actor = actor
+        }
+    }
+
+    private static let fourDigitYearRegex = try! NSRegularExpression(
+        pattern: #"(?:19|20)\d{2}"#,
+        options: []
+    )
+
+    private static func extractFourDigitYear(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let match = fourDigitYearRegex.firstMatch(in: trimmed, range: range),
+              let r = Range(match.range, in: trimmed)
+        else {
+            return ""
+        }
+        return String(trimmed[r])
+    }
+
+    private static func normalizeCreditNameList(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains(",") || trimmed.contains("，") || trimmed.contains("、") || trimmed.contains("/") {
+            let parts = trimmed
+                .components(separatedBy: CharacterSet(charactersIn: ",，、/"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return parts.joined(separator: ", ")
+        }
+        let hasCjk = trimmed.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+                || (0xF900...0xFAFF).contains(scalar.value)
+        }
+        let tokens = trimmed
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        if hasCjk {
+            return tokens.joined(separator: ", ")
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    private static func stringArray(_ raw: Any?) -> [String] {
+        guard let arr = raw as? [Any] else { return [] }
+        return arr.compactMap { entry -> String? in
+            if let s = entry as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            if let dict = entry as? [String: Any] {
+                let name = stringValue(dict["name"] ?? dict["title"])
+                return name.isEmpty ? nil : name
+            }
+            return nil
+        }
+    }
+
+    /// Parses Douban `card_subtitle` (e.g. `"2025 / 美国 / 科幻 冒险 / 导演名 / 演员A 演员B 演员C"`)
+    /// into clean structured `year`, `area`, `tag`, `director`, and `actor` fields.
+    public static func parseDoubanCardSubtitle(
+        _ rawSubtitle: String,
+        explicitYear: String = "",
+        explicitDirectors: [String] = [],
+        explicitActors: [String] = []
+    ) -> DoubanCardSubtitleMeta {
+        let cardSub = rawSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subParts = cardSub
+            .components(separatedBy: "/")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        var year = extractFourDigitYear(explicitYear)
+        var areaIndex = 1
+        if let first = subParts.first {
+            let firstYear = extractFourDigitYear(first)
+            if !firstYear.isEmpty {
+                if year.isEmpty { year = firstYear }
+                areaIndex = 1
+            } else {
+                areaIndex = 0
+            }
+        }
+        if year.isEmpty {
+            year = explicitYear.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let genreIndex = areaIndex + 1
+        let directorIndex = areaIndex + 2
+        let actorIndex = areaIndex + 3
+
+        let parsedArea: String = {
+            guard areaIndex < subParts.count else { return "" }
+            return subParts[areaIndex]
+                .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+        }()
+
+        var parsedTag = ""
+        var shortGenre = ""
+        if genreIndex < subParts.count {
+            let tokens = subParts[genreIndex]
+                .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+            parsedTag = tokens.joined(separator: " / ")
+            shortGenre = tokens.prefix(2).joined(separator: " / ")
+        }
+
+        var parsedDirector = explicitDirectors.joined(separator: ", ")
+        var parsedActor = explicitActors.joined(separator: ", ")
+
+        let isVarietyShow = parsedTag.contains("真人秀")
+            || parsedTag.contains("脱口秀")
+            || parsedTag.contains("综艺")
+            || parsedTag.contains("访谈")
+
+        if actorIndex < subParts.count {
+            if parsedDirector.isEmpty && directorIndex < subParts.count {
+                parsedDirector = normalizeCreditNameList(subParts[directorIndex])
+            }
+            if parsedActor.isEmpty {
+                let trailing = subParts[actorIndex...].joined(separator: " / ")
+                parsedActor = normalizeCreditNameList(trailing)
+            }
+        } else if directorIndex < subParts.count {
+            let trailing = subParts[directorIndex]
+            let normalizedTrailing = normalizeCreditNameList(trailing)
+            let nameCount = normalizedTrailing
+                .components(separatedBy: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .count
+            if isVarietyShow && nameCount >= 2 && parsedActor.isEmpty {
+                parsedActor = normalizedTrailing
+            } else if parsedDirector.isEmpty {
+                parsedDirector = normalizedTrailing
+            } else if parsedActor.isEmpty && normalizedTrailing != parsedDirector {
+                parsedActor = normalizedTrailing
+            }
+        }
+
+        return DoubanCardSubtitleMeta(
+            year: year,
+            area: parsedArea,
+            tag: parsedTag,
+            shortGenre: shortGenre,
+            director: parsedDirector,
+            actor: parsedActor
+        )
+    }
+
+    /// Extracts real plot/summary or honor tagline from a Douban item dictionary.
+    /// Never duplicates raw `card_subtitle` into `description` when structured fields were extracted.
+    public static func extractDoubanDescription(
+        from raw: [String: Any],
+        cardSubtitle: String,
+        hasStructuredMeta: Bool
+    ) -> String {
+        let trimmedSub = cardSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        for key in ["intro", "summary", "description"] {
+            let candidate = stringValue(raw[key])
+            if !candidate.isEmpty && candidate != trimmedSub {
+                return candidate
+            }
+        }
+        if let commentStr = raw["comment"] as? String {
+            let trimmed = commentStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != trimmedSub {
+                return trimmed
+            }
+        } else if let commentDict = raw["comment"] as? [String: Any] {
+            for key in ["comment", "text", "content", "description"] {
+                let candidate = stringValue(commentDict[key])
+                if !candidate.isEmpty && candidate != trimmedSub {
+                    return candidate
+                }
+            }
+        }
+        if let honors = raw["honor_infos"] as? [[String: Any]] {
+            for honor in honors {
+                let sub = stringValue(honor["subtitle"])
+                if !sub.isEmpty { return sub }
+                let title = stringValue(honor["title"])
+                if !title.isEmpty {
+                    let rank = (honor["rank"] as? NSNumber)?.intValue ?? 0
+                    return rank > 0 ? "\(title) 第\(rank)名" : title
+                }
+            }
+        }
+        if !hasStructuredMeta && !trimmedSub.isEmpty && !trimmedSub.contains("/") {
+            return trimmedSub
+        }
+        return ""
+    }
+
+    public static func normalizeDoubanImageUrl(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
         if s.hasPrefix("//") {
@@ -726,7 +949,13 @@ public enum CuratedDiscoveryService {
             comps.host = "img3.doubanio.com"
         }
         if comps.path.contains("/s_ratio_poster/") {
-            comps.path = comps.path.replacingOccurrences(of: "/s_ratio_poster/", with: "/m_ratio_poster/")
+            comps.path = comps.path.replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+        } else if comps.path.contains("/m_ratio_poster/") {
+            comps.path = comps.path.replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        } else if comps.path.contains("/view/photo/s/public/") {
+            comps.path = comps.path.replacingOccurrences(of: "/view/photo/s/public/", with: "/view/photo/l/public/")
+        } else if comps.path.contains("/view/photo/m/public/") {
+            comps.path = comps.path.replacingOccurrences(of: "/view/photo/m/public/", with: "/view/photo/l/public/")
         }
         if comps.path.lowercased().hasSuffix(".webp") {
             comps.path = String(comps.path.dropLast(5)) + ".jpg"
@@ -735,7 +964,7 @@ public enum CuratedDiscoveryService {
     }
 
     /// Parses both Douban Rexxar (`subject_collection_items`) and `new_search_subjects` (`data`)
-    /// JSON payloads into metadata-only `CmsVideo` entries and upgrades `/s_ratio_poster/` to `/m_ratio_poster/`.
+    /// JSON payloads into metadata-only `CmsVideo` entries and upgrades posters to HD `/l_ratio_poster/`.
     public static func parseDoubanDiscoveryJson(_ jsonData: Data, moduleId: String) -> [CmsVideo] {
         guard let decoded = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any],
               let rawList = (decoded["subject_collection_items"] ?? decoded["data"]) as? [[String: Any]]
@@ -794,42 +1023,31 @@ public enum CuratedDiscoveryService {
                 score = rateVal
             }
 
-            let year = stringValue(raw["year"])
             let cardSub = stringValue(raw["card_subtitle"])
-            var parsedArea = ""
-            var parsedGenre = ""
-            if !cardSub.isEmpty {
-                let subParts = cardSub
-                    .components(separatedBy: "/")
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                if subParts.count >= 2 { parsedArea = subParts[1] }
-                if subParts.count >= 3 {
-                    let tokens = subParts[2]
-                        .components(separatedBy: CharacterSet.whitespacesAndNewlines)
-                        .filter { !$0.isEmpty }
-                    parsedGenre = tokens.prefix(2).joined(separator: " / ")
-                }
-            }
-
-            let actorsRaw = (raw["actors"] ?? raw["casts"]) as? [Any] ?? []
-            let actor = actorsRaw
-                .compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: ", ")
+            let parsedMeta = parseDoubanCardSubtitle(
+                cardSub,
+                explicitYear: stringValue(raw["year"]),
+                explicitDirectors: stringArray(raw["directors"]),
+                explicitActors: stringArray(raw["actors"] ?? raw["casts"])
+            )
+            let plotDescription = extractDoubanDescription(
+                from: raw,
+                cardSubtitle: cardSub,
+                hasStructuredMeta: parsedMeta.hasStructuredMeta
+            )
 
             let remarks: String
             if let s = score {
                 remarks = String(format: "豆瓣 %.1f", s)
-            } else if !parsedGenre.isEmpty {
-                remarks = parsedGenre
+            } else if !parsedMeta.shortGenre.isEmpty {
+                remarks = parsedMeta.shortGenre
             } else {
-                remarks = year
+                remarks = parsedMeta.year
             }
 
             let videoId = !id.isEmpty ? "curated:\(moduleId):\(id)" : "curated:\(moduleId):\(out.count)"
             if !backdrop.isEmpty { newBackdrops[videoId] = backdrop }
-            if !parsedGenre.isEmpty { newGenres[videoId] = parsedGenre }
+            if !parsedMeta.shortGenre.isEmpty { newGenres[videoId] = parsedMeta.shortGenre }
 
             out.append(
                 CmsVideo(
@@ -837,10 +1055,12 @@ public enum CuratedDiscoveryService {
                     title: title,
                     poster: poster,
                     remarks: remarks,
-                    year: year,
-                    area: parsedArea,
-                    actor: actor,
-                    description: cardSub,
+                    year: parsedMeta.year,
+                    area: parsedMeta.area,
+                    actor: parsedMeta.actor,
+                    director: parsedMeta.director,
+                    description: plotDescription,
+                    tag: parsedMeta.tag,
                     doubanScore: score,
                     backdropUrl: backdrop
                 )
@@ -926,6 +1146,7 @@ public enum CuratedDiscoveryService {
         if !v.year.isEmpty { out["year"] = v.year }
         if !v.area.isEmpty { out["area"] = v.area }
         if !v.actor.isEmpty { out["actor"] = v.actor }
+        if !v.director.isEmpty { out["director"] = v.director }
         if !v.description.isEmpty { out["description"] = v.description }
         if !v.tag.isEmpty { out["tag"] = v.tag }
         if let score = v.doubanScore { out["doubanScore"] = score }
@@ -944,6 +1165,7 @@ public enum CuratedDiscoveryService {
             year: stringValue(dict["year"]),
             area: stringValue(dict["area"]),
             actor: stringValue(dict["actor"]),
+            director: stringValue(dict["director"]),
             description: stringValue(dict["description"]),
             tag: stringValue(dict["tag"]),
             doubanScore: (dict["doubanScore"] as? NSNumber)?.doubleValue,

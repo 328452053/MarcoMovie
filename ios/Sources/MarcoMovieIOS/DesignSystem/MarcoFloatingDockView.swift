@@ -592,6 +592,8 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         let rexIconView: MarcoRexSculptedTabIconView
         let titleLabel = UILabel()
         private let stack = UIStackView()
+        private var iconWidthConstraint: NSLayoutConstraint?
+        private var iconHeightConstraint: NSLayoutConstraint?
 
         init(section: AppSection, identifier: String) {
             self.section = section
@@ -625,19 +627,31 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             stack.addArrangedSubview(rexIconView)
             stack.addArrangedSubview(titleLabel)
 
+            let iconW = rexIconView.widthAnchor.constraint(equalToConstant: 26)
+            let iconH = rexIconView.heightAnchor.constraint(equalToConstant: 24)
+            iconWidthConstraint = iconW
+            iconHeightConstraint = iconH
+
             NSLayoutConstraint.activate([
                 stack.centerXAnchor.constraint(equalTo: centerXAnchor),
                 stack.centerYAnchor.constraint(equalTo: centerYAnchor),
                 stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
                 stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
-                rexIconView.widthAnchor.constraint(equalToConstant: 26),
-                rexIconView.heightAnchor.constraint(equalToConstant: 24),
+                iconW,
+                iconH,
             ])
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
+        }
+
+        func setCompactLandscape(_ compact: Bool) {
+            stack.spacing = compact ? 1.5 : 2.0
+            titleLabel.font = UIFont.systemFont(ofSize: compact ? 9.5 : 10.5, weight: .semibold)
+            iconWidthConstraint?.constant = compact ? 22 : 26
+            iconHeightConstraint?.constant = compact ? 20 : 24
         }
 
         func updateSelected(_ selected: Bool, activeTint: UIColor, inactiveTint: UIColor) {
@@ -680,7 +694,22 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
     private let effectView: UIVisualEffectView
     private let restingSelectionPill = UIView()
     private let slotsStack = UIStackView()
+    private var slotsStackTopConstraint: NSLayoutConstraint?
+    private var slotsStackBottomConstraint: NSLayoutConstraint?
     private var slotViews: [SlotView] = []
+
+    var isCompactLandscape: Bool = false {
+        didSet {
+            guard isCompactLandscape != oldValue else { return }
+            let pad: CGFloat = isCompactLandscape ? 3 : 4
+            slotsStackTopConstraint?.constant = pad
+            slotsStackBottomConstraint?.constant = -pad
+            for slot in slotViews {
+                slot.setCompactLandscape(isCompactLandscape)
+            }
+            setNeedsLayout()
+        }
+    }
 
     /// Top-Z protruding Liquid Glass scrubbing loupe mounted directly on `self` (unclipped by `effectView`).
     let scrubbingLoupeShadowView = UIView()
@@ -760,7 +789,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         effectView.backgroundColor = .clear
         effectView.isUserInteractionEnabled = false
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
             effectView.cornerConfiguration = .capsule()
         } else {
             effectView.layer.cornerCurve = .continuous
@@ -828,14 +857,19 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         scrubbingLoupeSpecularLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         scrubbingLoupeGlassView.contentView.layer.addSublayer(scrubbingLoupeSpecularLayer)
 
+        let stackTop = slotsStack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor, constant: 4)
+        let stackBottom = slotsStack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor, constant: -4)
+        slotsStackTopConstraint = stackTop
+        slotsStackBottomConstraint = stackBottom
+
         NSLayoutConstraint.activate([
             effectView.topAnchor.constraint(equalTo: topAnchor),
             effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
             effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
             effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            slotsStack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor, constant: 4),
-            slotsStack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor, constant: -4),
+            stackTop,
+            stackBottom,
             slotsStack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor, constant: 5),
             slotsStack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor, constant: -5),
         ])
@@ -1079,7 +1113,8 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         let clamped = max(0.0, min(slotPosition, CGFloat(slotViews.count - 1)))
         let insetX: CGFloat = 2.0
         let width = max(slotW - insetX * 2.0, 36.0)
-        let height = max(stackFrame.height, 44.0)
+        let minPillH: CGFloat = isCompactLandscape ? 38.0 : 44.0
+        let height = max(stackFrame.height, minPillH)
         let centerX = stackFrame.minX + (clamped + 0.5) * slotW
         let centerY = stackFrame.midY
         return (CGPoint(x: centerX, y: centerY), slotW, CGRect(x: 0, y: 0, width: width, height: height))
@@ -1118,7 +1153,10 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
     private func positionScrubbingLoupe(slotPosition: CGFloat, animated: Bool, visible: Bool) {
         guard let metrics = slotMetrics(for: slotPosition) else { return }
         let loupeW = metrics.slotWidth + 28.0
-        let loupeH = max(bounds.height, MarcoFloatingDockView.expandedHeight) + 20.0
+        let baseH = isCompactLandscape
+            ? MarcoFloatingDockView.compactLandscapeHeight
+            : MarcoFloatingDockView.expandedHeight
+        let loupeH = max(bounds.height, baseH) + (isCompactLandscape ? 14.0 : 20.0)
         let targetBounds = CGRect(x: 0, y: 0, width: loupeW, height: loupeH)
         let targetCenter = CGPoint(x: metrics.center.x, y: bounds.midY)
 
@@ -1488,6 +1526,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
 ///   runs a single `UIViewPropertyAnimator(duration: 0.26, dampingRatio: 0.88)` only when scrolling settles.
 public final class MarcoFloatingDockView: UIView {
     public static let expandedHeight: CGFloat = 62
+    public static let compactLandscapeHeight: CGFloat = 48
     public static let collapsedDiameter: CGFloat = 62
     public static let pillSpacing: CGFloat = 10
 
@@ -1499,6 +1538,19 @@ public final class MarcoFloatingDockView: UIView {
     public private(set) var selectedTab: AppSection = .home
     public var isSearchSelected: Bool = false
 
+    /// Compact height mode (`48pt` vs portrait `62pt`) for iPhone horizontal orientation.
+    public var isCompactLandscape: Bool = false {
+        didSet {
+            guard isCompactLandscape != oldValue else { return }
+            applyCompactLandscapeMetrics()
+        }
+    }
+
+    /// Current effective floating dock height (`48pt` in compact landscape, `62pt` otherwise).
+    public var currentDockHeight: CGFloat {
+        isCompactLandscape ? Self.compactLandscapeHeight : Self.expandedHeight
+    }
+
     /// Scroll-shrink morph progress (`0.0` = expanded 4-tab capsule + search circle, `1.0` = collapsed brand logo button).
     public private(set) var collapseProgress: CGFloat = 0
 
@@ -1507,6 +1559,7 @@ public final class MarcoFloatingDockView: UIView {
     private let searchButton = UIButton(type: .system)
     private let logoButton = UIButton(type: .system)
 
+    private var glassContainerHeightConstraint: NSLayoutConstraint?
     private var searchMaterialBackdrop: MarcoCircleMaterialBackdropView?
     private var logoMaterialBackdrop: MarcoCircleMaterialBackdropView?
     private var settleAnimator: UIViewPropertyAnimator?
@@ -1569,7 +1622,22 @@ public final class MarcoFloatingDockView: UIView {
     }
 
     public override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: Self.expandedHeight)
+        CGSize(width: UIView.noIntrinsicMetric, height: currentDockHeight)
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && traitCollection.verticalSizeClass == .compact {
+            isCompactLandscape = true
+        }
+    }
+
+    private func applyCompactLandscapeMetrics() {
+        glassContainerHeightConstraint?.constant = currentDockHeight
+        tabCapsule.isCompactLandscape = isCompactLandscape
+        configureGlassCircleButtons()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 
     private func setupHierarchy() {
@@ -1583,12 +1651,14 @@ public final class MarcoFloatingDockView: UIView {
         glassContainer.subviews.forEach { $0.clipsToBounds = false }
         glassContainer.contentView.clipsToBounds = false
         addSubview(glassContainer)
+        let heightConstraint = glassContainer.heightAnchor.constraint(equalToConstant: currentDockHeight)
+        glassContainerHeightConstraint = heightConstraint
         NSLayoutConstraint.activate([
             glassContainer.topAnchor.constraint(equalTo: topAnchor),
             glassContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-            glassContainer.heightAnchor.constraint(equalToConstant: Self.expandedHeight),
+            heightConstraint,
         ])
 
         // Mount strictly 3 direct sibling controls inside UIGlassContainerEffect.contentView
@@ -1653,11 +1723,11 @@ public final class MarcoFloatingDockView: UIView {
         setNeedsLayout()
     }
 
-    private static func scaledBrandLogoImage() -> UIImage? {
+    private static func scaledBrandLogoImage(sideLength: CGFloat = 30) -> UIImage? {
         let base = UIImage(named: "BrandLogoMark")
-            ?? MarcoSymbols.image("film.fill", pointSize: 22, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+            ?? MarcoSymbols.image("film.fill", pointSize: sideLength * 0.73, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
         guard let source = base else { return nil }
-        let target = CGSize(width: 30, height: 30)
+        let target = CGSize(width: sideLength, height: sideLength)
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(UIScreen.main.scale, 2.0)
         format.opaque = false
@@ -1677,8 +1747,10 @@ public final class MarcoFloatingDockView: UIView {
 
     private func configureGlassCircleButtons() {
         let fg = MarcoColors.primaryText
-        let searchImg = MarcoSymbols.image("magnifyingglass", pointSize: 20, weight: .semibold, hierarchicalColor: fg)
-        let logoImg = Self.scaledBrandLogoImage()
+        let searchPointSize: CGFloat = isCompactLandscape ? 17 : 20
+        let logoSide: CGFloat = isCompactLandscape ? 24 : 30
+        let searchImg = MarcoSymbols.image("magnifyingglass", pointSize: searchPointSize, weight: .semibold, hierarchicalColor: fg)
+        let logoImg = Self.scaledBrandLogoImage(sideLength: logoSide)
 
         configureCircleButton(searchButton, image: searchImg, fg: fg, backdrop: &searchMaterialBackdrop)
         configureCircleButton(logoButton, image: logoImg, fg: fg, backdrop: &logoMaterialBackdrop)
@@ -1735,7 +1807,7 @@ public final class MarcoFloatingDockView: UIView {
         let ch = bounds.height
         guard cw > 1.0, ch > 1.0 else { return }
 
-        let circleSize = min(Self.expandedHeight, ch)
+        let circleSize = min(currentDockHeight, ch)
         let gap = Self.pillSpacing
         let centerY = ch * 0.5
         let rightCenterX = cw - circleSize * 0.5
@@ -1774,6 +1846,11 @@ public final class MarcoFloatingDockView: UIView {
             configureGlassCircleButtons()
             tabCapsule.refreshAppearance()
             rebuildLogoMenu()
+        }
+        if previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass,
+           traitCollection.verticalSizeClass != .unspecified
+        {
+            isCompactLandscape = (traitCollection.verticalSizeClass == .compact)
         }
     }
 

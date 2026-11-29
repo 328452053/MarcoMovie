@@ -38,6 +38,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
     func mpvMetalView(_ view: MarcoMpvMetalView, onPlaybackStateChanged isPlaying: Bool, isBuffering: Bool, rate: Float)
     func mpvMetalView(_ view: MarcoMpvMetalView, onTracksUpdated snapshot: MarcoMpvTracksSnapshot)
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize)
+    func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec)
     func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView)
     func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String)
     func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String)
@@ -45,6 +46,7 @@ public protocol MarcoMpvMetalViewDelegate: AnyObject {
 
 public extension MarcoMpvMetalViewDelegate {
     func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize) {}
+    func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {}
 }
 
 // MARK: - Inline Metal Viewport Uniform
@@ -88,6 +90,8 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var currentRate: Float = 1.0
     public private(set) var currentVolume: Float = 1.0
     public private(set) var videoSize: CGSize = .zero
+    public private(set) var currentTrackSpec: MediaTrackSpec = MediaTrackSpec()
+    public private(set) var currentHwdec: String = ""
     public private(set) var aspectMode: MarcoVideoAspectMode = .fit
     public private(set) var anime4kEnabled: Bool = false
     public private(set) var vocalLoudness: VocalLoudnessPreset = .off
@@ -110,8 +114,20 @@ public final class MarcoMpvMetalView: UIView {
     private var lastDrawableSize: CGSize = .zero
     private var latestPixelBuffer: CVPixelBuffer?
     private var cachedTracksSnapshot = MarcoMpvTracksSnapshot()
+    private var activeAdaptivePlan: AdaptivePlaybackPlan?
     private var lastVideoWidth: Int64 = 0
     private var lastVideoHeight: Int64 = 0
+    private var rawVideoCodec: String = ""
+    private var rawVideoFormat: String = ""
+    private var rawVideoPrimaries: String = ""
+    private var rawVideoGamma: String = ""
+    private var rawVideoColormatrix: String = ""
+    private var rawVideoSigPeak: Double = 0
+    private var rawContainerFps: Double = 0
+    private var rawEstimatedVfFps: Double = 0
+    private var rawAudioCodecName: String = ""
+    private var rawAudioChannelCount: Int = 0
+    private var rawAudioChannelsDesc: String = ""
     private var lastDemuxerCacheDurationSec: Double = 0
     private var lastPositionDispatchTime: CFTimeInterval = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -589,12 +605,78 @@ public final class MarcoMpvMetalView: UIView {
 
     // MARK: - Public Playback API
 
+    public func applyAdaptivePlan(_ plan: AdaptivePlaybackPlan) {
+        activeAdaptivePlan = plan
+        hdrToneMapping = plan.effectiveToneMapping
+        #if canImport(MarcoNativeBridges)
+        guard let target = bridge else { return }
+        applyAdaptivePlanToBridge(plan, target: target)
+        #endif
+    }
+
+    #if canImport(MarcoNativeBridges)
+    private func applyAdaptivePlanToBridge(_ plan: AdaptivePlaybackPlan, target: MMMpvNativeBridge) {
+        let props = plan.mpvProperties
+        if props["hwdec"] == nil {
+            target.setPropertyString("hwdec", value: plan.mpvHwdec)
+        }
+        if props["hwdec-image-format"] == nil {
+            target.setPropertyString("hwdec-image-format", value: plan.mpvHwdecImageFormat)
+        }
+        if props["demuxer-max-bytes"] == nil {
+            target.setPropertyString("demuxer-max-bytes", value: "\(plan.mpvCacheMaxMiB)MiB")
+        }
+        if props["demuxer-max-back-bytes"] == nil {
+            target.setPropertyString("demuxer-max-back-bytes", value: "\(plan.mpvCacheBackMiB)MiB")
+        }
+        if props["tone-mapping"] == nil {
+            target.setPropertyString("tone-mapping", value: plan.effectiveToneMapping.mpvToneMapping)
+        }
+        if props["hdr-compute-peak"] == nil {
+            target.setPropertyString(
+                "hdr-compute-peak",
+                value: plan.thermalDowngradeActive ? "no" : plan.effectiveToneMapping.computePeak
+            )
+        }
+        for (key, value) in props.sorted(by: { $0.key < $1.key }) {
+            target.setPropertyString(key, value: value)
+        }
+        if plan.thermalDowngradeActive && anime4kEnabled {
+            target.setPropertyString("glsl-shaders", value: "")
+        }
+    }
+    #endif
+
+    private func resetDecodedTrackSpecState() {
+        lastVideoWidth = 0
+        lastVideoHeight = 0
+        videoSize = .zero
+        rawVideoCodec = ""
+        rawVideoFormat = ""
+        rawVideoPrimaries = ""
+        rawVideoGamma = ""
+        rawVideoColormatrix = ""
+        rawVideoSigPeak = 0
+        rawContainerFps = 0
+        rawEstimatedVfFps = 0
+        rawAudioCodecName = ""
+        rawAudioChannelCount = 0
+        rawAudioChannelsDesc = ""
+        currentHwdec = ""
+        currentTrackSpec = MediaTrackSpec()
+    }
+
     public func open(
         url: URL,
         headers: [String: String] = [:],
         startPositionMs: Int64 = 0,
-        isLive: Bool = false
+        isLive: Bool = false,
+        adaptivePlan: AdaptivePlaybackPlan? = nil
     ) {
+        if let plan = adaptivePlan {
+            activeAdaptivePlan = plan
+            hdrToneMapping = plan.effectiveToneMapping
+        }
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -619,6 +701,7 @@ public final class MarcoMpvMetalView: UIView {
         currentBufferedMs = 0
         isBuffering = true
         cachedTracksSnapshot = MarcoMpvTracksSnapshot()
+        resetDecodedTrackSpecState()
         delegate?.mpvMetalView(self, onBufferingChanged: true)
 
         var headerList: [String] = []
@@ -651,6 +734,9 @@ public final class MarcoMpvMetalView: UIView {
 
         target.setPropertyString("cache", value: "yes")
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
+        if let plan = adaptivePlan ?? activeAdaptivePlan {
+            applyAdaptivePlanToBridge(plan, target: target)
+        }
         if startPositionMs > 0 && !isLive {
             let startSec = String(format: "%.3f", Double(startPositionMs) / 1000.0)
             target.setPropertyString("start", value: startSec)
@@ -780,6 +866,7 @@ public final class MarcoMpvMetalView: UIView {
         currentPositionMs = 0
         currentDurationMs = 0
         currentBufferedMs = 0
+        resetDecodedTrackSpecState()
         stateLock.lock()
         latestPixelBuffer = nil
         stateLock.unlock()
@@ -856,9 +943,13 @@ public final class MarcoMpvMetalView: UIView {
             isBuffering = false
             delegate?.mpvMetalView(self, onBufferingChanged: false)
             refreshTracksSnapshotFromBridge()
+            syncTrackSpecPropertiesFromBridge()
             if anime4kEnabled {
                 setAnime4kEnabled(true)
             }
+
+        case "video-reconfig", "audio-reconfig":
+            syncTrackSpecPropertiesFromBridge()
 
         case "playback-restart":
             isBuffering = false
@@ -972,22 +1063,81 @@ public final class MarcoMpvMetalView: UIView {
             if let w = (value as? NSNumber)?.int64Value, w > 0 {
                 lastVideoWidth = w
                 notifyVideoSizeIfReady()
+                rebuildAndEmitTrackSpec()
             }
 
         case "video-params/h":
             if let h = (value as? NSNumber)?.int64Value, h > 0 {
                 lastVideoHeight = h
                 notifyVideoSizeIfReady()
+                rebuildAndEmitTrackSpec()
             }
+
+        case "video-codec":
+            rawVideoCodec = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "video-format":
+            rawVideoFormat = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "video-params/primaries":
+            rawVideoPrimaries = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "video-params/gamma":
+            rawVideoGamma = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "video-params/colormatrix":
+            rawVideoColormatrix = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "video-params/sig-peak":
+            if let peak = (value as? NSNumber)?.doubleValue, peak.isFinite && peak >= 0 {
+                rawVideoSigPeak = peak
+                rebuildAndEmitTrackSpec()
+            }
+
+        case "container-fps":
+            if let fps = (value as? NSNumber)?.doubleValue, fps.isFinite && fps > 0 {
+                rawContainerFps = fps
+                rebuildAndEmitTrackSpec()
+            }
+
+        case "estimated-vf-fps":
+            if let fps = (value as? NSNumber)?.doubleValue, fps.isFinite && fps > 0 {
+                rawEstimatedVfFps = fps
+                rebuildAndEmitTrackSpec()
+            }
+
+        case "audio-codec-name":
+            rawAudioCodecName = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "audio-params/channel-count":
+            if let ch = (value as? NSNumber)?.intValue, ch >= 0 {
+                rawAudioChannelCount = ch
+                rebuildAndEmitTrackSpec()
+            }
+
+        case "audio-params/channels":
+            rawAudioChannelsDesc = (value as? String) ?? ""
+            rebuildAndEmitTrackSpec()
+
+        case "hwdec-current":
+            currentHwdec = (value as? String) ?? ""
 
         case "track-list":
             if let json = value as? String, !json.isEmpty {
                 cachedTracksSnapshot = Self.parseTrackListJson(json)
                 delegate?.mpvMetalView(self, onTracksUpdated: cachedTracksSnapshot)
+                rebuildAndEmitTrackSpec()
             }
 
         case "aid", "sid":
             refreshTracksSnapshotFromBridge()
+            syncTrackSpecPropertiesFromBridge()
 
         default:
             break
@@ -1006,8 +1156,198 @@ public final class MarcoMpvMetalView: UIView {
         guard let json = bridge?.getPropertyString("track-list"), !json.isEmpty else { return }
         cachedTracksSnapshot = Self.parseTrackListJson(json)
         delegate?.mpvMetalView(self, onTracksUpdated: cachedTracksSnapshot)
+        rebuildAndEmitTrackSpec()
+    }
+
+    private func syncTrackSpecPropertiesFromBridge() {
+        guard let target = bridge else { return }
+        let w = Int64(target.getPropertyDouble("video-params/w", defaultValue: Double(lastVideoWidth)).rounded())
+        let h = Int64(target.getPropertyDouble("video-params/h", defaultValue: Double(lastVideoHeight)).rounded())
+        if w > 0 { lastVideoWidth = w }
+        if h > 0 { lastVideoHeight = h }
+        notifyVideoSizeIfReady()
+
+        if let vc = target.getPropertyString("video-codec"), !vc.isEmpty { rawVideoCodec = vc }
+        if let vf = target.getPropertyString("video-format"), !vf.isEmpty { rawVideoFormat = vf }
+        if let prim = target.getPropertyString("video-params/primaries"), !prim.isEmpty { rawVideoPrimaries = prim }
+        if let gamma = target.getPropertyString("video-params/gamma"), !gamma.isEmpty { rawVideoGamma = gamma }
+        if let cm = target.getPropertyString("video-params/colormatrix"), !cm.isEmpty { rawVideoColormatrix = cm }
+        let sigPeak = target.getPropertyDouble("video-params/sig-peak", defaultValue: rawVideoSigPeak)
+        if sigPeak.isFinite && sigPeak > 0 { rawVideoSigPeak = sigPeak }
+
+        let cFps = target.getPropertyDouble("container-fps", defaultValue: rawContainerFps)
+        if cFps.isFinite && cFps > 0 { rawContainerFps = cFps }
+        let vfFps = target.getPropertyDouble("estimated-vf-fps", defaultValue: rawEstimatedVfFps)
+        if vfFps.isFinite && vfFps > 0 { rawEstimatedVfFps = vfFps }
+
+        if let ac = target.getPropertyString("audio-codec-name"), !ac.isEmpty { rawAudioCodecName = ac }
+        let chCount = Int(target.getPropertyDouble("audio-params/channel-count", defaultValue: Double(rawAudioChannelCount)).rounded())
+        if chCount > 0 { rawAudioChannelCount = chCount }
+        if let chDesc = target.getPropertyString("audio-params/channels"), !chDesc.isEmpty { rawAudioChannelsDesc = chDesc }
+        if let hw = target.getPropertyString("hwdec-current"), !hw.isEmpty { currentHwdec = hw }
+
+        rebuildAndEmitTrackSpec()
+    }
+
+    private func rebuildAndEmitTrackSpec() {
+        let next = Self.buildTrackSpec(
+            width: Int(max(0, lastVideoWidth)),
+            height: Int(max(0, lastVideoHeight)),
+            videoCodecRaw: rawVideoCodec,
+            videoFormatRaw: rawVideoFormat,
+            primariesRaw: rawVideoPrimaries,
+            gammaRaw: rawVideoGamma,
+            colormatrixRaw: rawVideoColormatrix,
+            sigPeak: rawVideoSigPeak,
+            containerFps: rawContainerFps,
+            estimatedVfFps: rawEstimatedVfFps,
+            audioCodecRaw: rawAudioCodecName,
+            audioChannelCount: rawAudioChannelCount,
+            audioChannelsDesc: rawAudioChannelsDesc,
+            selectedAudioTrack: cachedTracksSnapshot.audioTracks.first(where: { $0.isSelected })
+        )
+        guard next != currentTrackSpec else { return }
+        currentTrackSpec = next
+        delegate?.mpvMetalView(self, onTrackSpecUpdated: next)
     }
     #endif
+
+    private static func buildTrackSpec(
+        width: Int,
+        height: Int,
+        videoCodecRaw: String,
+        videoFormatRaw: String,
+        primariesRaw: String,
+        gammaRaw: String,
+        colormatrixRaw: String,
+        sigPeak: Double,
+        containerFps: Double,
+        estimatedVfFps: Double,
+        audioCodecRaw: String,
+        audioChannelCount: Int,
+        audioChannelsDesc: String,
+        selectedAudioTrack: MarcoMediaTrack?
+    ) -> MediaTrackSpec {
+        let vcCombined = "\(videoCodecRaw) \(videoFormatRaw)".lowercased()
+        let normalizedVideoCodec: String? = {
+            if vcCombined.contains("hevc") || vcCombined.contains("h265") || vcCombined.contains("h.265")
+                || vcCombined.contains("hvc1") || vcCombined.contains("hev1")
+                || vcCombined.contains("dvh1") || vcCombined.contains("dvhe")
+            {
+                return "HEVC"
+            }
+            if vcCombined.contains("av1") || vcCombined.contains("av01") || vcCombined.contains("dav1") {
+                return "AV1"
+            }
+            if vcCombined.contains("h264") || vcCombined.contains("h.264") || vcCombined.contains("avc") {
+                return "AVC"
+            }
+            if vcCombined.contains("vp9") || vcCombined.contains("vp09") {
+                return "VP9"
+            }
+            if vcCombined.contains("mpeg2") {
+                return "MPEG2"
+            }
+            let cleaned = videoFormatRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty {
+                return cleaned.uppercased()
+            }
+            let fallback = videoCodecRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? nil : fallback.uppercased()
+        }()
+
+        let cmLower = colormatrixRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let gammaLower = gammaRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let primLower = primariesRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let isDolbyVision = cmLower == "dolbyvision"
+            || cmLower.contains("dovi")
+            || vcCombined.contains("dovi")
+            || vcCombined.contains("dvh1")
+            || vcCombined.contains("dvhe")
+            || vcCombined.contains("dolby")
+        let isPq = gammaLower == "pq" || gammaLower.contains("st2084") || gammaLower.contains("smpte2084")
+        let isHlg = gammaLower == "hlg" || gammaLower.contains("arib")
+        let isHdr10Plus = isPq && (sigPeak > 10.0 || vcCombined.contains("hdr10+") || vcCombined.contains("hdr10plus"))
+        let isHdr10 = isPq && !isDolbyVision && !isHdr10Plus
+        let isHdr = isDolbyVision || isHdr10Plus || isHdr10 || isHlg
+            || (primLower.contains("bt.2020") && sigPeak > 1.5)
+
+        let resolvedFps: Double? = {
+            if containerFps.isFinite && containerFps > 1.0 && containerFps <= 240.0 {
+                return (containerFps * 100.0).rounded() / 100.0
+            }
+            if estimatedVfFps.isFinite && estimatedVfFps > 1.0 && estimatedVfFps <= 240.0 {
+                return (estimatedVfFps * 100.0).rounded() / 100.0
+            }
+            return nil
+        }()
+
+        let rawAudio = audioCodecRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (selectedAudioTrack?.codec ?? "")
+            : audioCodecRaw
+        let acLower = rawAudio.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedAudioCodec: String? = {
+            if acLower.contains("eac3") || acLower.contains("ec-3") || acLower.contains("e-ac-3") {
+                return "EAC3"
+            }
+            if acLower.contains("ac3") || acLower.contains("ac-3") {
+                return "AC3"
+            }
+            if acLower.contains("truehd") || acLower.contains("mlp") {
+                return "TrueHD"
+            }
+            if acLower.contains("dts") {
+                return "DTS"
+            }
+            if acLower.contains("aac") {
+                return "AAC"
+            }
+            if acLower.contains("flac") {
+                return "FLAC"
+            }
+            if acLower.contains("opus") {
+                return "Opus"
+            }
+            if acLower.contains("alac") {
+                return "ALAC"
+            }
+            let cleaned = rawAudio.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : cleaned.uppercased()
+        }()
+
+        let resolvedChannels: Int = {
+            if audioChannelCount > 0 { return audioChannelCount }
+            let chLower = audioChannelsDesc.lowercased()
+            if chLower.contains("7.1") { return 8 }
+            if chLower.contains("5.1") { return 6 }
+            if chLower.contains("stereo") || chLower.contains("2.0") { return 2 }
+            if chLower.contains("mono") || chLower.contains("1.0") { return 1 }
+            return 0
+        }()
+
+        let audioHints = "\(selectedAudioTrack?.title ?? "") \(rawAudio) \(audioChannelsDesc)".lowercased()
+        let isAtmos = audioHints.contains("atmos")
+            || audioHints.contains("全景声")
+            || (resolvedChannels >= 6 && (normalizedAudioCodec == "TrueHD" || normalizedAudioCodec == "EAC3"))
+        let isDtsX = audioHints.contains("dts:x") || audioHints.contains("dtsx")
+
+        return MediaTrackSpec(
+            width: width,
+            height: height,
+            videoCodec: normalizedVideoCodec,
+            isDolbyVision: isDolbyVision,
+            isHdr10Plus: isHdr10Plus,
+            isHdr10: isHdr10,
+            isHlg: isHlg,
+            isHdr: isHdr,
+            audioCodec: normalizedAudioCodec,
+            isAtmos: isAtmos,
+            isDtsX: isDtsX,
+            audioChannels: resolvedChannels,
+            fps: resolvedFps
+        )
+    }
 
     public static func parseTrackListJson(_ json: String) -> MarcoMpvTracksSnapshot {
         guard let data = json.data(using: .utf8),

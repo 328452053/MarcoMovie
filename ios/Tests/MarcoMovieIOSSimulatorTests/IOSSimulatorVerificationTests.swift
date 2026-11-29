@@ -103,7 +103,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let wantLandscape = isPad && orientationRaw == "landscape"
+        let wantLandscape = orientationRaw == "landscape"
         return (prefix, isPad, wantLandscape)
     }
 
@@ -130,7 +130,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             ])
             : UITraitCollection(traitsFrom: [
                 UITraitCollection(horizontalSizeClass: .compact),
-                UITraitCollection(verticalSizeClass: .regular),
+                UITraitCollection(verticalSizeClass: wantLandscape ? .compact : .regular),
                 UITraitCollection(userInterfaceIdiom: .phone),
             ])
 
@@ -559,7 +559,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNil(afterDelete, "SystemKeychainStore entry must be nil after deletion")
     }
 
-    // MARK: - Sim Test 2: Full Walkthrough & HD Screenshot Capture (iPhone + iPad Portrait + iPad Landscape)
+    // MARK: - Sim Test 2: Full Walkthrough & HD Screenshot Capture (iPhone Portrait/Landscape + iPad Portrait/Landscape)
 
     func testSim02_WalkthroughAndCaptureAllKeyScreens() async throws {
         let (prefix, isPad, wantLandscape) = simEnvironment()
@@ -595,7 +595,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertGreaterThan(
                 window.bounds.width,
                 window.bounds.height,
-                "Expected landscape bounds on iPad landscape pass"
+                "Expected landscape bounds on landscape pass"
             )
         }
 
@@ -971,8 +971,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         AppStateStore.shared.isSimulatorDemoMode = true
         AppStateStore.shared.reloadConfig()
 
-        // A. Verify all 14 custom vector brand icons render non-nil with real drawn pixels
-        XCTAssertEqual(MarcoResourceBrandIcon.allCases.count, 14)
+        // A. Verify all 20 custom vector brand icons render non-nil with real drawn pixels
+        XCTAssertEqual(MarcoResourceBrandIcon.allCases.count, 20)
         for brand in MarcoResourceBrandIcon.allCases {
             let img = try XCTUnwrap(
                 MarcoResourceBrandIcons.glyphImage(for: brand, size: CGSize(width: 38, height: 38)),
@@ -1016,10 +1016,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.45)
 
             let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: addVC.view)
+            let minAddSquircles = (!isPad && wantLandscape) ? 6 : 12
             XCTAssertGreaterThanOrEqual(
                 squircles.count,
-                12,
-                "AddResourceLibraryViewController (\(theme)) expected >= 12 visible MarcoGradientSquircleView tiles, got \(squircles.count)"
+                minAddSquircles,
+                "AddResourceLibraryViewController (\(theme)) expected >= \(minAddSquircles) visible MarcoGradientSquircleView tiles, got \(squircles.count)"
             )
             for sq in squircles {
                 XCTAssertNotNil(sq.iconImageView.image, "AddResource tile icon missing in \(theme) mode")
@@ -1033,7 +1034,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             }
         }
 
-        // C. ConfigCenterViewController — verify full-width contentStack & non-zero brand badges in BOTH Dark & Light
+        // C. ConfigCenterViewController — verify full-width contentStack, 11 brand badges & sync-all CTA in BOTH Dark & Light
         for theme in [MarcoThemeMode.dark, MarcoThemeMode.light] {
             MarcoThemeManager.shared.apply(theme, animated: false, persist: false)
             let cfgVC = ConfigCenterViewController(store: AppStateStore.shared)
@@ -1049,22 +1050,34 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             cfgVC.view.layoutIfNeeded()
 
             let stackWidth = cfgVC.mainContentStackForTesting.frame.width
-            let expectedMinWidth: CGFloat = isPad
-                ? min(cfgVC.view.bounds.width - 48.0, 680.0)
-                : (cfgVC.view.bounds.width - 48.0)
+            let safeWidth = cfgVC.view.safeAreaLayoutGuide.layoutFrame.width
+            let effectiveWidth = safeWidth > 0 ? safeWidth : cfgVC.view.bounds.width
+            let expectedMinWidth: CGFloat = (isPad || cfgVC.view.bounds.width > 860.0)
+                ? min(effectiveWidth - 48.0, 680.0)
+                : (effectiveWidth - 48.0)
             XCTAssertGreaterThanOrEqual(
                 stackWidth,
                 expectedMinWidth,
-                "ConfigCenterViewController (\(theme)) contentStack shrunk too narrow: \(stackWidth)pt vs expected >= \(expectedMinWidth)pt (view=\(cfgVC.view.bounds.width)pt)"
+                "ConfigCenterViewController (\(theme)) contentStack shrunk too narrow: \(stackWidth)pt vs expected >= \(expectedMinWidth)pt (safe=\(effectiveWidth)pt, view=\(cfgVC.view.bounds.width)pt)"
             )
 
             let cfgSquircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: cfgVC.view)
-            XCTAssertGreaterThanOrEqual(cfgSquircles.count, 5, "ConfigCenter should display 5 netdisk brand squircles")
+            XCTAssertGreaterThanOrEqual(
+                cfgSquircles.count,
+                11,
+                "ConfigCenter should display >= 11 netdisk brand squircles, got \(cfgSquircles.count)"
+            )
             for sq in cfgSquircles {
                 XCTAssertNotNil(sq.iconImageView.image, "ConfigCenter badge icon missing in \(theme)")
                 XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.width, 36, "ConfigCenter gradientLayer collapsed: \(sq.gradientLayerFrame)")
                 XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.height, 36, "ConfigCenter gradientLayer collapsed: \(sq.gradientLayerFrame)")
             }
+            let syncAllBtn = try XCTUnwrap(
+                findView(accessibilityIdentifier: "marco.config_center.sync_all_button", in: cfgVC.view),
+                "ConfigCenter (\(theme)) must expose one-tap sync button (marco.config_center.sync_all_button)"
+            )
+            XCTAssertFalse(syncAllBtn.isHidden, "ConfigCenter sync_all_button must stay visible in \(theme)")
+            XCTAssertGreaterThan(syncAllBtn.bounds.width, 120, "ConfigCenter sync_all_button width collapsed: \(syncAllBtn.bounds)")
             if theme == .light {
                 try await captureWindow(window, filename: "\(prefix)_10_config_center_light.png", settleSeconds: 0.35)
             }
@@ -1088,7 +1101,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         libraryVC.selectSegment(3)
         await settle(seconds: 0.55)
         let libSquircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: libraryVC.view)
-        XCTAssertGreaterThanOrEqual(libSquircles.count, 5, "Library Personal Resources Hub must render netdisk/resource squircles")
+        let minLibSquircles = (!isPad && wantLandscape) ? 4 : 5
+        XCTAssertGreaterThanOrEqual(
+            libSquircles.count,
+            minLibSquircles,
+            "Library Personal Resources Hub must render >= \(minLibSquircles) netdisk/resource squircles, got \(libSquircles.count)"
+        )
         for sq in libSquircles {
             XCTAssertNotNil(sq.iconImageView.image, "Library resource tile icon missing in Light mode")
             XCTAssertGreaterThanOrEqual(sq.bounds.width, 36, "Library resource squircle collapsed: \(sq.bounds)")
@@ -1620,6 +1638,447 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             dock.setScrubbingPreviewForTesting(active: false, slotIndex: 0)
             window.setNeedsLayout()
             window.layoutIfNeeded()
+        }
+    }
+
+    // MARK: - Sim Test 7: V4 Overhaul (Landscape Safe Area, Pro Max Dock, Uniform Cards, Non-Fullscreen Modal, Vertical 3D Helix, Player HUD, High-Res Poster Cache & Appearance)
+
+    func testSim07_V4OverhaulLandscapeSafeAreaUniformCardsHelixModalAndPlayerHud() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        let host = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        // 1. Home Top-Right 3 Pills Strictly Inside safeAreaLayoutGuide (Portrait & Landscape)
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.7)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing after presentDemoScreen(\"home\")"
+        )
+        homeVC.view.setNeedsLayout()
+        homeVC.view.layoutIfNeeded()
+
+        let safeFrameInWindow = homeVC.view.convert(homeVC.view.safeAreaLayoutGuide.layoutFrame, to: window)
+        var visiblePillCount = 0
+        for pillId in ["marco.home.pill.depot", "marco.home.pill.site", "marco.home.pill.config"] {
+            let pill = try XCTUnwrap(
+                findView(accessibilityIdentifier: pillId, in: homeVC.view),
+                "Missing Home header pill: \(pillId)"
+            )
+            if !pill.isHidden && pill.alpha > 0.01 {
+                visiblePillCount += 1
+                let pillFrame = pill.convert(pill.bounds, to: window)
+                XCTAssertGreaterThan(
+                    pillFrame.width,
+                    20.0,
+                    "Home pill \(pillId) width collapsed: \(pillFrame)"
+                )
+                XCTAssertLessThanOrEqual(
+                    pillFrame.maxX,
+                    safeFrameInWindow.maxX + 0.5,
+                    "Home pill \(pillId) overflows trailing safeAreaLayoutGuide (pill=\(pillFrame), safe=\(safeFrameInWindow))"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    pillFrame.minX,
+                    safeFrameInWindow.minX - 0.5,
+                    "Home pill \(pillId) overflows leading safeAreaLayoutGuide (pill=\(pillFrame), safe=\(safeFrameInWindow))"
+                )
+            }
+        }
+        XCTAssertGreaterThanOrEqual(
+            visiblePillCount,
+            2,
+            "Expected at least site & config pills visible in Home floating header"
+        )
+
+        // 3. Poster Card Uniform Heights (Side-by-Side 1-Line vs Long 2-Line + Live Home Cells)
+        let cardWidth: CGFloat = 116.0
+        let cardHeight: CGFloat = cardWidth * 1.5 + 68.0
+        let cardTestHost = UIView(frame: CGRect(x: 0, y: 0, width: cardWidth * 2 + 16, height: cardHeight))
+        let shortCard = PosterCardCell(frame: CGRect(x: 0, y: 0, width: cardWidth, height: cardHeight))
+        let longCard = PosterCardCell(frame: CGRect(x: cardWidth + 16, y: 0, width: cardWidth, height: cardHeight))
+        cardTestHost.addSubview(shortCard)
+        cardTestHost.addSubview(longCard)
+        window.addSubview(cardTestHost)
+
+        shortCard.configure(with: PosterCardModel(
+            id: "v4_uniform_short",
+            title: "沙丘",
+            subtitle: "2024 · 科幻",
+            badge: "4K",
+            rating: "8.8"
+        ))
+        longCard.configure(with: PosterCardModel(
+            id: "v4_uniform_long",
+            title: "星际穿越：超长双行标题测试影片终极导演剪辑珍藏重制版",
+            subtitle: "2024 · 科幻 · 4K HDR",
+            badge: "杜比视界",
+            rating: "9.4"
+        ))
+        cardTestHost.setNeedsLayout()
+        cardTestHost.layoutIfNeeded()
+        shortCard.setNeedsLayout()
+        shortCard.layoutIfNeeded()
+        longCard.setNeedsLayout()
+        longCard.layoutIfNeeded()
+
+        let shortPosterHeight = shortCard.zoomSourceView.bounds.height
+        let longPosterHeight = longCard.zoomSourceView.bounds.height
+        let expectedPosterHeight = cardWidth * 1.5
+        XCTAssertLessThan(
+            abs(shortPosterHeight - longPosterHeight),
+            1.0,
+            "1-line vs 2-line PosterCardCell poster heights must match within 1pt (short=\(shortPosterHeight), long=\(longPosterHeight))"
+        )
+        XCTAssertLessThan(
+            abs(shortPosterHeight - expectedPosterHeight),
+            1.5,
+            "Short-title PosterCardCell poster height (\(shortPosterHeight)) must match width*1.5 (\(expectedPosterHeight))"
+        )
+        XCTAssertLessThan(
+            abs(longPosterHeight - expectedPosterHeight),
+            1.5,
+            "Long-title PosterCardCell poster height (\(longPosterHeight)) must match width*1.5 (\(expectedPosterHeight))"
+        )
+        cardTestHost.removeFromSuperview()
+
+        let homeCV = homeVC.collectionViewForTesting
+        let maxHomeScrollY = max(0, homeCV.contentSize.height - homeCV.bounds.height)
+        var livePosterCellsBySection: [Int: [PosterCardCell]] = [:]
+        for probeY in stride(from: CGFloat(0), through: max(maxHomeScrollY, 1), by: 260) {
+            homeCV.setContentOffset(CGPoint(x: 0, y: min(probeY, maxHomeScrollY)), animated: false)
+            homeCV.layoutIfNeeded()
+            var grouped: [Int: [PosterCardCell]] = [:]
+            for cell in homeCV.visibleCells {
+                guard let posterCell = cell as? PosterCardCell,
+                      let indexPath = homeCV.indexPath(for: posterCell)
+                else { continue }
+                grouped[indexPath.section, default: []].append(posterCell)
+            }
+            if grouped.values.contains(where: { $0.count >= 2 }) {
+                livePosterCellsBySection = grouped
+                break
+            }
+        }
+        for (sectionIndex, cells) in livePosterCellsBySection where cells.count >= 2 {
+            let heights = cells.map { $0.zoomSourceView.bounds.height }
+            if let minH = heights.min(), let maxH = heights.max() {
+                XCTAssertLessThan(
+                    maxH - minH,
+                    1.0,
+                    "Live Home section \(sectionIndex) PosterCardCell heights drifted: min=\(minH), max=\(maxH)"
+                )
+            }
+            for cell in cells {
+                let w = cell.zoomSourceView.bounds.width
+                let h = cell.zoomSourceView.bounds.height
+                XCTAssertLessThan(
+                    abs(h - w * 1.5),
+                    1.5,
+                    "Live Home PosterCardCell poster must keep 2:3 aspect (w=\(w), h=\(h), expected=\(w * 1.5))"
+                )
+            }
+        }
+        homeVC.scrollToTop(animated: false)
+        homeCV.layoutIfNeeded()
+
+        // 4. AddResourceLibraryViewController Non-Fullscreen Sheet & Enlarged 64x64 Icons (Compact iPhone)
+        if !isPad {
+            AddResourceLibraryViewController.presentSheet(from: coordinator, store: AppStateStore.shared)
+            await settle(seconds: 0.65)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+
+            let presentedSheet = try XCTUnwrap(
+                coordinator.presentedViewController ?? host.presentedViewController,
+                "AddResourceLibraryViewController.presentSheet must present a modal sheet"
+            )
+            let addVC = try XCTUnwrap(
+                findDescendant(ofType: AddResourceLibraryViewController.self, in: presentedSheet),
+                "Presented modal must host AddResourceLibraryViewController"
+            )
+            addVC.view.setNeedsLayout()
+            addVC.view.layoutIfNeeded()
+
+            XCTAssertEqual(
+                presentedSheet.modalPresentationStyle,
+                .pageSheet,
+                "Compact AddResourceLibraryViewController must present as .pageSheet"
+            )
+            if #available(iOS 15.0, *), let sheet = presentedSheet.sheetPresentationController {
+                XCTAssertGreaterThanOrEqual(
+                    sheet.detents.count,
+                    2,
+                    "AddResourceLibrary sheet must provide partial + large detents"
+                )
+                XCTAssertNotEqual(
+                    sheet.selectedDetentIdentifier,
+                    .large,
+                    "AddResourceLibrary sheet must open at partial detent instead of fullscreen .large"
+                )
+            }
+            if !wantLandscape {
+                let sheetFrame = presentedSheet.view.convert(presentedSheet.view.bounds, to: window)
+                XCTAssertGreaterThan(sheetFrame.height, 200.0, "AddResourceLibrary sheet height collapsed")
+                XCTAssertLessThan(
+                    sheetFrame.height,
+                    window.bounds.height * 0.85,
+                    "AddResourceLibrary sheet must be non-fullscreen (< 85% window height), got \(sheetFrame.height)pt / \(window.bounds.height)pt"
+                )
+            }
+
+            let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: addVC.view)
+            XCTAssertFalse(squircles.isEmpty, "AddResourceLibrary sheet must display visible MarcoGradientSquircleView tiles")
+            for sq in squircles {
+                XCTAssertGreaterThanOrEqual(
+                    sq.bounds.width,
+                    60.0,
+                    "AddResourceLibrary enlarged squircle width must be >= 60pt (64x64), got \(sq.bounds)"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    sq.bounds.height,
+                    60.0,
+                    "AddResourceLibrary enlarged squircle height must be >= 60pt (64x64), got \(sq.bounds)"
+                )
+            }
+
+            presentedSheet.dismiss(animated: false)
+            await settle(seconds: 0.3)
+        }
+
+        // 5. 3D Vertical Helix Center Card 0° Upright & Zero Legacy Edge Strips
+        let homeNav = try XCTUnwrap(
+            homeVC.navigationController,
+            "HomeViewController must reside inside a UINavigationController"
+        )
+        let helixVC = StudioRibbonHelixViewController(
+            initialPresetId: "marvel",
+            initialVideos: SimulatorDemoFixtures.videos
+        )
+        homeNav.pushViewController(helixVC, animated: false)
+        await settle(seconds: 0.45)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        helixVC.view.setNeedsLayout()
+        helixVC.view.layoutIfNeeded()
+
+        XCTAssertFalse(
+            helixVC.hasLegacyEdgeStripLayersForTesting,
+            "StudioRibbonHelixViewController V4 slabs must have zero legacy edge-strip layers"
+        )
+        XCTAssertEqual(
+            helixVC.overrideUserInterfaceStyle,
+            .dark,
+            "StudioRibbonHelixViewController must enforce .dark cinema presentation"
+        )
+        for zoom in [CGFloat(0.18), CGFloat(0.95)] {
+            helixVC.setZoomLevelForTesting(zoom)
+            helixVC.view.layoutIfNeeded()
+            let rot = helixVC.centerCardRotationForTesting
+            XCTAssertLessThan(abs(rot.x), 0.001, "Center card rotateX must stay 0° at zoom=\(zoom), got \(rot.x)")
+            XCTAssertLessThan(abs(rot.y), 0.001, "Center card rotateY must stay 0° at zoom=\(zoom), got \(rot.y)")
+            XCTAssertLessThan(abs(rot.z), 0.001, "Center card rotateZ must stay 0° at zoom=\(zoom), got \(rot.z)")
+            XCTAssertGreaterThanOrEqual(
+                helixVC.centerCardElevationZForTesting,
+                65.0,
+                "Center card Z elevation must stay >= 65pt at zoom=\(zoom), got \(helixVC.centerCardElevationZForTesting)"
+            )
+        }
+        homeNav.popViewController(animated: false)
+        await settle(seconds: 0.25)
+
+        // 6. CinemaPlayer HUD Real Resolution & Dolby Vision Badges Visible
+        coordinator.presentDemoScreen("player")
+        await settle(seconds: 0.85)
+        let playerVC = try XCTUnwrap(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: host),
+            "CinemaPlayerViewController missing after presentDemoScreen(\"player\")"
+        )
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        playerVC.view.setNeedsLayout()
+        playerVC.view.layoutIfNeeded()
+
+        for badgeId in [
+            "marco.player.spec_bar",
+            "marco.player.resolution_badge",
+            "marco.player.dolby_badge",
+            "marco.player.strategy_badge",
+        ] {
+            let badgeView = try XCTUnwrap(
+                findView(accessibilityIdentifier: badgeId, in: playerVC.view),
+                "CinemaPlayerViewController missing HUD spec element: \(badgeId)"
+            )
+            XCTAssertFalse(badgeView.isHidden, "CinemaPlayer HUD element \(badgeId) must not be hidden in demoPreviewMode")
+            XCTAssertGreaterThan(
+                badgeView.bounds.width,
+                20.0,
+                "CinemaPlayer HUD element \(badgeId) width collapsed: \(badgeView.bounds)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                badgeView.bounds.height,
+                16.0,
+                "CinemaPlayer HUD element \(badgeId) height collapsed: \(badgeView.bounds)"
+            )
+        }
+        playerVC.dismiss(animated: false)
+        await settle(seconds: 0.3)
+
+        // 2. iPhone Pro Max Landscape Stays in compactDock (Never SplitView)
+        if !isPad {
+            let proMaxCoordinator = RootNavigationCoordinator()
+            let proMaxTraits = UITraitCollection(traitsFrom: [
+                UITraitCollection(horizontalSizeClass: .regular),
+                UITraitCollection(verticalSizeClass: .compact),
+                UITraitCollection(userInterfaceIdiom: .phone),
+            ])
+            let proMaxBounds = CGRect(origin: .zero, size: CGSize(width: 932, height: 430))
+            let proMaxHost = SimHostContainerViewController(
+                embeddedController: proMaxCoordinator,
+                targetOrientations: .landscapeRight,
+                overrideTraits: proMaxTraits
+            )
+            window.rootViewController = proMaxHost
+            window.frame = proMaxBounds
+            window.bounds = proMaxBounds
+            proMaxHost.view.frame = proMaxBounds
+            window.makeKeyAndVisible()
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            await settle(seconds: 0.35)
+
+            XCTAssertEqual(
+                proMaxCoordinator.currentShellModeDescriptionForTesting,
+                "compactDock",
+                "iPhone Pro Max landscape (.regular horizontal + .compact vertical + .phone) must stay in compactDock shell"
+            )
+            XCTAssertNil(
+                findDescendant(ofType: UISplitViewController.self, in: proMaxCoordinator),
+                "iPhone Pro Max landscape must NEVER mount UISplitViewController"
+            )
+            XCTAssertNotNil(
+                findDescendant(ofType: UITabBarController.self, in: proMaxCoordinator),
+                "iPhone Pro Max landscape must mount UITabBarController + floating Dock"
+            )
+        }
+
+        // 7. High-Res Poster Cache Bucket Isolation & URL Upgrades
+        let thumbCacheKey = PosterImageLoader.cacheKeyForTesting(
+            urlString: "https://cdn.marco.test/p.jpg",
+            preferHighRes: false,
+            maxPixelDimension: 360
+        )
+        let cardCacheKey = PosterImageLoader.cacheKeyForTesting(
+            urlString: "https://cdn.marco.test/p.jpg",
+            preferHighRes: false,
+            maxPixelDimension: 1280
+        )
+        let heroUhdCacheKey = PosterImageLoader.cacheKeyForTesting(
+            urlString: "https://cdn.marco.test/p.jpg",
+            preferHighRes: true,
+            maxPixelDimension: 2600
+        )
+        XCTAssertNotEqual(
+            thumbCacheKey,
+            heroUhdCacheKey,
+            "Thumb (360px) and Hero UHD (2600px) cache keys must be strictly isolated"
+        )
+        XCTAssertNotEqual(thumbCacheKey, cardCacheKey, "Thumb and Card cache keys must be isolated")
+        XCTAssertNotEqual(cardCacheKey, heroUhdCacheKey, "Card and Hero UHD cache keys must be isolated")
+
+        let thumbBackfillKey = PosterImageLoader.backfillKeyForTesting(
+            title: "星际穿越",
+            year: "2014",
+            preferHighRes: false,
+            maxPixelDimension: 360
+        )
+        let cardBackfillKey = PosterImageLoader.backfillKeyForTesting(
+            title: "星际穿越",
+            year: "2014",
+            preferHighRes: false,
+            maxPixelDimension: 1280
+        )
+        let heroUhdBackfillKey = PosterImageLoader.backfillKeyForTesting(
+            title: "星际穿越",
+            year: "2014",
+            preferHighRes: true,
+            maxPixelDimension: 2600
+        )
+        XCTAssertFalse(thumbBackfillKey.isEmpty)
+        XCTAssertFalse(cardBackfillKey.isEmpty)
+        XCTAssertFalse(heroUhdBackfillKey.isEmpty)
+        XCTAssertEqual(
+            Set([thumbBackfillKey, cardBackfillKey, heroUhdBackfillKey]).count,
+            3,
+            "backfillKeyForTesting must strictly isolate thumb / card / heroUhd buckets"
+        )
+
+        let doubanHiResAttempts = PosterImageLoader.buildFetchAttempts(
+            rawUrlString: "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2886.jpg",
+            preferHighRes: true
+        )
+        XCTAssertTrue(
+            doubanHiResAttempts.first?.url.absoluteString.contains("/view/photo/l/public/") == true,
+            "Douban high-res primary attempt must upgrade to /view/photo/l/public/ (got \(doubanHiResAttempts.first?.url.absoluteString ?? "nil"))"
+        )
+        XCTAssertTrue(
+            doubanHiResAttempts.contains(where: { $0.url.absoluteString.contains("/l_ratio_poster/") }),
+            "Douban high-res attempts must include /l_ratio_poster/ fallback"
+        )
+
+        let tmdbHiResAttempts = PosterImageLoader.buildFetchAttempts(
+            rawUrlString: "https://image.tmdb.org/t/p/w500/abc.jpg",
+            preferHighRes: true
+        )
+        XCTAssertTrue(
+            tmdbHiResAttempts.first?.url.absoluteString.contains("/t/p/original/") == true,
+            "TMDB high-res primary attempt must upgrade to /t/p/original/ (got \(tmdbHiResAttempts.first?.url.absoluteString ?? "nil"))"
+        )
+        XCTAssertTrue(
+            tmdbHiResAttempts.contains(where: { $0.url.absoluteString.contains("/t/p/w1280/") }),
+            "TMDB high-res attempts must include /t/p/w1280/ fallback"
+        )
+
+        // 8. AppearanceSettingsViewController Zero Ambient Glow Residual
+        let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+        appearanceVC.loadViewIfNeeded()
+        let appearanceSectionCount = appearanceVC.numberOfSections(in: appearanceVC.tableView)
+        XCTAssertGreaterThan(appearanceSectionCount, 0, "AppearanceSettingsViewController must expose appearance sections")
+        for section in 0..<appearanceSectionCount {
+            let header = appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: section) ?? ""
+            XCTAssertFalse(
+                header.contains("环境光晕") || header.localizedCaseInsensitiveContains("Ambient"),
+                "AppearanceSettingsViewController section \(section) must not retain removed Ambient Glow header: \(header)"
+            )
         }
     }
 }

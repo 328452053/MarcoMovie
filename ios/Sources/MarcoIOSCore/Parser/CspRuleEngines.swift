@@ -193,19 +193,38 @@ public final class CspRuleEngines: @unchecked Sendable {
     }
 
     private static func loadRule(
-        site: CmsSite,
+        site rawSite: CmsSite,
         fetchText: CspTextFetcher,
         jarBytesFetcher: CspBytesFetcher? = nil
     ) async throws -> [String: Any] {
+        let site = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: rawSite)
         let key = cacheKey(for: site)
         if let cached = cachedRule(forKey: key) {
             return cached
         }
 
+        func fetchTextOrVirtual(_ url: String, _ headers: [String: String]) async throws -> String {
+            if !site.isEffectivelyPrivate,
+               let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: url)
+            {
+                return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+            }
+            return try await fetchText(url, headers)
+        }
+
         let ext = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
         var loaded: [String: Any]?
 
-        if looksLikeJarAssetExt(ext) {
+        if !site.isEffectivelyPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: ext)
+        {
+            let text = ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+            if let parsed = try? parseLenientJsonObject(text) {
+                loaded = parsed
+            }
+        }
+
+        if loaded == nil && looksLikeJarAssetExt(ext) {
             if let fromJar = await loadRuleFromJarAsset(site: site, extHint: ext, jarBytesFetcher: jarBytesFetcher) {
                 loaded = fromJar
             }
@@ -216,6 +235,8 @@ public final class CspRuleEngines: @unchecked Sendable {
                 let parsed = try parseLenientJsonObject(ext)
                 let remoteUrl = firstString(parsed, keys: ["url", "rule", "json"])
                 let lowerRemote = remoteUrl.lowercased()
+                let isVirtualRemote = !site.isEffectivelyPrivate
+                    && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(remoteUrl)
                 let hasInlineRuleKeys = parsed["分类url"] != nil
                     || parsed["分类链接"] != nil
                     || parsed["cateUrl"] != nil
@@ -229,11 +250,11 @@ public final class CspRuleEngines: @unchecked Sendable {
                     || parsed["homeVodNode"] != nil
                     || parsed["find_rule"] != nil
                     || parsed["class_name"] != nil
-                if (lowerRemote.hasPrefix("http://") || lowerRemote.hasPrefix("https://"))
+                if (lowerRemote.hasPrefix("http://") || lowerRemote.hasPrefix("https://") || isVirtualRemote)
                     && parsed.count <= 3
                     && !hasInlineRuleKeys
                 {
-                    if let remoteRaw = try? await fetchText(remoteUrl, site.headers),
+                    if let remoteRaw = try? await fetchTextOrVirtual(remoteUrl, site.headers),
                        var merged = try? parseLenientJsonObject(remoteRaw)
                     {
                         for (k, v) in parsed { merged[k] = v }
@@ -243,7 +264,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                         for (k, v) in parsed { merged[k] = v }
                         loaded = merged
                     } else {
-                        let remoteRaw = try await fetchText(remoteUrl, site.headers)
+                        let remoteRaw = try await fetchTextOrVirtual(remoteUrl, site.headers)
                         var merged = try parseLenientJsonObject(remoteRaw)
                         for (k, v) in parsed { merged[k] = v }
                         loaded = merged
@@ -253,7 +274,7 @@ public final class CspRuleEngines: @unchecked Sendable {
                 }
             } else if ext.lowercased().hasPrefix("http://") || ext.lowercased().hasPrefix("https://") {
                 do {
-                    let remoteRaw = try await fetchText(ext, site.headers)
+                    let remoteRaw = try await fetchTextOrVirtual(ext, site.headers)
                     loaded = try parseLenientJsonObject(remoteRaw)
                 } catch {
                     if let fromJar = await loadRuleFromJarAsset(site: site, extHint: ext, jarBytesFetcher: jarBytesFetcher) {
@@ -271,8 +292,11 @@ public final class CspRuleEngines: @unchecked Sendable {
                     let decoded = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
                     if decoded.hasPrefix("{") {
                         loaded = try parseLenientJsonObject(decoded)
-                    } else if decoded.lowercased().hasPrefix("http://") || decoded.lowercased().hasPrefix("https://") {
-                        let remoteRaw = try await fetchText(decoded, site.headers)
+                    } else if decoded.lowercased().hasPrefix("http://")
+                        || decoded.lowercased().hasPrefix("https://")
+                        || (!site.isEffectivelyPrivate && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(decoded))
+                    {
+                        let remoteRaw = try await fetchTextOrVirtual(decoded, site.headers)
                         loaded = try parseLenientJsonObject(remoteRaw)
                     }
                 }

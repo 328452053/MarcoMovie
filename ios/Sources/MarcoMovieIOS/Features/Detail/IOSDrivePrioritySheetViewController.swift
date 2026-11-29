@@ -1,15 +1,15 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Netdisk Playback Quality & 5-Drive Priority Reorder Sheet
+// Marco Movie iOS — Netdisk Playback Quality & 11-Drive Priority Reorder Sheet
 
 import MarcoIOSCore
 import UIKit
 
-/// 1:1 native UIKit port of `flutter/lib/ui/ios_drive_priority_sheet.dart`:
+/// Native UIKit Netdisk Quality & Priority Reorder Sheet:
 /// - Top section: 3 playback quality mode pills (`原画优先`, `智能均衡`, `流畅省流`).
-/// - Quick-pin drive chips for all 5 drives (夸克 / 阿里 / UC / 百度 / 115) with brand colors & login status.
+/// - Adaptive quick-pin drive chips for all 11 mainstream drives with brand colors & login status.
 /// - Reorderable `UITableView` (`isEditing = true`) editing `prefs.netdiskDriveOrder`.
 /// - Switch for `prefs.prioritizeLoggedInDrives` ("优先展示已登录网盘线路").
-/// - Persists immediately via `store.storage.updatePreferences { ... }` and invokes `onSaved?()`.
+/// - Persists immediately via `store.storage.updatePreferences { ... }`, invokes `store.syncAllNetdiskCredentials()`, and triggers `onSaved?()`.
 public final class IOSDrivePrioritySheetViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private enum QualityMode: CaseIterable {
         case original
@@ -76,6 +76,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
     private var driveOrder: [String] = []
     private var selectedQualityMode: QualityMode = .auto
     private var prioritizeLoggedIn: Bool = true
+    private var lastChipColumns: Int = 0
 
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
@@ -86,7 +87,9 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
     private let loggedInSwitch = UISwitch()
     private var tableHeightConstraint: NSLayoutConstraint?
 
-    private static let allFiveDriveKeys: [String] = ["quark", "ali", "uc", "baidu", "115"]
+    private static var allDriveKeys: [String] {
+        NetdiskProvider.defaultOrder.map(\.rawValue)
+    }
 
     // MARK: - Required Static Presenter
 
@@ -142,6 +145,30 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
         refreshAllSections()
     }
 
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let cols = resolvedChipColumnCount()
+        if cols != lastChipColumns {
+            rebuildQuickPinChips()
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
+        {
+            refreshAllSections()
+        }
+    }
+
+    private func resolvedChipColumnCount() -> Int {
+        if traitCollection.horizontalSizeClass == .regular || view.bounds.width >= 480 {
+            return 4
+        }
+        return 3
+    }
+
     private func loadFromPreferences() {
         let prefs = store.storage.preferences()
         selectedQualityMode = QualityMode.from(preferences: prefs)
@@ -157,7 +184,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
                 result.append(provider.rawValue)
             }
         }
-        for key in ["quark", "uc", "ali", "baidu", "115"] where seen.insert(key).inserted {
+        for key in allDriveKeys where seen.insert(key).inserted {
             result.append(key)
         }
         return result
@@ -196,7 +223,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
         qualityStack.distribution = .fillEqually
         contentStack.addArrangedSubview(qualityStack)
 
-        // Section 2: Quick-Pin 5 Drives
+        // Section 2: Quick-Pin 11 Drives (Adaptive Wrapping Grid)
         contentStack.addArrangedSubview(makeSectionHeader("快速置顶首选网盘（轻点直接排第 1）"))
         quickChipGrid.axis = .vertical
         quickChipGrid.spacing = 8
@@ -233,7 +260,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
 
         effectiveOrderLabel.font = MarcoTypography.caption
         effectiveOrderLabel.textColor = MarcoColors.secondaryText
-        effectiveOrderLabel.numberOfLines = 2
+        effectiveOrderLabel.numberOfLines = 0
         contentStack.addArrangedSubview(effectiveOrderLabel)
 
         // Section 4: Prioritize Logged-in Drives Switch
@@ -380,27 +407,31 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
             sub.removeFromSuperview()
         }
 
-        let topRow = UIStackView()
-        topRow.axis = .horizontal
-        topRow.spacing = 8
-        topRow.distribution = .fillEqually
+        let columns = resolvedChipColumnCount()
+        lastChipColumns = columns
+        let keys = Self.allDriveKeys
+        var index = 0
+        while index < keys.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 8
+            row.distribution = .fillEqually
 
-        let bottomRow = UIStackView()
-        bottomRow.axis = .horizontal
-        bottomRow.spacing = 8
-        bottomRow.distribution = .fillEqually
-
-        for (idx, key) in Self.allFiveDriveKeys.enumerated() {
-            let chip = makeQuickPinChip(for: key)
-            if idx < 3 {
-                topRow.addArrangedSubview(chip)
-            } else {
-                bottomRow.addArrangedSubview(chip)
+            let end = min(index + columns, keys.count)
+            for idx in index..<end {
+                row.addArrangedSubview(makeQuickPinChip(for: keys[idx]))
             }
+            let remaining = columns - (end - index)
+            if remaining > 0 {
+                for _ in 0..<remaining {
+                    let spacer = UIView()
+                    spacer.isUserInteractionEnabled = false
+                    row.addArrangedSubview(spacer)
+                }
+            }
+            quickChipGrid.addArrangedSubview(row)
+            index = end
         }
-        bottomRow.addArrangedSubview(UIView())
-        quickChipGrid.addArrangedSubview(topRow)
-        quickChipGrid.addArrangedSubview(bottomRow)
     }
 
     private func makeQuickPinChip(for driveKey: String) -> UIButton {
@@ -438,6 +469,8 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
         label.font = UIFont.systemFont(ofSize: 12.5, weight: isTop ? .bold : .semibold)
         label.textColor = isTop ? brand : MarcoColors.primaryText
         label.lineBreakMode = .byTruncatingTail
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.82
 
         row.addArrangedSubview(statusDot)
         row.addArrangedSubview(label)
@@ -447,8 +480,8 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
             row.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
             row.topAnchor.constraint(equalTo: btn.topAnchor, constant: 9),
             row.bottomAnchor.constraint(equalTo: btn.bottomAnchor, constant: -9),
-            row.leadingAnchor.constraint(greaterThanOrEqualTo: btn.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: btn.trailingAnchor, constant: -8),
+            row.leadingAnchor.constraint(greaterThanOrEqualTo: btn.leadingAnchor, constant: 6),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: btn.trailingAnchor, constant: -6),
         ])
 
         btn.addAction(UIAction { [weak self] _ in
@@ -483,6 +516,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
             prefs.netdiskQuality = qualityMode.storageQualityValue
             prefs.preferredQuality = qualityMode.storagePreferredQualityValue
         }
+        _ = store.syncAllNetdiskCredentials()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         let storage = store.storage
         Task {
@@ -518,7 +552,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
 
     @objc private func handleResetDefault() {
         MarcoHaptics.light()
-        driveOrder = ["quark", "uc", "ali", "baidu", "115"]
+        driveOrder = Self.allDriveKeys
         selectedQualityMode = .auto
         prioritizeLoggedIn = true
         persistChanges()
@@ -605,35 +639,58 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
 
     // MARK: - Brand Color & Label Helpers
 
+    private static func canonicalDriveKey(_ driveKey: String) -> String {
+        NetdiskProvider.fromKey(driveKey)?.rawValue
+            ?? driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     public static func driveBrandColor(for driveKey: String) -> UIColor {
-        switch driveKey.lowercased() {
+        switch canonicalDriveKey(driveKey) {
         case "quark": return UIColor(red: 0.169, green: 0.482, blue: 1.000, alpha: 1.0)
         case "uc": return UIColor(red: 1.000, green: 0.541, blue: 0.000, alpha: 1.0)
         case "baidu": return UIColor(red: 0.200, green: 0.400, blue: 1.000, alpha: 1.0)
         case "ali": return UIColor(red: 0.431, green: 0.337, blue: 0.812, alpha: 1.0)
         case "115": return UIColor(red: 0.102, green: 0.620, blue: 0.459, alpha: 1.0)
+        case "xunlei": return UIColor(red: 0.008, green: 0.518, blue: 0.780, alpha: 1.0)
+        case "guangya": return UIColor(red: 0.918, green: 0.345, blue: 0.047, alpha: 1.0)
+        case "tianyi": return UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1.0)
+        case "yidong": return UIColor(red: 0.055, green: 0.647, blue: 0.914, alpha: 1.0)
+        case "pan123": return UIColor(red: 0.388, green: 0.400, blue: 0.945, alpha: 1.0)
+        case "pikpak": return UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0)
         default: return MarcoColors.accentTint
         }
     }
 
     public static func driveShortName(for driveKey: String) -> String {
-        switch driveKey.lowercased() {
+        switch canonicalDriveKey(driveKey) {
         case "quark": return "夸克"
         case "uc": return "UC"
         case "baidu": return "百度"
         case "ali": return "阿里"
         case "115": return "115"
+        case "xunlei": return "迅雷"
+        case "guangya": return "光鸭"
+        case "tianyi": return "天翼"
+        case "yidong": return "移动"
+        case "pan123": return "123"
+        case "pikpak": return "PikPak"
         default: return driveKey.uppercased()
         }
     }
 
     private static func driveLineHints(for driveKey: String) -> String {
-        switch driveKey.lowercased() {
+        switch canonicalDriveKey(driveKey) {
         case "quark": return "夸克 / 夸父 / Quark"
         case "uc": return "UC / 优汐 / UC原画"
         case "baidu": return "百度 / 嘟嘟 / Baidu"
         case "ali": return "阿里 / 阿狸 / Alipan"
         case "115": return "115 / 115原画"
+        case "xunlei": return "迅雷 / 迅雷云盘 / Thunder"
+        case "guangya": return "光鸭 / 光鸭网盘 / Guangya"
+        case "tianyi": return "天翼 / 189 / Cloud189"
+        case "yidong": return "移动 / 139 / 和彩云"
+        case "pan123": return "123 / 123云盘 / 123Pan"
+        case "pikpak": return "PikPak / MyPikPak"
         default: return driveKey
         }
     }

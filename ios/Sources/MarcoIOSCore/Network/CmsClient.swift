@@ -179,7 +179,31 @@ public final class CmsClient: @unchecked Sendable {
         detailCacheOrder.removeAll()
         detailEmptyCache.removeAll()
         detailPendingRetryCache.removeAll()
+        detailShareEpisodeCache.removeAll()
         detailCacheLock.unlock()
+    }
+
+    /// Clears all in-memory detail, share-expansion, JAR fallback, rule, and script-host caches
+    /// and closes all cached `JsSourceHost` sessions so freshly synced netdisk cookies take effect immediately.
+    public func clearDetailCaches() {
+        clearDetailCache()
+
+        jarFallbackLock.lock()
+        jarFallbackRouteBySite.removeAll()
+        jarFallbackLock.unlock()
+
+        jsHostLock.lock()
+        let activeJsHosts = Array(jsHostsBySiteKey.values)
+        jsHostsBySiteKey.removeAll()
+        drpyHostsBySiteKey.removeAll()
+        pythonSourceBySiteKey.removeAll()
+        jsHostLock.unlock()
+
+        for host in activeJsHosts {
+            host.close()
+        }
+        JsSourceHost.closeAll()
+        CspRuleEngines.clearCacheForTesting()
     }
 
     public func peekFreshCachedDetail(siteKey: String, videoId: String) -> CmsVideo? {
@@ -278,7 +302,26 @@ public final class CmsClient: @unchecked Sendable {
         body: Data? = nil,
         maxBytes: Int = 16 * 1024 * 1024
     ) async throws -> (data: Data, response: HTTPURLResponse?) {
-        let normalized = CmsParser.normalizeUrl(rawUrl)
+        let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw) {
+            if virtual.data.count > maxBytes {
+                throw MarcoError.invalidFormat("响应体积超过 \(maxBytes / (1024 * 1024)) MB 上限")
+            }
+            let respUrl = URL(string: trimmedRaw) ?? URL(string: "http://127.0.0.1:9978/file/")!
+            let synthetic = HTTPURLResponse(
+                url: respUrl,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": virtual.contentType,
+                    "Content-Length": "\(virtual.data.count)",
+                    "Cache-Control": "no-store",
+                ]
+            )
+            return (virtual.data, synthetic)
+        }
+
+        let normalized = CmsParser.normalizeUrl(trimmedRaw)
         guard let url = URL(string: normalized),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https"
@@ -326,6 +369,10 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     public func fetchRawConfigText(from rawUrl: String) async throws -> String {
+        let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw) {
+            return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+        }
         let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
         guard !normalized.isEmpty else {
             throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
@@ -333,6 +380,7 @@ public final class CmsClient: @unchecked Sendable {
         let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
         var lastError: Error?
         for ua in uaCandidates {
+            try Task.checkCancellation()
             do {
                 let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
                 let decoded = try ConfigDecoder.decodeConfigDocument(data)
@@ -341,6 +389,8 @@ public final class CmsClient: @unchecked Sendable {
                     continue
                 }
                 return decoded
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -355,6 +405,21 @@ public final class CmsClient: @unchecked Sendable {
         subscriptionId: String = "",
         defaultName: String = ""
     ) async throws -> (rawContent: String, config: CmsConfig) {
+        let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw)
+        {
+            let decoded = ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+            let config = try CmsParser.parseConfig(
+                decoded,
+                origin: trimmedRaw,
+                defaultGroup: defaultGroup,
+                isPrivate: isPrivate,
+                subscriptionId: subscriptionId,
+                defaultName: defaultName
+            )
+            return (decoded, config)
+        }
         let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
         guard !normalized.isEmpty else {
             throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
@@ -362,6 +427,7 @@ public final class CmsClient: @unchecked Sendable {
         let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
         var lastError: Error?
         for ua in uaCandidates {
+            try Task.checkCancellation()
             do {
                 let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
                 let decoded = try ConfigDecoder.decodeConfigDocument(data)
@@ -378,6 +444,8 @@ public final class CmsClient: @unchecked Sendable {
                     defaultName: defaultName
                 )
                 return (decoded, config)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -683,19 +751,87 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
-    /// Resolves and merges 2+ selected sub-depots into a single unified JSON config with
-    /// automatic per-depot site grouping, per-depot `spider` JAR preservation, relative URL
-    /// normalization, and graceful tolerance of individually offline sub-depots.
+    /// Resolves and merges 2+ selected sub-depots concurrently (bounded to max 6 concurrent tasks
+    /// with per-depot timeout auto-skip and live progress callbacks) into a single unified JSON
+    /// config while preserving deterministic `selectedDepots` ordering, per-depot site grouping,
+    /// per-depot `spider` JAR preservation, and relative URL normalization.
     public func mergeDepots(
         _ selectedDepots: [CmsDepot],
         allDepots: [CmsDepot],
         warehouseUrl: String = "",
         defaultGroup: String = "默认分组",
         isPrivate: Bool = false,
-        subscriptionId: String = ""
+        subscriptionId: String = "",
+        perDepotTimeoutSeconds: TimeInterval = 8.0,
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
     ) async throws -> ResolvedSubscriptionInput {
         guard !selectedDepots.isEmpty else {
             throw MarcoError.invalidFormat("请至少选择一个子仓库")
+        }
+
+        struct DepotResolveOutcome: Sendable {
+            let index: Int
+            let depot: CmsDepot
+            let result: Result<ResolvedSubscriptionInput, Error>
+        }
+
+        let totalDepots = selectedDepots.count
+        let maxConcurrency = min(6, totalDepots)
+        let effectiveTimeout = max(0.05, perDepotTimeoutSeconds)
+        var outcomesByIndex = [Int: DepotResolveOutcome](minimumCapacity: totalDepots)
+        var completedCount = 0
+
+        try await withThrowingTaskGroup(of: DepotResolveOutcome.self) { group in
+            var nextIndex = 0
+            func enqueueNext() {
+                guard nextIndex < totalDepots else { return }
+                let idx = nextIndex
+                let depot = selectedDepots[idx]
+                nextIndex += 1
+                group.addTask { [self] in
+                    try Task.checkCancellation()
+                    let label = depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let displayLabel = label.isEmpty ? "子仓 \(idx + 1)" : label
+                    do {
+                        let resolved = try await Self.withTimeout(
+                            seconds: effectiveTimeout,
+                            timeoutMessage: "子仓库「\(displayLabel)」读取超时（\(Int(effectiveTimeout.rounded()))s）"
+                        ) { [self] in
+                            try await self.resolveSubscriptionInput(
+                                urlInput: depot.url,
+                                defaultGroup: depot.name.isEmpty ? defaultGroup : depot.name,
+                                isPrivate: isPrivate || depot.isPrivate,
+                                subscriptionId: subscriptionId,
+                                defaultName: depot.name,
+                                totalTimeoutSeconds: effectiveTimeout
+                            )
+                        }
+                        return DepotResolveOutcome(index: idx, depot: depot, result: .success(resolved))
+                    } catch is CancellationError {
+                        if Task.isCancelled {
+                            throw CancellationError()
+                        }
+                        return DepotResolveOutcome(
+                            index: idx,
+                            depot: depot,
+                            result: .failure(MarcoError.networkFailure("子仓库「\(displayLabel)」读取超时"))
+                        )
+                    } catch {
+                        return DepotResolveOutcome(index: idx, depot: depot, result: .failure(error))
+                    }
+                }
+            }
+
+            for _ in 0..<maxConcurrency {
+                enqueueNext()
+            }
+
+            while let outcome = try await group.next() {
+                outcomesByIndex[outcome.index] = outcome
+                completedCount += 1
+                onProgress?(completedCount, totalDepots, outcome.depot.name)
+                enqueueNext()
+            }
         }
 
         var mergedSiteMaps: [[String: Any]] = []
@@ -718,186 +854,184 @@ public final class CmsClient: @unchecked Sendable {
         var succeededNames: [String] = []
         var lastError: Error?
 
-        for depot in selectedDepots {
+        for idx in 0..<totalDepots {
             try Task.checkCancellation()
-            do {
-                let resolved = try await resolveSubscriptionInput(
-                    urlInput: depot.url,
-                    defaultGroup: depot.name.isEmpty ? defaultGroup : depot.name,
-                    isPrivate: isPrivate || depot.isPrivate,
-                    subscriptionId: subscriptionId,
-                    defaultName: depot.name
-                )
-                for discovered in resolved.depots {
-                    if directoryByUrl[discovered.url] == nil { directoryOrder.append(discovered.url) }
-                    directoryByUrl[discovered.url] = discovered
-                }
+            guard let outcome = outcomesByIndex[idx] else { continue }
+            let depot = outcome.depot
+            let resolved: ResolvedSubscriptionInput
+            switch outcome.result {
+            case .failure(let error):
+                lastError = error
+                continue
+            case .success(let value):
+                resolved = value
+            }
 
-                let depotLabel = depot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? (resolved.activeDepotName.isEmpty ? "子仓 \(succeededNames.count + 1)" : resolved.activeDepotName)
-                    : depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            for discovered in resolved.depots {
+                if directoryByUrl[discovered.url] == nil { directoryOrder.append(discovered.url) }
+                directoryByUrl[discovered.url] = discovered
+            }
 
-                let cleaned = ConfigDecoder.stripJsonComments(ConfigDecoder.unpackConfigText(resolved.rawContent))
-                if let data = cleaned.data(using: .utf8),
-                   let rawAny = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-                   let rootObj = rawAny as? [String: Any]
-                {
-                    let leafSpiderRaw = (rootObj["spider"] as? String) ?? (rootObj["jar"] as? String) ?? ""
-                    let leafSpider = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: leafSpiderRaw)
+            let depotLabel = depot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? (resolved.activeDepotName.isEmpty ? "子仓 \(succeededNames.count + 1)" : resolved.activeDepotName)
+                : depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
 
-                    if let rawSites = rootObj["sites"] as? [Any] {
-                        for (idx, entry) in rawSites.enumerated() {
-                            guard var siteObj = entry as? [String: Any] else { continue }
-                            let rawApi = (siteObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            guard !rawApi.isEmpty else { continue }
-                            siteObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
-                            siteObj["_marco_origin"] = resolved.origin
-                            let rawKey = ((siteObj["key"] as? String) ?? (siteObj["name"] as? String) ?? "site-\(idx)")
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            var uniqueKey = rawKey.isEmpty ? "site-\(idx)" : rawKey
-                            if !seenSiteKeys.insert(uniqueKey).inserted {
-                                uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)_\(idx)"
-                                seenSiteKeys.insert(uniqueKey)
-                            }
-                            siteObj["key"] = uniqueKey
-                            let existingGroup = (siteObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if existingGroup.isEmpty {
-                                siteObj["group"] = depotLabel
-                            }
-                            let existingJar = (siteObj["jar"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if !existingJar.isEmpty {
-                                siteObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: existingJar)
-                            } else if !leafSpider.isEmpty {
-                                siteObj["jar"] = leafSpider
-                            }
-                            if let playUrlStr = siteObj["playUrl"] as? String {
-                                let t = playUrlStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !t.isEmpty && !t.lowercased().hasPrefix("http") {
-                                    siteObj["playUrl"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
-                                }
-                            }
-                            if let extStr = siteObj["ext"] as? String {
-                                let t = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if rawApi.lowercased() == "csp_drpy",
-                                   !ConfigDecoder.looksLikeScript(t),
-                                   !t.hasPrefix("{")
-                                {
-                                    siteObj["ext"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
-                                } else {
-                                    siteObj["ext"] = CmsParser.resolveRelativeExtString(extStr, origin: resolved.origin)
-                                }
-                            } else if let extMap = siteObj["ext"] as? [String: Any] {
-                                siteObj["ext"] = CmsParser.resolveRelativeExtMap(extMap, origin: resolved.origin)
-                            }
-                            mergedSiteMaps.append(siteObj)
-                        }
-                    }
+            let cleaned = ConfigDecoder.stripJsonComments(ConfigDecoder.unpackConfigText(resolved.rawContent))
+            if let data = cleaned.data(using: .utf8),
+               let rawAny = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+               let rootObj = rawAny as? [String: Any]
+            {
+                let leafSpiderRaw = (rootObj["spider"] as? String) ?? (rootObj["jar"] as? String) ?? ""
+                let leafSpider = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: leafSpiderRaw)
 
-                    let rawLives: [Any] = {
-                        if let arr = rootObj["lives"] as? [Any] { return arr }
-                        if let single = rootObj["lives"], !(single is NSNull) { return [single] }
-                        return []
-                    }()
-                    for entry in rawLives {
-                        if let urlStr = entry as? String {
-                            let resolvedLive = CmsParser.resolveUrl(base: resolved.origin, relative: urlStr)
-                            if seenLiveKeys.insert(resolvedLive.lowercased()).inserted {
-                                mergedLiveMaps.append([
-                                    "name": depotLabel,
-                                    "url": resolvedLive,
-                                    "group": depotLabel,
-                                    "_marco_origin": resolved.origin,
-                                ])
-                            }
-                        } else if var liveObj = entry as? [String: Any] {
-                            liveObj["_marco_origin"] = resolved.origin
-                            let rawUrl = (liveObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            let resolvedLive = rawUrl.isEmpty ? "" : CmsParser.resolveUrl(base: resolved.origin, relative: rawUrl)
-                            if !resolvedLive.isEmpty { liveObj["url"] = resolvedLive }
-                            let rawApi = (liveObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if !rawApi.isEmpty {
-                                liveObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
-                            }
-                            if let rawLiveJar = liveObj["jar"] as? String, !rawLiveJar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                liveObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: rawLiveJar)
-                            } else if !leafSpider.isEmpty {
-                                liveObj["jar"] = leafSpider
-                            }
-                            if let rawLiveExt = liveObj["ext"] as? String {
-                                liveObj["ext"] = CmsParser.resolveRelativeExtString(rawLiveExt, origin: resolved.origin)
-                            } else if let liveExtMap = liveObj["ext"] as? [String: Any] {
-                                liveObj["ext"] = CmsParser.resolveRelativeExtMap(liveExtMap, origin: resolved.origin)
-                            }
-                            let existingGroup = (liveObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if existingGroup.isEmpty { liveObj["group"] = depotLabel }
-                            let dedupKey = (!resolvedLive.isEmpty ? resolvedLive : rawApi).lowercased()
-                            if dedupKey.isEmpty || seenLiveKeys.insert(dedupKey).inserted {
-                                mergedLiveMaps.append(liveObj)
-                            }
-                        }
-                    }
-
-                    if let rawParses = rootObj["parses"] as? [Any] {
-                        for entry in rawParses {
-                            guard var p = entry as? [String: Any],
-                                  let rawPUrl = (p["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  !rawPUrl.isEmpty
-                            else { continue }
-                            let resolvedPUrl = CmsParser.resolveUrl(base: resolved.origin, relative: rawPUrl)
-                            guard seenParseUrls.insert(resolvedPUrl).inserted else { continue }
-                            p["url"] = resolvedPUrl
-                            mergedParseMaps.append(p)
-                        }
-                    }
-
-                    if let rawRules = rootObj["rules"] as? [Any] {
-                        for entry in rawRules {
-                            if let r = entry as? [String: Any] {
-                                mergedRuleMaps.append(r)
-                            }
-                        }
-                    }
-
-                    if let rawAds = rootObj["ads"] as? [Any] {
-                        for entry in rawAds {
-                            if let s = entry as? String {
-                                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !t.isEmpty && seenAds.insert(t.lowercased()).inserted {
-                                    mergedAds.append(t)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Fallback when a sub-depot resolved to M3U/TXT/XML/Script rather than JSON object
-                    for site in resolved.config.sites {
-                        var uniqueKey = site.rawKey
+                if let rawSites = rootObj["sites"] as? [Any] {
+                    for (siteIdx, entry) in rawSites.enumerated() {
+                        guard var siteObj = entry as? [String: Any] else { continue }
+                        let rawApi = (siteObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        guard !rawApi.isEmpty else { continue }
+                        siteObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                        siteObj["_marco_origin"] = resolved.origin
+                        let rawKey = ((siteObj["key"] as? String) ?? (siteObj["name"] as? String) ?? "site-\(siteIdx)")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        var uniqueKey = rawKey.isEmpty ? "site-\(siteIdx)" : rawKey
                         if !seenSiteKeys.insert(uniqueKey).inserted {
-                            uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)"
+                            uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)_\(siteIdx)"
                             seenSiteKeys.insert(uniqueKey)
                         }
-                        mergedSiteMaps.append([
-                            "key": uniqueKey,
-                            "name": site.name,
-                            "type": site.type,
-                            "api": site.api,
-                            "ext": site.ext,
-                            "group": depotLabel,
-                        ])
+                        siteObj["key"] = uniqueKey
+                        let existingGroup = (siteObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if existingGroup.isEmpty {
+                            siteObj["group"] = depotLabel
+                        }
+                        let existingJar = (siteObj["jar"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !existingJar.isEmpty {
+                            siteObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: existingJar)
+                        } else if !leafSpider.isEmpty {
+                            siteObj["jar"] = leafSpider
+                        }
+                        if let playUrlStr = siteObj["playUrl"] as? String {
+                            let t = playUrlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !t.isEmpty && !t.lowercased().hasPrefix("http") {
+                                siteObj["playUrl"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                            }
+                        }
+                        if let extStr = siteObj["ext"] as? String {
+                            let t = extStr.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if rawApi.lowercased() == "csp_drpy",
+                               !ConfigDecoder.looksLikeScript(t),
+                               !t.hasPrefix("{")
+                            {
+                                siteObj["ext"] = CmsParser.resolveUrl(base: resolved.origin, relative: t)
+                            } else {
+                                siteObj["ext"] = CmsParser.resolveRelativeExtString(extStr, origin: resolved.origin)
+                            }
+                        } else if let extMap = siteObj["ext"] as? [String: Any] {
+                            siteObj["ext"] = CmsParser.resolveRelativeExtMap(extMap, origin: resolved.origin)
+                        }
+                        mergedSiteMaps.append(siteObj)
                     }
-                    for live in resolved.config.lives {
-                        if seenLiveKeys.insert(live.url.lowercased()).inserted {
-                            mergedLiveMaps.append(["name": live.name, "url": live.url, "group": depotLabel])
+                }
+
+                let rawLives: [Any] = {
+                    if let arr = rootObj["lives"] as? [Any] { return arr }
+                    if let single = rootObj["lives"], !(single is NSNull) { return [single] }
+                    return []
+                }()
+                for entry in rawLives {
+                    if let urlStr = entry as? String {
+                        let resolvedLive = CmsParser.resolveUrl(base: resolved.origin, relative: urlStr)
+                        if seenLiveKeys.insert(resolvedLive.lowercased()).inserted {
+                            mergedLiveMaps.append([
+                                "name": depotLabel,
+                                "url": resolvedLive,
+                                "group": depotLabel,
+                                "_marco_origin": resolved.origin,
+                            ])
+                        }
+                    } else if var liveObj = entry as? [String: Any] {
+                        liveObj["_marco_origin"] = resolved.origin
+                        let rawUrl = (liveObj["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let resolvedLive = rawUrl.isEmpty ? "" : CmsParser.resolveUrl(base: resolved.origin, relative: rawUrl)
+                        if !resolvedLive.isEmpty { liveObj["url"] = resolvedLive }
+                        let rawApi = (liveObj["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !rawApi.isEmpty {
+                            liveObj["api"] = CmsParser.resolveUrl(base: resolved.origin, relative: rawApi)
+                        }
+                        if let rawLiveJar = liveObj["jar"] as? String, !rawLiveJar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            liveObj["jar"] = CmsParser.normalizeJarDeclaration(origin: resolved.origin, declaration: rawLiveJar)
+                        } else if !leafSpider.isEmpty {
+                            liveObj["jar"] = leafSpider
+                        }
+                        if let rawLiveExt = liveObj["ext"] as? String {
+                            liveObj["ext"] = CmsParser.resolveRelativeExtString(rawLiveExt, origin: resolved.origin)
+                        } else if let liveExtMap = liveObj["ext"] as? [String: Any] {
+                            liveObj["ext"] = CmsParser.resolveRelativeExtMap(liveExtMap, origin: resolved.origin)
+                        }
+                        let existingGroup = (liveObj["group"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if existingGroup.isEmpty { liveObj["group"] = depotLabel }
+                        let dedupKey = (!resolvedLive.isEmpty ? resolvedLive : rawApi).lowercased()
+                        if dedupKey.isEmpty || seenLiveKeys.insert(dedupKey).inserted {
+                            mergedLiveMaps.append(liveObj)
                         }
                     }
                 }
 
-                succeededNames.append(depotLabel)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
+                if let rawParses = rootObj["parses"] as? [Any] {
+                    for entry in rawParses {
+                        guard var p = entry as? [String: Any],
+                              let rawPUrl = (p["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !rawPUrl.isEmpty
+                        else { continue }
+                        let resolvedPUrl = CmsParser.resolveUrl(base: resolved.origin, relative: rawPUrl)
+                        guard seenParseUrls.insert(resolvedPUrl).inserted else { continue }
+                        p["url"] = resolvedPUrl
+                        mergedParseMaps.append(p)
+                    }
+                }
+
+                if let rawRules = rootObj["rules"] as? [Any] {
+                    for entry in rawRules {
+                        if let r = entry as? [String: Any] {
+                            mergedRuleMaps.append(r)
+                        }
+                    }
+                }
+
+                if let rawAds = rootObj["ads"] as? [Any] {
+                    for entry in rawAds {
+                        if let s = entry as? String {
+                            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !t.isEmpty && seenAds.insert(t.lowercased()).inserted {
+                                mergedAds.append(t)
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Fallback when a sub-depot resolved to M3U/TXT/XML/Script rather than JSON object
+                for site in resolved.config.sites {
+                    var uniqueKey = site.rawKey
+                    if !seenSiteKeys.insert(uniqueKey).inserted {
+                        uniqueKey = "\(uniqueKey)_\(succeededNames.count + 1)"
+                        seenSiteKeys.insert(uniqueKey)
+                    }
+                    mergedSiteMaps.append([
+                        "key": uniqueKey,
+                        "name": site.name,
+                        "type": site.type,
+                        "api": site.api,
+                        "ext": site.ext,
+                        "group": depotLabel,
+                    ])
+                }
+                for live in resolved.config.lives {
+                    if seenLiveKeys.insert(live.url.lowercased()).inserted {
+                        mergedLiveMaps.append(["name": live.name, "url": live.url, "group": depotLabel])
+                    }
+                }
             }
+
+            succeededNames.append(depotLabel)
         }
 
         guard !succeededNames.isEmpty else {
@@ -946,18 +1080,36 @@ public final class CmsClient: @unchecked Sendable {
 
     // MARK: - CMS Browse / Detail / Search
 
-    private func materializeEffectiveSite(_ site: CmsSite) -> CmsSite {
+    private func materializeEffectiveSite(
+        _ site: CmsSite,
+        storage: IOSStorageManager? = nil
+    ) -> CmsSite {
+        let materialized: CmsSite
         if let rule = SpiderPluginRegistry.shared.matchAdapterRule(for: site) {
-            return rule.materializeSite(site)
+            materialized = rule.materializeSite(site)
+        } else {
+            materialized = site
         }
-        return site
+        guard !materialized.isEffectivelyPrivate else {
+            return materialized
+        }
+        var injected: CmsSite
+        if let storage = storage {
+            injected = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: materialized, storage: storage)
+        } else {
+            injected = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: materialized)
+        }
+        if injected.ext != materialized.ext && injected.rawExtension == materialized.rawExtension {
+            injected.rawExtension = injected.ext
+        }
+        return injected
     }
 
     public func fetchHome(
         site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async throws -> SiteHomePayload {
-        let site = materializeEffectiveSite(rawSite)
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         var payload: SiteHomePayload
         var isClassicMacCms = false
 
@@ -1141,7 +1293,7 @@ public final class CmsClient: @unchecked Sendable {
         filters: [String: String] = [:],
         storage: IOSStorageManager? = nil
     ) async throws -> CmsListing {
-        let site = materializeEffectiveSite(rawSite)
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary, let storage = storage {
             return try await ExternalMediaLibraryDispatcher.list(
                 site: site,
@@ -1278,7 +1430,7 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil,
         forceRefresh: Bool = false
     ) async throws -> CmsVideo {
-        let site = materializeEffectiveSite(rawSite)
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         if !forceRefresh, !video.id.isEmpty,
            let cached = peekFreshCachedDetail(siteKey: site.key, videoId: video.id),
            !hasPendingDetailRetry(siteKey: site.key, videoId: video.id)
@@ -1657,20 +1809,23 @@ public final class CmsClient: @unchecked Sendable {
 
     private static func withTimeout<T: Sendable>(
         seconds: TimeInterval,
+        timeoutMessage: String? = nil,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
+        let clamped = max(0.05, seconds)
+        let message = timeoutMessage ?? "网盘目录展开超时（\(Int(clamped.rounded()))s）"
+        return try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask {
                 try await operation()
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(max(1.0, seconds) * 1_000_000_000))
-                throw MarcoError.networkFailure("网盘目录展开超时（\(Int(seconds))s）")
+                try await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000))
+                throw MarcoError.networkFailure(message)
             }
+            defer { group.cancelAll() }
             guard let first = try await group.next() else {
-                throw MarcoError.networkFailure("操作超时")
+                throw MarcoError.networkFailure(message)
             }
-            group.cancelAll()
             return first
         }
     }
@@ -1891,7 +2046,7 @@ public final class CmsClient: @unchecked Sendable {
         page: Int = 1,
         storage: IOSStorageManager? = nil
     ) async throws -> [CmsVideo] {
-        let site = materializeEffectiveSite(rawSite)
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -2010,7 +2165,9 @@ public final class CmsClient: @unchecked Sendable {
         var mergedParams = params
         let rawExt = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
         if !rawExt.isEmpty && mergedParams["ext"] == nil {
-            if rawExt.lowercased().hasPrefix("http://") || rawExt.lowercased().hasPrefix("https://"),
+            let isVirtualExt = !site.isEffectivelyPrivate
+                && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawExt)
+            if (rawExt.lowercased().hasPrefix("http://") || rawExt.lowercased().hasPrefix("https://") || isVirtualExt),
                let fetchedExt = try? await fetchText(from: rawExt, headers: site.headers)
             {
                 mergedParams["ext"] = fetchedExt
@@ -2065,9 +2222,10 @@ public final class CmsClient: @unchecked Sendable {
     // MARK: - Interactive Manual Source Verification (Never Auto-Bypasses CAPTCHA)
 
     public func fetchSourceVerificationChallenge(
-        site: CmsSite,
+        site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async throws -> SourceVerificationChallenge {
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         let raw = try await catpawHost.callEndpoint(
             path: "/verify",
             body: ["site": sitePayloadDict(site), "operation": "challenge"],
@@ -2090,13 +2248,14 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     public func submitSourceVerificationAnswer(
-        site: CmsSite,
+        site rawSite: CmsSite,
         challengeId: String,
         answer: String,
         storage: IOSStorageManager? = nil
     ) async throws -> Bool {
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         let raw = try await catpawHost.callEndpoint(
             path: "/verify",
             body: [
@@ -2118,9 +2277,10 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     public func resetSourceVerification(
-        site: CmsSite,
+        site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async {
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         _ = try? await catpawHost.callEndpoint(
             path: "/verify",
             body: ["site": sitePayloadDict(site), "operation": "reset"],
@@ -2139,7 +2299,7 @@ public final class CmsClient: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer? = nil,
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) async throws -> ResolvedPlayback {
-        let site = materializeEffectiveSite(rawSite)
+        let site = materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary || episode.isExternalLibraryUrl, let storage = storage {
             let resolvedEp = try await ExternalMediaLibraryDispatcher.resolve(
                 site: site,
@@ -2850,6 +3010,8 @@ public final class CmsClient: @unchecked Sendable {
             "ext": site.rawExtension ?? site.ext,
             "jar": site.jar,
             "spider": site.spider,
+            "group": site.group,
+            "isPrivate": site.isEffectivelyPrivate,
         ]
     }
 
@@ -2879,16 +3041,24 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     private func getOrCreateScriptHost(for site: CmsSite) async throws -> ScriptHost {
+        var evictedJsHost: JsSourceHost?
         jsHostLock.lock()
         if let drpy = drpyHostsBySiteKey[site.key] {
-            jsHostLock.unlock()
-            return .drpy(drpy)
+            if drpy.site.ext == site.ext {
+                jsHostLock.unlock()
+                return .drpy(drpy)
+            }
+            drpyHostsBySiteKey.removeValue(forKey: site.key)
         }
         if let js = jsHostsBySiteKey[site.key] {
-            jsHostLock.unlock()
-            return .js(js)
+            if js.site.ext == site.ext && !js.isClosed {
+                jsHostLock.unlock()
+                return .js(js)
+            }
+            evictedJsHost = jsHostsBySiteKey.removeValue(forKey: site.key)
         }
         jsHostLock.unlock()
+        evictedJsHost?.close()
 
         if let adapter = site.guardAdapterKey,
            !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2928,7 +3098,12 @@ public final class CmsClient: @unchecked Sendable {
             }
         } else if site.isDrpySource && !site.ext.isEmpty {
             let trimmedExt = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedExt.lowercased().hasPrefix("http://") || trimmedExt.lowercased().hasPrefix("https://") {
+            let isVirtualExt = !site.isEffectivelyPrivate
+                && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(trimmedExt)
+            if trimmedExt.lowercased().hasPrefix("http://")
+                || trimmedExt.lowercased().hasPrefix("https://")
+                || isVirtualExt
+            {
                 scriptSource = try await fetchText(from: trimmedExt, headers: site.headers)
                 resolvedOrigin = trimmedExt
             } else {

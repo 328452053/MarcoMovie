@@ -51,15 +51,15 @@ private struct ResourceWizardSectionSpec {
             ]
         ),
         ResourceWizardSectionSpec(
-            title: "个人网盘（5大网盘）",
+            title: "个人网盘（11 大网盘）",
             subtitle: "一次扫码授权 · 支持原画直出与目录浏览",
-            tiles: [
-                ResourceWizardTileSpec(id: .netdisk(.quark), title: "夸克网盘", brand: .quark),
-                ResourceWizardTileSpec(id: .netdisk(.uc), title: "UC 网盘", brand: .uc),
-                ResourceWizardTileSpec(id: .netdisk(.ali), title: "阿里云盘", brand: .ali),
-                ResourceWizardTileSpec(id: .netdisk(.baidu), title: "百度网盘", brand: .baidu),
-                ResourceWizardTileSpec(id: .netdisk(.drive115), title: "115 网盘", brand: .drive115),
-            ]
+            tiles: NetdiskProvider.defaultOrder.map { provider in
+                ResourceWizardTileSpec(
+                    id: .netdisk(provider),
+                    title: provider.displayName,
+                    brand: MarcoResourceBrandIcon.from(provider: provider)
+                )
+            }
         ),
         ResourceWizardSectionSpec(
             title: "订阅与本地",
@@ -78,7 +78,7 @@ private struct ResourceWizardSectionSpec {
 private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "ResourceSquircleTileCell"
 
-    private let squircleView = MarcoGradientSquircleView(cornerRadius: 16, iconSize: 38)
+    private let squircleView = MarcoGradientSquircleView(cornerRadius: 16, iconSize: 44)
     private let statusBadge = UIImageView()
     private let titleLabel = UILabel()
 
@@ -120,15 +120,15 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
         NSLayoutConstraint.activate([
             squircleView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
             squircleView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            squircleView.widthAnchor.constraint(equalToConstant: 58),
-            squircleView.heightAnchor.constraint(equalToConstant: 58),
+            squircleView.widthAnchor.constraint(equalToConstant: 64),
+            squircleView.heightAnchor.constraint(equalToConstant: 64),
 
             statusBadge.topAnchor.constraint(equalTo: squircleView.topAnchor, constant: -4),
             statusBadge.trailingAnchor.constraint(equalTo: squircleView.trailingAnchor, constant: 4),
             statusBadge.widthAnchor.constraint(equalToConstant: 18),
             statusBadge.heightAnchor.constraint(equalToConstant: 18),
 
-            titleLabel.topAnchor.constraint(equalTo: squircleView.bottomAnchor, constant: 7),
+            titleLabel.topAnchor.constraint(equalTo: squircleView.bottomAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
             titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
@@ -147,7 +147,7 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
     }
 
     func configure(spec: ResourceWizardTileSpec, showConnectedBadge: Bool) {
-        squircleView.configure(brand: spec.brand, iconSize: 38, cornerRadius: 16)
+        squircleView.configure(brand: spec.brand, iconSize: 44, cornerRadius: 16)
         titleLabel.text = spec.title
         statusBadge.isHidden = !showConnectedBadge
     }
@@ -177,14 +177,14 @@ private final class WizardSectionHeaderView: UICollectionReusableView {
         addSubview(titleLabel)
         addSubview(subtitleLabel)
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            subtitleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            subtitleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
     }
 
@@ -818,8 +818,9 @@ public final class AddResourceLibraryViewController: UIViewController,
     public static func presentSheet(from presenter: UIViewController, store: AppStateStore = .shared) {
         let vc = AddResourceLibraryViewController(store: store)
         let options = MarcoModalOptions(
-            detents: [.large],
-            preferredFormSheetSize: CGSize(width: 560, height: 640),
+            detents: [.fraction(0.66), .large],
+            initialDetent: .fraction(0.66),
+            preferredFormSheetSize: CGSize(width: 560, height: 520),
             prefersGrabberVisible: true,
             wrapInNavigationController: true
         )
@@ -899,25 +900,26 @@ public final class AddResourceLibraryViewController: UIViewController,
                 cols = 3
             }
 
+            let itemHeight: CGFloat = 102
             let item = NSCollectionLayoutItem(
                 layoutSize: NSCollectionLayoutSize(
                     widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                    heightDimension: .absolute(96)
+                    heightDimension: .absolute(itemHeight)
                 )
             )
             let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(96)),
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
                 subitem: item,
                 count: cols
             )
-            group.interItemSpacing = .fixed(10)
+            group.interItemSpacing = .fixed(availW >= 500 ? 10 : 8)
 
             let section = NSCollectionLayoutSection(group: group)
-            section.interGroupSpacing = 12
-            section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 18, trailing: 16)
+            section.interGroupSpacing = 10
+            section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 16, bottom: 12, trailing: 16)
             section.boundarySupplementaryItems = [
                 NSCollectionLayoutBoundarySupplementaryItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(46)),
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(42)),
                     elementKind: WizardSectionHeaderView.elementKind,
                     alignment: .top
                 ),
@@ -927,7 +929,10 @@ public final class AddResourceLibraryViewController: UIViewController,
 
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionView.accessibilityIdentifier = "marco.add_resource.collection"
         collectionView.backgroundColor = .clear
+        collectionView.contentInset.bottom = 16
+        collectionView.verticalScrollIndicatorInsets.bottom = 16
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(ResourceSquircleTileCell.self, forCellWithReuseIdentifier: ResourceSquircleTileCell.reuseIdentifier)
@@ -1008,11 +1013,13 @@ public final class AddResourceLibraryViewController: UIViewController,
         case .netdisk(let provider):
             let center = ConfigCenterViewController(store: store, initialDriveFilter: provider)
             if let nav = navigationController {
+                MarcoModalPresenter.expandSheetToLarge(for: self)
                 nav.pushViewController(center, animated: true)
             } else {
                 ConfigCenterViewController.presentSheet(from: self, store: store, initialDriveFilter: provider)
             }
         case .addSubscription:
+            MarcoModalPresenter.expandSheetToLarge(for: self)
             let subVC = QuickSubscriptionImportViewController(store: store) { [weak self] in
                 self?.onLibraryAdded?()
                 self?.dismiss(animated: true)
@@ -1026,6 +1033,7 @@ public final class AddResourceLibraryViewController: UIViewController,
     }
 
     private func pushConnectionForm(kind: MediaLibraryKind) {
+        MarcoModalPresenter.expandSheetToLarge(for: self)
         let form = MediaServerConnectionFormViewController(store: store, kind: kind) { [weak self] in
             self?.onLibraryAdded?()
             self?.dismiss(animated: true)
@@ -1060,6 +1068,7 @@ public final class AddResourceLibraryViewController: UIViewController,
         })
         sheet.addAction(UIAlertAction(title: "开启本机局域网接收码", style: .default) { [weak self] _ in
             guard let self = self else { return }
+            MarcoModalPresenter.expandSheetToLarge(for: self)
             let syncVC = CloudSyncAndLanSettingsViewController(store: self.store)
             self.navigationController?.pushViewController(syncVC, animated: true)
         })

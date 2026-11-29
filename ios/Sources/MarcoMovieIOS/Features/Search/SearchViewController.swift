@@ -771,10 +771,24 @@ public final class SearchViewController: UIViewController,
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+        {
             updateBottomInsets()
             collectionView.collectionViewLayout.invalidateLayout()
         }
+    }
+
+    public override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self, self.isViewLoaded else { return }
+            self.updateBottomInsets()
+            self.collectionView.collectionViewLayout.invalidateLayout()
+        })
     }
 
     private func updateBottomInsets() {
@@ -983,8 +997,8 @@ public final class SearchViewController: UIViewController,
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             topControlsStack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
-            topControlsStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topControlsStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topControlsStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            topControlsStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
         ])
     }
 
@@ -1009,6 +1023,7 @@ public final class SearchViewController: UIViewController,
                 return nil
             }
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
+            let isCompactLandscape = env.traitCollection.verticalSizeClass == .compact
             let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let availW = max(env.container.effectiveContentSize.width - margin * 2, 280)
 
@@ -1026,10 +1041,10 @@ public final class SearchViewController: UIViewController,
                 return sec
 
             case .hotGrid, .allPosters:
-                let cols = isRegular ? 5 : 3
+                let cols = (isRegular || (isCompactLandscape && availW >= 520)) ? 5 : 3
                 let spacing: CGFloat = isRegular ? 14 : 10
                 let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-                let itemH = itemW * 1.5 + 56
+                let itemH = itemW * 1.5 + 68
 
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
@@ -1090,10 +1105,11 @@ public final class SearchViewController: UIViewController,
         )
         view.addSubview(collectionView)
 
+        let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             collectionView.topAnchor.constraint(equalTo: topControlsStack.bottomAnchor, constant: 6),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            collectionView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
     }
@@ -1122,11 +1138,12 @@ public final class SearchViewController: UIViewController,
         emptyStateView.addArrangedSubview(emptySubtitleLabel)
         view.addSubview(emptyStateView)
 
+        let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             emptyStateView.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
             emptyStateView.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor, constant: -40),
-            emptyStateView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 32),
-            emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -32),
+            emptyStateView.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 32),
+            emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -32),
         ])
     }
 

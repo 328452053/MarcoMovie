@@ -184,6 +184,14 @@ public final class QuickJSBridge: @unchecked Sendable {
             self.ownedNoRedirectSession = noRedirectSession
 
             self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects in
+                if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString) {
+                    return JsHttpResponse(
+                        statusCode: 200,
+                        headers: ["content-type": virtual.contentType],
+                        body: virtual.data,
+                        finalUrl: urlString
+                    )
+                }
                 guard let url = URL(string: CmsParser.normalizeUrl(urlString)),
                       let scheme = url.scheme?.lowercased(),
                       scheme == "http" || scheme == "https"
@@ -1330,9 +1338,50 @@ public final class QuickJSBridge: @unchecked Sendable {
             let sourceEncoding = argString(2)
             let options = (try? JSONSerialization.jsonObject(with: Data(optionsRaw.utf8))) as? [String: Any] ?? [:]
 
-            let resolvedUrlStr = originUrlString.isEmpty
-                ? rawUrlStr
-                : CmsParser.resolveUrl(base: originUrlString, relative: rawUrlStr)
+            let resolvedUrlStr: String
+            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawUrlStr) {
+                resolvedUrlStr = rawUrlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if originUrlString.isEmpty {
+                resolvedUrlStr = rawUrlStr
+            } else {
+                resolvedUrlStr = CmsParser.resolveUrl(base: originUrlString, relative: rawUrlStr)
+            }
+
+            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: resolvedUrlStr) {
+                let bufferMode = (options["buffer"] as? NSNumber)?.intValue ?? 0
+                let explicitEncoding = (options["encoding"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let syntheticResp = JsHttpResponse(
+                    statusCode: 200,
+                    headers: ["content-type": virtual.contentType],
+                    body: virtual.data,
+                    finalUrl: resolvedUrlStr
+                )
+                let contentVal: Any
+                if bufferMode == 1 {
+                    contentVal = syntheticResp.body.map { Int($0) }
+                } else if bufferMode == 2 {
+                    contentVal = syntheticResp.body.base64EncodedString()
+                } else if bufferMode == 3 {
+                    contentVal = ConfigDecoder.gunzipIfNeeded(syntheticResp.body).map { Int($0) }
+                } else {
+                    let preferred = !explicitEncoding.isEmpty
+                        ? explicitEncoding
+                        : (!sourceEncoding.isEmpty ? sourceEncoding : nil)
+                    contentVal = ConfigDecoder.decodeText(
+                        syntheticResp.body,
+                        preferredEncoding: preferred,
+                        contentType: virtual.contentType
+                    )
+                }
+                let respObj: [String: Any] = [
+                    "code": syntheticResp.statusCode,
+                    "headers": syntheticResp.headers,
+                    "content": contentVal,
+                    "url": syntheticResp.finalUrl,
+                ]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: respObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
 
             if resolvedUrlStr.lowercased().hasPrefix("pkg://") {
                 let method = ((options["method"] as? String) ?? "GET").uppercased()
@@ -1598,6 +1647,9 @@ public final class QuickJSBridge: @unchecked Sendable {
         case .joinUrl:
             let base = argString(0)
             let part = argString(1)
+            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(part) {
+                return newJsString(ctx: ctx, part.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             let effectiveBase = base.isEmpty ? originUrlString : base
             return newJsString(ctx: ctx, CmsParser.resolveUrl(base: effectiveBase, relative: part))
 

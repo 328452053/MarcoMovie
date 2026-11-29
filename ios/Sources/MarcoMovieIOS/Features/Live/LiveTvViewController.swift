@@ -602,11 +602,16 @@ public final class LiveTvViewController: UIViewController,
     private var isMiniPipActive = false
     private var isMiniPipPossible = false
     private var miniPreviewNeedsMpv = false
+    private var miniPreviewTimedOut = false
     private var miniPreviewFallbackReason: String?
+    private var miniPreviewTimeoutTask: Task<Void, Never>?
+    private var miniPreviewGeneration = 0
 
     private var compactLayoutConstraints: [NSLayoutConstraint] = []
     private var regularLayoutConstraints: [NSLayoutConstraint] = []
     private var isRegularLayoutActive: Bool?
+    private var renderedCompactGroupSignature: [(name: String, count: Int)] = []
+    private var compactGroupButtons: [(name: String, button: UIButton)] = []
 
     private var sources: [LiveSource] = []
     private var selectedSourceIndex = 0
@@ -639,6 +644,7 @@ public final class LiveTvViewController: UIViewController,
         loadTask?.cancel()
         probeTask?.cancel()
         epgLoadTask?.cancel()
+        miniPreviewTimeoutTask?.cancel()
         miniAvEngine.stop()
         NotificationCenter.default.removeObserver(self)
     }
@@ -712,10 +718,29 @@ public final class LiveTvViewController: UIViewController,
         updateTopBarHorizontalInsets()
     }
 
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        lastTopBarLayoutWidth = 0
+        updateTopBarHorizontalInsets()
+        applyCompactBottomInsets()
+    }
+
+    public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self else { return }
+            self.lastTopBarLayoutWidth = 0
+            self.updateTopBarHorizontalInsets()
+            self.channelsCollectionView?.collectionViewLayout.invalidateLayout()
+        })
+    }
+
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         // Pause inline preview when leaving the Live tab unless Picture-in-Picture is actively floating.
         if !isMiniPipActive {
+            miniPreviewTimeoutTask?.cancel()
+            miniPreviewTimeoutTask = nil
             miniAvEngine.pause()
             isMiniPlaying = false
             updateMiniPreviewControls()
@@ -1520,27 +1545,48 @@ public final class LiveTvViewController: UIViewController,
             self.groupTreeCollectionView.selectItem(at: ip, animated: false, scrollPosition: [])
         }
 
-        // Update compact group pills
-        for v in compactGroupStack.arrangedSubviews {
-            compactGroupStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        for grp in displayGroups {
-            let selected = grp.name == selectedGroupName
-            let btn = UIButton(type: .system)
-            btn.setTitle("\(grp.name) (\(grp.channels.count))", for: .normal)
-            btn.titleLabel?.font = MarcoTypography.caption
-            btn.setTitleColor(selected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
-            btn.backgroundColor = selected ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
-            btn.applyContinuousCorners(14)
-            btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
-            btn.addAction(UIAction { [weak self] _ in
-                MarcoHaptics.selection()
-                self?.selectedGroupName = grp.name
-                self?.applyGroupsAndChannels()
-                self?.preloadEpgForVisibleGroup()
-            }, for: .touchUpInside)
-            compactGroupStack.addArrangedSubview(btn)
+        // Update compact group pills (only rebuild when `(groupName, count)` signature changes)
+        let nextGroupSignature = displayGroups.map { (name: $0.name, count: $0.channels.count) }
+        let groupSignatureMatches = nextGroupSignature.count == renderedCompactGroupSignature.count
+            && zip(nextGroupSignature, renderedCompactGroupSignature).allSatisfy { lhs, rhs in
+                lhs.name == rhs.name && lhs.count == rhs.count
+            }
+
+        if groupSignatureMatches {
+            for entry in compactGroupButtons {
+                let selected = entry.name == selectedGroupName
+                entry.button.setTitleColor(
+                    selected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText,
+                    for: .normal
+                )
+                entry.button.backgroundColor = selected ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
+            }
+        } else {
+            renderedCompactGroupSignature = nextGroupSignature
+            compactGroupButtons.removeAll(keepingCapacity: true)
+            for v in compactGroupStack.arrangedSubviews {
+                compactGroupStack.removeArrangedSubview(v)
+                v.removeFromSuperview()
+            }
+            for grp in displayGroups {
+                let selected = grp.name == selectedGroupName
+                let btn = UIButton(type: .system)
+                btn.setTitle("\(grp.name) (\(grp.channels.count))", for: .normal)
+                btn.titleLabel?.font = MarcoTypography.caption
+                btn.setTitleColor(selected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
+                btn.backgroundColor = selected ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
+                btn.applyContinuousCorners(14)
+                btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+                let targetGroupName = grp.name
+                btn.addAction(UIAction { [weak self] _ in
+                    MarcoHaptics.selection()
+                    self?.selectedGroupName = targetGroupName
+                    self?.applyGroupsAndChannels()
+                    self?.preloadEpgForVisibleGroup()
+                }, for: .touchUpInside)
+                compactGroupStack.addArrangedSubview(btn)
+                compactGroupButtons.append((name: grp.name, button: btn))
+            }
         }
 
         // Filter channels
@@ -1593,6 +1639,42 @@ public final class LiveTvViewController: UIViewController,
         }
     }
 
+    private func updateSelectedChannelCells(previousId: String?, currentId: String?) {
+        guard previousId != currentId else { return }
+        let affectedIds = Set([previousId, currentId].compactMap { $0 })
+        guard !affectedIds.isEmpty else { return }
+
+        for indexPath in channelsCollectionView.indexPathsForVisibleItems {
+            guard let ch = channelsDataSource.itemIdentifier(for: indexPath),
+                  affectedIds.contains(ch.id),
+                  let cell = channelsCollectionView.cellForItem(at: indexPath) as? LiveChannelCardCell
+            else {
+                continue
+            }
+            cell.configure(
+                channel: ch,
+                schedule: epgSchedulesByChannelId[ch.id],
+                isSelected: ch.id == currentId
+            )
+        }
+    }
+
+    private func updateVisibleChannelCell(channelId: String) {
+        for indexPath in channelsCollectionView.indexPathsForVisibleItems {
+            guard let ch = channelsDataSource.itemIdentifier(for: indexPath),
+                  ch.id == channelId,
+                  let cell = channelsCollectionView.cellForItem(at: indexPath) as? LiveChannelCardCell
+            else {
+                continue
+            }
+            cell.configure(
+                channel: ch,
+                schedule: epgSchedulesByChannelId[ch.id],
+                isSelected: activePreviewChannel?.id == ch.id
+            )
+        }
+    }
+
     // MARK: - Inline Real MarcoAvPlayerEngine & Honest libmpv Notice
 
     private static func isAvPlayerCompatible(urlString: String) -> Bool {
@@ -1611,14 +1693,26 @@ public final class LiveTvViewController: UIViewController,
         return true
     }
 
+    private func cancelMiniPreviewTimeout() {
+        miniPreviewTimeoutTask?.cancel()
+        miniPreviewTimeoutTask = nil
+    }
+
     private func startInlineMiniPreview(for channel: LiveChannel) {
+        let previousId = activePreviewChannel?.id
+        cancelMiniPreviewTimeout()
+        miniPreviewGeneration += 1
+        let generation = miniPreviewGeneration
+
         activePreviewChannel = channel
         miniPreviewNeedsMpv = false
+        miniPreviewTimedOut = false
         miniPreviewFallbackReason = nil
         isMiniPlaying = false
         isMiniPipPossible = false
 
         miniStationFallbackBadge.configure(channel: channel)
+        updateSelectedChannelCells(previousId: previousId, currentId: channel.id)
 
         let firstEp = channel.episodes.first
         let rawUrl = firstEp?.url ?? channel.urls.first ?? ""
@@ -1647,6 +1741,25 @@ public final class LiveTvViewController: UIViewController,
                 autoPlay: true
             )
             isMiniPlaying = true
+
+            // Guard slow/stalled live streams with a 6-second preview timeout so the UI never hangs.
+            miniPreviewTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                guard !Task.isCancelled,
+                      let self = self,
+                      self.miniPreviewGeneration == generation,
+                      !self.miniAvEngine.state.isReady,
+                      !self.miniAvEngine.state.isPlaying
+                else {
+                    return
+                }
+                self.miniAvEngine.stop()
+                self.miniPlayerLayerView.isHidden = true
+                self.isMiniPlaying = false
+                self.miniPreviewTimedOut = true
+                self.miniPreviewFallbackReason = "点击全屏播放"
+                self.updateMiniPreviewBanner()
+            }
         } else {
             miniAvEngine.stop()
             miniPlayerLayerView.isHidden = true
@@ -1664,7 +1777,7 @@ public final class LiveTvViewController: UIViewController,
                 if let sched = await LiveEpgService.shared.schedule(for: channel, epgUrls: epgUrls) {
                     self.epgSchedulesByChannelId[channel.id] = sched
                     self.updateMiniPreviewBanner()
-                    self.applyGroupsAndChannels()
+                    self.updateVisibleChannelCell(channelId: channel.id)
                 }
             }
         }
@@ -1689,6 +1802,9 @@ public final class LiveTvViewController: UIViewController,
         if miniPreviewNeedsMpv {
             miniNoticeLabel.isHidden = false
             miniNoticeLabel.text = miniPreviewFallbackReason ?? "此流需使用 libmpv 解码，iOS 原生画中画仅支持 AVPlayer / HLS。"
+        } else if miniPreviewTimedOut {
+            miniNoticeLabel.isHidden = false
+            miniNoticeLabel.text = "点击全屏播放"
         } else {
             miniNoticeLabel.isHidden = true
             miniNoticeLabel.text = nil
@@ -1699,21 +1815,22 @@ public final class LiveTvViewController: UIViewController,
     }
 
     private func updateMiniPreviewControls() {
+        let previewDisabled = miniPreviewNeedsMpv || miniPreviewTimedOut
         let playSym = isMiniPlaying ? "pause.fill" : "play.fill"
         miniPlayPauseButton.setImage(
             MarcoSymbols.image(playSym, pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.primaryText),
             for: .normal
         )
-        miniPlayPauseButton.isEnabled = !miniPreviewNeedsMpv
-        miniPlayPauseButton.alpha = miniPreviewNeedsMpv ? 0.45 : 1.0
+        miniPlayPauseButton.isEnabled = !previewDisabled
+        miniPlayPauseButton.alpha = previewDisabled ? 0.45 : 1.0
 
         let pipSym = isMiniPipActive ? "pip.exit" : "pip.enter"
-        let pipTint: UIColor = miniPreviewNeedsMpv ? MarcoColors.tertiaryText : MarcoColors.accentTint
+        let pipTint: UIColor = previewDisabled ? MarcoColors.tertiaryText : MarcoColors.accentTint
         miniPipButton.setImage(
             MarcoSymbols.image(pipSym, pointSize: 13, weight: .semibold, hierarchicalColor: pipTint),
             for: .normal
         )
-        miniPipButton.alpha = miniPreviewNeedsMpv ? 0.45 : 1.0
+        miniPipButton.alpha = previewDisabled ? 0.45 : 1.0
 
         miniFullscreenButton.setTitle(miniPreviewNeedsMpv ? "全屏 (mpv)" : "全屏", for: .normal)
     }
@@ -1725,6 +1842,10 @@ public final class LiveTvViewController: UIViewController,
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {}
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
+        if state.isReady || state.isPlaying {
+            cancelMiniPreviewTimeout()
+            miniPreviewTimedOut = false
+        }
         isMiniPlaying = state.isPlaying
         isMiniPipActive = state.isPipActive
         isMiniPipPossible = state.isPipPossible
@@ -1746,9 +1867,11 @@ public final class LiveTvViewController: UIViewController,
     public func avPlayerEngineDidComplete(_ engine: MarcoAvPlayerEngine) {}
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
+        cancelMiniPreviewTimeout()
         miniAvEngine.stop()
         miniPlayerLayerView.isHidden = true
         isMiniPlaying = false
+        miniPreviewTimedOut = false
         miniPreviewNeedsMpv = true
         miniPreviewFallbackReason = "当前频道流需 libmpv 全屏解码（\(reason)）；iOS 原生画中画仅支持 AVPlayer / HLS。"
         updateMiniPreviewBanner()
@@ -1797,7 +1920,6 @@ public final class LiveTvViewController: UIViewController,
             }
             let previewAction = UIAction(title: "小窗实时预览", image: UIImage(systemName: "pip")) { _ in
                 self?.startInlineMiniPreview(for: channel)
-                self?.applyGroupsAndChannels()
             }
             let epgAction = UIAction(title: "查看 24 小时节目单", image: UIImage(systemName: "list.bullet.rectangle")) { _ in
                 self?.presentEpgSheet(for: channel)
@@ -1820,12 +1942,11 @@ public final class LiveTvViewController: UIViewController,
             playLiveChannelFullscreen(channel)
         } else {
             startInlineMiniPreview(for: channel)
-            applyGroupsAndChannels()
         }
     }
 
     @objc private func toggleMiniPlayPauseTapped() {
-        guard !miniPreviewNeedsMpv else { return }
+        guard !miniPreviewNeedsMpv, !miniPreviewTimedOut else { return }
         MarcoHaptics.selection()
         miniAvEngine.togglePlayPause()
     }
@@ -1891,19 +2012,39 @@ public final class LiveTvViewController: UIViewController,
 
     @objc private func dismissMiniPreview() {
         MarcoHaptics.light()
+        cancelMiniPreviewTimeout()
+        let previousId = activePreviewChannel?.id
         miniAvEngine.stop()
         isMiniPlaying = false
         isMiniPipActive = false
+        miniPreviewTimedOut = false
         activePreviewChannel = nil
         updateMiniPreviewBanner()
-        applyGroupsAndChannels()
+        updateSelectedChannelCells(previousId: previousId, currentId: nil)
     }
 
     private func playLiveChannelFullscreen(_ channel: LiveChannel) {
         // Stop inline preview before presenting full-screen cinema player to prevent dual audio streams.
+        cancelMiniPreviewTimeout()
         miniAvEngine.stop()
         isMiniPlaying = false
         updateMiniPreviewControls()
+
+        let hideUnreachable = store.storage.preferences().liveHideUnreachable
+        let displayGroups = hideUnreachable
+            ? groups.filter { $0.name != LiveChannelOrganizer.failedGroupName }
+            : groups
+        var flatChannels = displayGroups.flatMap(\.channels)
+        if hideUnreachable {
+            flatChannels = flatChannels.filter { $0.health != .unreachable }
+        }
+        let resolvedIndex: Int
+        if let foundIdx = flatChannels.firstIndex(where: { $0.id == channel.id }) {
+            resolvedIndex = foundIdx
+        } else {
+            flatChannels.insert(channel, at: 0)
+            resolvedIndex = 0
+        }
 
         let line = CmsLine(id: channel.id, name: channel.name, episodes: channel.episodes)
         let video = CmsVideo(
@@ -1914,8 +2055,7 @@ public final class LiveTvViewController: UIViewController,
             lines: [line]
         )
         let site = AppStateStore.makeSyntheticPlaybackSite(key: "live_tv", name: "电视直播")
-        store.presentPlayer(
-            from: self,
+        let context = CinemaPlayerLaunchContext(
             video: video,
             site: site,
             lines: [line],
@@ -1923,8 +2063,24 @@ public final class LiveTvViewController: UIViewController,
             initialEpisodeIndex: 0,
             startPositionMs: 0,
             isLive: true,
-            liveChannelName: channel.name
+            isPrivate: false,
+            liveChannelName: channel.name,
+            directStreamURL: nil,
+            directHeaders: [:],
+            demoPreviewMode: store.isSimulatorDemoMode,
+            liveFlatChannels: flatChannels,
+            liveChannelIndex: resolvedIndex,
+            liveEpgUrls: activeEpgUrls
         )
+        let player = CinemaPlayerViewController(
+            context: context,
+            cmsClient: store.cmsClient,
+            storage: store.storage,
+            danmuService: store.danmuService,
+            castService: store.castService
+        )
+        player.modalPresentationStyle = .fullScreen
+        MarcoModalPresenter.topPresenter(from: self).present(player, animated: true)
     }
 
     // MARK: - Standalone Live Source Management

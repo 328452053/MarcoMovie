@@ -189,6 +189,18 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 11, "aid", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 12, "sid", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 13, "speed", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(_mpv, 14, "video-codec", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 15, "video-format", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 16, "video-params/primaries", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 17, "video-params/gamma", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 18, "video-params/colormatrix", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 19, "video-params/sig-peak", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(_mpv, 20, "container-fps", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(_mpv, 21, "estimated-vf-fps", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(_mpv, 22, "audio-codec-name", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 23, "audio-params/channel-count", MPV_FORMAT_INT64);
+    mpv_observe_property(_mpv, 24, "audio-params/channels", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 25, "hwdec-current", MPV_FORMAT_STRING);
 
     __block int rcStatus = -1;
     dispatch_sync(_renderQueue, ^{
@@ -352,7 +364,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         .h = _height,
         .internal_format = 0,
     };
-    int flipY = 1;
+    int flipY = 0;
     mpv_render_param params[] = {
         { MPV_RENDER_PARAM_OPENGL_FBO, &fbo },
         { MPV_RENDER_PARAM_FLIP_Y, &flipY },

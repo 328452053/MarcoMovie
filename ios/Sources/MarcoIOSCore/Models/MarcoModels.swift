@@ -1129,6 +1129,35 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             || lower.hasSuffix(".py")
     }
 
+    private static let liveRoomGuardAdapterKeys: Set<String> = [
+        "alllive-v1",
+        "livegz-v1",
+        "kanqiu-v1",
+        "doubao-v1",
+        "wexsportguazi-v1",
+        "wexkafei-v1",
+        "wexkanqiutong-v1",
+        "wexkanqiu-v1",
+        "wexwwe-v1",
+    ]
+
+    public var isLiveRoomSource: Bool {
+        if let adapter = guardAdapterKey, Self.liveRoomGuardAdapterKeys.contains(adapter) {
+            return true
+        }
+        let lowerApi = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let liveApiTokens = ["alllive", "livegz", "kanqiu", "doubao", "huya", "douyu", "csp_live"]
+        if liveApiTokens.contains(where: { lowerApi.contains($0) }) {
+            return true
+        }
+        let lowerName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let liveNameTokens = ["综合直播", "虎牙", "斗鱼", "看球", "体育直播", "电视直播", "alllive"]
+        if liveNameTokens.contains(where: { lowerName.contains($0) }) {
+            return true
+        }
+        return false
+    }
+
     public var isNetdiskSite: Bool {
         let lower = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let netdiskPrefixes = [
@@ -1138,6 +1167,8 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             "csp_erxiao", "csp_ouge", "csp_labi", "csp_duoduo", "csp_huban",
             "csp_huajuan", "csp_xiaopan", "csp_kuaiying", "csp_qingying", "csp_woniu",
             "csp_zhinan", "csp_yidong", "csp_fengye", "csp_ainew",
+            "csp_xunlei", "csp_guangya", "csp_tianyi", "csp_189", "csp_139",
+            "csp_123", "csp_pan123", "csp_pikpak",
         ]
         return netdiskPrefixes.contains { lower.hasPrefix($0) }
     }
@@ -1368,6 +1399,13 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
             || lower.hasPrefix("mmcloud://")
             || lower.hasPrefix("mmshare://")
             || lower.hasPrefix("mm115://")
+            || lower.hasPrefix("mmxunlei://")
+            || lower.hasPrefix("mmguangya://")
+            || lower.hasPrefix("mmtianyi://")
+            || lower.hasPrefix("mmyidong://")
+            || lower.hasPrefix("mmpan123://")
+            || lower.hasPrefix("mm123://")
+            || lower.hasPrefix("mmpikpak://")
             || lower.hasPrefix("push://")
         {
             return true
@@ -1383,6 +1421,19 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
             "115.com/s/",
             "115cdn.com/s/",
             "anxia.com/s/",
+            "pan.xunlei.com/s/",
+            "guangyapan.com/",
+            "cloud.189.cn/",
+            "caiyun.139.com/",
+            "yun.139.com/",
+            "123pan.com/s/",
+            "123pan.cn/s/",
+            "123684.com/s/",
+            "123865.com/s/",
+            "123912.com/s/",
+            "123592.com/s/",
+            "mypikpak.com/s/",
+            "mypikpak.net/s/",
         ]
         return sharePatterns.contains { lower.contains($0) }
     }
@@ -1485,6 +1536,51 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
             || lowerName.contains("115")
         {
             return "115"
+        }
+        if firstUrl.hasPrefix("mmxunlei://") || firstUrl.hasPrefix("mmwogg://xunlei") || firstUrl.hasPrefix("mmcloud://xunlei")
+            || firstUrl.contains("pan.xunlei.com")
+            || lowerName.contains("迅雷") || lowerName.contains("xunlei") || lowerName.contains("thunder")
+        {
+            return "xunlei"
+        }
+        if firstUrl.hasPrefix("mmguangya://") || firstUrl.hasPrefix("mmwogg://guangya") || firstUrl.hasPrefix("mmcloud://guangya")
+            || firstUrl.contains("guangyapan.com")
+            || lowerName.contains("光鸭") || lowerName.contains("guangya")
+        {
+            return "guangya"
+        }
+        if firstUrl.hasPrefix("mmtianyi://") || firstUrl.hasPrefix("mmwogg://tianyi") || firstUrl.hasPrefix("mmcloud://tianyi")
+            || firstUrl.contains("cloud.189.cn")
+            || lowerName.contains("天翼") || lowerName.contains("tianyi") || lowerName.contains("189云") || lowerName.contains("189网盘")
+        {
+            return "tianyi"
+        }
+        if firstUrl.hasPrefix("mmyidong://") || firstUrl.hasPrefix("mmwogg://yidong") || firstUrl.hasPrefix("mmcloud://yidong")
+            || firstUrl.contains("caiyun.139.com") || firstUrl.contains("yun.139.com")
+            || lowerName.contains("移动云") || lowerName.contains("移动网盘") || lowerName.contains("和彩云")
+            || lowerName.contains("彩云") || lowerName.contains("yidong") || lowerName.contains("caiyun")
+            || lowerName.contains("139云") || lowerName.contains("139网盘") || lowerName.contains("我的移动")
+            || lowerName.contains("4k 网盘 · 移动")
+        {
+            return "yidong"
+        }
+        if firstUrl.hasPrefix("mmpan123://") || firstUrl.hasPrefix("mm123://")
+            || firstUrl.hasPrefix("mmwogg://pan123") || firstUrl.hasPrefix("mmcloud://pan123")
+            || firstUrl.hasPrefix("mmwogg://123") || firstUrl.hasPrefix("mmcloud://123")
+            || firstUrl.contains("123pan.com") || firstUrl.contains("123pan.cn")
+            || firstUrl.contains("123684.com") || firstUrl.contains("123865.com")
+            || firstUrl.contains("123912.com") || firstUrl.contains("123592.com")
+            || lowerName.contains("123云盘") || lowerName.contains("123 云盘") || lowerName.contains("123网盘")
+            || lowerName.contains("123pan") || lowerName.contains("pan123") || lowerName.contains("123原画")
+            || lowerName.contains("我的 123") || lowerName.contains("我的123") || lowerName.contains("4k 网盘 · 123")
+        {
+            return "pan123"
+        }
+        if firstUrl.hasPrefix("mmpikpak://") || firstUrl.hasPrefix("mmwogg://pikpak") || firstUrl.hasPrefix("mmcloud://pikpak")
+            || firstUrl.contains("mypikpak.com") || firstUrl.contains("mypikpak.net")
+            || lowerName.contains("pikpak")
+        {
+            return "pikpak"
         }
         return nil
     }
@@ -3220,9 +3316,15 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
 public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiable, Sendable {
     case quark = "quark"
     case uc = "uc"
-    case baidu = "baidu"
     case ali = "ali"
+    case baidu = "baidu"
     case drive115 = "115"
+    case xunlei = "xunlei"
+    case guangya = "guangya"
+    case tianyi = "tianyi"
+    case yidong = "yidong"
+    case pan123 = "pan123"
+    case pikpak = "pikpak"
 
     public var id: String { rawValue }
 
@@ -3230,9 +3332,15 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
         switch self {
         case .quark: return "夸克网盘"
         case .uc: return "UC 网盘"
-        case .baidu: return "百度网盘"
         case .ali: return "阿里云盘"
+        case .baidu: return "百度网盘"
         case .drive115: return "115 网盘"
+        case .xunlei: return "迅雷云盘"
+        case .guangya: return "光鸭云盘"
+        case .tianyi: return "天翼云盘"
+        case .yidong: return "中国移动云盘"
+        case .pan123: return "123 云盘"
+        case .pikpak: return "PikPak"
         }
     }
 
@@ -3240,9 +3348,15 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
         switch self {
         case .quark: return "我的夸父"
         case .uc: return "我的优汐"
-        case .baidu: return "我的嘟嘟"
         case .ali: return "我的阿狸"
+        case .baidu: return "我的嘟嘟"
         case .drive115: return "我的 115"
+        case .xunlei: return "我的迅雷"
+        case .guangya: return "我的光鸭"
+        case .tianyi: return "我的天翼"
+        case .yidong: return "我的移动"
+        case .pan123: return "我的 123"
+        case .pikpak: return "我的 PikPak"
         }
     }
 
@@ -3250,17 +3364,25 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
         switch self {
         case .quark: return "netdisk_quark_cookie"
         case .uc: return "netdisk_uc_cookie"
-        case .baidu: return "netdisk_baidu_cookie"
         case .ali: return "netdisk_ali_token"
+        case .baidu: return "netdisk_baidu_cookie"
         case .drive115: return "netdisk_115_cookie"
+        case .xunlei: return "netdisk_xunlei_cookie"
+        case .guangya: return "netdisk_guangya_cookie"
+        case .tianyi: return "netdisk_tianyi_cookie"
+        case .yidong: return "netdisk_yidong_cookie"
+        case .pan123: return "netdisk_pan123_cookie"
+        case .pikpak: return "netdisk_pikpak_token"
         }
     }
 
     public var rootFolderId: String {
         switch self {
-        case .quark, .uc, .drive115: return "0"
+        case .quark, .uc, .drive115, .guangya, .pan123: return "0"
         case .baidu: return "/"
-        case .ali: return "root"
+        case .ali, .xunlei, .pikpak: return "root"
+        case .tianyi: return "-11"
+        case .yidong: return "00019700101000000001"
         }
     }
 
@@ -3268,23 +3390,50 @@ public enum NetdiskProvider: String, Codable, CaseIterable, Hashable, Identifiab
         switch self {
         case .quark: return ["quark.cn"]
         case .uc: return ["uc.cn"]
-        case .baidu: return ["baidu.com", "baidupcs.com"]
         case .ali: return ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com"]
+        case .baidu: return ["baidu.com", "baidupcs.com"]
         case .drive115: return ["115.com", "115cdn.com", "anxia.com"]
+        case .xunlei: return ["xunlei.com", "sandai.net"]
+        case .guangya: return ["guangyapan.com"]
+        case .tianyi: return ["189.cn", "cloud.189.cn"]
+        case .yidong: return ["139.com", "caiyun.139.com", "mcloud.139.com"]
+        case .pan123: return ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com"]
+        case .pikpak: return ["mypikpak.com", "mypikpak.net", "pikpakdrive.com"]
         }
     }
 
-    public static let defaultOrder: [NetdiskProvider] = [.quark, .uc, .baidu, .ali, .drive115]
+    public static let defaultOrder: [NetdiskProvider] = [
+        .quark, .uc, .ali, .baidu, .drive115,
+        .xunlei, .guangya, .tianyi, .yidong, .pan123, .pikpak,
+    ]
 
     public static func fromKey(_ raw: String) -> NetdiskProvider? {
         let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch norm {
-        case "quark": return .quark
-        case "uc": return .uc
-        case "baidu": return .baidu
-        case "ali", "alipan", "aliyundrive": return .ali
-        case "115", "drive115": return .drive115
-        default: return nil
+        case "quark", "kuake", "kuafu", "qk":
+            return .quark
+        case "uc", "ucpan", "ucdrive", "youxi":
+            return .uc
+        case "ali", "alipan", "aliyundrive", "aliyun":
+            return .ali
+        case "baidu", "bd", "baidupan", "dudu":
+            return .baidu
+        case "115", "drive115", "pan115", "115pan":
+            return .drive115
+        case "xunlei", "xl", "thunder", "xunleipan":
+            return .xunlei
+        case "guangya", "gy", "guangyapan":
+            return .guangya
+        case "tianyi", "ty", "189", "cloud189", "pan189", "tianyi189":
+            return .tianyi
+        case "yidong", "yd", "139", "caiyun", "yun139", "mcloud", "cmcc":
+            return .yidong
+        case "pan123", "123", "123pan", "drive123", "123yunpan":
+            return .pan123
+        case "pikpak", "mypikpak", "pp":
+            return .pikpak
+        default:
+            return nil
         }
     }
 }

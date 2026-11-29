@@ -241,7 +241,7 @@ final class NativeRefactorCoreTests: XCTestCase {
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(
             parsed[0].poster,
-            "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2886.jpg"
+            "https://img3.doubanio.com/view/photo/l_ratio_poster/public/p2886.jpg"
         )
         XCTAssertEqual(
             CuratedDiscoveryService.backdropFor(parsed[0]),

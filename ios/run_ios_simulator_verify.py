@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-"""Run real iOS/iPadOS Simulator build, hosted XCTest suite (iPhone + iPad Portrait + iPad Landscape),
+"""Run real iOS/iPadOS Simulator build, hosted XCTest suite (iPhone Portrait + iPhone Landscape + iPad Portrait + iPad Landscape),
 cold-start smoke launches, crash audit, and HD screenshot verification."""
 
 from __future__ import annotations
@@ -428,7 +428,7 @@ def main() -> int:
 
     app_path = derived_dir / "Build" / "Products" / "Debug-iphonesimulator" / "MarcoMovieIOS.app"
 
-    # Step 2: Pass 1 — iPhone Portrait (ALL MarcoMovieIOSTests + cold-start smoke)
+    # Step 2: Pass 1 — iPhone Portrait (ALL MarcoMovieIOSTests)
     _run(["xcrun", "simctl", "boot", iphone_udid], env=env, check=False)
     _run(["xcrun", "simctl", "bootstatus", iphone_udid, "-b"], env=env, check=True, capture=False)
 
@@ -443,6 +443,23 @@ def main() -> int:
         only_testing=None,
     )
     iphone_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_portrait", shots_dir)
+
+    # Step 2b: Pass 2 — iPhone Landscape (IOSSimulatorVerificationTests)
+    # Run before cold-start uninstall/install smoke so SpringBoard never reports Busy between XCTest passes.
+    time.sleep(1.5)
+    iphone_land_rc, iphone_land_summary = _run_test_pass(
+        base_env=env,
+        udid=iphone_udid,
+        derived_dir=derived_dir,
+        xcresult_path=out_dir / "MarcoMovieIOS-iPhone-Landscape.xcresult",
+        log_path=out_dir / "xcodebuild-iphone-landscape.log",
+        prefix="iphone_landscape",
+        orientation="landscape",
+        only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests",
+    )
+    iphone_land_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_landscape", shots_dir)
+
+    # Clean iPhone cold-start 5s stability smoke & framebuffer screenshot
     iphone_cold = _run_cold_start_smoke(
         env,
         iphone_udid,
@@ -451,7 +468,7 @@ def main() -> int:
     )
     _run(["xcrun", "simctl", "shutdown", iphone_udid], env=env, check=False)
 
-    # Step 3: Pass 2 — iPad Portrait (IOSSimulatorVerificationTests)
+    # Step 3: Pass 3 — iPad Portrait (IOSSimulatorVerificationTests)
     _run(["xcrun", "simctl", "boot", ipad_udid], env=env, check=False)
     _run(["xcrun", "simctl", "bootstatus", ipad_udid, "-b"], env=env, check=True, capture=False)
 
@@ -467,7 +484,7 @@ def main() -> int:
     )
     ipad_port_extracted = _extract_container_screenshots(env, ipad_udid, "ipad_portrait", shots_dir)
 
-    # Step 4: Pass 3 — iPad Landscape (IOSSimulatorVerificationTests)
+    # Step 4: Pass 4 — iPad Landscape (IOSSimulatorVerificationTests)
     # Run before cold-start uninstall/install smoke so SpringBoard never reports Busy (installing/uninstalling).
     time.sleep(2.0)
     ipad_land_rc, ipad_land_summary = _run_test_pass(
@@ -497,6 +514,7 @@ def main() -> int:
     expected_pngs = (
         ["iphone_portrait_00_cold_start.png"]
         + [f"iphone_portrait_{s}" for s in CAPTURED_SCREENS]
+        + [f"iphone_landscape_{s}" for s in CAPTURED_SCREENS]
         + ["ipad_portrait_00_cold_start.png"]
         + [f"ipad_portrait_{s}" for s in CAPTURED_SCREENS]
         + [f"ipad_landscape_{s}" for s in CAPTURED_SCREENS]
@@ -513,7 +531,7 @@ def main() -> int:
         if int(info["width"]) <= 200 or int(info["height"]) <= 200:
             missing_or_invalid.append(f"{fname} (tiny dimensions {info['width']}x{info['height']})")
             continue
-        if fname.startswith("ipad_landscape_") and int(info["width"]) <= int(info["height"]):
+        if (fname.startswith("ipad_landscape_") or fname.startswith("iphone_landscape_")) and int(info["width"]) <= int(info["height"]):
             missing_or_invalid.append(
                 f"{fname} (expected landscape width > height, got {info['width']}x{info['height']})"
             )
@@ -536,6 +554,11 @@ def main() -> int:
                 "test_summary": iphone_summary,
                 "extracted_screenshots": iphone_extracted,
                 "cold_start_smoke": iphone_cold,
+            },
+            "iphone_landscape": {
+                "returncode": iphone_land_rc,
+                "test_summary": iphone_land_summary,
+                "extracted_screenshots": iphone_land_extracted,
             },
             "ipad_portrait": {
                 "returncode": ipad_port_rc,
@@ -564,6 +587,8 @@ def main() -> int:
     failures: list[str] = []
     if iphone_rc != 0 or iphone_summary["total_failed"] != 0 or int(iphone_summary["simulator_ui_tests_passed"]) < 2:
         failures.append(f"iPhone Portrait pass failed (rc={iphone_rc}, summary={iphone_summary})")
+    if iphone_land_rc != 0 or iphone_land_summary["total_failed"] != 0 or int(iphone_land_summary["simulator_ui_tests_passed"]) < 2:
+        failures.append(f"iPhone Landscape pass failed (rc={iphone_land_rc}, summary={iphone_land_summary})")
     if ipad_port_rc != 0 or ipad_port_summary["total_failed"] != 0 or int(ipad_port_summary["simulator_ui_tests_passed"]) < 2:
         failures.append(f"iPad Portrait pass failed (rc={ipad_port_rc}, summary={ipad_port_summary})")
     if ipad_land_rc != 0 or ipad_land_summary["total_failed"] != 0 or int(ipad_land_summary["simulator_ui_tests_passed"]) < 2:

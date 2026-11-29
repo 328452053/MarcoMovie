@@ -191,7 +191,10 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             equalTo: shadowContainerView.widthAnchor,
             multiplier: 1.5
         )
-        aspectConstraint.priority = .defaultHigh
+        aspectConstraint.priority = UILayoutPriority(999)
+
+        let subtitleBottomConstraint = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor)
+        subtitleBottomConstraint.priority = UILayoutPriority(950)
 
         let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
         progressFillWidthConstraint = widthConstraint
@@ -261,7 +264,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             subtitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
             subtitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
-            subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+            subtitleBottomConstraint,
         ])
 
         updateSurfaceStyle()
@@ -584,7 +587,10 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             equalTo: shadowContainerView.widthAnchor,
             multiplier: 9.0 / 16.0
         )
-        aspectConstraint.priority = .defaultHigh
+        aspectConstraint.priority = UILayoutPriority(999)
+
+        let subtitleBottomConstraint = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor)
+        subtitleBottomConstraint.priority = UILayoutPriority(950)
 
         let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
         progressFillWidthConstraint = widthConstraint
@@ -649,7 +655,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             subtitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             subtitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
-            subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
+            subtitleBottomConstraint,
         ])
 
         updateSurfaceStyle()

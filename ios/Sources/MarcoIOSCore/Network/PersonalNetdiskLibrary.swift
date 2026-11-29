@@ -30,8 +30,8 @@ public struct PersonalCloudPageResult: Hashable, Sendable {
     }
 }
 
-/// Unified personal cloud drive browser & playback resolver for all 5 providers:
-/// Quark, UC, Baidu, AliyunDrive, and 115.
+/// Unified personal cloud drive browser & playback resolver for all 11 providers:
+/// Quark, UC, AliyunDrive, Baidu, 115, Xunlei, Guangya, Tianyi, Yidong, 123Pan, and PikPak.
 public final class PersonalNetdiskLibrary: @unchecked Sendable {
     private static let ucUA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Safari/537.36"
@@ -82,6 +82,18 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
             return try await listAliFolder(refreshToken: refresh, folderId: targetFolder, page: max(1, page), marker: marker, driveId: driveId)
         case .drive115:
             return try await list115Folder(cookie: NetdiskSessionValidator.extractCookieHeader(driveKey: "115", credential: cred), cid: targetFolder, page: max(1, page))
+        case .xunlei:
+            return try await listXunleiFolder(credential: cred, folderId: targetFolder, page: max(1, page), marker: marker)
+        case .guangya:
+            return try await listGuangyaFolder(credential: cred, folderId: targetFolder, page: max(1, page))
+        case .tianyi:
+            return try await listTianyiFolder(credential: cred, folderId: targetFolder, page: max(1, page))
+        case .yidong:
+            return try await listYidongFolder(credential: cred, folderId: targetFolder, page: max(1, page), marker: marker)
+        case .pan123:
+            return try await listPan123Folder(credential: cred, folderId: targetFolder, page: max(1, page))
+        case .pikpak:
+            return try await listPikpakFolder(credential: cred, folderId: targetFolder, page: max(1, page), marker: marker)
         }
     }
 
@@ -117,6 +129,18 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
                 cookie: NetdiskSessionValidator.extractCookieHeader(driveKey: "115", credential: cred),
                 pickCode: file.pickCode.isEmpty ? file.id : file.pickCode
             )
+        case .xunlei:
+            resolved = try await resolveXunleiFile(credential: cred, fileId: file.id)
+        case .guangya:
+            resolved = try await resolveGuangyaFile(credential: cred, fileId: file.id)
+        case .tianyi:
+            resolved = try await resolveTianyiFile(credential: cred, fileId: file.id)
+        case .yidong:
+            resolved = try await resolveYidongFile(credential: cred, fileId: file.id)
+        case .pan123:
+            resolved = try await resolvePan123File(credential: cred, fileId: file.id)
+        case .pikpak:
+            resolved = try await resolvePikpakFile(credential: cred, fileId: file.id)
         }
 
         let badge = NetdiskShareResolver.inferResolutionBadge(from: file.name, fallbackQuality: "auto")
@@ -605,6 +629,364 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
             originUrl: URL(string: "https://115.com")!,
             baseHeaders: ["Cookie": cookie, "Origin": "https://115.com", "Referer": "https://115.com/"],
             cookieDomains: ["115.com", "115cdn.com", "anxia.com"]
+        )
+        return (url, policy)
+    }
+
+    // MARK: - Extended 6 Providers (Xunlei, Guangya, Tianyi, Yidong, 123Pan, PikPak)
+
+    private func authHeaders(for provider: NetdiskProvider, credential: String, origin: String, contentTypeJson: Bool = false) -> [String: String] {
+        var headers: [String: String] = [
+            "Origin": origin,
+            "Referer": "\(origin)/",
+            "Accept": "application/json, text/plain, */*",
+        ]
+        if contentTypeJson {
+            headers["Content-Type"] = "application/json;charset=UTF-8"
+        }
+        let clean = NetdiskSessionValidator.extractCleanCredential(driveKey: provider.rawValue, credential: credential)
+        let lower = clean.lowercased()
+        if lower.hasPrefix("bearer ") || lower.hasPrefix("basic ") {
+            headers["Authorization"] = clean
+        } else if clean.contains("=") {
+            headers["Cookie"] = clean
+            if provider == .pan123 {
+                let pairs = NetdiskSessionValidator.parseCookiePairs(clean)
+                if let authTok = pairs["authorToken"] ?? pairs["authortoken"], !authTok.isEmpty {
+                    headers["Authorization"] = "Bearer \(authTok)"
+                }
+            }
+        } else if !clean.isEmpty {
+            headers["Authorization"] = "Bearer \(clean)"
+        }
+        return headers
+    }
+
+    private func listXunleiFolder(credential: String, folderId: String, page: Int, marker: String) async throws -> PersonalCloudPageResult {
+        let parentId = (folderId == "root" || folderId == "0") ? "" : folderId
+        var urlStr = "https://api-pan.xunlei.com/drive/v1/files?parent_id=\(qEnc(parentId))&limit=100&filters=%7B%22trashed%22:%7B%22eq%22:false%7D%7D"
+        if !marker.isEmpty { urlStr += "&page_token=\(qEnc(marker))" }
+        let root = try await getJson(
+            urlString: urlStr,
+            headers: authHeaders(for: .xunlei, credential: credential, origin: "https://pan.xunlei.com")
+        )
+        let list = (root["files"] as? [[String: Any]]) ?? []
+        let items: [PersonalCloudFile] = list.compactMap { item in
+            let id = str(item["id"])
+            let name = str(item["name"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            let isDir = str(item["kind"]).lowercased() == "drive#folder"
+            return PersonalCloudFile(
+                id: id,
+                provider: .xunlei,
+                name: name,
+                isDir: isDir,
+                size: (item["size"] as? NSNumber)?.int64Value ?? Int64(str(item["size"])) ?? 0,
+                thumbnail: str(item["thumbnail_link"])
+            )
+        }
+        let nextToken = str(root["next_page_token"])
+        return PersonalCloudPageResult(provider: .xunlei, folderId: folderId, items: items, page: page, hasMore: !nextToken.isEmpty, nextMarker: nextToken)
+    }
+
+    private func resolveXunleiFile(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        let headers = authHeaders(for: .xunlei, credential: credential, origin: "https://pan.xunlei.com")
+        let root = try await getJson(
+            urlString: "https://api-pan.xunlei.com/drive/v1/files/\(qEnc(fileId))",
+            headers: headers
+        )
+        var rawUrl = str(root["web_content_link"])
+        if rawUrl.isEmpty, let medias = root["medias"] as? [[String: Any]] {
+            for media in medias {
+                if let link = media["link"] as? [String: Any], !str(link["url"]).isEmpty {
+                    rawUrl = str(link["url"])
+                    break
+                }
+            }
+        }
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("迅雷个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://pan.xunlei.com")!,
+            baseHeaders: headers,
+            cookieDomains: NetdiskProvider.xunlei.trustedDomains
+        )
+        return (url, policy)
+    }
+
+    private func listGuangyaFolder(credential: String, folderId: String, page: Int) async throws -> PersonalCloudPageResult {
+        let urlStr = "https://pan.guangyapan.com/api/v1/file/list?parent_id=\(qEnc(folderId))&page=\(page)&size=100"
+        let root = try await getJson(
+            urlString: urlStr,
+            headers: authHeaders(for: .guangya, credential: credential, origin: "https://pan.guangyapan.com")
+        )
+        let dataMap = (root["data"] as? [String: Any]) ?? root
+        let list = (dataMap["list"] as? [[String: Any]]) ?? (dataMap["files"] as? [[String: Any]]) ?? []
+        let items: [PersonalCloudFile] = list.compactMap { item in
+            let id = str(item["file_id"] ?? item["id"] ?? item["fid"])
+            let name = str(item["file_name"] ?? item["name"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            let isDir = ((item["is_dir"] as? Bool) == true) || ((item["dir"] as? Bool) == true) || ((item["type"] as? NSNumber)?.intValue == 1)
+            return PersonalCloudFile(
+                id: id,
+                provider: .guangya,
+                name: name,
+                isDir: isDir,
+                size: (item["size"] as? NSNumber)?.int64Value ?? 0,
+                thumbnail: str(item["thumbnail"])
+            )
+        }
+        return PersonalCloudPageResult(provider: .guangya, folderId: folderId, items: items, page: page, hasMore: items.count >= 100)
+    }
+
+    private func resolveGuangyaFile(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        let headers = authHeaders(for: .guangya, credential: credential, origin: "https://pan.guangyapan.com", contentTypeJson: true)
+        let resp = try await postJson(
+            urlString: "https://pan.guangyapan.com/api/v1/file/download",
+            headers: headers,
+            payload: ["file_id": fileId]
+        )
+        let dataMap = (resp["data"] as? [String: Any]) ?? resp
+        let rawUrl = str(dataMap["download_url"] ?? dataMap["url"])
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("光鸭个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://pan.guangyapan.com")!,
+            baseHeaders: headers.filter { $0.key.lowercased() != "content-type" },
+            cookieDomains: NetdiskProvider.guangya.trustedDomains
+        )
+        return (url, policy)
+    }
+
+    private func listTianyiFolder(credential: String, folderId: String, page: Int) async throws -> PersonalCloudPageResult {
+        let urlStr = "https://cloud.189.cn/api/open/file/listFiles.action?folderId=\(qEnc(folderId))&pageNum=\(page)&pageSize=100&mediaType=0&iconOption=5&orderBy=filename&descending=false"
+        let root = try await getJson(
+            urlString: urlStr,
+            headers: authHeaders(for: .tianyi, credential: credential, origin: "https://cloud.189.cn")
+        )
+        let ao = (root["fileListAO"] as? [String: Any]) ?? root
+        let folders = (ao["folderList"] as? [[String: Any]]) ?? []
+        let files = (ao["fileList"] as? [[String: Any]]) ?? []
+        var items: [PersonalCloudFile] = []
+        for folder in folders {
+            let id = str(folder["id"])
+            let name = str(folder["name"])
+            guard !id.isEmpty, !name.isEmpty else { continue }
+            items.append(PersonalCloudFile(id: id, provider: .tianyi, name: name, isDir: true))
+        }
+        for file in files {
+            let id = str(file["id"])
+            let name = str(file["name"])
+            guard !id.isEmpty, !name.isEmpty else { continue }
+            items.append(PersonalCloudFile(
+                id: id,
+                provider: .tianyi,
+                name: name,
+                isDir: false,
+                size: (file["size"] as? NSNumber)?.int64Value ?? 0
+            ))
+        }
+        return PersonalCloudPageResult(provider: .tianyi, folderId: folderId, items: items, page: page, hasMore: folders.count + files.count >= 100)
+    }
+
+    private func resolveTianyiFile(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        let headers = authHeaders(for: .tianyi, credential: credential, origin: "https://cloud.189.cn")
+        let resp = try await getJson(
+            urlString: "https://cloud.189.cn/api/open/file/getFileDownloadUrl.action?fileId=\(qEnc(fileId))",
+            headers: headers
+        )
+        let rawUrl = str(resp["fileDownloadUrl"])
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("天翼个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://cloud.189.cn")!,
+            baseHeaders: headers,
+            cookieDomains: NetdiskProvider.tianyi.trustedDomains
+        )
+        return (url, policy)
+    }
+
+    private func listYidongFolder(credential: String, folderId: String, page: Int, marker: String) async throws -> PersonalCloudPageResult {
+        var payload: [String: Any] = [
+            "parentFileId": folderId,
+            "pageInfo": [
+                "pageSize": 100,
+                "pageCursor": marker,
+            ],
+            "orderBy": "name",
+            "orderDirection": "ASC",
+        ]
+        if page == 1 && marker.isEmpty {
+            payload["pageInfo"] = ["pageSize": 100]
+        }
+        let root = try await postJson(
+            urlString: "https://personal-kd-njs.yun.139.com/hcy/file/list",
+            headers: authHeaders(for: .yidong, credential: credential, origin: "https://caiyun.139.com", contentTypeJson: true),
+            payload: payload
+        )
+        let dataMap = (root["data"] as? [String: Any]) ?? root
+        let list = (dataMap["items"] as? [[String: Any]]) ?? []
+        let items: [PersonalCloudFile] = list.compactMap { item in
+            let id = str(item["fileId"])
+            let name = str(item["name"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            let isDir = str(item["type"]).lowercased() == "folder"
+            return PersonalCloudFile(
+                id: id,
+                provider: .yidong,
+                name: name,
+                isDir: isDir,
+                size: (item["size"] as? NSNumber)?.int64Value ?? 0,
+                thumbnail: str(item["thumbnail"])
+            )
+        }
+        let nextCursor = str(dataMap["nextPageCursor"])
+        return PersonalCloudPageResult(provider: .yidong, folderId: folderId, items: items, page: page, hasMore: !nextCursor.isEmpty, nextMarker: nextCursor)
+    }
+
+    private func resolveYidongFile(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        let headers = authHeaders(for: .yidong, credential: credential, origin: "https://caiyun.139.com", contentTypeJson: true)
+        let resp = try await postJson(
+            urlString: "https://personal-kd-njs.yun.139.com/hcy/file/getDownloadUrl",
+            headers: headers,
+            payload: ["fileId": fileId]
+        )
+        let dataMap = (resp["data"] as? [String: Any]) ?? resp
+        let rawUrl = str(dataMap["cdnUrl"] ?? dataMap["url"])
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("中国移动个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://caiyun.139.com")!,
+            baseHeaders: headers.filter { $0.key.lowercased() != "content-type" },
+            cookieDomains: NetdiskProvider.yidong.trustedDomains
+        )
+        return (url, policy)
+    }
+
+    private func listPan123Folder(credential: String, folderId: String, page: Int) async throws -> PersonalCloudPageResult {
+        var headers = authHeaders(for: .pan123, credential: credential, origin: "https://www.123pan.com")
+        headers["Platform"] = "web"
+        headers["App-Version"] = "3"
+        let urlStr = "https://www.123pan.com/b/api/file/list/new?driveId=0&limit=100&next=0&orderBy=file_name&orderDirection=asc&parentFileId=\(qEnc(folderId))&trashed=false&Page=\(page)"
+        let root = try await getJson(urlString: urlStr, headers: headers)
+        let dataMap = (root["data"] as? [String: Any]) ?? [:]
+        let list = (dataMap["InfoList"] as? [[String: Any]]) ?? []
+        let items: [PersonalCloudFile] = list.compactMap { item in
+            let id = str(item["FileId"])
+            let name = str(item["FileName"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            let isDir = ((item["Type"] as? NSNumber)?.intValue ?? 0) == 1
+            return PersonalCloudFile(
+                id: id,
+                provider: .pan123,
+                name: name,
+                isDir: isDir,
+                size: (item["Size"] as? NSNumber)?.int64Value ?? 0,
+                rawRef: str(item["S3KeyFlag"])
+            )
+        }
+        let nextVal = str(dataMap["Next"])
+        return PersonalCloudPageResult(provider: .pan123, folderId: folderId, items: items, page: page, hasMore: nextVal != "-1" && items.count >= 100)
+    }
+
+    private func resolvePan123File(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        var headers = authHeaders(for: .pan123, credential: credential, origin: "https://www.123pan.com", contentTypeJson: true)
+        headers["Platform"] = "web"
+        headers["App-Version"] = "3"
+        let fileIdValue: Any
+        if let numericId = Int64(fileId) {
+            fileIdValue = numericId
+        } else {
+            fileIdValue = fileId
+        }
+        let resp = try await postJson(
+            urlString: "https://www.123pan.com/b/api/file/download_info",
+            headers: headers,
+            payload: ["fileId": fileIdValue, "driveId": 0]
+        )
+        let dataMap = (resp["data"] as? [String: Any]) ?? resp
+        let rawUrl = str(dataMap["DownloadUrl"] ?? dataMap["DownloadURL"])
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("123 个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://www.123pan.com")!,
+            baseHeaders: ["Referer": "https://www.123pan.com/", "User-Agent": NetdiskService.desktopChromeUA],
+            cookieDomains: NetdiskProvider.pan123.trustedDomains
+        )
+        return (url, policy)
+    }
+
+    private func resolvePikpakAuthHeaders(credential: String) async -> [String: String] {
+        var headers = authHeaders(for: .pikpak, credential: credential, origin: "https://mypikpak.com")
+        let clean = NetdiskSessionValidator.extractCleanCredential(driveKey: "pikpak", credential: credential)
+        if !clean.isEmpty && !clean.lowercased().hasPrefix("bearer ") && !clean.contains("=") {
+            var tokenHeaders = headers
+            tokenHeaders["Content-Type"] = "application/json;charset=UTF-8"
+            if let tokenResp = try? await postJson(
+                urlString: "https://user.mypikpak.com/v1/auth/token",
+                headers: tokenHeaders,
+                payload: ["grant_type": "refresh_token", "refresh_token": clean]
+            ),
+               !str(tokenResp["access_token"]).isEmpty
+            {
+                headers["Authorization"] = "Bearer \(str(tokenResp["access_token"]))"
+            }
+        }
+        return headers
+    }
+
+    private func listPikpakFolder(credential: String, folderId: String, page: Int, marker: String) async throws -> PersonalCloudPageResult {
+        let headers = await resolvePikpakAuthHeaders(credential: credential)
+        let parentId = (folderId == "root" || folderId == "0") ? "" : folderId
+        var urlStr = "https://api-drive.mypikpak.com/drive/v1/files?parent_id=\(qEnc(parentId))&limit=100&filters=%7B%22trashed%22:%7B%22eq%22:false%7D%7D"
+        if !marker.isEmpty { urlStr += "&page_token=\(qEnc(marker))" }
+        let root = try await getJson(urlString: urlStr, headers: headers)
+        let list = (root["files"] as? [[String: Any]]) ?? []
+        let items: [PersonalCloudFile] = list.compactMap { item in
+            let id = str(item["id"])
+            let name = str(item["name"])
+            guard !id.isEmpty, !name.isEmpty else { return nil }
+            let isDir = str(item["kind"]).lowercased() == "drive#folder"
+            return PersonalCloudFile(
+                id: id,
+                provider: .pikpak,
+                name: name,
+                isDir: isDir,
+                size: (item["size"] as? NSNumber)?.int64Value ?? Int64(str(item["size"])) ?? 0,
+                thumbnail: str(item["thumbnail_link"])
+            )
+        }
+        let nextToken = str(root["next_page_token"])
+        return PersonalCloudPageResult(provider: .pikpak, folderId: folderId, items: items, page: page, hasMore: !nextToken.isEmpty, nextMarker: nextToken)
+    }
+
+    private func resolvePikpakFile(credential: String, fileId: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
+        let headers = await resolvePikpakAuthHeaders(credential: credential)
+        let root = try await getJson(
+            urlString: "https://api-drive.mypikpak.com/drive/v1/files/\(qEnc(fileId))",
+            headers: headers
+        )
+        var rawUrl = str(root["web_content_link"])
+        if rawUrl.isEmpty, let medias = root["medias"] as? [[String: Any]] {
+            for media in medias {
+                if let link = media["link"] as? [String: Any], !str(link["url"]).isEmpty {
+                    rawUrl = str(link["url"])
+                    break
+                }
+            }
+        }
+        guard !rawUrl.isEmpty, let url = URL(string: rawUrl) else {
+            throw MarcoError.networkFailure("PikPak 个人云盘未返回下载地址")
+        }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: URL(string: "https://mypikpak.com")!,
+            baseHeaders: ["Referer": "https://mypikpak.com/", "User-Agent": NetdiskService.desktopChromeUA],
+            cookieDomains: NetdiskProvider.pikpak.trustedDomains
         )
         return (url, policy)
     }

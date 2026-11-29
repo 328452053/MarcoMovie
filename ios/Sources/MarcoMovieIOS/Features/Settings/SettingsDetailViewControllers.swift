@@ -470,13 +470,13 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     }
 }
 
-// MARK: - 2. 网盘账号（五大网盘：夸克 / UC / 百度 / 阿里 / 115）
+// MARK: - 2. 网盘账号（11 大网盘）
 
 public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTableController {
     private var orderedDrives: [NetdiskProvider] = NetdiskProvider.defaultOrder
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "网盘账号（五大网盘）", store: store)
+        super.init(pageTitle: "网盘账号（11 大网盘）", store: store)
     }
 
     public override func viewDidLoad() {
@@ -505,7 +505,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "统一配置中心与线路优先级"
-        case 1: return "五大网盘授权状态"
+        case 1: return "11 大网盘授权状态"
         case 2: return "选线策略"
         default: return nil
         }
@@ -533,7 +533,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             if indexPath.row == 0 {
                 return makeSubtitleCell(
                     title: "打开统一配置中心",
-                    subtitle: "已授权 \(store.loggedInNetdiskCount)/5 · 支持网页登录、内嵌扫码与一键校验",
+                    subtitle: "已授权 \(store.loggedInNetdiskCount)/\(NetdiskProvider.defaultOrder.count) · 支持网页登录、内嵌扫码与一键校验",
                     accessory: .disclosureIndicator
                 )
             }
@@ -1956,7 +1956,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 }
 
-// MARK: - 8. 外观与主题（Grid Density + Card Subtitle Mode + HomeSectionsOrder + Ambient Glow + Cache）
+// MARK: - 8. 外观与主题（Grid Density + Card Subtitle Mode + HomeSectionsOrder + TMDB + Cache）
 
 public final class AppearanceSettingsViewController: MarcoBaseSettingsTableController {
     private static let gridDensityLabels: [(id: String, title: String)] = [
@@ -1970,15 +1970,6 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         ("year_area", "年份与地区"),
         ("site", "所属片源名称"),
         ("none", "隐藏副标题（极简）"),
-    ]
-
-    private static let ambientThemeLabels: [(id: String, title: String)] = [
-        ("aurora", "极光流影"),
-        ("twilight", "暮色影院"),
-        ("ocean", "深海幽蓝"),
-        ("amber", "琥珀暖光"),
-        ("nebula", "星云紫雾"),
-        ("frost", "霜白柔光"),
     ]
 
     private var cacheSizeText = "计算中…"
@@ -2004,21 +1995,20 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         }
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "深浅外观模式"
         case 1: return "首页排版与海报网格"
-        case 2: return "环境光晕（Ambient Mesh Glow）"
-        case 3: return "片方艺术字标与高清剧照"
-        case 4: return "图像与规则缓存"
+        case 2: return "片方艺术字标与高清剧照"
+        case 3: return "图像与规则缓存"
         default: return nil
         }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 3 else { return nil }
+        guard section == 2 else { return nil }
         return "可选填写个人 TMDB v3 API Key 以优先拉取高清官方 clearlogo 透明片名与分集剧照；留空也可免 Key 自动匹配，绝不内置第三方密钥。"
     }
 
@@ -2026,9 +2016,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         switch section {
         case 0: return 3
         case 1: return 3
-        case 2: return 3
+        case 2: return 1
         case 3: return 1
-        case 4: return 1
         default: return 0
         }
     }
@@ -2060,25 +2049,6 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             }
 
         case 2:
-            switch indexPath.row {
-            case 0:
-                return makeToggleCell(title: "启用封面环境光晕", isOn: prefs.ambientGlowEnabled) { [weak self] on in
-                    guard let self = self else { return }
-                    self.store.storage.updatePreferences { $0.ambientGlowEnabled = on }
-                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                }
-            case 1:
-                let themeLabel = Self.ambientThemeLabels.first(where: { $0.id == prefs.ambientTheme })?.title ?? "极光流影"
-                return makeValueCell(title: "默认光晕配色主题", detail: themeLabel, accessory: .disclosureIndicator)
-            default:
-                return makeToggleCell(title: "光晕随焦点海报主色同步", isOn: prefs.ambientPosterSync) { [weak self] on in
-                    guard let self = self else { return }
-                    self.store.storage.updatePreferences { $0.ambientPosterSync = on }
-                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                }
-            }
-
-        case 3:
             let configured = store.storage.hasTmdbApiKey
             let cell = makeValueCell(
                 title: "个人 TMDB API Key（可选）",
@@ -2135,24 +2105,10 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
 
-        case (2, 1):
-            let sheet = UIAlertController(title: "默认光晕配色主题", message: nil, preferredStyle: .actionSheet)
-            anchorActionSheet(sheet, to: tappedCell)
-            for item in Self.ambientThemeLabels {
-                sheet.addAction(UIAlertAction(title: item.title, style: .default) { [weak self] _ in
-                    guard let self = self else { return }
-                    self.store.storage.updatePreferences { $0.ambientTheme = item.id }
-                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                    self.tableView.reloadData()
-                })
-            }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            present(sheet, animated: true)
-
-        case (3, 0):
+        case (2, 0):
             promptTmdbApiKey()
 
-        case (4, 0):
+        case (3, 0):
             StylizedTitleLogoService.shared.clearAllCaches()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
                 HeadlessMediaWebSniffer.clearAdBlockCache {

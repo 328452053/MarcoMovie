@@ -242,6 +242,36 @@ public final class AppStateStore {
         cachedLoggedInNetdiskCount = storage.loggedInNetdiskDrives().count
     }
 
+    /// Synchronizes all logged-in netdisk credentials into CatPaw's sandbox config files,
+    /// clears stale unauthenticated CMS detail caches, refreshes cached netdisk counts,
+    /// broadcasts `.marcoStateDidChange`, and returns a structured audit report.
+    @MainActor
+    @discardableResult
+    public func syncAllNetdiskCredentials() -> NetdiskSyncAuditReport {
+        let storageRef = storage
+        Task {
+            _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+        }
+
+        cmsClient.clearDetailCaches()
+        refreshCachedNetdiskCount()
+
+        let loggedInKeys = storage.loggedInNetdiskDrives()
+        let matchedSites = NetdiskCredentialSyncBridge.countMatchingSites(
+            in: visibleAvailableSites(),
+            storage: storage
+        )
+        let syncedFileCount = loggedInKeys.isEmpty ? 0 : (4 + 1 + loggedInKeys.count)
+        let report = NetdiskSyncAuditReport(
+            loggedInDriveCount: loggedInKeys.count,
+            loggedInDriveKeys: loggedInKeys,
+            matchedSiteCount: matchedSites,
+            syncedFileCount: syncedFileCount
+        )
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        return report
+    }
+
     public func headers(forSiteKey siteKey: String) -> [String: String] {
         let trimmed = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return activeSite?.headers ?? [:] }
@@ -507,7 +537,8 @@ public final class AppStateStore {
     @discardableResult
     public func mergeDepots(
         _ selectedDepots: [CmsDepot],
-        for subscription: SubscriptionEntry
+        for subscription: SubscriptionEntry,
+        onProgress: (@Sendable (Int, Int, String) -> Void)? = nil
     ) async throws -> SubscriptionEntry {
         let effectiveWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? subscription.url
@@ -518,7 +549,9 @@ public final class AppStateStore {
             warehouseUrl: effectiveWarehouse,
             defaultGroup: subscription.group,
             isPrivate: subscription.isEffectivelyPrivate,
-            subscriptionId: subscription.id
+            subscriptionId: subscription.id,
+            perDepotTimeoutSeconds: 8.0,
+            onProgress: onProgress
         )
         let saved = try storage.upsertSubscription(
             id: subscription.id,

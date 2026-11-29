@@ -3,7 +3,8 @@
 import CryptoKit
 import Foundation
 
-/// Unified 5-drive cloud share coordinator (Quark, UC, Baidu, AliyunDrive, 115) supporting
+/// Unified 11-drive cloud share coordinator (Quark, UC, AliyunDrive, Baidu, 115,
+/// Xunlei, Guangya, Tianyi, Yidong, 123Pan, and PikPak) supporting
 /// anonymous public share directory listing, sibling subtitle matching, ad/promo filtering,
 /// spec badge extraction, natural episode sorting, and provider-native playback resolution.
 public final class CloudShareClient: @unchecked Sendable {
@@ -84,7 +85,7 @@ public final class CloudShareClient: @unchecked Sendable {
         )
     }
 
-    // MARK: - 1. Unified 5-Drive Anonymous Share Listing
+    // MARK: - 1. Unified 11-Drive Anonymous Share Listing
 
     public func listShare(
         rawUrl: String,
@@ -94,8 +95,8 @@ public final class CloudShareClient: @unchecked Sendable {
         guard !trimmed.isEmpty else {
             throw MarcoError.invalidFormat("网盘分享链接为空")
         }
-        let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(trimmed)) ?? trimmed
-        guard let provider = CloudShareUrlNormalizer.cloudProviderForUrl(normalized) else {
+        let normalized = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(trimmed)) ?? trimmed
+        guard let provider = CloudShareUrlNormalizer.extendedCloudProviderForUrl(normalized) else {
             throw MarcoError.invalidFormat("不支持的网盘分享地址")
         }
 
@@ -113,6 +114,18 @@ public final class CloudShareClient: @unchecked Sendable {
             rawResult = bdListing.result
         case "115":
             rawResult = try await list115ShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "xunlei":
+            rawResult = try await listXunleiShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "guangya":
+            rawResult = try await listGuangyaShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "tianyi":
+            rawResult = try await listTianyiShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "yidong":
+            rawResult = try await listYidongShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "pan123":
+            rawResult = try await listPan123ShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
+        case "pikpak":
+            rawResult = try await listPikpakShareInternal(shareUrl: normalized, cookieProvider: cookieProvider)
         default:
             throw MarcoError.unsupportedSite("暂不支持该网盘类型：\(provider)")
         }
@@ -164,7 +177,7 @@ public final class CloudShareClient: @unchecked Sendable {
         }
     }
 
-    // MARK: - 3. Unified 5-Drive Playback Resolution
+    // MARK: - 3. Unified 11-Drive Playback Resolution
 
     public func resolvePlayback(
         rawUrl: String,
@@ -172,7 +185,7 @@ public final class CloudShareClient: @unchecked Sendable {
         preferredQuality: String = "auto"
     ) async throws -> ResolvedPlayback {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let provider = CloudShareUrlNormalizer.cloudProviderForUrl(trimmed) else {
+        guard let provider = CloudShareUrlNormalizer.extendedCloudProviderForUrl(trimmed) else {
             throw MarcoError.invalidFormat("无法识别的网盘播放链接")
         }
 
@@ -224,6 +237,24 @@ public final class CloudShareClient: @unchecked Sendable {
 
         case "115":
             return try await resolve115Playback(rawUrl: trimmed, storage: storage)
+
+        case "xunlei":
+            return try await resolveXunleiPlayback(rawUrl: trimmed, storage: storage)
+
+        case "guangya":
+            return try await resolveGuangyaPlayback(rawUrl: trimmed, storage: storage)
+
+        case "tianyi":
+            return try await resolveTianyiPlayback(rawUrl: trimmed, storage: storage)
+
+        case "yidong":
+            return try await resolveYidongPlayback(rawUrl: trimmed, storage: storage)
+
+        case "pan123":
+            return try await resolvePan123Playback(rawUrl: trimmed, storage: storage)
+
+        case "pikpak":
+            return try await resolvePikpakPlayback(rawUrl: trimmed, storage: storage)
 
         default:
             throw MarcoError.unsupportedSite("暂不支持该网盘类型：\(provider)")
@@ -1933,4 +1964,1468 @@ public final class CloudShareClient: @unchecked Sendable {
         if let s = any as? String, let v = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines)) { return v }
         return 0
     }
+
+    // MARK: - 6-11. Extended Mainstream Netdisk Adapters (Xunlei, Guangya, Tianyi, Yidong, 123Pan, PikPak)
+
+    private struct GenericShareDescriptor {
+        let shareCode: String
+        let passcode: String
+        let fid: String
+        let initialDirId: String
+        let normalizedShareUrl: String
+    }
+
+    private static func applyCredentialHeaders(
+        driveKey: String,
+        rawCredential: String,
+        into headers: inout [String: String]
+    ) {
+        let clean = NetdiskSessionValidator.extractCleanCredential(driveKey: driveKey, credential: rawCredential)
+        guard !clean.isEmpty else { return }
+        let lower = clean.lowercased()
+        if lower.hasPrefix("bearer ") || lower.hasPrefix("basic ") {
+            headers["Authorization"] = clean
+        } else if clean.contains("=") {
+            headers["Cookie"] = clean
+            if driveKey == "pan123" {
+                let pairs = NetdiskSessionValidator.parseCookiePairs(clean)
+                if let authTok = pairs["authorToken"] ?? pairs["authortoken"], !authTok.isEmpty {
+                    headers["Authorization"] = "Bearer \(authTok)"
+                }
+            }
+        } else {
+            headers["Authorization"] = "Bearer \(clean)"
+        }
+    }
+
+    private func parseGenericShareDescriptor(
+        _ rawUrl: String,
+        provider: String,
+        defaultSharePrefix: String
+    ) throws -> GenericShareDescriptor {
+        if let comps = URLComponents(string: rawUrl),
+           let scheme = comps.scheme?.lowercased(),
+           (scheme == "mmcloud" || scheme == "mmwogg" || scheme == "mm\(provider)" || (provider == "pan123" && scheme == "mm123"))
+        {
+            let q = comps.queryItems ?? []
+            let innerShare = q.first(where: { $0.name == "share" })?.value ?? ""
+            let fid = q.first(where: { ["fid", "file_id", "id"].contains($0.name.lowercased()) })?.value ?? ""
+            let parent = q.first(where: { ["parent", "pdir_fid", "dir"].contains($0.name.lowercased()) })?.value ?? ""
+            if !innerShare.isEmpty {
+                let inner = try parseGenericShareDescriptor(innerShare, provider: provider, defaultSharePrefix: defaultSharePrefix)
+                return GenericShareDescriptor(
+                    shareCode: inner.shareCode,
+                    passcode: inner.passcode,
+                    fid: fid.isEmpty ? inner.fid : fid,
+                    initialDirId: parent.isEmpty ? inner.initialDirId : parent,
+                    normalizedShareUrl: inner.normalizedShareUrl
+                )
+            }
+            let code = comps.path.split(separator: "/").last.map(String.init)
+                ?? q.first(where: { ["share_code", "share_id", "code", "id"].contains($0.name.lowercased()) })?.value
+                ?? ""
+            let pwd = q.first(where: { ["pwd", "passcode", "password", "accesscode", "sharepwd"].contains($0.name.lowercased()) })?.value ?? ""
+            guard !code.isEmpty else {
+                throw MarcoError.invalidFormat("\(NetdiskProvider.fromKey(provider)?.displayName ?? provider)分享链接缺少分享标识")
+            }
+            var norm = "\(defaultSharePrefix)\(code)"
+            if !pwd.isEmpty { norm += "?pwd=\(pwd)" }
+            return GenericShareDescriptor(shareCode: code, passcode: pwd, fid: fid, initialDirId: parent, normalizedShareUrl: norm)
+        }
+
+        let cleaned = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(rawUrl)) ?? rawUrl
+        guard let comps = URLComponents(string: cleaned) else {
+            throw MarcoError.invalidFormat("网盘分享地址格式无效")
+        }
+        let q = comps.queryItems ?? []
+        let pwd = q.first(where: { ["pwd", "passcode", "password", "accesscode", "sharepwd"].contains($0.name.lowercased()) })?.value ?? ""
+        let parts = comps.path.split(separator: "/").map(String.init)
+
+        var code = ""
+        var initialDir = ""
+        switch provider {
+        case "tianyi":
+            if let codeQuery = q.first(where: { $0.name.lowercased() == "code" })?.value, !codeQuery.isEmpty {
+                code = codeQuery
+            } else if parts.count >= 2 && ["t", "s"].contains(parts[0].lowercased()) {
+                code = parts[1]
+            }
+        case "yidong":
+            if parts.count >= 3 && (parts[0].lowercased() == "w" || parts[0].lowercased() == "link") {
+                code = parts[2]
+            } else if let rawQuery = comps.query, !rawQuery.isEmpty {
+                code = rawQuery.components(separatedBy: "&").first(where: { !$0.contains("=") }) ?? ""
+            }
+            if code.isEmpty, let frag = comps.fragment, !frag.isEmpty {
+                if let qIdx = frag.firstIndex(of: "?") {
+                    let fq = String(frag[frag.index(after: qIdx)...])
+                    code = fq.components(separatedBy: "&").first(where: { !$0.contains("=") }) ?? ""
+                } else {
+                    code = frag.split(separator: "/").last.map(String.init) ?? ""
+                }
+            }
+        case "pan123":
+            if parts.count >= 2 && parts[0].lowercased() == "s" {
+                var key = parts[1]
+                if key.lowercased().hasSuffix(".html") { key = String(key.dropLast(5)) }
+                code = key
+            }
+        case "pikpak":
+            if parts.count >= 2 && parts[0].lowercased() == "s" {
+                code = parts[1]
+                if parts.count >= 3 { initialDir = parts[2] }
+            }
+        default:
+            if parts.count >= 2 && ["s", "share"].contains(parts[0].lowercased()) {
+                code = parts[1]
+            } else if let frag = comps.fragment, !frag.isEmpty {
+                let fParts = frag.split(separator: "/").map(String.init)
+                if fParts.count >= 2 && ["s", "share"].contains(fParts[0].lowercased()) {
+                    code = fParts[1].components(separatedBy: "?").first ?? fParts[1]
+                }
+            }
+        }
+
+        guard !code.isEmpty else {
+            throw MarcoError.invalidFormat("\(NetdiskProvider.fromKey(provider)?.displayName ?? provider)分享链接格式无效")
+        }
+        return GenericShareDescriptor(shareCode: code, passcode: pwd, fid: "", initialDirId: initialDir, normalizedShareUrl: cleaned)
+    }
+
+    // MARK: 6. Xunlei Cloud Drive
+
+    private func listXunleiShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "xunlei", defaultSharePrefix: "https://pan.xunlei.com/s/")
+        var reqHeaders: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://pan.xunlei.com",
+            "Referer": "https://pan.xunlei.com/",
+            "Accept": "application/json",
+        ]
+        if let rawCred = cookieProvider?("xunlei") {
+            Self.applyCredentialHeaders(driveKey: "xunlei", rawCredential: rawCred, into: &reqHeaders)
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+        var pending: [(id: String, path: String)] = [(parsed.initialDirId, "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+        var shareTitle = ""
+        var passCodeToken = ""
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            var pageToken = ""
+            for _ in 0..<50 {
+                try Task.checkCancellation()
+                var query: [String: String] = [
+                    "share_id": parsed.shareCode,
+                    "limit": "\(Self.pageSize)",
+                    "parent_id": dir.id,
+                ]
+                if !parsed.passcode.isEmpty { query["pass_code"] = parsed.passcode }
+                if !passCodeToken.isEmpty { query["pass_code_token"] = passCodeToken }
+                if !pageToken.isEmpty { query["page_token"] = pageToken }
+
+                let endpoint = try buildUrl(base: "https://api-pan.xunlei.com", path: "/drive/v1/share", query: query)
+                let (obj, _) = try await sendJsonRequest(url: endpoint, method: "GET", headers: reqHeaders)
+                if passCodeToken.isEmpty {
+                    passCodeToken = Self.str(obj["pass_code_token"])
+                }
+                if shareTitle.isEmpty {
+                    shareTitle = Self.str(obj["title"])
+                }
+                let rows = (obj["files"] as? [[String: Any]]) ?? []
+                for row in rows {
+                    let fid = Self.str(row["id"])
+                    let name = Self.str(row["name"])
+                    guard !fid.isEmpty, !name.isEmpty else { continue }
+                    let kind = Self.str(row["kind"]).lowercased()
+                    let isDir = kind == "drive#folder"
+                    let size = Self.int64Val(row["size"])
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                    if isDir {
+                        if !visited.contains(fid) && !pending.contains(where: { $0.id == fid }) {
+                            pending.append((fid, fullPath))
+                        }
+                    } else if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                        let playUri = Self.buildMmCloudUri(
+                            provider: "xunlei",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath
+                        )
+                        files.append(CloudShareFileEntry(
+                            provider: "xunlei",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: passCodeToken,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: playUri
+                        ))
+                    } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                        let subUri = Self.buildMmCloudUri(
+                            provider: "xunlei",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath
+                        )
+                        subtitles.append(CloudShareFileEntry(
+                            provider: "xunlei",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: passCodeToken,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: subUri
+                        ))
+                    }
+                }
+                pageToken = Self.str(obj["next_page_token"])
+                if pageToken.isEmpty || rows.isEmpty { break }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "xunlei",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            shareTitle: shareTitle,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolveXunleiPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "xunlei") ?? ""
+        guard NetdiskSessionValidator.isUsable(driveKey: "xunlei", credential: rawCred) else {
+            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的迅雷（迅雷云盘）")
+        }
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "xunlei", defaultSharePrefix: "https://pan.xunlei.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://pan.xunlei.com",
+            "Referer": "https://pan.xunlei.com/",
+            "Accept": "application/json",
+        ]
+        Self.applyCredentialHeaders(driveKey: "xunlei", rawCredential: rawCred, into: &headers)
+
+        let listing = try await listXunleiShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("迅雷云盘分享中未找到可播放视频")
+        }
+
+        let fileUrl = try buildUrl(base: "https://api-pan.xunlei.com", path: "/drive/v1/files/\(file.fid)", query: [:])
+        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers)
+        let directUrl = Self.extractDirectLinkFromDriveFile(fileObj)
+        guard let mediaUrl = directUrl else {
+            throw MarcoError.networkFailure("迅雷云盘未返回有效直链，请检查登录会话状态")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: headers,
+            isProxied: false,
+            kernelLabel: "迅雷原画",
+            resolutionBadge: badge.isEmpty ? "迅雷 4K" : badge
+        )
+    }
+
+    // MARK: 7. Guangya Cloud Drive
+
+    private func listGuangyaShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "guangya", defaultSharePrefix: "https://pan.guangyapan.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://pan.guangyapan.com",
+            "Referer": "https://pan.guangyapan.com/",
+            "Accept": "application/json",
+        ]
+        if let rawCred = cookieProvider?("guangya") {
+            Self.applyCredentialHeaders(driveKey: "guangya", rawCredential: rawCred, into: &headers)
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+        var pending: [(id: String, path: String)] = [(parsed.initialDirId.isEmpty ? "0" : parsed.initialDirId, "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            var query: [String: String] = [
+                "share_code": parsed.shareCode,
+                "parent_id": dir.id,
+                "page": "1",
+                "size": "\(Self.pageSize)",
+            ]
+            if !parsed.passcode.isEmpty { query["pwd"] = parsed.passcode }
+
+            let url = try buildUrl(base: "https://pan.guangyapan.com", path: "/api/v1/share/list", query: query)
+            let (obj, _) = try await sendJsonRequest(url: url, method: "GET", headers: headers)
+            let dataObj = (obj["data"] as? [String: Any]) ?? obj
+            let rows = (dataObj["list"] as? [[String: Any]]) ?? (dataObj["files"] as? [[String: Any]]) ?? []
+            for row in rows {
+                let fid = Self.str(row["file_id"] ?? row["id"] ?? row["fid"])
+                let name = Self.str(row["file_name"] ?? row["name"])
+                guard !fid.isEmpty, !name.isEmpty else { continue }
+                let isDir = ((row["is_dir"] as? Bool) == true) || ((row["dir"] as? Bool) == true) || Self.intVal(row["type"]) == 1
+                let size = Self.int64Val(row["size"] ?? row["file_size"])
+                let ext = (name as NSString).pathExtension.lowercased()
+                let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                if isDir {
+                    if !visited.contains(fid) && !pending.contains(where: { $0.id == fid }) {
+                        pending.append((fid, fullPath))
+                    }
+                } else if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                    let playUri = Self.buildMmCloudUri(
+                        provider: "guangya",
+                        shareUrl: parsed.normalizedShareUrl,
+                        fid: fid,
+                        parent: dir.id,
+                        name: name,
+                        size: size,
+                        path: fullPath
+                    )
+                    files.append(CloudShareFileEntry(
+                        provider: "guangya",
+                        fid: fid,
+                        fileName: name,
+                        parentDirId: dir.id,
+                        directoryPath: dir.path,
+                        size: size,
+                        passcode: parsed.passcode,
+                        shareUrl: parsed.normalizedShareUrl,
+                        playUrl: playUri
+                    ))
+                } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                    let subUri = Self.buildMmCloudUri(
+                        provider: "guangya",
+                        shareUrl: parsed.normalizedShareUrl,
+                        fid: fid,
+                        parent: dir.id,
+                        name: name,
+                        size: size,
+                        path: fullPath
+                    )
+                    subtitles.append(CloudShareFileEntry(
+                        provider: "guangya",
+                        fid: fid,
+                        fileName: name,
+                        parentDirId: dir.id,
+                        directoryPath: dir.path,
+                        size: size,
+                        passcode: parsed.passcode,
+                        shareUrl: parsed.normalizedShareUrl,
+                        playUrl: subUri
+                    ))
+                }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "guangya",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolveGuangyaPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "guangya") ?? ""
+        guard NetdiskSessionValidator.isUsable(driveKey: "guangya", credential: rawCred) else {
+            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的光鸭（光鸭云盘）")
+        }
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "guangya", defaultSharePrefix: "https://pan.guangyapan.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://pan.guangyapan.com",
+            "Referer": "https://pan.guangyapan.com/",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        ]
+        Self.applyCredentialHeaders(driveKey: "guangya", rawCredential: rawCred, into: &headers)
+
+        let listing = try await listGuangyaShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("光鸭云盘分享中未找到可播放视频")
+        }
+
+        let dlUrl = try buildUrl(base: "https://pan.guangyapan.com", path: "/api/v1/share/download", query: [:])
+        let (respObj, _) = try await sendJsonRequest(
+            url: dlUrl,
+            method: "POST",
+            headers: headers,
+            jsonBody: [
+                "share_code": parsed.shareCode,
+                "file_id": file.fid,
+                "pwd": parsed.passcode,
+            ]
+        )
+        let dataObj = (respObj["data"] as? [String: Any]) ?? respObj
+        let rawMedia = Self.str(dataObj["download_url"] ?? dataObj["url"])
+        guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
+            throw MarcoError.networkFailure("光鸭云盘未返回有效下载地址，请检查账号会话状态")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: headers.filter { $0.key.lowercased() != "content-type" },
+            isProxied: false,
+            kernelLabel: "光鸭原画",
+            resolutionBadge: badge.isEmpty ? "光鸭 4K" : badge
+        )
+    }
+
+    // MARK: 8. Tianyi Cloud Drive (189)
+
+    private func listTianyiShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "tianyi", defaultSharePrefix: "https://cloud.189.cn/t/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://cloud.189.cn",
+            "Referer": "https://cloud.189.cn/",
+            "Accept": "application/json;charset=UTF-8",
+        ]
+        if let rawCred = cookieProvider?("tianyi") {
+            Self.applyCredentialHeaders(driveKey: "tianyi", rawCredential: rawCred, into: &headers)
+        }
+
+        let infoUrl = try buildUrl(
+            base: "https://cloud.189.cn",
+            path: "/api/open/share/getShareInfoByCodeV2.action",
+            query: ["shareCode": parsed.shareCode]
+        )
+        let (infoObj, _) = try await sendJsonRequest(url: infoUrl, method: "GET", headers: headers)
+        var shareId = Self.str(infoObj["shareId"])
+        let rootFileId = Self.str(infoObj["fileId"])
+        let shareMode = Self.str(infoObj["shareMode"]).isEmpty ? "3" : Self.str(infoObj["shareMode"])
+        let isFolder = (infoObj["isFolder"] as? Bool) ?? true
+        let rootName = Self.str(infoObj["fileName"])
+
+        if shareId.isEmpty && !parsed.passcode.isEmpty {
+            let checkUrl = try buildUrl(
+                base: "https://cloud.189.cn",
+                path: "/api/open/share/checkAccessCode.action",
+                query: ["shareCode": parsed.shareCode, "accessCode": parsed.passcode]
+            )
+            if let (checkObj, _) = try? await sendJsonRequest(url: checkUrl, method: "GET", headers: headers) {
+                let checkedId = Self.str(checkObj["shareId"])
+                if !checkedId.isEmpty { shareId = checkedId }
+            }
+        }
+        guard !shareId.isEmpty else {
+            throw MarcoError.networkFailure("天翼云盘分享链接已失效或需要有效访问码")
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+
+        if !isFolder && !rootFileId.isEmpty && !rootName.isEmpty {
+            let size = Self.int64Val(infoObj["fileSize"])
+            if Self.isVideoRow(infoObj, fileName: rootName, size: size) {
+                let playUri = Self.buildMmCloudUri(
+                    provider: "tianyi",
+                    shareUrl: parsed.normalizedShareUrl,
+                    fid: rootFileId,
+                    parent: "-11",
+                    name: rootName,
+                    size: size,
+                    path: rootName,
+                    extra: ["share_id": shareId]
+                )
+                files.append(CloudShareFileEntry(
+                    provider: "tianyi",
+                    fid: rootFileId,
+                    fileName: rootName,
+                    parentDirId: "-11",
+                    directoryPath: "",
+                    size: size,
+                    shareFidToken: shareId,
+                    passcode: parsed.passcode,
+                    shareUrl: parsed.normalizedShareUrl,
+                    playUrl: playUri
+                ))
+            }
+            return CloudShareListResult(
+                provider: "tianyi",
+                normalizedShareUrl: parsed.normalizedShareUrl,
+                shareTitle: rootName,
+                files: files,
+                subtitles: subtitles
+            )
+        }
+
+        var pending: [(id: String, path: String)] = [(rootFileId.isEmpty ? "-11" : rootFileId, "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            for page in 1...50 {
+                try Task.checkCancellation()
+                var query: [String: String] = [
+                    "pageNum": "\(page)",
+                    "pageSize": "\(Self.pageSize)",
+                    "fileId": dir.id,
+                    "shareDirFileId": dir.id,
+                    "isFolder": "true",
+                    "shareId": shareId,
+                    "shareMode": shareMode,
+                    "iconOption": "5",
+                    "orderBy": "filename",
+                    "descending": "false",
+                ]
+                if !parsed.passcode.isEmpty { query["accessCode"] = parsed.passcode }
+
+                let listUrl = try buildUrl(
+                    base: "https://cloud.189.cn",
+                    path: "/api/open/share/listShareDir.action",
+                    query: query
+                )
+                let (listObj, _) = try await sendJsonRequest(url: listUrl, method: "GET", headers: headers)
+                let ao = (listObj["fileListAO"] as? [String: Any]) ?? listObj
+                let folders = (ao["folderList"] as? [[String: Any]]) ?? []
+                let fileRows = (ao["fileList"] as? [[String: Any]]) ?? []
+
+                for folder in folders {
+                    let fid = Self.str(folder["id"])
+                    let name = Self.str(folder["name"])
+                    guard !fid.isEmpty, !name.isEmpty else { continue }
+                    let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+                    if !visited.contains(fid) && !pending.contains(where: { $0.id == fid }) {
+                        pending.append((fid, fullPath))
+                    }
+                }
+
+                for row in fileRows {
+                    let fid = Self.str(row["id"])
+                    let name = Self.str(row["name"])
+                    guard !fid.isEmpty, !name.isEmpty else { continue }
+                    let size = Self.int64Val(row["size"])
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                    if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                        let playUri = Self.buildMmCloudUri(
+                            provider: "tianyi",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath,
+                            extra: ["share_id": shareId]
+                        )
+                        files.append(CloudShareFileEntry(
+                            provider: "tianyi",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: shareId,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: playUri
+                        ))
+                    } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                        let subUri = Self.buildMmCloudUri(
+                            provider: "tianyi",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath,
+                            extra: ["share_id": shareId]
+                        )
+                        subtitles.append(CloudShareFileEntry(
+                            provider: "tianyi",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: shareId,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: subUri
+                        ))
+                    }
+                }
+
+                if folders.count + fileRows.count < Self.pageSize { break }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "tianyi",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            shareTitle: rootName,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolveTianyiPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "tianyi") ?? ""
+        guard NetdiskSessionValidator.isUsable(driveKey: "tianyi", credential: rawCred) else {
+            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的天翼（天翼云盘）")
+        }
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "tianyi", defaultSharePrefix: "https://cloud.189.cn/t/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://cloud.189.cn",
+            "Referer": "https://cloud.189.cn/",
+            "Accept": "application/json;charset=UTF-8",
+        ]
+        Self.applyCredentialHeaders(driveKey: "tianyi", rawCredential: rawCred, into: &headers)
+
+        let listing = try await listTianyiShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("天翼云盘分享中未找到可播放视频")
+        }
+
+        var dlQuery: [String: String] = ["fileId": file.fid, "dt": "1"]
+        if !file.shareFidToken.isEmpty { dlQuery["shareId"] = file.shareFidToken }
+        let dlUrl = try buildUrl(
+            base: "https://cloud.189.cn",
+            path: "/api/open/file/getFileDownloadUrl.action",
+            query: dlQuery
+        )
+        let (dlObj, _) = try await sendJsonRequest(url: dlUrl, method: "GET", headers: headers)
+        let rawMedia = Self.str(dlObj["fileDownloadUrl"])
+        guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
+            throw MarcoError.networkFailure("天翼云盘未返回有效下载地址，请检查会话 Cookie")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: headers,
+            isProxied: false,
+            kernelLabel: "天翼原画",
+            resolutionBadge: badge.isEmpty ? "天翼 4K" : badge
+        )
+    }
+
+    // MARK: 9. China Mobile Cloud Drive (Yidong / 139)
+
+    private func listYidongShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "yidong", defaultSharePrefix: "https://caiyun.139.com/w/i/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://caiyun.139.com",
+            "Referer": "https://caiyun.139.com/",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json;charset=UTF-8",
+        ]
+        if let rawCred = cookieProvider?("yidong") {
+            Self.applyCredentialHeaders(driveKey: "yidong", rawCredential: rawCred, into: &headers)
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+        var pending: [(id: String, path: String)] = [("root", "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+        var shareTitle = ""
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            let payload: [String: Any] = [
+                "getOutLinkInfoReq": [
+                    "account": "",
+                    "linkID": parsed.shareCode,
+                    "passwd": parsed.passcode,
+                    "caSrt": 1,
+                    "coSrt": 1,
+                    "srtDr": 1,
+                    "bNum": 1,
+                    "pCaID": dir.id,
+                    "eNum": Self.pageSize,
+                ],
+                "commonAccountInfo": [
+                    "account": "",
+                    "accountType": 1,
+                ],
+            ]
+            let url = try buildUrl(
+                base: "https://share-kd-njs.yun.139.com",
+                path: "/yun-share/richlifeApp/devapp/IOutLink/getOutLinkInfoV6",
+                query: [:]
+            )
+            let (obj, _) = try await sendJsonRequest(url: url, method: "POST", headers: headers, jsonBody: payload)
+            let dataObj = (obj["data"] as? [String: Any]) ?? obj
+            if shareTitle.isEmpty {
+                shareTitle = Self.str(dataObj["linkName"])
+            }
+            let folders = (dataObj["caLst"] as? [[String: Any]]) ?? []
+            let fileRows = (dataObj["coLst"] as? [[String: Any]]) ?? []
+
+            for folder in folders {
+                let cid = Self.str(folder["path"])
+                let name = Self.str(folder["caName"])
+                guard !cid.isEmpty, !name.isEmpty else { continue }
+                let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+                if !visited.contains(cid) && !pending.contains(where: { $0.id == cid }) {
+                    pending.append((cid, fullPath))
+                }
+            }
+
+            for row in fileRows {
+                let fid = Self.str(row["coID"] ?? row["path"])
+                let name = Self.str(row["coName"])
+                guard !fid.isEmpty, !name.isEmpty else { continue }
+                let size = Self.int64Val(row["coSize"])
+                let ext = (name as NSString).pathExtension.lowercased()
+                let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                    let playUri = Self.buildMmCloudUri(
+                        provider: "yidong",
+                        shareUrl: parsed.normalizedShareUrl,
+                        fid: fid,
+                        parent: dir.id,
+                        name: name,
+                        size: size,
+                        path: fullPath
+                    )
+                    files.append(CloudShareFileEntry(
+                        provider: "yidong",
+                        fid: fid,
+                        fileName: name,
+                        parentDirId: dir.id,
+                        directoryPath: dir.path,
+                        size: size,
+                        passcode: parsed.passcode,
+                        shareUrl: parsed.normalizedShareUrl,
+                        playUrl: playUri
+                    ))
+                } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                    let subUri = Self.buildMmCloudUri(
+                        provider: "yidong",
+                        shareUrl: parsed.normalizedShareUrl,
+                        fid: fid,
+                        parent: dir.id,
+                        name: name,
+                        size: size,
+                        path: fullPath
+                    )
+                    subtitles.append(CloudShareFileEntry(
+                        provider: "yidong",
+                        fid: fid,
+                        fileName: name,
+                        parentDirId: dir.id,
+                        directoryPath: dir.path,
+                        size: size,
+                        passcode: parsed.passcode,
+                        shareUrl: parsed.normalizedShareUrl,
+                        playUrl: subUri
+                    ))
+                }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "yidong",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            shareTitle: shareTitle,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolveYidongPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "yidong") ?? ""
+        guard NetdiskSessionValidator.isUsable(driveKey: "yidong", credential: rawCred) else {
+            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的移动（中国移动云盘）")
+        }
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "yidong", defaultSharePrefix: "https://caiyun.139.com/w/i/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://caiyun.139.com",
+            "Referer": "https://caiyun.139.com/",
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json;charset=UTF-8",
+        ]
+        Self.applyCredentialHeaders(driveKey: "yidong", rawCredential: rawCred, into: &headers)
+
+        let listing = try await listYidongShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("中国移动云盘分享中未找到可播放视频")
+        }
+
+        let dlUrl = try buildUrl(
+            base: "https://share-kd-njs.yun.139.com",
+            path: "/yun-share/richlifeApp/devapp/IOutLink/dlFromOutLinkV3",
+            query: [:]
+        )
+        let payload: [String: Any] = [
+            "dlFromOutLinkReqV3": [
+                "linkID": parsed.shareCode,
+                "account": "",
+                "coIDLst": ["item": [file.fid]],
+                "passwd": parsed.passcode,
+            ],
+            "commonAccountInfo": [
+                "account": "",
+                "accountType": 1,
+            ],
+        ]
+        let (respObj, _) = try await sendJsonRequest(url: dlUrl, method: "POST", headers: headers, jsonBody: payload)
+        let dataObj = (respObj["data"] as? [String: Any]) ?? respObj
+        let rawMedia = Self.str(dataObj["redrUrl"] ?? dataObj["cdnUrl"] ?? dataObj["url"])
+        guard let mediaUrl = Self.validMediaUrl(rawMedia) else {
+            throw MarcoError.networkFailure("中国移动云盘未返回有效下载地址，请检查登录凭据")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: headers.filter { $0.key.lowercased() != "content-type" },
+            isProxied: false,
+            kernelLabel: "移动云盘原画",
+            resolutionBadge: badge.isEmpty ? "移动 4K" : badge
+        )
+    }
+
+    // MARK: 10. 123Pan Cloud Drive
+
+    private func listPan123ShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "pan123", defaultSharePrefix: "https://www.123pan.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://www.123pan.com",
+            "Referer": "https://www.123pan.com/",
+            "Accept": "application/json",
+            "Platform": "web",
+            "App-Version": "3",
+        ]
+        if let rawCred = cookieProvider?("pan123") {
+            Self.applyCredentialHeaders(driveKey: "pan123", rawCredential: rawCred, into: &headers)
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+        var pending: [(id: String, path: String)] = [(parsed.initialDirId.isEmpty ? "0" : parsed.initialDirId, "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            for page in 1...50 {
+                try Task.checkCancellation()
+                let listUrl = try buildUrl(
+                    base: "https://www.123pan.com",
+                    path: "/api/share/get",
+                    query: [
+                        "limit": "\(Self.pageSize)",
+                        "next": "1",
+                        "orderBy": "file_name",
+                        "orderDirection": "asc",
+                        "shareKey": parsed.shareCode,
+                        "SharePwd": parsed.passcode,
+                        "ParentFileId": dir.id,
+                        "Page": "\(page)",
+                    ]
+                )
+                let (obj, _) = try await sendJsonRequest(url: listUrl, method: "GET", headers: headers)
+                let code = Self.intVal(obj["code"])
+                if code != 0 {
+                    let msg = Self.str(obj["message"])
+                    throw MarcoError.networkFailure(msg.isEmpty ? "123 云盘分享链接已失效或提取码错误" : msg)
+                }
+                let dataObj = (obj["data"] as? [String: Any]) ?? [:]
+                let rows = (dataObj["InfoList"] as? [[String: Any]]) ?? []
+                if rows.isEmpty { break }
+
+                for row in rows {
+                    let fid = Self.str(row["FileId"])
+                    let name = Self.str(row["FileName"])
+                    guard !fid.isEmpty, !name.isEmpty else { continue }
+                    let isDir = Self.intVal(row["Type"]) == 1
+                    let size = Self.int64Val(row["Size"])
+                    let s3KeyFlag = Self.str(row["S3KeyFlag"])
+                    let etag = Self.str(row["Etag"])
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                    if isDir {
+                        if !visited.contains(fid) && !pending.contains(where: { $0.id == fid }) {
+                            pending.append((fid, fullPath))
+                        }
+                    } else if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                        let playUri = Self.buildMmCloudUri(
+                            provider: "pan123",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath,
+                            extra: ["s3key": s3KeyFlag, "etag": etag]
+                        )
+                        files.append(CloudShareFileEntry(
+                            provider: "pan123",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: s3KeyFlag,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            sha1: etag,
+                            playUrl: playUri
+                        ))
+                    } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                        let subUri = Self.buildMmCloudUri(
+                            provider: "pan123",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath,
+                            extra: ["s3key": s3KeyFlag, "etag": etag]
+                        )
+                        subtitles.append(CloudShareFileEntry(
+                            provider: "pan123",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: s3KeyFlag,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            sha1: etag,
+                            playUrl: subUri
+                        ))
+                    }
+                }
+
+                let nextMarker = Self.str(dataObj["Next"])
+                if nextMarker == "-1" || rows.count < Self.pageSize { break }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "pan123",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolvePan123Playback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "pan123") ?? ""
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "pan123", defaultSharePrefix: "https://www.123pan.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://www.123pan.com",
+            "Referer": "https://www.123pan.com/",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Platform": "web",
+            "App-Version": "3",
+        ]
+        if !rawCred.isEmpty {
+            Self.applyCredentialHeaders(driveKey: "pan123", rawCredential: rawCred, into: &headers)
+        }
+
+        let listing = try await listPan123ShareInternal(
+            shareUrl: parsed.normalizedShareUrl,
+            cookieProvider: { _ in rawCred.isEmpty ? nil : rawCred }
+        )
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("123 云盘分享中未找到可播放视频")
+        }
+
+        let dlUrl = try buildUrl(base: "https://www.123pan.com", path: "/b/api/share/download/info", query: [:])
+        let fileIdValue: Any
+        if let numericId = Int64(file.fid) {
+            fileIdValue = numericId
+        } else {
+            fileIdValue = file.fid
+        }
+        let (respObj, _) = try await sendJsonRequest(
+            url: dlUrl,
+            method: "POST",
+            headers: headers,
+            jsonBody: [
+                "ShareKey": parsed.shareCode,
+                "FileID": fileIdValue,
+                "S3KeyFlag": file.shareFidToken,
+                "Size": file.size,
+                "Etag": file.sha1,
+            ]
+        )
+        let dataObj = (respObj["data"] as? [String: Any]) ?? [:]
+        var rawDownload = Self.str(dataObj["DownloadURL"] ?? dataObj["DownloadUrl"])
+        if let comps = URLComponents(string: rawDownload),
+           let paramsB64 = comps.queryItems?.first(where: { $0.name == "params" })?.value,
+           let decodedData = Data(base64Encoded: paramsB64),
+           let decodedStr = String(data: decodedData, encoding: .utf8),
+           decodedStr.lowercased().hasPrefix("http")
+        {
+            rawDownload = decodedStr
+        }
+        guard let mediaUrl = Self.validMediaUrl(rawDownload) else {
+            throw MarcoError.unsupportedSite("123 云盘未返回有效直链，请在「设置 -> 4K 网盘账号」登录我的 123")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: [
+                "User-Agent": NetdiskService.desktopChromeUA,
+                "Referer": "https://www.123pan.com/",
+            ],
+            isProxied: false,
+            kernelLabel: "123 云盘原画",
+            resolutionBadge: badge.isEmpty ? "123 原画" : badge
+        )
+    }
+
+    // MARK: 11. PikPak
+
+    private func listPikpakShareInternal(
+        shareUrl: String,
+        cookieProvider: ((String) -> String?)?
+    ) async throws -> CloudShareListResult {
+        let parsed = try parseGenericShareDescriptor(shareUrl, provider: "pikpak", defaultSharePrefix: "https://mypikpak.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://mypikpak.com",
+            "Referer": "https://mypikpak.com/",
+            "Accept": "application/json",
+        ]
+        if let rawCred = cookieProvider?("pikpak") {
+            Self.applyCredentialHeaders(driveKey: "pikpak", rawCredential: rawCred, into: &headers)
+        }
+
+        var files: [CloudShareFileEntry] = []
+        var subtitles: [CloudShareFileEntry] = []
+        var pending: [(id: String, path: String)] = [(parsed.initialDirId, "")]
+        var visited = Set<String>()
+        var seenFiles = Set<String>()
+        var shareTitle = ""
+        var passCodeToken = ""
+
+        var cursor = 0
+        while cursor < pending.count {
+            try Task.checkCancellation()
+            if cursor >= Self.maxDirectories { break }
+            let dir = pending[cursor]
+            cursor += 1
+            guard visited.insert(dir.id).inserted else { continue }
+
+            var pageToken = ""
+            for _ in 0..<50 {
+                try Task.checkCancellation()
+                let isRoot = dir.id.isEmpty && passCodeToken.isEmpty
+                let path = isRoot ? "/drive/v1/share" : "/drive/v1/share/detail"
+                var query: [String: String] = [
+                    "share_id": parsed.shareCode,
+                    "limit": "\(Self.pageSize)",
+                ]
+                if !dir.id.isEmpty { query["parent_id"] = dir.id }
+                if !parsed.passcode.isEmpty { query["pass_code"] = parsed.passcode }
+                if !passCodeToken.isEmpty { query["pass_code_token"] = passCodeToken }
+                if !pageToken.isEmpty { query["page_token"] = pageToken }
+
+                let url = try buildUrl(base: "https://api-drive.mypikpak.com", path: path, query: query)
+                let (obj, _) = try await sendJsonRequest(url: url, method: "GET", headers: headers)
+                if passCodeToken.isEmpty {
+                    passCodeToken = Self.str(obj["pass_code_token"])
+                }
+                if shareTitle.isEmpty {
+                    shareTitle = Self.str(obj["title"])
+                }
+                let rows = (obj["files"] as? [[String: Any]]) ?? []
+                for row in rows {
+                    let fid = Self.str(row["id"])
+                    let name = Self.str(row["name"])
+                    guard !fid.isEmpty, !name.isEmpty else { continue }
+                    let kind = Self.str(row["kind"]).lowercased()
+                    let isDir = kind == "drive#folder"
+                    let size = Self.int64Val(row["size"])
+                    let ext = (name as NSString).pathExtension.lowercased()
+                    let fullPath = dir.path.isEmpty ? name : "\(dir.path)/\(name)"
+
+                    if isDir {
+                        if !visited.contains(fid) && !pending.contains(where: { $0.id == fid }) {
+                            pending.append((fid, fullPath))
+                        }
+                    } else if Self.isVideoRow(row, fileName: name, size: size) && seenFiles.insert(fid).inserted {
+                        let playUri = Self.buildMmCloudUri(
+                            provider: "pikpak",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath
+                        )
+                        files.append(CloudShareFileEntry(
+                            provider: "pikpak",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: passCodeToken,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: playUri
+                        ))
+                    } else if QuarkDriveClient.subtitleExtensions.contains(ext) && seenFiles.insert("sub:\(fid)").inserted {
+                        let subUri = Self.buildMmCloudUri(
+                            provider: "pikpak",
+                            shareUrl: parsed.normalizedShareUrl,
+                            fid: fid,
+                            parent: dir.id,
+                            name: name,
+                            size: size,
+                            path: fullPath
+                        )
+                        subtitles.append(CloudShareFileEntry(
+                            provider: "pikpak",
+                            fid: fid,
+                            fileName: name,
+                            parentDirId: dir.id,
+                            directoryPath: dir.path,
+                            size: size,
+                            shareFidToken: passCodeToken,
+                            passcode: parsed.passcode,
+                            shareUrl: parsed.normalizedShareUrl,
+                            playUrl: subUri
+                        ))
+                    }
+                }
+                pageToken = Self.str(obj["next_page_token"])
+                if pageToken.isEmpty || rows.isEmpty { break }
+            }
+        }
+
+        return CloudShareListResult(
+            provider: "pikpak",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            shareTitle: shareTitle,
+            files: files,
+            subtitles: subtitles
+        )
+    }
+
+    private func resolvePikpakPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
+        let rawCred = storage?.netdiskCredential(for: "pikpak") ?? ""
+        guard NetdiskSessionValidator.isUsable(driveKey: "pikpak", credential: rawCred) else {
+            throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的 PikPak")
+        }
+        let parsed = try parseGenericShareDescriptor(rawUrl, provider: "pikpak", defaultSharePrefix: "https://mypikpak.com/s/")
+        var headers: [String: String] = [
+            "User-Agent": NetdiskService.desktopChromeUA,
+            "Origin": "https://mypikpak.com",
+            "Referer": "https://mypikpak.com/",
+            "Accept": "application/json",
+        ]
+        let cleanCred = NetdiskSessionValidator.extractCleanCredential(driveKey: "pikpak", credential: rawCred)
+        if !cleanCred.lowercased().hasPrefix("bearer ") && !cleanCred.contains("=") {
+            // Try refresh_token exchange first; fall back to using token as Bearer directly
+            if let authUrl = try? buildUrl(base: "https://user.mypikpak.com", path: "/v1/auth/token", query: [:]),
+               let (tokenObj, _) = try? await sendJsonRequest(
+                   url: authUrl,
+                   method: "POST",
+                   headers: headers.merging(["Content-Type": "application/json"]) { _, new in new },
+                   jsonBody: [
+                       "grant_type": "refresh_token",
+                       "refresh_token": cleanCred,
+                   ]
+               ),
+               let accessToken = (tokenObj["access_token"] as? String), !accessToken.isEmpty
+            {
+                headers["Authorization"] = "Bearer \(accessToken)"
+            } else {
+                headers["Authorization"] = "Bearer \(cleanCred)"
+            }
+        } else {
+            Self.applyCredentialHeaders(driveKey: "pikpak", rawCredential: rawCred, into: &headers)
+        }
+
+        let listing = try await listPikpakShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
+        let selected = (!parsed.fid.isEmpty
+            ? listing.files.first(where: { $0.fid == parsed.fid })
+            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        guard let file = selected else {
+            throw MarcoError.networkFailure("PikPak 分享中未找到可播放视频")
+        }
+
+        let fileUrl = try buildUrl(base: "https://api-drive.mypikpak.com", path: "/drive/v1/files/\(file.fid)", query: [:])
+        let (fileObj, _) = try await sendJsonRequest(url: fileUrl, method: "GET", headers: headers)
+        guard let mediaUrl = Self.extractDirectLinkFromDriveFile(fileObj) else {
+            throw MarcoError.networkFailure("PikPak 未返回有效播放地址，请检查 Refresh Token / 登录状态")
+        }
+
+        let badge = NetdiskShareResolver.inferResolutionBadge(from: file.fileName, fallbackQuality: "auto")
+        return ResolvedPlayback(
+            originalUrl: mediaUrl.absoluteString,
+            playableUrl: mediaUrl,
+            headers: [
+                "User-Agent": NetdiskService.desktopChromeUA,
+                "Referer": "https://mypikpak.com/",
+            ],
+            isProxied: false,
+            kernelLabel: "PikPak 原画",
+            resolutionBadge: badge.isEmpty ? "PikPak 4K" : badge
+        )
+    }
+
+    private static func extractDirectLinkFromDriveFile(_ fileObj: [String: Any]) -> URL? {
+        if let webLink = validMediaUrl(str(fileObj["web_content_link"])) {
+            return webLink
+        }
+        if let medias = fileObj["medias"] as? [[String: Any]] {
+            for media in medias {
+                if let linkObj = media["link"] as? [String: Any],
+                   let u = validMediaUrl(str(linkObj["url"]))
+                {
+                    return u
+                }
+            }
+        }
+        if let links = fileObj["links"] as? [String: Any] {
+            for (_, val) in links {
+                if let info = val as? [String: Any],
+                   let u = validMediaUrl(str(info["url"]))
+                {
+                    return u
+                }
+            }
+        }
+        return nil
+    }
 }
+
+// MARK: - Extended 11-Drive CloudShareUrlNormalizer Helpers
+
+public extension CloudShareUrlNormalizer {
+    private static let xunleiHosts: Set<String> = [
+        "pan.xunlei.com",
+    ]
+
+    private static let guangyaHosts: Set<String> = [
+        "guangyapan.com",
+        "www.guangyapan.com",
+        "pan.guangyapan.com",
+    ]
+
+    private static let tianyiHosts: Set<String> = [
+        "cloud.189.cn",
+    ]
+
+    private static let yidongHosts: Set<String> = [
+        "caiyun.139.com",
+        "yun.139.com",
+    ]
+
+    private static let pan123Hosts: Set<String> = [
+        "123pan.com",
+        "www.123pan.com",
+        "123pan.cn",
+        "www.123pan.cn",
+        "123684.com",
+        "www.123684.com",
+        "123865.com",
+        "www.123865.com",
+        "123912.com",
+        "www.123912.com",
+        "123592.com",
+        "www.123592.com",
+    ]
+
+    private static let pikpakHosts: Set<String> = [
+        "mypikpak.com",
+        "www.mypikpak.com",
+        "mypikpak.net",
+        "www.mypikpak.net",
+    ]
+
+    static func extraSixCloudProviderForHost(_ host: String) -> String? {
+        let normalized = DohResolver.stripHostBrackets(host)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if xunleiHosts.contains(normalized) { return "xunlei" }
+        if guangyaHosts.contains(normalized) { return "guangya" }
+        if tianyiHosts.contains(normalized) { return "tianyi" }
+        if yidongHosts.contains(normalized) { return "yidong" }
+        if pan123Hosts.contains(normalized) { return "pan123" }
+        if pikpakHosts.contains(normalized) { return "pikpak" }
+        return nil
+    }
+
+    static func extraSixCloudProviderForCustomScheme(_ lower: String) -> String? {
+        if lower.hasPrefix("mmxunlei://") || lower.hasPrefix("mmwogg://xunlei") || lower.hasPrefix("mmcloud://xunlei") {
+            return "xunlei"
+        }
+        if lower.hasPrefix("mmguangya://") || lower.hasPrefix("mmwogg://guangya") || lower.hasPrefix("mmcloud://guangya") {
+            return "guangya"
+        }
+        if lower.hasPrefix("mmtianyi://") || lower.hasPrefix("mmwogg://tianyi") || lower.hasPrefix("mmcloud://tianyi") {
+            return "tianyi"
+        }
+        if lower.hasPrefix("mmyidong://") || lower.hasPrefix("mmwogg://yidong") || lower.hasPrefix("mmcloud://yidong") {
+            return "yidong"
+        }
+        if lower.hasPrefix("mmpan123://") || lower.hasPrefix("mm123://")
+            || lower.hasPrefix("mmwogg://pan123") || lower.hasPrefix("mmcloud://pan123")
+            || lower.hasPrefix("mmwogg://123") || lower.hasPrefix("mmcloud://123")
+        {
+            return "pan123"
+        }
+        if lower.hasPrefix("mmpikpak://") || lower.hasPrefix("mmwogg://pikpak") || lower.hasPrefix("mmcloud://pikpak") {
+            return "pikpak"
+        }
+        return nil
+    }
+
+    static func isValidExtraSixCloudSharePath(provider: String, comps: URLComponents) -> Bool {
+        let path = comps.path
+        switch provider {
+        case "xunlei":
+            return matchesExtendedPattern(path, pattern: #"^/s/[A-Za-z0-9_-]{4,128}/?$"#)
+        case "guangya":
+            return matchesExtendedPattern(path, pattern: #"^/(?:s|share)/[A-Za-z0-9_-]{3,128}/?$"#)
+                || ((comps.fragment ?? "").lowercased().contains("/s/"))
+        case "tianyi":
+            return matchesExtendedPattern(path, pattern: #"^/(?:t|s)/[A-Za-z0-9_-]{4,128}/?$"#)
+                || (path.lowercased() == "/web/share" && (comps.queryItems ?? []).contains(where: { $0.name.lowercased() == "code" && !($0.value ?? "").isEmpty }))
+        case "yidong":
+            return matchesExtendedPattern(path, pattern: #"^/(?:m/i|w/i/[A-Za-z0-9_-]{4,128}|link/w/[A-Za-z0-9_-]{4,128})/?$"#)
+                || ((comps.fragment ?? "").lowercased().contains("/m/i"))
+                || ((comps.fragment ?? "").lowercased().contains("/w/i/"))
+        case "pan123":
+            return matchesExtendedPattern(path, pattern: #"^/s/[A-Za-z0-9_-]{4,128}(?:\.html)?/?$"#)
+        case "pikpak":
+            return matchesExtendedPattern(path, pattern: #"^/s/[A-Za-z0-9_-]{4,128}(?:/[A-Za-z0-9_-]{1,128})?/?$"#)
+        default:
+            return false
+        }
+    }
+
+    static func extendedCloudProviderForHost(_ host: String) -> String? {
+        return cloudProviderForHost(host)
+    }
+
+    static func extendedCloudProviderForUrl(_ raw: String) -> String? {
+        return cloudProviderForUrl(raw)
+    }
+
+    static func extendedCloudProviderForShare(_ raw: String) -> String? {
+        guard let normalized = try? normalizeExtendedCloudShareUrl(raw),
+              let url = URL(string: normalized),
+              let host = url.host
+        else {
+            return nil
+        }
+        return extendedCloudProviderForHost(host)
+    }
+
+    static func normalizeExtendedCloudShareUrl(
+        _ raw: String,
+        strictClipboard: Bool = false
+    ) throws -> String? {
+        return try normalizeCloudShareUrl(raw, strictClipboard: strictClipboard)
+    }
+
+    private static func matchesExtendedPattern(_ value: String, pattern: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return false }
+        return re.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+}
+

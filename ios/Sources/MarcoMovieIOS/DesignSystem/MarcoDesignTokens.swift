@@ -405,6 +405,10 @@ public enum MarcoThemeMode: Int, CaseIterable, Sendable {
     }
 }
 
+/// Conforming view controllers preserve their deliberate fixed-dark cinema appearance
+/// when the user switches the global app theme between Light, Dark, and System.
+public protocol MarcoFixedDarkAppearance: AnyObject {}
+
 public final class MarcoThemeManager {
     public static let shared = MarcoThemeManager()
     public static let didChangeThemeNotification = Notification.Name("MarcoThemeManagerDidChangeTheme")
@@ -422,7 +426,8 @@ public final class MarcoThemeManager {
         mode.userInterfaceStyle
     }
 
-    /// Applies the selected theme mode across every connected `UIWindowScene`.
+    /// Applies the selected theme mode across every connected `UIWindowScene`, including all open
+    /// modal sheets, popovers, formSheets, and embedded navigation/tab/split children.
     /// Pass `persist: false` for transient simulator verification overrides without mutating user settings.
     public func apply(_ newMode: MarcoThemeMode, animated: Bool = true, persist: Bool = true) {
         mode = newMode
@@ -431,21 +436,23 @@ public final class MarcoThemeManager {
         }
 
         let style = newMode.userInterfaceStyle
-        let updateWindows = {
+        let updateWindows = { [self] in
             for scene in UIApplication.shared.connectedScenes {
                 guard let windowScene = scene as? UIWindowScene else { continue }
                 for window in windowScene.windows {
+                    let applyToWindow = {
+                        window.overrideUserInterfaceStyle = style
+                        self.applyStyleToHierarchy(style, in: window)
+                    }
                     if animated && !UIAccessibility.isReduceMotionEnabled {
                         UIView.transition(
                             with: window,
                             duration: 0.22,
                             options: [.transitionCrossDissolve, .allowAnimatedContent],
-                            animations: {
-                                window.overrideUserInterfaceStyle = style
-                            }
+                            animations: applyToWindow
                         )
                     } else {
-                        window.overrideUserInterfaceStyle = style
+                        applyToWindow()
                     }
                 }
             }
@@ -459,9 +466,69 @@ public final class MarcoThemeManager {
         }
     }
 
-    /// Applies the current theme mode to a newly created window.
+    /// Applies the current theme mode to a newly created window and its active view-controller tree.
     public func apply(to window: UIWindow) {
-        window.overrideUserInterfaceStyle = mode.userInterfaceStyle
+        let style = mode.userInterfaceStyle
+        window.overrideUserInterfaceStyle = style
+        applyStyleToHierarchy(style, in: window)
+    }
+
+    private func applyStyleToHierarchy(_ style: UIUserInterfaceStyle, in window: UIWindow) {
+        guard let root = window.rootViewController else { return }
+        var visited = Set<ObjectIdentifier>()
+        propagateStyle(style, to: root, visited: &visited)
+    }
+
+    private func preservesFixedDarkAppearance(_ vc: UIViewController) -> Bool {
+        if vc is MarcoFixedDarkAppearance {
+            return true
+        }
+        if vc.viewIfLoaded?.accessibilityIdentifier == "marco.fixed_dark" {
+            return true
+        }
+        let typeName = String(describing: type(of: vc))
+        return typeName.contains("StudioRibbonHelix")
+            || typeName.contains("CinemaPlayer")
+            || typeName.contains("CinemaEpisodesSheet")
+            || typeName.contains("CinemaDanmakuSettingsSheet")
+            || typeName.contains("CinemaDlnaCastSheet")
+    }
+
+    private func propagateStyle(
+        _ style: UIUserInterfaceStyle,
+        to vc: UIViewController,
+        visited: inout Set<ObjectIdentifier>
+    ) {
+        let id = ObjectIdentifier(vc)
+        guard visited.insert(id).inserted else { return }
+
+        if !preservesFixedDarkAppearance(vc) {
+            if vc.presentingViewController != nil || vc.overrideUserInterfaceStyle != .unspecified {
+                vc.overrideUserInterfaceStyle = style
+            }
+        }
+
+        if let nav = vc as? UINavigationController {
+            for child in nav.viewControllers {
+                propagateStyle(style, to: child, visited: &visited)
+            }
+        } else if let tab = vc as? UITabBarController, let children = tab.viewControllers {
+            for child in children {
+                propagateStyle(style, to: child, visited: &visited)
+            }
+        } else if let split = vc as? UISplitViewController {
+            for child in split.viewControllers {
+                propagateStyle(style, to: child, visited: &visited)
+            }
+        }
+
+        for child in vc.children {
+            propagateStyle(style, to: child, visited: &visited)
+        }
+
+        if let presented = vc.presentedViewController {
+            propagateStyle(style, to: presented, visited: &visited)
+        }
     }
 
     /// Resolves whether dark styling is currently active for a given trait collection.

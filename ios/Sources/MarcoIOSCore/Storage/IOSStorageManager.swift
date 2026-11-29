@@ -652,6 +652,8 @@ public enum PrivacyPinCrypto {
 /// Persistent iOS storage manager backed by `Application Support/MarcoMovie/`,
 /// Apple Keychain (`com.pilipala.marcomovie`), and `UserDefaults`.
 public final class IOSStorageManager: @unchecked Sendable {
+    public static let shared = IOSStorageManager()
+
     private struct PrivacyAndIdentityMetadata: Codable {
         var knownPrivateSubscriptionIds: [String] = []
         var knownPrivateSiteKeys: [String] = []
@@ -2796,7 +2798,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         return outcome.result
     }
 
-    // MARK: - Keychain Credentials (WebDAV, 5 Netdisks & Privacy PIN)
+    // MARK: - Keychain Credentials (WebDAV, 11 Netdisks & Privacy PIN)
 
     private static func netdiskAccountKey(for driveKey: String) -> String {
         if let provider = NetdiskProvider.fromKey(driveKey) {
@@ -2805,17 +2807,22 @@ public final class IOSStorageManager: @unchecked Sendable {
         return "netdisk.\(driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
+    public func setNetdiskCredential(_ credential: String, for provider: NetdiskProvider) throws {
+        try setNetdiskCredential(credential, for: provider.rawValue)
+    }
+
     public func setNetdiskCredential(_ credential: String, for driveKey: String) throws {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let provider = NetdiskProvider.fromKey(rawKey) else {
             throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
         }
         let canonicalKey = provider.rawValue
-        guard NetdiskSessionValidator.isUsable(driveKey: canonicalKey, credential: credential) else {
-            throw MarcoError.invalidFormat("网盘凭据格式无效或缺少核心会话字段")
-        }
-        let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: canonicalKey, rawCredential: credential)
+        let normalized = try NetdiskSessionValidator.validateCredential(driveKey: canonicalKey, rawCredential: credential)
         try keychain.setData(Data(normalized.utf8), forAccount: provider.keychainKey)
+    }
+
+    public func netdiskCredential(for provider: NetdiskProvider) -> String {
+        netdiskCredential(for: provider.rawValue)
     }
 
     public func netdiskCredential(for driveKey: String) -> String {
@@ -2842,6 +2849,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         return ""
     }
 
+    public func removeNetdiskCredential(for provider: NetdiskProvider) throws {
+        try removeNetdiskCredential(for: provider.rawValue)
+    }
+
     public func removeNetdiskCredential(for driveKey: String) throws {
         let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
@@ -2850,6 +2861,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         if rawKey != canonicalKey {
             try? keychain.removeData(forAccount: "netdisk.\(rawKey)")
         }
+    }
+
+    public func isNetdiskLoggedIn(_ provider: NetdiskProvider) -> Bool {
+        isNetdiskLoggedIn(provider.rawValue)
     }
 
     public func isNetdiskLoggedIn(_ driveKey: String) -> Bool {

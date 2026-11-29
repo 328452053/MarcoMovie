@@ -436,7 +436,7 @@ final class EcosystemAndPrivacyTests: XCTestCase {
         let parsed = CuratedDiscoveryService.parseDoubanDiscoveryJson(Data(sampleDouban.utf8), moduleId: "cn_hot")
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].title, "漫长的季节")
-        XCTAssertEqual(parsed[0].poster, "https://img1.doubanio.com/view/photo/m_ratio_poster/public/p2890.jpg")
+        XCTAssertEqual(parsed[0].poster, "https://img1.doubanio.com/view/photo/l_ratio_poster/public/p2890.jpg")
         XCTAssertEqual(CuratedDiscoveryService.backdropFor(parsed[0]), "https://img1.doubanio.com/view/photo/l/public/still1.jpg")
         XCTAssertEqual(CuratedDiscoveryService.genreFor(parsed[0]), "剧情 / 悬疑")
 

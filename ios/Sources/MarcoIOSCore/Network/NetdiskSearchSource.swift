@@ -10,8 +10,9 @@ import Foundation
 ///
 /// Strictly data-only: contains zero hardcoded third-party search domains. Endpoints are
 /// resolved exclusively from user-imported `site.ext` or static `JarDexAnalyzer` analysis of
-/// `site.pluginReference`. Share links across all 5 supported cloud drives (Quark, UC, Ali,
-/// Baidu, 115) are normalized via `CloudShareUrlNormalizer` and emitted as `mmshare://` episodes.
+/// `site.pluginReference`. Share links across all 11 supported cloud drives (Quark, UC, Ali,
+/// Baidu, 115, Xunlei, Guangya, Tianyi, Yidong, 123Pan, PikPak) are normalized via
+/// `CloudShareUrlNormalizer` and emitted as `mmshare://` episodes.
 public final class NetdiskSearchSource: @unchecked Sendable {
     public typealias RequestFetcher = @Sendable (
         _ url: String,
@@ -29,6 +30,12 @@ public final class NetdiskSearchSource: @unchecked Sendable {
         CmsCategory(id: "ali", name: "阿里云盘"),
         CmsCategory(id: "baidu", name: "百度网盘"),
         CmsCategory(id: "115", name: "115网盘"),
+        CmsCategory(id: "xunlei", name: "迅雷云盘"),
+        CmsCategory(id: "guangya", name: "光鸭云盘"),
+        CmsCategory(id: "tianyi", name: "天翼云盘"),
+        CmsCategory(id: "yidong", name: "中国移动云盘"),
+        CmsCategory(id: "pan123", name: "123云盘"),
+        CmsCategory(id: "pikpak", name: "PikPak"),
     ]
 
     private static let mobileSafariUa =
@@ -101,7 +108,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
             if pathOnly.hasSuffix(".jar") || pathOnly.hasSuffix(".js") || pathOnly.hasSuffix(".py") {
                 return
             }
-            if CloudShareUrlNormalizer.cloudProviderForShare(t) != nil {
+            if CloudShareUrlNormalizer.extendedCloudProviderForShare(t) != nil {
                 return
             }
             if seen.insert(t).inserted {
@@ -187,10 +194,10 @@ public final class NetdiskSearchSource: @unchecked Sendable {
                 let searchUrls = analysis.allExtractedUrls.filter { u in
                     let l = u.lowercased()
                     return (l.contains("search") || l.contains("pansou") || l.contains("api"))
-                        && CloudShareUrlNormalizer.cloudProviderForShare(u) == nil
+                        && CloudShareUrlNormalizer.extendedCloudProviderForShare(u) == nil
                 }
                 for u in searchUrls + analysis.candidateDomains {
-                    if CloudShareUrlNormalizer.cloudProviderForShare(u) == nil && seen.insert(u).inserted {
+                    if CloudShareUrlNormalizer.extendedCloudProviderForShare(u) == nil && seen.insert(u).inserted {
                         candidates.append(u)
                     }
                 }
@@ -208,7 +215,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
                         let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
                         let l = t.lowercased()
                         if (l.hasPrefix("http://") || l.hasPrefix("https://")),
-                           CloudShareUrlNormalizer.cloudProviderForShare(t) == nil,
+                           CloudShareUrlNormalizer.extendedCloudProviderForShare(t) == nil,
                            seen.insert(t).inserted
                         {
                             resolved.append(t)
@@ -369,8 +376,8 @@ public final class NetdiskSearchSource: @unchecked Sendable {
         guard !id.isEmpty else { return fallback }
 
         // Direct cloud share link stored in `video.id`
-        if let provider = CloudShareUrlNormalizer.cloudProviderForShare(id),
-           let normalized = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(id),
+        if let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(id),
+           let normalized = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(id),
            !normalized.isEmpty
         {
             let lineName = Self.displayDriveName(for: provider)
@@ -439,7 +446,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
             let poster = CmsParser.cleanPosterUrl(str(dict["pic"] ?? dict["vod_pic"] ?? dict["poster"] ?? dict["img"]))
 
             let directUrl = str(dict["url"] ?? dict["link"] ?? dict["share_url"] ?? dict["shareUrl"])
-            if !directUrl.isEmpty, CloudShareUrlNormalizer.cloudProviderForShare(directUrl) != nil {
+            if !directUrl.isEmpty, CloudShareUrlNormalizer.extendedCloudProviderForShare(directUrl) != nil {
                 rawEntries.append((title.isEmpty ? fallbackTitle : title, directUrl, pwd, remarks, poster, providerHint))
                 return
             }
@@ -457,7 +464,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
                 for l in links {
                     let lUrl = str(l["url"] ?? l["link"])
                     let lPwd = str(l["password"] ?? l["pwd"])
-                    if !lUrl.isEmpty, CloudShareUrlNormalizer.cloudProviderForShare(lUrl) != nil {
+                    if !lUrl.isEmpty, CloudShareUrlNormalizer.extendedCloudProviderForShare(lUrl) != nil {
                         rawEntries.append((title.isEmpty ? fallbackTitle : title, lUrl, lPwd.isEmpty ? pwd : lPwd, remarks, poster, providerHint))
                     }
                 }
@@ -557,8 +564,8 @@ public final class NetdiskSearchSource: @unchecked Sendable {
             while let last = candidate.last, ",.;:!?\"')]}".contains(last) {
                 candidate.removeLast()
             }
-            guard let provider = CloudShareUrlNormalizer.cloudProviderForShare(candidate),
-                  var normalized = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(candidate),
+            guard let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(candidate),
+                  var normalized = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(candidate),
                   !normalized.isEmpty
             else { continue }
             if !normalized.lowercased().contains("pwd=") {
@@ -592,8 +599,8 @@ public final class NetdiskSearchSource: @unchecked Sendable {
         var seenUrls = Set<String>()
 
         for entry in entries {
-            guard let provider = CloudShareUrlNormalizer.cloudProviderForShare(entry.shareUrl),
-                  var normalized = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(entry.shareUrl),
+            guard let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(entry.shareUrl),
+                  var normalized = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(entry.shareUrl),
                   !normalized.isEmpty
             else { continue }
             if !entry.pwd.isEmpty && !normalized.lowercased().contains("pwd=") {
@@ -622,7 +629,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
     }
 
     private static func groupSharesIntoLines(_ shares: [ExtractedShare]) -> [CmsLine] {
-        let driveOrder = ["quark", "uc", "ali", "baidu", "115"]
+        let driveOrder = NetdiskProvider.defaultOrder.map(\.rawValue)
         var byDrive: [String: [CmsEpisode]] = [:]
         var seen = Set<String>()
         for sh in shares {
@@ -646,13 +653,19 @@ public final class NetdiskSearchSource: @unchecked Sendable {
     }
 
     public static func displayDriveName(for provider: String) -> String {
-        switch provider.lowercased() {
+        switch provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "quark": return "夸克网盘"
         case "uc": return "UC网盘"
         case "ali", "aliyun", "alipan": return "阿里云盘"
         case "baidu": return "百度网盘"
         case "115": return "115网盘"
-        default: return "网盘资源"
+        case "xunlei", "xl", "thunder": return "迅雷云盘"
+        case "guangya", "gy": return "光鸭云盘"
+        case "tianyi", "ty", "189", "cloud189": return "天翼云盘"
+        case "yidong", "yd", "139", "caiyun": return "中国移动云盘"
+        case "pan123", "123", "123pan": return "123云盘"
+        case "pikpak", "mypikpak": return "PikPak"
+        default: return NetdiskProvider.fromKey(provider)?.displayName ?? "网盘资源"
         }
     }
 

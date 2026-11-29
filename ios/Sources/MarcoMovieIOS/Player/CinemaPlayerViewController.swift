@@ -31,6 +31,9 @@ public struct CinemaPlayerLaunchContext {
     public let directStreamURL: String?
     public let directHeaders: [String: String]
     public let demoPreviewMode: Bool
+    public let liveFlatChannels: [LiveChannel]
+    public let liveChannelIndex: Int
+    public let liveEpgUrls: [String]
 
     public init(
         video: CmsVideo,
@@ -44,7 +47,10 @@ public struct CinemaPlayerLaunchContext {
         liveChannelName: String? = nil,
         directStreamURL: String? = nil,
         directHeaders: [String: String] = [:],
-        demoPreviewMode: Bool = false
+        demoPreviewMode: Bool = false,
+        liveFlatChannels: [LiveChannel] = [],
+        liveChannelIndex: Int = 0,
+        liveEpgUrls: [String] = []
     ) {
         self.video = video
         self.site = site
@@ -58,6 +64,9 @@ public struct CinemaPlayerLaunchContext {
         self.directStreamURL = directStreamURL
         self.directHeaders = directHeaders
         self.demoPreviewMode = demoPreviewMode
+        self.liveFlatChannels = liveFlatChannels
+        self.liveChannelIndex = max(0, liveChannelIndex)
+        self.liveEpgUrls = liveEpgUrls
     }
 }
 
@@ -93,6 +102,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private var lines: [CmsLine]
     private var currentLineIndex: Int
     private var currentEpisodeIndex: Int
+    private var liveFlatChannels: [LiveChannel]
+    private var currentLiveChannelIndex: Int
+    private var liveEpgUrls: [String]
+    private var currentLiveChannelName: String?
+    private var currentLiveEpgSchedule: EpgChannelSchedule?
+    private var liveEpgTask: Task<Void, Never>?
+    private var liveEpgTimer: Timer?
 
     // MARK: Dual Engines & Proxies
 
@@ -109,6 +125,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var activeRangeProxyResourceId: String?
 
     private var activeEngineMode: IosPlaybackEngineMode = .avplayer
+    private var activeAdaptivePlan: AdaptivePlaybackPlan?
+    private var currentTrackSpec: MediaTrackSpec = MediaTrackSpec()
     private var currentResolvedURL: URL?
     private var currentOriginalStreamURL: String = ""
     private var currentResolvedHeaders: [String: String] = [:]
@@ -141,6 +159,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var danmuTask: Task<Void, Never>?
     private var lastHistoryPersistTime: CFTimeInterval = 0
     private var isDismissing = false
+    private var thermalPowerObservers: [NSObjectProtocol] = []
 
     // Demo preview simulation
     private var demoTimer: Timer?
@@ -198,25 +217,41 @@ public final class CinemaPlayerViewController: UIViewController,
     private let bottomScrimLayer = CAGradientLayer()
 
     private let hudContainerView = UIView()
-    private let topBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
+    private let topHudContainer = UIView()
     private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
 
-    // Top bar controls
-    private let closeButton = CinemaHudButton(symbolName: "chevron.backward", pointSize: 15, diameter: 34)
-    private let topTitleStack = UIStackView()
+    // Top bar floating borderless 2-row layout
+    private let topPrimaryRow = UIView()
+    private let backButtonGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20, isInteractive: true)
+    private let closeButton = CinemaHudButton(symbolName: "chevron.backward", pointSize: 16, diameter: 40)
+    private let topTitleRowStack = UIStackView()
+    private let liveStationBadgeView = LiveStationBadgeView(cornerRadius: 7)
     private let titleLabel = UILabel()
-    private let subtitleMetaLabel = UILabel()
+
+    private let topRightGlassCapsule = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20, isInteractive: true)
     private let topRightControlsStack = UIStackView()
     private let clockLabel = UILabel()
-    private let engineSwitchButton = CinemaHudPillButton(title: "AVPlayer", symbolName: "tv")
-    private let pipButton = CinemaHudButton(symbolName: "pip.enter", pointSize: 14, diameter: 34)
+    private let pipButton = CinemaHudButton(symbolName: "pip.enter", pointSize: 14, diameter: 32)
     private let airplayContainer = UIView()
     private lazy var airPlayPickerView: AVRoutePickerView = avEngine.makeAirPlayRoutePickerView(
         tintColor: .white,
         activeTintColor: MarcoColors.accentTint
     )
-    private let castButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 14, diameter: 34)
-    private let moreMenuButton = CinemaHudButton(symbolName: "ellipsis.circle", pointSize: 15, diameter: 34)
+    private let castButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 14, diameter: 32)
+    private let moreMenuButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 15, diameter: 32)
+
+    // Row 2: High-contrast Decoded Spec Badge Bar
+    private let specBadgeScrollView = UIScrollView()
+    private let specBadgeStackView = UIStackView()
+    private let livePulseBadgeView = CinemaLivePulseBadgeView()
+    private let resolutionBadgePill = CinemaSpecBadgePill()
+    private let dolbyBadgePill = CinemaSpecBadgePill()
+    private let audioSpecBadgePill = CinemaSpecBadgePill()
+    private let codecSpecBadgePill = CinemaSpecBadgePill()
+    private let fpsSpecBadgePill = CinemaSpecBadgePill()
+    private let strategyBadgeButton = CinemaStrategyBadgeButton()
+    private let liveEpgInlinePill = CinemaSpecBadgePill()
+
     private var lastCompactHudLayout: Bool?
 
     // Center transport controls
@@ -229,18 +264,21 @@ public final class CinemaPlayerViewController: UIViewController,
     private let bufferingIndicator = UIActivityIndicatorView(style: .medium)
     private let bufferingLabel = UILabel()
 
-    // Bottom bar controls
+    // Bottom bar controls (VOD scrubber + Live EPG deck)
     private let scrubberContainer = UIView()
     private let elapsedTimeLabel = UILabel()
     private let remainingTimeLabel = UILabel()
     private let bufferedProgressView = UIProgressView(progressViewStyle: .default)
     private let progressSlider = UISlider()
-    private let liveBadgeView = UIView()
-    private let liveDotView = UIView()
-    private let liveStatusLabel = UILabel()
+
+    private let liveEpgDeckView = UIView()
+    private let liveEpgTitleLabel = UILabel()
+    private let liveEpgTimeLabel = UILabel()
+    private let epgProgressBar = UIProgressView(progressViewStyle: .default)
 
     private let bottomActionsScroll = UIScrollView()
     private let bottomActionsStack = UIStackView()
+    private let bottomPlayPauseButton = CinemaHudButton(symbolName: "play.fill", pointSize: 13, diameter: 34)
     private let nextEpisodeButton = CinemaHudPillButton(title: "下一集", symbolName: "forward.end.fill")
     private let speedButton = CinemaHudPillButton(title: "1.0x", symbolName: "speedometer")
     private let episodesButton = CinemaHudPillButton(title: "选集", symbolName: "list.bullet.rectangle")
@@ -248,6 +286,11 @@ public final class CinemaPlayerViewController: UIViewController,
     private let danmakuToggleButton = CinemaHudPillButton(title: "弹幕", symbolName: "captions.bubble")
     private let danmakuSettingsButton = CinemaHudButton(symbolName: "slider.horizontal.3", pointSize: 14, diameter: 34)
     private let tracksButton = CinemaHudPillButton(title: "音轨/字幕", symbolName: "waveform")
+    private let prevChannelButton = CinemaHudPillButton(title: "上一台", symbolName: "backward.end.fill")
+    private let nextChannelButton = CinemaHudPillButton(title: "下一台", symbolName: "forward.end.fill")
+    private let channelListButton = CinemaHudPillButton(title: "频道列表", symbolName: "list.bullet")
+    private let liveEpgSheetButton = CinemaHudPillButton(title: "节目单", symbolName: "calendar")
+    private let liveAspectButton = CinemaHudPillButton(title: "适应屏幕", symbolName: "aspectratio")
     private let orientationButton = CinemaHudButton(symbolName: "rotate.right", pointSize: 14, diameter: 34)
 
     // Floating Pills & Banners
@@ -309,6 +352,12 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             self.currentEpisodeIndex = 0
         }
+        self.liveFlatChannels = context.liveFlatChannels
+        self.currentLiveChannelIndex = context.liveFlatChannels.isEmpty
+            ? 0
+            : min(max(0, context.liveChannelIndex), context.liveFlatChannels.count - 1)
+        self.liveEpgUrls = context.liveEpgUrls
+        self.currentLiveChannelName = context.liveChannelName
 
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
@@ -372,11 +421,17 @@ public final class CinemaPlayerViewController: UIViewController,
         buildHierarchy()
         installGestures()
         configureDelegates()
+        installThermalAndPowerObservers()
         refreshMetadataLabels()
         rebuildMenus()
         updateResponsiveHudMetrics(force: true)
         loadPosterArtworkForNowPlaying()
         startClockTimerIfNeeded()
+
+        if context.isLive {
+            refreshLiveEpgForCurrentChannel()
+            startLiveEpgTimer()
+        }
 
         openCurrentEpisode(startPositionMs: context.startPositionMs)
         scheduleHudAutoHide()
@@ -399,8 +454,8 @@ public final class CinemaPlayerViewController: UIViewController,
         updateResponsiveHudMetrics()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let topHeight = min(140.0, view.bounds.height * 0.28)
-        let bottomHeight = min(180.0, view.bounds.height * 0.36)
+        let topHeight = min(184.0, view.bounds.height * 0.34)
+        let bottomHeight = min(192.0, view.bounds.height * 0.38)
         topScrimLayer.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: topHeight)
         bottomScrimLayer.frame = CGRect(
             x: 0,
@@ -433,7 +488,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         danmuSettings = storage.danmuSettings()
         danmakuView.applySettings(danmuSettings)
-        danmakuView.isDanmakuEnabled = context.demoPreviewMode ? true : danmuSettings.enabled
+        danmakuView.isDanmakuEnabled = context.isLive ? false : (context.demoPreviewMode ? true : danmuSettings.enabled)
 
         avLayerView.setAspectMode(aspectMode)
         avEngine.setRate(currentRate)
@@ -481,6 +536,7 @@ public final class CinemaPlayerViewController: UIViewController,
         // Pin danmaku strictly below the vertical safe area (+4pt breathing room) so portrait iPhone
         // bullet comments never pierce the Dynamic Island, notch, or status bar clock.
         danmakuView.translatesAutoresizingMaskIntoConstraints = false
+        danmakuView.isHidden = context.isLive
         stageContainer.addSubview(danmakuView)
         NSLayoutConstraint.activate([
             danmakuView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
@@ -529,15 +585,20 @@ public final class CinemaPlayerViewController: UIViewController,
             subtitleBackdropView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -128),
         ])
 
-        // 4. Scrims & HUD Container
+        // 4. Soft Borderless Scrims & HUD Container
         topScrimLayer.colors = [
-            UIColor.black.withAlphaComponent(0.68).cgColor,
+            UIColor.black.withAlphaComponent(0.74).cgColor,
+            UIColor.black.withAlphaComponent(0.38).cgColor,
             UIColor.clear.cgColor,
         ]
+        topScrimLayer.locations = [0.0, 0.56, 1.0]
         bottomScrimLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.76).cgColor,
+            UIColor.black.withAlphaComponent(0.42).cgColor,
+            UIColor.black.withAlphaComponent(0.82).cgColor,
         ]
+        bottomScrimLayer.locations = [0.0, 0.45, 1.0]
+
         hudContainerView.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.backgroundColor = .clear
         hudContainerView.layer.addSublayer(topScrimLayer)
@@ -568,75 +629,90 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func buildTopHudBar() {
-        topBarSurface.translatesAutoresizingMaskIntoConstraints = false
-        hudContainerView.addSubview(topBarSurface)
+        topHudContainer.translatesAutoresizingMaskIntoConstraints = false
+        topHudContainer.backgroundColor = .clear
+        hudContainerView.addSubview(topHudContainer)
 
+        topPrimaryRow.translatesAutoresizingMaskIntoConstraints = false
+        topPrimaryRow.backgroundColor = .clear
+        topHudContainer.addSubview(topPrimaryRow)
+
+        // Row 1 Left: standalone circular 40x40 Liquid Glass Back button
+        backButtonGlass.translatesAutoresizingMaskIntoConstraints = false
+        topPrimaryRow.addSubview(backButtonGlass)
+
+        closeButton.backgroundColor = .clear
+        closeButton.accessibilityLabel = "返回"
         closeButton.addTarget(self, action: #selector(handleCloseTapped), for: .touchUpInside)
-        engineSwitchButton.addTarget(self, action: #selector(handleEngineHotSwitchTapped), for: .touchUpInside)
-        pipButton.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
-        castButton.addTarget(self, action: #selector(handleDlnaCastTapped), for: .touchUpInside)
-        moreMenuButton.showsMenuAsPrimaryAction = true
+        backButtonGlass.contentView.addSubview(closeButton)
 
-        titleLabel.font = MarcoTypography.bodySemibold
+        // Row 1 Center: optional 28x28 LiveStationBadgeView + prominent 18.5pt bold title
+        liveStationBadgeView.translatesAutoresizingMaskIntoConstraints = false
+        liveStationBadgeView.isHidden = !context.isLive
+
+        titleLabel.font = UIFont.systemFont(ofSize: 18.5, weight: .bold)
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowOpacity = 0.55
+        titleLabel.layer.shadowRadius = 4
+        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        subtitleMetaLabel.font = MarcoTypography.caption
-        subtitleMetaLabel.textColor = UIColor.white.withAlphaComponent(0.74)
-        subtitleMetaLabel.numberOfLines = 1
-        subtitleMetaLabel.lineBreakMode = .byTruncatingTail
-        subtitleMetaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        subtitleMetaLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        topTitleRowStack.translatesAutoresizingMaskIntoConstraints = false
+        topTitleRowStack.axis = .horizontal
+        topTitleRowStack.alignment = .center
+        topTitleRowStack.spacing = 8
+        topTitleRowStack.addArrangedSubview(liveStationBadgeView)
+        topTitleRowStack.addArrangedSubview(titleLabel)
+        topTitleRowStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        topTitleRowStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        topPrimaryRow.addSubview(topTitleRowStack)
 
-        topTitleStack.translatesAutoresizingMaskIntoConstraints = false
-        topTitleStack.axis = .vertical
-        topTitleStack.alignment = .fill
-        topTitleStack.spacing = 1
-        topTitleStack.addArrangedSubview(titleLabel)
-        topTitleStack.addArrangedSubview(subtitleMetaLabel)
-        topTitleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        topTitleStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        // Row 1 Right: sleek compact capsule pill group (Clock on wide, AirPlay, PiP, Cast on wide, More)
+        topRightGlassCapsule.translatesAutoresizingMaskIntoConstraints = false
+        topPrimaryRow.addSubview(topRightGlassCapsule)
 
         clockLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
-        clockLabel.textColor = UIColor.white.withAlphaComponent(0.84)
-        clockLabel.isHidden = !alwaysShowClock
+        clockLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        clockLabel.isHidden = !alwaysShowClock || isCompactHudWidth
         clockLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         clockLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         airplayContainer.translatesAutoresizingMaskIntoConstraints = false
-        airplayContainer.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        airplayContainer.layer.cornerCurve = .continuous
-        airplayContainer.layer.cornerRadius = 17
-        airplayContainer.clipsToBounds = true
+        airplayContainer.backgroundColor = .clear
         airplayContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
         airplayContainer.setContentHuggingPriority(.required, for: .horizontal)
 
         airPlayPickerView.translatesAutoresizingMaskIntoConstraints = false
         airplayContainer.addSubview(airPlayPickerView)
-        NSLayoutConstraint.activate([
-            airplayContainer.widthAnchor.constraint(equalToConstant: 34),
-            airplayContainer.heightAnchor.constraint(equalToConstant: 34),
-            airPlayPickerView.centerXAnchor.constraint(equalTo: airplayContainer.centerXAnchor),
-            airPlayPickerView.centerYAnchor.constraint(equalTo: airplayContainer.centerYAnchor),
-            airPlayPickerView.widthAnchor.constraint(equalToConstant: 30),
-            airPlayPickerView.heightAnchor.constraint(equalToConstant: 30),
-        ])
+
+        pipButton.backgroundColor = .clear
+        pipButton.accessibilityLabel = "画中画"
+        pipButton.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
+
+        castButton.backgroundColor = .clear
+        castButton.accessibilityLabel = "DLNA 投屏"
+        castButton.addTarget(self, action: #selector(handleDlnaCastTapped), for: .touchUpInside)
+        castButton.isHidden = isCompactHudWidth
+
+        moreMenuButton.backgroundColor = .clear
+        moreMenuButton.accessibilityLabel = "更多影院设置"
+        moreMenuButton.showsMenuAsPrimaryAction = true
 
         topRightControlsStack.translatesAutoresizingMaskIntoConstraints = false
         topRightControlsStack.axis = .horizontal
         topRightControlsStack.alignment = .center
         topRightControlsStack.distribution = .fill
-        topRightControlsStack.spacing = isCompactHudWidth ? 6 : 10
+        topRightControlsStack.spacing = 4
         topRightControlsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         topRightControlsStack.setContentHuggingPriority(.required, for: .horizontal)
         for item in [
             clockLabel,
-            engineSwitchButton,
-            pipButton,
             airplayContainer,
+            pipButton,
             castButton,
             moreMenuButton,
         ] {
@@ -644,33 +720,105 @@ public final class CinemaPlayerViewController: UIViewController,
             item.setContentHuggingPriority(.required, for: .horizontal)
             topRightControlsStack.addArrangedSubview(item)
         }
+        topRightGlassCapsule.contentView.addSubview(topRightControlsStack)
 
-        let content = topBarSurface.contentView
-        content.addSubview(closeButton)
-        content.addSubview(topTitleStack)
-        content.addSubview(topRightControlsStack)
+        // Row 2: High-contrast Decoded Spec Badge Bar directly beneath title
+        specBadgeScrollView.translatesAutoresizingMaskIntoConstraints = false
+        specBadgeScrollView.accessibilityIdentifier = "marco.player.spec_bar"
+        specBadgeScrollView.showsHorizontalScrollIndicator = false
+        specBadgeScrollView.alwaysBounceHorizontal = false
+        specBadgeScrollView.clipsToBounds = true
+        topHudContainer.addSubview(specBadgeScrollView)
+
+        specBadgeStackView.translatesAutoresizingMaskIntoConstraints = false
+        specBadgeStackView.axis = .horizontal
+        specBadgeStackView.alignment = .center
+        specBadgeStackView.spacing = 6
+        specBadgeScrollView.addSubview(specBadgeStackView)
+
+        resolutionBadgePill.accessibilityIdentifier = "marco.player.resolution_badge"
+        dolbyBadgePill.accessibilityIdentifier = "marco.player.dolby_badge"
+        strategyBadgeButton.accessibilityIdentifier = "marco.player.strategy_badge"
+        strategyBadgeButton.addTarget(self, action: #selector(handleEngineHotSwitchTapped), for: .touchUpInside)
+
+        livePulseBadgeView.isHidden = !context.isLive
+        resolutionBadgePill.isHidden = true
+        dolbyBadgePill.isHidden = true
+        audioSpecBadgePill.isHidden = true
+        codecSpecBadgePill.isHidden = true
+        fpsSpecBadgePill.isHidden = true
+        liveEpgInlinePill.isHidden = true
+
+        for badge in [
+            livePulseBadgeView,
+            resolutionBadgePill,
+            dolbyBadgePill,
+            audioSpecBadgePill,
+            codecSpecBadgePill,
+            fpsSpecBadgePill,
+            strategyBadgeButton,
+            liveEpgInlinePill,
+        ] {
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            badge.setContentHuggingPriority(.required, for: .horizontal)
+            specBadgeStackView.addArrangedSubview(badge)
+        }
 
         NSLayoutConstraint.activate([
-            content.heightAnchor.constraint(greaterThanOrEqualToConstant: 50),
+            topHudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            topHudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            topHudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
 
-            closeButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
-            closeButton.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            topPrimaryRow.topAnchor.constraint(equalTo: topHudContainer.topAnchor),
+            topPrimaryRow.leadingAnchor.constraint(equalTo: topHudContainer.leadingAnchor),
+            topPrimaryRow.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor),
+            topPrimaryRow.heightAnchor.constraint(equalToConstant: 40),
 
-            topRightControlsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
-            topRightControlsStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            topRightControlsStack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 8),
-            topRightControlsStack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -8),
+            backButtonGlass.leadingAnchor.constraint(equalTo: topPrimaryRow.leadingAnchor),
+            backButtonGlass.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
+            backButtonGlass.widthAnchor.constraint(equalToConstant: 40),
+            backButtonGlass.heightAnchor.constraint(equalToConstant: 40),
 
-            topTitleStack.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 8),
-            topTitleStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightControlsStack.leadingAnchor, constant: -8),
-            topTitleStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            topTitleStack.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 7),
-            topTitleStack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -7),
+            closeButton.centerXAnchor.constraint(equalTo: backButtonGlass.contentView.centerXAnchor),
+            closeButton.centerYAnchor.constraint(equalTo: backButtonGlass.contentView.centerYAnchor),
 
-            topBarSurface.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            topBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            topBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            liveStationBadgeView.widthAnchor.constraint(equalToConstant: 28),
+            liveStationBadgeView.heightAnchor.constraint(equalToConstant: 28),
+
+            topRightGlassCapsule.trailingAnchor.constraint(equalTo: topPrimaryRow.trailingAnchor),
+            topRightGlassCapsule.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
+            topRightGlassCapsule.heightAnchor.constraint(equalToConstant: 40),
+
+            topRightControlsStack.leadingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.leadingAnchor, constant: 6),
+            topRightControlsStack.trailingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.trailingAnchor, constant: -6),
+            topRightControlsStack.centerYAnchor.constraint(equalTo: topRightGlassCapsule.contentView.centerYAnchor),
+
+            airplayContainer.widthAnchor.constraint(equalToConstant: 32),
+            airplayContainer.heightAnchor.constraint(equalToConstant: 32),
+            airPlayPickerView.centerXAnchor.constraint(equalTo: airplayContainer.centerXAnchor),
+            airPlayPickerView.centerYAnchor.constraint(equalTo: airplayContainer.centerYAnchor),
+            airPlayPickerView.widthAnchor.constraint(equalToConstant: 28),
+            airPlayPickerView.heightAnchor.constraint(equalToConstant: 28),
+
+            topTitleRowStack.leadingAnchor.constraint(equalTo: backButtonGlass.trailingAnchor, constant: 10),
+            topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightGlassCapsule.leadingAnchor, constant: -10),
+            topTitleRowStack.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
+
+            specBadgeScrollView.topAnchor.constraint(equalTo: topPrimaryRow.bottomAnchor, constant: 6),
+            specBadgeScrollView.leadingAnchor.constraint(equalTo: topTitleRowStack.leadingAnchor),
+            specBadgeScrollView.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor),
+            specBadgeScrollView.heightAnchor.constraint(equalToConstant: 24),
+            specBadgeScrollView.bottomAnchor.constraint(equalTo: topHudContainer.bottomAnchor),
+
+            specBadgeStackView.topAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.topAnchor),
+            specBadgeStackView.bottomAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.bottomAnchor),
+            specBadgeStackView.leadingAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.leadingAnchor),
+            specBadgeStackView.trailingAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.trailingAnchor),
+            specBadgeStackView.heightAnchor.constraint(equalTo: specBadgeScrollView.frameLayoutGuide.heightAnchor),
         ])
+
+        updateSpecBadgesUI()
     }
 
     private func updateResponsiveHudMetrics(force: Bool = false) {
@@ -679,17 +827,23 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         lastCompactHudLayout = isCompact
-        topRightControlsStack.spacing = isCompact ? 6 : 10
+        topRightControlsStack.spacing = isCompact ? 3 : 6
+        castButton.isHidden = isCompact
+        clockLabel.isHidden = !alwaysShowClock || isCompact
         bottomActionsStack.spacing = isCompact ? 6 : 10
 
         for pill in [
-            engineSwitchButton,
             nextEpisodeButton,
             speedButton,
             episodesButton,
             linesButton,
             danmakuToggleButton,
             tracksButton,
+            prevChannelButton,
+            nextChannelButton,
+            channelListButton,
+            liveEpgSheetButton,
+            liveAspectButton,
         ] {
             pill.setCompactMode(isCompact)
         }
@@ -758,7 +912,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarSurface.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.addSubview(bottomBarSurface)
 
-        // Row 1: Scrubber or Live badge
+        // Row 1 (VOD): Smooth Timeline Progress Scrubber
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
@@ -818,31 +972,51 @@ public final class CinemaPlayerViewController: UIViewController,
             bufferedProgressView.heightAnchor.constraint(equalToConstant: 3.5),
         ])
 
-        // Live badge row (shown when `context.isLive`)
-        liveBadgeView.translatesAutoresizingMaskIntoConstraints = false
-        liveDotView.translatesAutoresizingMaskIntoConstraints = false
-        liveDotView.backgroundColor = MarcoColors.destructive
-        liveDotView.layer.cornerRadius = 4
-        liveStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        liveStatusLabel.font = MarcoTypography.badge
-        liveStatusLabel.textColor = .white
-        liveStatusLabel.text = "LIVE · 实时直播"
-        liveBadgeView.addSubview(liveDotView)
-        liveBadgeView.addSubview(liveStatusLabel)
-        NSLayoutConstraint.activate([
-            liveDotView.leadingAnchor.constraint(equalTo: liveBadgeView.leadingAnchor),
-            liveDotView.centerYAnchor.constraint(equalTo: liveBadgeView.centerYAnchor),
-            liveDotView.widthAnchor.constraint(equalToConstant: 8),
-            liveDotView.heightAnchor.constraint(equalToConstant: 8),
-            liveStatusLabel.leadingAnchor.constraint(equalTo: liveDotView.trailingAnchor, constant: 8),
-            liveStatusLabel.centerYAnchor.constraint(equalTo: liveBadgeView.centerYAnchor),
-            liveStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: liveBadgeView.trailingAnchor),
-            liveBadgeView.heightAnchor.constraint(equalToConstant: 24),
-        ])
-        scrubberContainer.isHidden = context.isLive
-        liveBadgeView.isHidden = !context.isLive
+        // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar (hidden cleanly if EPG unavailable)
+        liveEpgDeckView.translatesAutoresizingMaskIntoConstraints = false
+        liveEpgTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        liveEpgTitleLabel.textColor = .white
+        liveEpgTitleLabel.numberOfLines = 1
+        liveEpgTitleLabel.lineBreakMode = .byTruncatingTail
+        liveEpgTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        // Row 2: Action buttons
+        liveEpgTimeLabel.translatesAutoresizingMaskIntoConstraints = false
+        liveEpgTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .medium)
+        liveEpgTimeLabel.textColor = UIColor.white.withAlphaComponent(0.74)
+        liveEpgTimeLabel.textAlignment = .right
+        liveEpgTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        liveEpgTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        epgProgressBar.translatesAutoresizingMaskIntoConstraints = false
+        epgProgressBar.progressTintColor = MarcoColors.accentTint
+        epgProgressBar.trackTintColor = UIColor.white.withAlphaComponent(0.20)
+        epgProgressBar.layer.cornerRadius = 2
+        epgProgressBar.clipsToBounds = true
+
+        liveEpgDeckView.addSubview(liveEpgTitleLabel)
+        liveEpgDeckView.addSubview(liveEpgTimeLabel)
+        liveEpgDeckView.addSubview(epgProgressBar)
+        NSLayoutConstraint.activate([
+            liveEpgTitleLabel.topAnchor.constraint(equalTo: liveEpgDeckView.topAnchor),
+            liveEpgTitleLabel.leadingAnchor.constraint(equalTo: liveEpgDeckView.leadingAnchor),
+            liveEpgTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: liveEpgTimeLabel.leadingAnchor, constant: -8),
+
+            liveEpgTimeLabel.centerYAnchor.constraint(equalTo: liveEpgTitleLabel.centerYAnchor),
+            liveEpgTimeLabel.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
+
+            epgProgressBar.topAnchor.constraint(equalTo: liveEpgTitleLabel.bottomAnchor, constant: 6),
+            epgProgressBar.leadingAnchor.constraint(equalTo: liveEpgDeckView.leadingAnchor),
+            epgProgressBar.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
+            epgProgressBar.heightAnchor.constraint(equalToConstant: 3.5),
+            epgProgressBar.bottomAnchor.constraint(equalTo: liveEpgDeckView.bottomAnchor),
+        ])
+
+        scrubberContainer.isHidden = context.isLive
+        liveEpgDeckView.isHidden = true
+
+        // Row 2: Action buttons (distinct VOD vs Live decks)
+        bottomPlayPauseButton.addTarget(self, action: #selector(handlePlayPauseTapped), for: .touchUpInside)
         nextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
         speedButton.showsMenuAsPrimaryAction = true
         episodesButton.addTarget(self, action: #selector(handleEpisodesTapped), for: .touchUpInside)
@@ -850,11 +1024,13 @@ public final class CinemaPlayerViewController: UIViewController,
         danmakuToggleButton.addTarget(self, action: #selector(handleDanmakuToggleTapped), for: .touchUpInside)
         danmakuSettingsButton.addTarget(self, action: #selector(handleDanmakuSettingsTapped), for: .touchUpInside)
         tracksButton.showsMenuAsPrimaryAction = true
-        orientationButton.addTarget(self, action: #selector(handleOrientationToggleTapped), for: .touchUpInside)
 
-        speedButton.isHidden = context.isLive
-        danmakuToggleButton.isHidden = context.isLive
-        danmakuSettingsButton.isHidden = context.isLive
+        prevChannelButton.addTarget(self, action: #selector(handlePrevLiveChannelTapped), for: .touchUpInside)
+        nextChannelButton.addTarget(self, action: #selector(handleNextLiveChannelTapped), for: .touchUpInside)
+        channelListButton.addTarget(self, action: #selector(handleOpenLiveChannelPickerTapped), for: .touchUpInside)
+        liveEpgSheetButton.addTarget(self, action: #selector(handleOpenLiveEpgSheetTapped), for: .touchUpInside)
+        liveAspectButton.showsMenuAsPrimaryAction = true
+        orientationButton.addTarget(self, action: #selector(handleOrientationToggleTapped), for: .touchUpInside)
 
         bottomActionsScroll.translatesAutoresizingMaskIntoConstraints = false
         bottomActionsScroll.showsHorizontalScrollIndicator = false
@@ -867,16 +1043,44 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsStack.alignment = .center
         bottomActionsStack.distribution = .fill
         bottomActionsStack.spacing = isCompactHudWidth ? 6 : 10
-        for control in [
-            nextEpisodeButton,
-            speedButton,
-            episodesButton,
-            linesButton,
-            danmakuToggleButton,
-            danmakuSettingsButton,
-            tracksButton,
-            orientationButton,
-        ] {
+
+        let controls: [UIView]
+        if context.isLive {
+            bottomPlayPauseButton.isHidden = true
+            nextEpisodeButton.isHidden = true
+            episodesButton.isHidden = true
+            speedButton.isHidden = true
+            danmakuToggleButton.isHidden = true
+            danmakuSettingsButton.isHidden = true
+            tracksButton.isHidden = true
+            controls = [
+                prevChannelButton,
+                nextChannelButton,
+                channelListButton,
+                linesButton,
+                liveEpgSheetButton,
+                liveAspectButton,
+                orientationButton,
+            ]
+        } else {
+            prevChannelButton.isHidden = true
+            nextChannelButton.isHidden = true
+            channelListButton.isHidden = true
+            liveEpgSheetButton.isHidden = true
+            liveAspectButton.isHidden = true
+            controls = [
+                bottomPlayPauseButton,
+                nextEpisodeButton,
+                episodesButton,
+                linesButton,
+                speedButton,
+                tracksButton,
+                danmakuToggleButton,
+                danmakuSettingsButton,
+                orientationButton,
+            ]
+        }
+        for control in controls {
             control.setContentCompressionResistancePriority(.required, for: .horizontal)
             control.setContentHuggingPriority(.required, for: .horizontal)
             bottomActionsStack.addArrangedSubview(control)
@@ -892,7 +1096,7 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomActionsScroll.heightAnchor.constraint(equalToConstant: 38),
         ])
 
-        let bottomVStack = UIStackView(arrangedSubviews: [scrubberContainer, liveBadgeView, bottomActionsScroll])
+        let bottomVStack = UIStackView(arrangedSubviews: [scrubberContainer, liveEpgDeckView, bottomActionsScroll])
         bottomVStack.translatesAutoresizingMaskIntoConstraints = false
         bottomVStack.axis = .vertical
         bottomVStack.spacing = 8
@@ -911,6 +1115,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         refreshDanmakuButtonAppearance()
         refreshEpisodeNavigationVisibility()
+        refreshLiveChannelControlsAvailability()
     }
 
     private func buildFloatingOverlays() {
@@ -982,7 +1187,7 @@ public final class CinemaPlayerViewController: UIViewController,
             longPressLabel.leadingAnchor.constraint(equalTo: longPressPill.contentView.leadingAnchor, constant: 14),
             longPressLabel.trailingAnchor.constraint(equalTo: longPressPill.contentView.trailingAnchor, constant: -14),
             longPressPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            longPressPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),
+            longPressPill.topAnchor.constraint(equalTo: topHudContainer.bottomAnchor, constant: 12),
         ])
 
         // 3. Toast Pill
@@ -1003,7 +1208,7 @@ public final class CinemaPlayerViewController: UIViewController,
             toastLabel.trailingAnchor.constraint(equalTo: toastPill.contentView.trailingAnchor, constant: -16),
             toastPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toastPill.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -48),
-            toastPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 74),
+            toastPill.topAnchor.constraint(equalTo: topHudContainer.bottomAnchor, constant: 12),
         ])
 
         // 4. 3s Cancellable Skip Intro / Outro Banner
@@ -1057,7 +1262,7 @@ public final class CinemaPlayerViewController: UIViewController,
             sleepStack.leadingAnchor.constraint(equalTo: sleepBannerSurface.contentView.leadingAnchor, constant: 14),
             sleepStack.trailingAnchor.constraint(equalTo: sleepBannerSurface.contentView.trailingAnchor, constant: -12),
             sleepBannerSurface.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            sleepBannerSurface.topAnchor.constraint(equalTo: topBarSurface.bottomAnchor, constant: 12),
+            sleepBannerSurface.topAnchor.constraint(equalTo: topHudContainer.bottomAnchor, constant: 12),
         ])
 
         // 6. Error Recovery Surface
@@ -1175,7 +1380,7 @@ public final class CinemaPlayerViewController: UIViewController,
             if touchedView is UIControl || touchedView is AVRoutePickerView {
                 return false
             }
-            if touchedView.isDescendant(of: topBarSurface)
+            if touchedView.isDescendant(of: topHudContainer)
                 || touchedView.isDescendant(of: bottomBarSurface)
                 || touchedView.isDescendant(of: skipBannerSurface)
                 || touchedView.isDescendant(of: sleepBannerSurface)
@@ -1380,6 +1585,7 @@ public final class CinemaPlayerViewController: UIViewController,
         hasFallbackOccurredForCurrentLoad = false
         hasSniffedFallbackForCurrentLoad = false
         currentOriginalStreamURL = ""
+        currentTrackSpec = MediaTrackSpec()
         audioTracks = []
         subtitleTracks = []
         subtitleBackdropView.isHidden = true
@@ -1389,7 +1595,9 @@ public final class CinemaPlayerViewController: UIViewController,
         currentBufferedMs = 0
 
         refreshMetadataLabels()
+        updateSpecBadgesUI()
         refreshEpisodeNavigationVisibility()
+        refreshLiveChannelControlsAvailability()
         rebuildMenus()
 
         if context.demoPreviewMode {
@@ -1812,19 +2020,83 @@ public final class CinemaPlayerViewController: UIViewController,
         return url
     }
 
+    // MARK: - Hardware & Stream Adaptive AutoTuner
+
+    private func installThermalAndPowerObservers() {
+        let center = NotificationCenter.default
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: ProcessInfo.thermalStateDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleThermalOrPowerStateChanged()
+            }
+        )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: Notification.Name.NSProcessInfoPowerStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleThermalOrPowerStateChanged()
+            }
+        )
+    }
+
+    private func buildAdaptivePlan(
+        for urlString: String,
+        preferredModeOverride: IosPlaybackEngineMode? = nil
+    ) -> AdaptivePlaybackPlan {
+        let preferred = preferredModeOverride ?? storage.preferences().iosEngineMode
+        let hardware = DeviceHardwareProfile.current(
+            maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
+        )
+        let stream = StreamFeatureProfile(
+            url: urlString,
+            episodeName: currentEpisode()?.name ?? "",
+            lineName: currentLine()?.name ?? "",
+            videoTitle: effectiveDisplayTitle(),
+            videoRemarks: context.video.remarks,
+            subtitleUrl: "",
+            isLive: context.isLive
+        )
+        return AdaptivePlaybackAutoTuner.buildPlan(
+            preferredMode: preferred,
+            stream: stream,
+            hardware: hardware,
+            preferredToneMapping: hdrToneMapping,
+            vocalLoudness: vocalLoudness,
+            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+        )
+    }
+
+    private func handleThermalOrPowerStateChanged() {
+        let streamRef = currentOriginalStreamURL.isEmpty
+            ? (currentResolvedURL?.absoluteString ?? (context.demoPreviewMode ? "demo://cinema_4k_dv.m3u8" : ""))
+            : currentOriginalStreamURL
+        let prevDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
+        let updatedPlan = buildAdaptivePlan(for: streamRef, preferredModeOverride: activeEngineMode)
+        activeAdaptivePlan = updatedPlan
+        if activeEngineMode == .mpv && !context.demoPreviewMode {
+            mpvMetalView.applyAdaptivePlan(updatedPlan)
+        }
+        updateSpecBadgesUI()
+        if !prevDowngrade && updatedPlan.thermalDowngradeActive {
+            showToast("检测到设备升温/低电量，已自动切换温控降载模式")
+        }
+    }
+
     private func selectInitialEngine(for urlString: String) -> IosPlaybackEngineMode {
         let preferred = storage.preferences().iosEngineMode
-        let precheck = MarcoAvPlayerEngine.shouldPreferMpvForURL(urlString)
-        let wantMpv = (preferred == .mpv) || precheck.preferMpv
+        let plan = buildAdaptivePlan(for: urlString, preferredModeOverride: preferred)
+        activeAdaptivePlan = plan
+        updateSpecBadgesUI()
 
-        if wantMpv {
-            if MarcoMpvMetalView.isRuntimeAvailable {
-                return .mpv
-            }
+        if preferred == .mpv && plan.engine == .avplayer && !MarcoMpvMetalView.isRuntimeAvailable {
             showToast(MarcoMpvMetalView.lightSimulatorFallbackMessage)
-            return .avplayer
         }
-        return .avplayer
+        return plan.engine
     }
 
     private func startPlayback(
@@ -1834,6 +2106,14 @@ public final class CinemaPlayerViewController: UIViewController,
         startPositionMs: Int64
     ) {
         activeEngineMode = engine
+        let streamRef = currentOriginalStreamURL.isEmpty ? url.absoluteString : currentOriginalStreamURL
+        let plan: AdaptivePlaybackPlan
+        if let existing = activeAdaptivePlan, existing.engine == engine {
+            plan = existing
+        } else {
+            plan = buildAdaptivePlan(for: streamRef, preferredModeOverride: engine)
+            activeAdaptivePlan = plan
+        }
         updateEngineBadge(animated: false)
         setBufferingOverlay(visible: true, text: engine == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...")
         subtitleBackdropView.isHidden = true
@@ -1856,7 +2136,8 @@ public final class CinemaPlayerViewController: UIViewController,
                 title: effectiveDisplayTitle(),
                 subtitle: effectiveDisplaySubtitle(),
                 posterImage: loadedPosterImage,
-                autoPlay: true
+                autoPlay: true,
+                preferredForwardBufferDuration: plan.avPreferredForwardBufferSeconds
             )
 
         case .mpv:
@@ -1866,13 +2147,14 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.setAspectMode(aspectMode)
             mpvMetalView.setRate(currentRate)
             mpvMetalView.setVocalLoudness(vocalLoudness)
-            mpvMetalView.setHdrToneMapping(hdrToneMapping)
+            mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
             mpvMetalView.setAnime4kEnabled(anime4kEnabled)
             mpvMetalView.open(
                 url: url,
                 headers: headers,
                 startPositionMs: startPositionMs,
-                isLive: context.isLive
+                isLive: context.isLive,
+                adaptivePlan: plan
             )
         }
         rebuildMenus()
@@ -1893,7 +2175,7 @@ public final class CinemaPlayerViewController: UIViewController,
     ) {
         if target == .mpv && !MarcoMpvMetalView.isRuntimeAvailable {
             showToast(MarcoMpvMetalView.lightSimulatorFallbackMessage)
-            if let iconView = engineSwitchButton.iconView {
+            if let iconView = strategyBadgeButton.imageView {
                 MarcoSymbols.bounce(iconView)
             }
             return
@@ -1902,6 +2184,11 @@ public final class CinemaPlayerViewController: UIViewController,
         if persistPreference {
             storage.updatePreferences { $0.iosEngineMode = target }
         }
+
+        let streamRef = currentOriginalStreamURL.isEmpty
+            ? (currentResolvedURL?.absoluteString ?? (context.demoPreviewMode ? "demo://cinema_4k_dv.m3u8" : ""))
+            : currentOriginalStreamURL
+        activeAdaptivePlan = buildAdaptivePlan(for: streamRef, preferredModeOverride: target)
 
         if context.demoPreviewMode {
             activeEngineMode = target
@@ -1944,15 +2231,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func updateEngineBadge(animated: Bool) {
-        let title: String
-        if isCompactHudWidth {
-            title = (activeEngineMode == .mpv) ? "MPV" : "AV"
-        } else {
-            title = (activeEngineMode == .mpv) ? "libmpv" : "AVPlayer"
-        }
-        let symbol = (activeEngineMode == .mpv) ? "cpu" : "tv"
-        engineSwitchButton.setContent(title: title, symbolName: symbol)
-        if animated, let iconView = engineSwitchButton.iconView {
+        updateSpecBadgesUI()
+        if animated, let iconView = strategyBadgeButton.imageView {
             MarcoSymbols.bounce(iconView)
         }
     }
@@ -1970,31 +2250,58 @@ public final class CinemaPlayerViewController: UIViewController,
         currentDurationMs = demoSimulatedDurationMs
         currentBufferedMs = min(demoSimulatedDurationMs, demoSimulatedPosMs + 240_000)
         isPlaying = true
-        centerPlayPauseButton.setPlaying(true)
+        syncPlayPauseButtons(playing: true)
+
+        // Seed verified real-spec demo MediaTrackSpec so Simulator QA verifies spec badge rendering.
+        currentTrackSpec = MediaTrackSpec(
+            width: 3840,
+            height: 2160,
+            videoCodec: "HEVC",
+            isDolbyVision: true,
+            isHdr10Plus: false,
+            isHdr10: false,
+            isHlg: false,
+            isHdr: true,
+            audioCodec: "EAC3",
+            isAtmos: true,
+            isDtsX: false,
+            audioChannels: 6,
+            fps: 60.0
+        )
+        activeAdaptivePlan = buildAdaptivePlan(
+            for: "demo://cinema_4k_dv.m3u8",
+            preferredModeOverride: activeEngineMode
+        )
+        updateSpecBadgesUI()
 
         demoBackdropView.configure(
             title: effectiveDisplayTitle(),
             subtitle: effectiveDisplaySubtitle(),
-            engineBadge: activeEngineMode == .mpv ? "libmpv Metal" : "AVPlayer HDR"
+            engineBadge: activeAdaptivePlan?.strategyBadge ?? (activeEngineMode == .mpv ? "libmpv Metal" : "AVPlayer HDR")
         )
         updateScrubberUI()
 
-        // Seed crisp sample danmaku timeline for live 120Hz verification.
-        let baseMs = Int(demoSimulatedPosMs)
-        let sampleComments: [DanmuComment] = [
-            DanmuComment(id: "demo_1", timeMs: baseMs + 200, mode: .scroll, colorRgb: 0xFFFFFF, text: "这画质和 HDR 光影太通透了！"),
-            DanmuComment(id: "demo_2", timeMs: baseMs + 500, mode: .top, colorRgb: 0xFFE066, text: "前方高能名场面预警"),
-            DanmuComment(id: "demo_3", timeMs: baseMs + 900, mode: .scroll, colorRgb: 0x74C0FC, text: "120Hz ProMotion 弹幕丝滑无卡顿"),
-            DanmuComment(id: "demo_4", timeMs: baseMs + 1400, mode: .scroll, colorRgb: 0xFFFFFF, text: "Apple TV+ 级别的观影质感"),
-            DanmuComment(id: "demo_5", timeMs: baseMs + 2100, mode: .scroll, colorRgb: 0xB2F2BB, text: "一键切换 AVPlayer / libmpv 双引擎太稳了"),
-            DanmuComment(id: "demo_6", timeMs: baseMs + 2800, mode: .bottom, colorRgb: 0xFFD8A8, text: "配乐响起的瞬间鸡皮疙瘩起来了"),
-            DanmuComment(id: "demo_7", timeMs: baseMs + 3500, mode: .scroll, colorRgb: 0xFFFFFF, text: "iPad 键盘快捷键支持好评"),
-        ]
-        danmakuView.isDanmakuEnabled = true
-        danmakuView.load(comments: sampleComments)
-        danmakuView.updatePlaybackTime(ms: demoSimulatedPosMs, isPlaying: true)
-        danmakuView.sendLocalPreviewDanmaku("影院模式已就绪 · 120Hz 硬件合成弹幕", colorRgb: 0xFFFFFF, mode: .scroll)
-        danmakuView.sendLocalPreviewDanmaku("双引擎随时热切换", colorRgb: 0x74C0FC, mode: .scroll)
+        if !context.isLive {
+            // Seed crisp sample danmaku timeline for live 120Hz verification.
+            let baseMs = Int(demoSimulatedPosMs)
+            let sampleComments: [DanmuComment] = [
+                DanmuComment(id: "demo_1", timeMs: baseMs + 200, mode: .scroll, colorRgb: 0xFFFFFF, text: "这画质和 HDR 光影太通透了！"),
+                DanmuComment(id: "demo_2", timeMs: baseMs + 500, mode: .top, colorRgb: 0xFFE066, text: "前方高能名场面预警"),
+                DanmuComment(id: "demo_3", timeMs: baseMs + 900, mode: .scroll, colorRgb: 0x74C0FC, text: "120Hz ProMotion 弹幕丝滑无卡顿"),
+                DanmuComment(id: "demo_4", timeMs: baseMs + 1400, mode: .scroll, colorRgb: 0xFFFFFF, text: "Apple TV+ 级别的观影质感"),
+                DanmuComment(id: "demo_5", timeMs: baseMs + 2100, mode: .scroll, colorRgb: 0xB2F2BB, text: "一键切换 AVPlayer / libmpv 双引擎太稳了"),
+                DanmuComment(id: "demo_6", timeMs: baseMs + 2800, mode: .bottom, colorRgb: 0xFFD8A8, text: "配乐响起的瞬间鸡皮疙瘩起来了"),
+                DanmuComment(id: "demo_7", timeMs: baseMs + 3500, mode: .scroll, colorRgb: 0xFFFFFF, text: "iPad 键盘快捷键支持好评"),
+            ]
+            danmakuView.isDanmakuEnabled = true
+            danmakuView.load(comments: sampleComments)
+            danmakuView.updatePlaybackTime(ms: demoSimulatedPosMs, isPlaying: true)
+            danmakuView.sendLocalPreviewDanmaku("影院模式已就绪 · 120Hz 硬件合成弹幕", colorRgb: 0xFFFFFF, mode: .scroll)
+            danmakuView.sendLocalPreviewDanmaku("双引擎随时热切换", colorRgb: 0x74C0FC, mode: .scroll)
+        } else {
+            danmakuView.isDanmakuEnabled = false
+            danmakuView.clear()
+        }
 
         demoTimer?.invalidate()
         demoTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -2013,9 +2320,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - Unified Playback Operations
 
+    private func syncPlayPauseButtons(playing: Bool) {
+        centerPlayPauseButton.setPlaying(playing)
+        bottomPlayPauseButton.setSymbol(playing ? "pause.fill" : "play.fill", pointSize: 13)
+    }
+
     private func playPlayback() {
         isPlaying = true
-        centerPlayPauseButton.setPlaying(true)
+        syncPlayPauseButtons(playing: true)
         if context.demoPreviewMode {
             danmakuView.setPaused(false)
             danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: true)
@@ -2029,7 +2341,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func pausePlayback() {
         isPlaying = false
-        centerPlayPauseButton.setPlaying(false)
+        syncPlayPauseButtons(playing: false)
         if context.demoPreviewMode {
             danmakuView.setPaused(true)
         } else if activeEngineMode == .avplayer {
@@ -2477,7 +2789,7 @@ public final class CinemaPlayerViewController: UIViewController,
     // MARK: - HUD Actions & Menus
 
     private func rebuildMenus() {
-        // 1. Speed menu
+        // 1. Speed menu (VOD only)
         let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
         let speedActions = rates.map { rate in
             UIAction(
@@ -2490,8 +2802,49 @@ public final class CinemaPlayerViewController: UIViewController,
         speedButton.menu = UIMenu(title: "播放倍速", children: speedActions)
         speedButton.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
 
-        // 2. Lines switcher menu
-        if lines.count > 1 {
+        // 2. Lines / Live Multi-Source switcher menu
+        if context.isLive {
+            let multiLines = lines.count > 1
+            let epStreams = lines.first?.episodes ?? []
+            if multiLines {
+                linesButton.isHidden = false
+                let lineActions = lines.enumerated().map { idx, line in
+                    UIAction(
+                        title: line.name.isEmpty ? "线路 \(idx + 1)" : line.name,
+                        state: idx == currentLineIndex ? .on : .off
+                    ) { [weak self] _ in
+                        self?.switchToLine(index: idx)
+                    }
+                }
+                linesButton.menu = UIMenu(title: "多线秒切", children: lineActions)
+                linesButton.setContent(
+                    title: "线路 \(currentLineIndex + 1)/\(lines.count)",
+                    symbolName: "arrow.triangle.branch"
+                )
+            } else if epStreams.count > 1 {
+                linesButton.isHidden = false
+                let streamActions = epStreams.enumerated().map { idx, ep in
+                    let label = ep.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "线路 \(idx + 1)"
+                        : ep.name
+                    return UIAction(
+                        title: label,
+                        state: idx == currentEpisodeIndex ? .on : .off
+                    ) { [weak self] _ in
+                        guard let self = self, idx != self.currentEpisodeIndex else { return }
+                        self.showToast("多线秒切：\(label)")
+                        self.switchToEpisode(index: idx, startPositionMs: 0)
+                    }
+                }
+                linesButton.menu = UIMenu(title: "多线秒切", children: streamActions)
+                linesButton.setContent(
+                    title: "线路 \(currentEpisodeIndex + 1)/\(epStreams.count)",
+                    symbolName: "arrow.triangle.branch"
+                )
+            } else {
+                linesButton.isHidden = true
+            }
+        } else if lines.count > 1 {
             linesButton.isHidden = false
             let lineActions = lines.enumerated().map { idx, line in
                 UIAction(
@@ -2535,20 +2888,39 @@ public final class CinemaPlayerViewController: UIViewController,
         trackSubmenus.append(UIMenu(title: "字幕", options: .displayInline, children: subActions))
         tracksButton.menu = UIMenu(title: "音轨与字幕", children: trackSubmenus)
 
-        // 4. More cinema settings menu
+        // 4. Aspect ratio menu (shared by More menu & Live action bar)
+        let aspectActions = MarcoVideoAspectMode.allCases.map { mode in
+            UIAction(
+                title: mode.displayTitle,
+                image: MarcoSymbols.image(mode.symbolName, pointSize: 14),
+                state: aspectMode == mode ? .on : .off
+            ) { [weak self] _ in
+                self?.applyAspectMode(mode)
+            }
+        }
         let aspectMenu = UIMenu(
             title: "画面比例",
             image: MarcoSymbols.image("aspectratio", pointSize: 14),
-            children: MarcoVideoAspectMode.allCases.map { mode in
-                UIAction(
-                    title: mode.displayTitle,
-                    image: MarcoSymbols.image(mode.symbolName, pointSize: 14),
-                    state: aspectMode == mode ? .on : .off
-                ) { [weak self] _ in
-                    self?.applyAspectMode(mode)
-                }
-            }
+            children: aspectActions
         )
+        liveAspectButton.menu = UIMenu(title: "画面比例", children: aspectActions)
+        liveAspectButton.setContent(title: aspectMode.displayTitle, symbolName: "aspectratio")
+
+        // 5. Engine hot-switch & DLNA Cast inside More menu
+        let nextEngineTarget: IosPlaybackEngineMode = (activeEngineMode == .avplayer) ? .mpv : .avplayer
+        let engineSwitchAction = UIAction(
+            title: nextEngineTarget == .mpv ? "切换至 libmpv 全能解码" : "切换至 Apple 原生 AVPlayer",
+            image: MarcoSymbols.image(nextEngineTarget == .mpv ? "cpu" : "tv", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleEngineHotSwitchTapped()
+        }
+
+        let dlnaCastAction = UIAction(
+            title: "DLNA / 电视投屏",
+            image: MarcoSymbols.image("tv.and.hifispeaker.fill", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleDlnaCastTapped()
+        }
 
         let vocalMenu = UIMenu(
             title: "影院人声增强",
@@ -2600,7 +2972,15 @@ public final class CinemaPlayerViewController: UIViewController,
             ]
         )
 
-        var moreChildren: [UIMenuElement] = [aspectMenu, anime4kAction, vocalMenu, hdrMenu, sleepMenu]
+        var moreChildren: [UIMenuElement] = [
+            engineSwitchAction,
+            dlnaCastAction,
+            aspectMenu,
+            anime4kAction,
+            vocalMenu,
+            hdrMenu,
+            sleepMenu,
+        ]
 
         if !context.isLive {
             let skip = effectiveSkipSeconds()
@@ -2654,6 +3034,174 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.selectSubtitleTrack(id: id)
         }
         showToast(id == nil ? "已关闭字幕" : "已切换字幕")
+    }
+
+    // MARK: - Live TV Channel Switching & EPG Deck
+
+    private func activeLiveChannel() -> LiveChannel? {
+        guard context.isLive else { return nil }
+        if liveFlatChannels.indices.contains(currentLiveChannelIndex) {
+            return liveFlatChannels[currentLiveChannelIndex]
+        }
+        let name = currentLiveChannelName ?? context.video.title
+        let eps = lines.first?.episodes ?? []
+        return LiveChannel(
+            name: name.isEmpty ? "电视直播" : name,
+            group: context.video.remarks.isEmpty ? "电视直播" : context.video.remarks,
+            urls: eps.map(\.url),
+            logo: context.video.poster,
+            streams: eps
+        )
+    }
+
+    private func liveStreamChoiceCount() -> Int {
+        if lines.count > 1 {
+            return lines.count
+        }
+        return lines.first?.episodes.count ?? 0
+    }
+
+    private func refreshLiveChannelControlsAvailability() {
+        guard context.isLive else { return }
+        let hasMultiChannels = liveFlatChannels.count > 1
+        prevChannelButton.isEnabled = hasMultiChannels
+        prevChannelButton.alpha = hasMultiChannels ? 1.0 : 0.45
+        nextChannelButton.isEnabled = hasMultiChannels
+        nextChannelButton.alpha = hasMultiChannels ? 1.0 : 0.45
+        channelListButton.isEnabled = !liveFlatChannels.isEmpty
+        channelListButton.alpha = liveFlatChannels.isEmpty ? 0.5 : 1.0
+    }
+
+    private func switchToLiveChannel(at index: Int) {
+        guard context.isLive, liveFlatChannels.indices.contains(index) else { return }
+        currentLiveChannelIndex = index
+        let channel = liveFlatChannels[index]
+        currentLiveChannelName = channel.name
+        currentLiveEpgSchedule = nil
+        let newLine = CmsLine(id: channel.id, name: channel.name, episodes: channel.episodes)
+        lines = [newLine]
+        currentLineIndex = 0
+        currentEpisodeIndex = 0
+
+        refreshMetadataLabels()
+        refreshLiveChannelControlsAvailability()
+        updateLiveEpgUI()
+        refreshLiveEpgForCurrentChannel()
+        showToast("正在切换至 \(channel.name)")
+        openCurrentEpisode(startPositionMs: 0)
+    }
+
+    @objc private func handlePrevLiveChannelTapped() {
+        guard context.isLive, liveFlatChannels.count > 1 else {
+            showToast("暂无其他可切换频道")
+            return
+        }
+        MarcoHaptics.selection()
+        let prevIdx = (currentLiveChannelIndex - 1 + liveFlatChannels.count) % liveFlatChannels.count
+        switchToLiveChannel(at: prevIdx)
+    }
+
+    @objc private func handleNextLiveChannelTapped() {
+        guard context.isLive, liveFlatChannels.count > 1 else {
+            showToast("暂无其他可切换频道")
+            return
+        }
+        MarcoHaptics.selection()
+        let nextIdx = (currentLiveChannelIndex + 1) % liveFlatChannels.count
+        switchToLiveChannel(at: nextIdx)
+    }
+
+    @objc private func handleOpenLiveChannelPickerTapped() {
+        guard context.isLive, !liveFlatChannels.isEmpty else {
+            showToast("暂无频道列表")
+            return
+        }
+        MarcoHaptics.selection()
+        let sheet = CinemaLiveChannelPickerSheetController(
+            channels: liveFlatChannels,
+            selectedIndex: currentLiveChannelIndex
+        ) { [weak self] idx in
+            self?.switchToLiveChannel(at: idx)
+        }
+        MarcoModalPresenter.present(
+            sheet,
+            from: self,
+            options: MarcoModalOptions(
+                detents: [.medium, .large],
+                preferredFormSheetSize: CGSize(width: 460, height: 560),
+                sourceView: channelListButton,
+                wrapInNavigationController: true
+            )
+        )
+    }
+
+    @objc private func handleOpenLiveEpgSheetTapped() {
+        guard let ch = activeLiveChannel() else { return }
+        MarcoHaptics.selection()
+        let sheet = CinemaLiveEpgSheetController(
+            channel: ch,
+            epgUrls: liveEpgUrls,
+            initialSchedule: currentLiveEpgSchedule
+        )
+        MarcoModalPresenter.present(
+            sheet,
+            from: self,
+            options: MarcoModalOptions(
+                detents: [.medium, .large],
+                preferredFormSheetSize: CGSize(width: 460, height: 560),
+                sourceView: liveEpgSheetButton,
+                wrapInNavigationController: true
+            )
+        )
+    }
+
+    private func refreshLiveEpgForCurrentChannel() {
+        liveEpgTask?.cancel()
+        guard context.isLive, let ch = activeLiveChannel() else { return }
+        let urls = liveEpgUrls
+        let targetId = ch.id
+        liveEpgTask = Task { [weak self] in
+            if !urls.isEmpty {
+                await LiveEpgService.shared.loadEpgSources(urls)
+            }
+            guard !Task.isCancelled else { return }
+            let sched = await LiveEpgService.shared.schedule(for: ch, epgUrls: urls)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self, self.activeLiveChannel()?.id == targetId else { return }
+                self.currentLiveEpgSchedule = sched
+                self.updateLiveEpgUI()
+                self.updateSpecBadgesUI()
+            }
+        }
+    }
+
+    private func startLiveEpgTimer() {
+        liveEpgTimer?.invalidate()
+        liveEpgTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self = self, self.context.isLive else { return }
+            self.updateLiveEpgUI()
+            self.updateSpecBadgesUI()
+        }
+    }
+
+    private func updateLiveEpgUI() {
+        guard context.isLive, let currentProg = currentLiveEpgSchedule?.currentProgramme() else {
+            liveEpgDeckView.isHidden = true
+            return
+        }
+        let nextSuffix: String = {
+            if let nextProg = currentLiveEpgSchedule?.nextProgramme() {
+                return "  ·  稍后：\(nextProg.title)"
+            }
+            return ""
+        }()
+        liveEpgTitleLabel.text = "正在播出：\(currentProg.title)\(nextSuffix)"
+        let startStr = Self.clockFormatter.string(from: currentProg.start)
+        let endStr = Self.clockFormatter.string(from: currentProg.end)
+        liveEpgTimeLabel.text = "\(startStr)–\(endStr)"
+        epgProgressBar.progress = Float(min(max(0.02, currentProg.progress()), 1.0))
+        liveEpgDeckView.isHidden = false
     }
 
     // MARK: - Button Handlers
@@ -2727,7 +3275,7 @@ public final class CinemaPlayerViewController: UIViewController,
             options: MarcoModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 460, height: 520),
-                sourceView: castButton,
+                sourceView: castButton.isHidden ? moreMenuButton : castButton,
                 wrapInNavigationController: true
             )
         )
@@ -2847,13 +3395,20 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleErrorSwitchLineTapped() {
-        guard lines.count > 1 else {
-            showToast("暂无其他备用线路")
+        if lines.count > 1 {
+            errorOverlaySurface.isHidden = true
+            let nextLine = (currentLineIndex + 1) % lines.count
+            switchToLine(index: nextLine)
             return
         }
-        errorOverlaySurface.isHidden = true
-        let nextLine = (currentLineIndex + 1) % lines.count
-        switchToLine(index: nextLine)
+        if context.isLive, let epCount = lines.first?.episodes.count, epCount > 1 {
+            errorOverlaySurface.isHidden = true
+            let nextEp = (currentEpisodeIndex + 1) % epCount
+            showToast("已切换至备用直播线路 \(nextEp + 1)")
+            switchToEpisode(index: nextEp, startPositionMs: 0)
+            return
+        }
+        showToast("暂无其他备用线路")
     }
 
     // MARK: - Scrubber Handlers
@@ -2898,8 +3453,17 @@ public final class CinemaPlayerViewController: UIViewController,
         )
     }
     @objc private func handleKeyClose() { closePlayer() }
-    @objc private func handleKeyToggleDanmaku() { handleDanmakuToggleTapped() }
-    @objc private func handleKeyOpenEpisodes() { handleEpisodesTapped() }
+    @objc private func handleKeyToggleDanmaku() {
+        guard !context.isLive else { return }
+        handleDanmakuToggleTapped()
+    }
+    @objc private func handleKeyOpenEpisodes() {
+        if context.isLive {
+            handleOpenLiveChannelPickerTapped()
+        } else {
+            handleEpisodesTapped()
+        }
+    }
 
     // MARK: - HUD Visibility & Visual Updates
 
@@ -2985,27 +3549,243 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func showPlaybackError(_ detail: String) {
         errorDetailLabel.text = detail
-        errorSwitchLineButton.isHidden = lines.count <= 1
+        let canSwitchLine = lines.count > 1 || (context.isLive && (lines.first?.episodes.count ?? 0) > 1)
+        errorSwitchLineButton.isHidden = !canSwitchLine
         errorOverlaySurface.isHidden = false
         setHudVisible(true, animated: true)
     }
 
     private func refreshMetadataLabels() {
-        titleLabel.text = effectiveDisplayTitle()
-        subtitleMetaLabel.text = effectiveDisplaySubtitle()
-        liveStatusLabel.text = "LIVE · \(context.liveChannelName ?? context.video.title)"
+        if context.isLive {
+            titleLabel.text = effectiveDisplayTitle()
+            if let ch = activeLiveChannel() {
+                liveStationBadgeView.isHidden = false
+                liveStationBadgeView.configure(channel: ch)
+            } else {
+                liveStationBadgeView.isHidden = true
+            }
+        } else {
+            liveStationBadgeView.isHidden = true
+            let baseTitle = effectiveDisplayTitle()
+            if let ep = currentEpisode() {
+                let epName = ep.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !epName.isEmpty && epName != baseTitle && !baseTitle.contains(epName) {
+                    titleLabel.text = "\(baseTitle) · \(epName)"
+                } else {
+                    titleLabel.text = baseTitle
+                }
+            } else {
+                titleLabel.text = baseTitle
+            }
+        }
+        updateSpecBadgesUI()
+        updateLiveEpgUI()
+    }
+
+    private func updateSpecBadgesUI() {
+        // 1. Live pulsing badge
+        livePulseBadgeView.isHidden = !context.isLive
+        if context.isLive {
+            livePulseBadgeView.startPulseIfNeeded()
+        } else {
+            livePulseBadgeView.stopPulse()
+        }
+
+        // 2. Real Decoded Resolution Badge (strictly derived from actual decoded MediaTrackSpec — NEVER fake!)
+        let w = currentTrackSpec.width
+        let h = currentTrackSpec.height
+        if w > 0 || h > 0 {
+            let resLabel: String
+            let isUltraHd: Bool
+            if w >= 7000 || h >= 4000 {
+                resLabel = "8K UHD"
+                isUltraHd = true
+            } else if w >= 3600 || h >= 2000 {
+                resLabel = "4K UHD"
+                isUltraHd = true
+            } else if w >= 2400 || h >= 1300 {
+                resLabel = "2K QHD"
+                isUltraHd = false
+            } else if w >= 1800 || h >= 1000 {
+                resLabel = "1080P FHD"
+                isUltraHd = false
+            } else if w >= 1200 || h >= 680 {
+                resLabel = "720P HD"
+                isUltraHd = false
+            } else {
+                resLabel = "\(h > 0 ? h : w)P"
+                isUltraHd = false
+            }
+            resolutionBadgePill.isHidden = false
+            if isUltraHd {
+                resolutionBadgePill.configure(
+                    text: resLabel,
+                    textColor: UIColor(red: 1.0, green: 0.90, blue: 0.56, alpha: 1.0),
+                    fillColor: UIColor(red: 0.96, green: 0.76, blue: 0.25, alpha: 0.24),
+                    borderColor: UIColor(red: 1.0, green: 0.85, blue: 0.44, alpha: 0.65)
+                )
+            } else {
+                resolutionBadgePill.configure(
+                    text: resLabel,
+                    textColor: .white,
+                    fillColor: UIColor.white.withAlphaComponent(0.18),
+                    borderColor: UIColor.white.withAlphaComponent(0.36)
+                )
+            }
+        } else {
+            resolutionBadgePill.isHidden = true
+        }
+
+        // 3. Gilded Gold Dolby Vision / HDR10+ / HDR10 / HLG / HDR Badge
+        let drLabel: String?
+        if currentTrackSpec.isDolbyVision {
+            drLabel = "杜比视界 Dolby Vision"
+        } else if currentTrackSpec.isHdr10Plus {
+            drLabel = "HDR10+"
+        } else if currentTrackSpec.isHdr10 {
+            drLabel = "HDR10"
+        } else if currentTrackSpec.isHlg {
+            drLabel = "HLG"
+        } else if currentTrackSpec.isHdr {
+            drLabel = "HDR"
+        } else {
+            drLabel = nil
+        }
+        if let drText = drLabel {
+            dolbyBadgePill.isHidden = false
+            dolbyBadgePill.configure(
+                text: drText,
+                textColor: UIColor(red: 1.0, green: 0.87, blue: 0.46, alpha: 1.0),
+                fillColor: UIColor(red: 0.94, green: 0.72, blue: 0.18, alpha: 0.24),
+                borderColor: UIColor(red: 1.0, green: 0.84, blue: 0.38, alpha: 0.70)
+            )
+        } else {
+            dolbyBadgePill.isHidden = true
+        }
+
+        // 4. Audio Spec Badge (Atmos / DTS:X / 7.1 / 5.1 / Codec)
+        let audioLabel: String?
+        if currentTrackSpec.isAtmos {
+            audioLabel = "杜比全景声 Atmos"
+        } else if currentTrackSpec.isDtsX {
+            audioLabel = "DTS:X"
+        } else if currentTrackSpec.audioChannels >= 8 {
+            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
+                audioLabel = "\(ac) 7.1"
+            } else {
+                audioLabel = "7.1"
+            }
+        } else if currentTrackSpec.audioChannels >= 6 {
+            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
+                audioLabel = "\(ac) 5.1"
+            } else {
+                audioLabel = "5.1"
+            }
+        } else if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
+            audioLabel = currentTrackSpec.audioChannels == 2 ? "\(ac) 2.0" : ac
+        } else {
+            audioLabel = nil
+        }
+        if let audioText = audioLabel {
+            audioSpecBadgePill.isHidden = false
+            if currentTrackSpec.isAtmos || currentTrackSpec.isDtsX {
+                audioSpecBadgePill.configure(
+                    text: audioText,
+                    textColor: UIColor(red: 0.78, green: 0.90, blue: 1.0, alpha: 1.0),
+                    fillColor: UIColor(red: 0.26, green: 0.56, blue: 0.98, alpha: 0.26),
+                    borderColor: UIColor(red: 0.54, green: 0.78, blue: 1.0, alpha: 0.58)
+                )
+            } else {
+                audioSpecBadgePill.configure(
+                    text: audioText,
+                    textColor: UIColor.white.withAlphaComponent(0.94),
+                    fillColor: UIColor.white.withAlphaComponent(0.14),
+                    borderColor: UIColor.white.withAlphaComponent(0.26)
+                )
+            }
+        } else {
+            audioSpecBadgePill.isHidden = true
+        }
+
+        // 5. Video Codec Badge (HEVC / AV1 / AVC / VP9)
+        if let vc = currentTrackSpec.videoCodec?.trimmingCharacters(in: .whitespacesAndNewlines), !vc.isEmpty {
+            codecSpecBadgePill.isHidden = false
+            codecSpecBadgePill.configure(
+                text: vc,
+                textColor: UIColor.white.withAlphaComponent(0.92),
+                fillColor: UIColor.white.withAlphaComponent(0.14),
+                borderColor: UIColor.white.withAlphaComponent(0.24)
+            )
+        } else {
+            codecSpecBadgePill.isHidden = true
+        }
+
+        // 6. Frame Rate Badge (60FPS / 120FPS / 24FPS)
+        if let fps = currentTrackSpec.fps, fps.isFinite && fps >= 10.0 {
+            let roundedFps = Int(fps.rounded())
+            fpsSpecBadgePill.isHidden = false
+            let isHighFps = roundedFps >= 50
+            fpsSpecBadgePill.configure(
+                text: "\(roundedFps)FPS",
+                textColor: isHighFps ? UIColor(red: 0.64, green: 0.95, blue: 0.80, alpha: 1.0) : UIColor.white.withAlphaComponent(0.92),
+                fillColor: isHighFps ? UIColor(red: 0.16, green: 0.76, blue: 0.50, alpha: 0.22) : UIColor.white.withAlphaComponent(0.14),
+                borderColor: isHighFps ? UIColor(red: 0.45, green: 0.90, blue: 0.70, alpha: 0.50) : UIColor.white.withAlphaComponent(0.24)
+            )
+        } else {
+            fpsSpecBadgePill.isHidden = true
+        }
+
+        // 7. Intelligent Strategy Pill (tappable for instant engine hot-switch)
+        let strategyText: String
+        let isThermalDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
+        if let plan = activeAdaptivePlan, !plan.strategyBadge.isEmpty {
+            strategyText = plan.strategyBadge
+        } else {
+            strategyText = activeEngineMode == .mpv
+                ? (context.isLive ? "智能·直播MPV" : "智能·MPV")
+                : (context.isLive ? "智能·直播AV" : "智能·AV硬解")
+        }
+        let strategySymbol = isThermalDowngrade
+            ? "flame.fill"
+            : (activeEngineMode == .mpv ? "cpu" : "tv")
+        strategyBadgeButton.configure(
+            title: strategyText,
+            symbolName: strategySymbol,
+            isThermalWarning: isThermalDowngrade
+        )
+
+        // 8. Live Mode Inline EPG Current Programme Pill
+        if context.isLive, let prog = currentLiveEpgSchedule?.currentProgramme() {
+            liveEpgInlinePill.isHidden = false
+            liveEpgInlinePill.configure(
+                text: "正在播出：\(prog.title)",
+                textColor: UIColor.white.withAlphaComponent(0.94),
+                fillColor: UIColor.white.withAlphaComponent(0.14),
+                borderColor: UIColor.white.withAlphaComponent(0.24)
+            )
+        } else {
+            liveEpgInlinePill.isHidden = true
+        }
     }
 
     private func effectiveDisplayTitle() -> String {
-        if context.isLive, let ch = context.liveChannelName, !ch.isEmpty {
-            return ch
+        if context.isLive {
+            if let ch = currentLiveChannelName, !ch.isEmpty {
+                return ch
+            }
+            if let fallback = context.liveChannelName, !fallback.isEmpty {
+                return fallback
+            }
         }
         return context.video.title.isEmpty ? "Marco Cinema" : context.video.title
     }
 
     private func effectiveDisplaySubtitle() -> String {
         if context.isLive {
-            return context.site?.name ?? "电视直播"
+            if let prog = currentLiveEpgSchedule?.currentProgramme() {
+                return "正在播出：\(prog.title)"
+            }
+            return activeLiveChannel()?.group ?? context.site?.name ?? "电视直播"
         }
         var parts: [String] = []
         if let ep = currentEpisode(), !ep.name.isEmpty {
@@ -3017,10 +3797,12 @@ public final class CinemaPlayerViewController: UIViewController,
         if !currentResolutionBadge.isEmpty {
             parts.append(currentResolutionBadge)
         }
-        if activeEngineMode == .avplayer && avEngine.state.isHdr {
+        if currentTrackSpec.isDolbyVision {
+            parts.append("Dolby Vision")
+        } else if currentTrackSpec.isHdr || (activeEngineMode == .avplayer && avEngine.state.isHdr) {
             parts.append("HDR")
         }
-        return parts.isEmpty ? (context.demoPreviewMode ? "4K HDR · 影院演示模式" : "影院播放") : parts.joined(separator: " · ")
+        return parts.isEmpty ? (context.demoPreviewMode ? "4K Dolby Vision · 影院演示模式" : "影院播放") : parts.joined(separator: " · ")
     }
 
     private func refreshDanmakuButtonAppearance() {
@@ -3066,7 +3848,7 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer?.invalidate()
         clockUpdateTimer = nil
         alwaysShowClock = storage.preferences().playerAlwaysShowClock
-        clockLabel.isHidden = !alwaysShowClock
+        clockLabel.isHidden = !alwaysShowClock || isCompactHudWidth
         alwaysClockSurface.isHidden = !alwaysShowClock
         alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
         guard alwaysShowClock else { return }
@@ -3102,12 +3884,21 @@ public final class CinemaPlayerViewController: UIViewController,
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
         guard activeEngineMode == .avplayer else { return }
         isPlaying = state.isPlaying
-        centerPlayPauseButton.setPlaying(state.isPlaying)
+        syncPlayPauseButtons(playing: state.isPlaying)
         danmakuView.setPaused(!state.isPlaying)
-        refreshMetadataLabels()
+        if state.trackSpec != currentTrackSpec && (state.trackSpec.width > 0 || state.trackSpec.height > 0 || state.trackSpec.videoCodec != nil) {
+            currentTrackSpec = state.trackSpec
+        }
+        updateSpecBadgesUI()
         if state.isPlaying {
             scheduleHudAutoHide()
         }
+    }
+
+    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec) {
+        guard activeEngineMode == .avplayer else { return }
+        currentTrackSpec = spec
+        updateSpecBadgesUI()
     }
 
     public func avPlayerEngine(
@@ -3182,11 +3973,17 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     public func avPlayerEngineDidRequestNextTrack(_ engine: MarcoAvPlayerEngine) {
-        advanceToNextEpisode(autoTriggered: false)
+        if context.isLive {
+            handleNextLiveChannelTapped()
+        } else {
+            advanceToNextEpisode(autoTriggered: false)
+        }
     }
 
     public func avPlayerEngineDidRequestPreviousTrack(_ engine: MarcoAvPlayerEngine) {
-        if hasPreviousEpisode() {
+        if context.isLive {
+            handlePrevLiveChannelTapped()
+        } else if hasPreviousEpisode() {
             switchToEpisode(index: currentEpisodeIndex - 1, startPositionMs: 0)
         }
     }
@@ -3216,7 +4013,7 @@ public final class CinemaPlayerViewController: UIViewController,
     ) {
         guard activeEngineMode == .mpv else { return }
         self.isPlaying = isPlaying
-        centerPlayPauseButton.setPlaying(isPlaying)
+        syncPlayPauseButtons(playing: isPlaying)
         danmakuView.setPaused(!isPlaying)
         if isPlaying {
             scheduleHudAutoHide()
@@ -3228,6 +4025,12 @@ public final class CinemaPlayerViewController: UIViewController,
         audioTracks = snapshot.audioTracks
         subtitleTracks = snapshot.subtitleTracks
         rebuildMenus()
+    }
+
+    public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
+        guard activeEngineMode == .mpv else { return }
+        currentTrackSpec = spec
+        updateSpecBadgesUI()
     }
 
     public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
@@ -3280,6 +4083,8 @@ public final class CinemaPlayerViewController: UIViewController,
         resolveTask = nil
         danmuTask?.cancel()
         danmuTask = nil
+        liveEpgTask?.cancel()
+        liveEpgTask = nil
         posterImageToken?.cancel()
         posterImageToken = nil
 
@@ -3291,10 +4096,18 @@ public final class CinemaPlayerViewController: UIViewController,
         sleepTickTimer = nil
         clockUpdateTimer?.invalidate()
         clockUpdateTimer = nil
+        liveEpgTimer?.invalidate()
+        liveEpgTimer = nil
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
 
+        for token in thermalPowerObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        thermalPowerObservers.removeAll()
+
+        livePulseBadgeView.stopPulse()
         danmakuView.clear()
         avEngine.stop()
         mpvMetalView.destroy()
@@ -3613,7 +4426,7 @@ private final class CinemaDemoBackdropView: UIView {
             badgeLabel.leadingAnchor.constraint(equalTo: badgeSurface.contentView.leadingAnchor, constant: 12),
             badgeLabel.trailingAnchor.constraint(equalTo: badgeSurface.contentView.trailingAnchor, constant: -12),
             badgeSurface.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            badgeSurface.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 74),
+            badgeSurface.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 96),
         ])
     }
 
@@ -4207,3 +5020,485 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
         }
     }
 }
+
+// MARK: - Modern Spec Badge Bar Components
+
+private final class CinemaSpecBadgePill: UIView {
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 7
+        layer.borderWidth = 0.75
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        label.textColor = .white
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(text: String, textColor: UIColor, fillColor: UIColor, borderColor: UIColor) {
+        label.text = text
+        label.textColor = textColor
+        backgroundColor = fillColor
+        layer.borderColor = borderColor.cgColor
+        accessibilityLabel = text
+    }
+}
+
+private final class CinemaLivePulseBadgeView: UIView {
+    private let dotView = UIView()
+    private let textLabel = UILabel()
+    private var isPulsing = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = UIColor(red: 0.94, green: 0.22, blue: 0.22, alpha: 0.28)
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 7
+        layer.borderWidth = 0.85
+        layer.borderColor = UIColor(red: 1.0, green: 0.34, blue: 0.34, alpha: 0.72).cgColor
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        accessibilityLabel = "实时直播"
+
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.backgroundColor = UIColor(red: 1.0, green: 0.26, blue: 0.24, alpha: 1.0)
+        dotView.layer.cornerRadius = 3.5
+        addSubview(dotView)
+
+        textLabel.translatesAutoresizingMaskIntoConstraints = false
+        textLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        textLabel.textColor = .white
+        textLabel.text = "LIVE"
+        textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        textLabel.setContentHuggingPriority(.required, for: .horizontal)
+        addSubview(textLabel)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 7),
+            dotView.heightAnchor.constraint(equalToConstant: 7),
+            textLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 5),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func startPulseIfNeeded() {
+        guard !isPulsing, !UIAccessibility.isReduceMotionEnabled else { return }
+        isPulsing = true
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.28
+        anim.duration = 0.9
+        anim.autoreverses = true
+        anim.repeatCount = .infinity
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        dotView.layer.add(anim, forKey: "marco.live.pulse")
+    }
+
+    func stopPulse() {
+        guard isPulsing else { return }
+        isPulsing = false
+        dotView.layer.removeAnimation(forKey: "marco.live.pulse")
+    }
+}
+
+private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDelegate {
+    private var currentTitleText: String = "智能·AV硬解"
+    private var currentSymbolName: String = "tv"
+    private var isThermalWarning: Bool = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 7
+        layer.borderWidth = 0.8
+        clipsToBounds = true
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 24),
+        ])
+        addInteraction(UIPointerInteraction(delegate: self))
+        applyAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(title: String, symbolName: String, isThermalWarning: Bool) {
+        guard title != currentTitleText
+            || symbolName != currentSymbolName
+            || isThermalWarning != self.isThermalWarning
+        else {
+            return
+        }
+        currentTitleText = title
+        currentSymbolName = symbolName
+        self.isThermalWarning = isThermalWarning
+        applyAppearance()
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.68 : 1.0
+        }
+    }
+
+    private func applyAppearance() {
+        let fg: UIColor
+        let bg: UIColor
+        let border: UIColor
+        if isThermalWarning {
+            fg = UIColor(red: 1.0, green: 0.85, blue: 0.45, alpha: 1.0)
+            bg = UIColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 0.25)
+            border = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 0.65)
+        } else {
+            fg = UIColor(red: 0.68, green: 0.90, blue: 1.0, alpha: 1.0)
+            bg = UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 0.24)
+            border = UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 0.54)
+        }
+        let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11, weight: .bold, hierarchicalColor: fg)
+        backgroundColor = bg
+        layer.borderColor = border.cgColor
+        tintColor = fg
+        accessibilityLabel = "\(currentTitleText)，轻点切换解码内核"
+
+        if #available(iOS 15.0, *) {
+            var attr = AttributedString(currentTitleText)
+            attr.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            var cfg = UIButton.Configuration.plain()
+            cfg.attributedTitle = attr
+            cfg.titleLineBreakMode = .byClipping
+            cfg.image = icon
+            cfg.imagePadding = 4
+            cfg.baseForegroundColor = fg
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            self.configuration = cfg
+        } else {
+            setTitle(currentTitleText, for: .normal)
+            setTitleColor(fg, for: .normal)
+            titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            titleLabel?.numberOfLines = 1
+            titleLabel?.lineBreakMode = .byClipping
+            setImage(icon, for: .normal)
+            contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+            imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+            titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        }
+    }
+
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        styleFor region: UIPointerRegion
+    ) -> UIPointerStyle? {
+        guard window != nil else { return nil }
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: 7)
+        let preview = UITargetedPreview(view: self, parameters: params)
+        return UIPointerStyle(effect: .lift(preview))
+    }
+}
+
+// MARK: - Fullscreen Live Channel Picker Sheet
+
+private final class CinemaLiveChannelPickerSheetController: UITableViewController {
+    private let channels: [LiveChannel]
+    private let selectedIndex: Int
+    private let onSelect: (Int) -> Void
+
+    init(channels: [LiveChannel], selectedIndex: Int, onSelect: @escaping (Int) -> Void) {
+        self.channels = channels
+        self.selectedIndex = selectedIndex
+        self.onSelect = onSelect
+        super.init(style: .insetGrouped)
+        title = "频道列表（\(channels.count)）"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        tableView.backgroundColor = MarcoColors.canvasBackground
+        tableView.rowHeight = 58
+        tableView.register(ChannelPickerCell.self, forCellReuseIdentifier: ChannelPickerCell.reuseId)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleClose)
+        )
+        if channels.indices.contains(selectedIndex) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.tableView.scrollToRow(
+                    at: IndexPath(row: self.selectedIndex, section: 0),
+                    at: .middle,
+                    animated: false
+                )
+            }
+        }
+    }
+
+    @objc private func handleClose() {
+        dismiss(animated: true)
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        channels.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: ChannelPickerCell.reuseId, for: indexPath) as! ChannelPickerCell
+        let channel = channels[indexPath.row]
+        cell.configure(channel: channel, isSelected: indexPath.row == selectedIndex)
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let idx = indexPath.row
+        MarcoHaptics.selection()
+        dismiss(animated: true) { [onSelect] in
+            onSelect(idx)
+        }
+    }
+
+    private final class ChannelPickerCell: UITableViewCell {
+        static let reuseId = "CinemaLiveChannelPickerCell"
+        private let badgeView = LiveStationBadgeView(cornerRadius: 8)
+        private let nameLabel = UILabel()
+        private let metaLabel = UILabel()
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = MarcoColors.cardSurface
+            badgeView.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(badgeView)
+
+            nameLabel.translatesAutoresizingMaskIntoConstraints = false
+            nameLabel.font = MarcoTypography.cardTitle
+            nameLabel.textColor = .white
+            nameLabel.numberOfLines = 1
+            contentView.addSubview(nameLabel)
+
+            metaLabel.translatesAutoresizingMaskIntoConstraints = false
+            metaLabel.font = MarcoTypography.caption
+            metaLabel.textColor = MarcoColors.secondaryText
+            metaLabel.numberOfLines = 1
+            contentView.addSubview(metaLabel)
+
+            NSLayoutConstraint.activate([
+                badgeView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+                badgeView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                badgeView.widthAnchor.constraint(equalToConstant: 38),
+                badgeView.heightAnchor.constraint(equalToConstant: 38),
+
+                nameLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+                nameLabel.leadingAnchor.constraint(equalTo: badgeView.trailingAnchor, constant: 12),
+                nameLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+
+                metaLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 2),
+                metaLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+                metaLabel.trailingAnchor.constraint(equalTo: nameLabel.trailingAnchor),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            badgeView.prepareForReuse()
+        }
+
+        func configure(channel: LiveChannel, isSelected: Bool) {
+            badgeView.configure(channel: channel)
+            nameLabel.text = channel.name
+            nameLabel.textColor = isSelected ? MarcoColors.accentTint : .white
+            let lineCount = max(1, channel.episodes.count)
+            metaLabel.text = "\(channel.group) · \(lineCount) 条线路"
+            accessoryType = isSelected ? .checkmark : .none
+            tintColor = MarcoColors.accentTint
+        }
+    }
+}
+
+// MARK: - Fullscreen Live EPG 24-Hour Schedule Sheet
+
+private final class CinemaLiveEpgSheetController: UITableViewController {
+    private let channel: LiveChannel
+    private let epgUrls: [String]
+    private var schedule: EpgChannelSchedule?
+    private var isLoading = false
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df
+    }()
+
+    init(channel: LiveChannel, epgUrls: [String], initialSchedule: EpgChannelSchedule?) {
+        self.channel = channel
+        self.epgUrls = epgUrls
+        self.schedule = initialSchedule
+        super.init(style: .insetGrouped)
+        title = "\(channel.name) · 节目单"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        tableView.backgroundColor = MarcoColors.canvasBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleClose)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            image: MarcoSymbols.image("arrow.clockwise", pointSize: 15, weight: .medium),
+            style: .plain,
+            target: self,
+            action: #selector(handleRefresh)
+        )
+        if schedule == nil {
+            loadSchedule(forceRefresh: false)
+        } else {
+            scrollToCurrentProgramme()
+        }
+    }
+
+    @objc private func handleClose() {
+        dismiss(animated: true)
+    }
+
+    @objc private func handleRefresh() {
+        MarcoHaptics.selection()
+        loadSchedule(forceRefresh: true)
+    }
+
+    private func loadSchedule(forceRefresh: Bool) {
+        guard !isLoading else { return }
+        isLoading = true
+        tableView.reloadData()
+        Task { [weak self] in
+            guard let self = self else { return }
+            if forceRefresh && !self.epgUrls.isEmpty {
+                await LiveEpgService.shared.loadEpgSources(self.epgUrls, forceRefresh: true)
+            }
+            let loaded = await LiveEpgService.shared.schedule(for: self.channel, epgUrls: self.epgUrls)
+            await MainActor.run {
+                self.isLoading = false
+                self.schedule = loaded
+                self.tableView.reloadData()
+                self.scrollToCurrentProgramme()
+            }
+        }
+    }
+
+    private func scrollToCurrentProgramme() {
+        guard let progs = schedule?.programmes,
+              let curIdx = progs.firstIndex(where: { $0.isActive() })
+        else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.tableView.scrollToRow(at: IndexPath(row: curIdx, section: 0), at: .middle, animated: false)
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        if isLoading { return "正在加载 24 小时电子节目单…" }
+        let count = schedule?.programmes.count ?? 0
+        return count > 0 ? "今日节目单（共 \(count) 档）" : "电子节目单（EPG）"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        max(schedule?.programmes.count ?? 0, 1)
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        guard let progs = schedule?.programmes, !progs.isEmpty else {
+            let empty = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            empty.backgroundColor = MarcoColors.cardSurface
+            empty.selectionStyle = .none
+            empty.textLabel?.font = MarcoTypography.cardTitle
+            empty.textLabel?.textColor = .white
+            empty.detailTextLabel?.font = MarcoTypography.caption
+            empty.detailTextLabel?.textColor = MarcoColors.secondaryText
+            empty.detailTextLabel?.numberOfLines = 0
+            if isLoading {
+                empty.textLabel?.text = "正在获取节目单…"
+                empty.detailTextLabel?.text = "正在解析 XMLTV / DIYP EPG 数据源"
+            } else {
+                empty.textLabel?.text = "暂无该频道的节目单数据"
+                empty.detailTextLabel?.text = epgUrls.isEmpty
+                    ? "当前直播源未声明 EPG 节目单地址。"
+                    : "EPG 数据源中暂未匹配到该频道。"
+            }
+            return empty
+        }
+        let prog = progs[indexPath.row]
+        let isLive = prog.isActive()
+        let startStr = Self.timeFormatter.string(from: prog.start)
+        let endStr = Self.timeFormatter.string(from: prog.end)
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        cell.selectionStyle = .none
+        cell.backgroundColor = isLive ? MarcoColors.accentTint.withAlphaComponent(0.14) : MarcoColors.cardSurface
+        cell.textLabel?.text = isLive ? "● \(prog.title)" : prog.title
+        cell.textLabel?.font = isLive ? MarcoTypography.bodySemibold : MarcoTypography.cardTitle
+        cell.textLabel?.textColor = isLive ? MarcoColors.accentTint : .white
+        let pctPart = isLive ? " · 正在播出 \(Int((prog.progress() * 100).rounded()))%" : ""
+        let descPart = prog.description.isEmpty ? "" : "\n\(prog.description)"
+        cell.detailTextLabel?.text = "\(startStr) – \(endStr)\(pctPart)\(descPart)"
+        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+        cell.detailTextLabel?.numberOfLines = 3
+        return cell
+    }
+}
+

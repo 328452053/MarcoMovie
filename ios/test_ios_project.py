@@ -822,6 +822,89 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for v3_src in v3_required_sources:
             self.assertTrue(v3_src.is_file(), f"Missing required V3 source file: {v3_src.relative_to(IOS_DIR)}")
 
+        # V4 guardrails: upright MPV OpenGL FBO, single-plane cinema title, borderless helix/curated,
+        # ambient glow cleanup, async AVAsset legible track loading, and V4 sync/test modules
+        mpv_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm"
+        ).read_text(encoding="utf-8")
+        self.assertIn("int flipY = 0;", mpv_bridge_src, "MMMpvNativeBridge.mm must keep int flipY = 0; for upright video frames")
+        self.assertNotIn("int flipY = 1;", mpv_bridge_src, "MMMpvNativeBridge.mm must NOT invert frames with int flipY = 1;")
+
+        depth_title_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "CinemaDepthTitleView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("midgroundShadowContainer", depth_title_src, "CinemaDepthTitleView must not reintroduce ghosted midgroundShadowContainer")
+        self.assertNotIn("shadowImageView", depth_title_src, "CinemaDepthTitleView must not reintroduce duplicated shadowImageView")
+
+        helix_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "StudioRibbonHelixViewController.swift"
+        ).read_text(encoding="utf-8")
+        for edge_layer in ("leftEdgeLayer", "rightEdgeLayer", "bottomEdgeLayer"):
+            self.assertNotIn(edge_layer, helix_src, f"StudioRibbonHelixViewController must not reintroduce {edge_layer} bezel border")
+
+        curated_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "CuratedDiscoveryViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("headerBlurBackdrop", curated_src, "CuratedDiscoveryViewController must not mount headerBlurBackdrop")
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            '"环境光晕（Ambient Mesh Glow）"',
+            settings_detail_src,
+            "SettingsDetailViewControllers must not expose removed Ambient Mesh Glow section",
+        )
+        self.assertNotIn(
+            "ambientThemeLabels",
+            settings_detail_src,
+            "SettingsDetailViewControllers must not reintroduce ambientThemeLabels",
+        )
+
+        av_engine_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoAvPlayerEngine.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            '"availableMediaCharacteristicsWithMediaSelectionOptions"',
+            av_engine_src,
+            "MarcoAvPlayerEngine must load/check availableMediaCharacteristicsWithMediaSelectionOptions asynchronously",
+        )
+        open_sig_idx = av_engine_src.find("public func open(")
+        self.assertNotEqual(open_sig_idx, -1, "MarcoAvPlayerEngine must define public func open(")
+        open_tail_stripped = _strip_swift_strings_and_comments(av_engine_src[open_sig_idx:])
+        open_brace_idx = open_tail_stripped.find("{")
+        self.assertNotEqual(open_brace_idx, -1, "Could not locate opening brace of MarcoAvPlayerEngine.open(")
+        brace_depth = 0
+        open_end_idx = -1
+        for char_idx in range(open_brace_idx, len(open_tail_stripped)):
+            ch = open_tail_stripped[char_idx]
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    open_end_idx = char_idx + 1
+                    break
+        self.assertNotEqual(open_end_idx, -1, "Could not locate closing brace of MarcoAvPlayerEngine.open(")
+        open_body = open_tail_stripped[open_brace_idx:open_end_idx]
+        self.assertNotIn(
+            "refreshSelectedLegibleTrackCapability(for: item)",
+            open_body,
+            "MarcoAvPlayerEngine.open( must NOT synchronously call refreshSelectedLegibleTrackCapability(for: item)",
+        )
+        self.assertNotIn(
+            "refreshSelectedLegibleTrackCapability(",
+            open_body,
+            "MarcoAvPlayerEngine.open( must NOT synchronously invoke refreshSelectedLegibleTrackCapability(",
+        )
+
+        v4_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskCredentialSyncBridge.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V4PolishAndSyncTests.swift",
+        )
+        for v4_src in v4_required_sources:
+            self.assertTrue(v4_src.is_file(), f"Missing required V4 source file: {v4_src.relative_to(IOS_DIR)}")
+
         # Verify Info.plist generator keeps 120Hz ProMotion enabled
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
         self.assertIn("CADisableMinimumFrameDurationOnPhone", prep_src)

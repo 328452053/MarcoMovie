@@ -1044,7 +1044,7 @@ public final class WoggSource: @unchecked Sendable {
         var changed = false
         var updatedLines: [CmsLine] = []
         for (index, line) in video.lines.enumerated() {
-            let providers = Set(line.episodes.compactMap { CloudShareUrlNormalizer.cloudProviderForUrl($0.url) })
+            let providers = Set(line.episodes.compactMap { CloudShareUrlNormalizer.extendedCloudProviderForUrl($0.url) })
             var name = line.name
             if providers.count == 1, let provider = providers.first {
                 let claimed = labelProviders(name)
@@ -1337,13 +1337,13 @@ public final class WoggSource: @unchecked Sendable {
         var ordinal = 0
 
         for (rowIdx, raw) in rawClipboards.enumerated() {
-            let normalized: String? = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw, strictClipboard: true))
+            let normalized: String? = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(raw, strictClipboard: true))
             let dedupKey = normalized ?? raw
             guard seen.insert(dedupKey).inserted else { continue }
             ordinal += 1
 
             var label = (tabLabels.count == rawClipboards.count) ? tabLabels[rowIdx] : ""
-            let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized ?? raw)
+            let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(normalized ?? raw)
             let claimed = labelProviders(label)
             if label.isEmpty || (provider != nil && !claimed.isEmpty && (claimed.count != 1 || !claimed.contains(provider!))) {
                 label = providerDisplayLabel(provider)
@@ -1452,6 +1452,12 @@ public final class WoggSource: @unchecked Sendable {
         if lower.contains("百度") || lower.contains("baidu") || lower.contains("嘟嘟") { out.insert("baidu") }
         if lower.contains("阿里") || lower.contains("alipan") || lower.contains("aliyundrive") || lower.contains("阿狸") { out.insert("ali") }
         if lower.contains("115") { out.insert("115") }
+        if lower.contains("迅雷") || lower.contains("xunlei") || lower.contains("thunder") { out.insert("xunlei") }
+        if lower.contains("光鸭") || lower.contains("guangya") { out.insert("guangya") }
+        if lower.contains("天翼") || lower.contains("tianyi") || lower.contains("189") { out.insert("tianyi") }
+        if lower.contains("移动") || lower.contains("彩云") || lower.contains("和彩云") || lower.contains("yidong") || lower.contains("139") { out.insert("yidong") }
+        if lower.contains("123云盘") || lower.contains("123 云盘") || lower.contains("123网盘") || lower.contains("123pan") || lower.contains("pan123") { out.insert("pan123") }
+        if lower.contains("pikpak") { out.insert("pikpak") }
         return out
     }
 
@@ -1462,6 +1468,12 @@ public final class WoggSource: @unchecked Sendable {
         case "baidu": return "百度网盘"
         case "ali": return "阿里云盘"
         case "115": return "115网盘"
+        case "xunlei": return "迅雷云盘"
+        case "guangya": return "光鸭云盘"
+        case "tianyi": return "天翼云盘"
+        case "yidong": return "中国移动云盘"
+        case "pan123": return "123云盘"
+        case "pikpak": return "PikPak"
         default: return "原站分享"
         }
     }

@@ -2,7 +2,8 @@
 
 import Foundation
 
-/// Resolves Netdisk share links across all 5 drives (Quark, UC, Baidu, AliyunDrive, 115)
+/// Resolves Netdisk share links across all 11 drives (Quark, UC, AliyunDrive, Baidu, 115,
+/// Xunlei, Guangya, Tianyi, Yidong, 123Pan, and PikPak)
 /// into multi-episode listings (anonymous share tree walk via `CloudShareClient`) and
 /// playable 4K/1080P media streams backed by `NetdiskRangeProxyServer` or `LocalHeaderProxyServer`
 /// with origin-isolated credentials.
@@ -40,7 +41,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
 
     public static func detectDriveKey(for rawUrl: String, lineName: String = "") -> String? {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let normalizedProvider = CloudShareUrlNormalizer.cloudProviderForUrl(trimmed) {
+        if let normalizedProvider = CloudShareUrlNormalizer.extendedCloudProviderForUrl(trimmed) {
             return normalizedProvider
         }
 
@@ -71,6 +72,61 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         {
             return "115"
         }
+        if lowerUrl.hasPrefix("mmxunlei://")
+            || lowerUrl.hasPrefix("mmwogg://xunlei")
+            || lowerUrl.hasPrefix("mmcloud://xunlei")
+            || lowerUrl.contains("pan.xunlei.com/")
+            || lowerUrl.contains(".xunlei.com/")
+        {
+            return "xunlei"
+        }
+        if lowerUrl.hasPrefix("mmguangya://")
+            || lowerUrl.hasPrefix("mmwogg://guangya")
+            || lowerUrl.hasPrefix("mmcloud://guangya")
+            || lowerUrl.contains("guangyapan.com/")
+        {
+            return "guangya"
+        }
+        if lowerUrl.hasPrefix("mmtianyi://")
+            || lowerUrl.hasPrefix("mmwogg://tianyi")
+            || lowerUrl.hasPrefix("mmcloud://tianyi")
+            || lowerUrl.contains("cloud.189.cn/")
+            || lowerUrl.contains(".189.cn/")
+        {
+            return "tianyi"
+        }
+        if lowerUrl.hasPrefix("mmyidong://")
+            || lowerUrl.hasPrefix("mmwogg://yidong")
+            || lowerUrl.hasPrefix("mmcloud://yidong")
+            || lowerUrl.contains("caiyun.139.com/")
+            || lowerUrl.contains("yun.139.com/")
+            || lowerUrl.contains(".139.com/")
+        {
+            return "yidong"
+        }
+        if lowerUrl.hasPrefix("mmpan123://")
+            || lowerUrl.hasPrefix("mm123://")
+            || lowerUrl.hasPrefix("mmwogg://pan123")
+            || lowerUrl.hasPrefix("mmcloud://pan123")
+            || lowerUrl.hasPrefix("mmwogg://123")
+            || lowerUrl.hasPrefix("mmcloud://123")
+            || lowerUrl.contains("123pan.com/")
+            || lowerUrl.contains("123pan.cn/")
+            || lowerUrl.contains("123684.com/")
+            || lowerUrl.contains("123865.com/")
+            || lowerUrl.contains("123912.com/")
+            || lowerUrl.contains("123592.com/")
+        {
+            return "pan123"
+        }
+        if lowerUrl.hasPrefix("mmpikpak://")
+            || lowerUrl.hasPrefix("mmwogg://pikpak")
+            || lowerUrl.hasPrefix("mmcloud://pikpak")
+            || lowerUrl.contains("mypikpak.com/")
+            || lowerUrl.contains("mypikpak.net/")
+        {
+            return "pikpak"
+        }
 
         let lowerLine = lineName.lowercased()
         if lowerLine.contains("夸父") || lowerLine.contains("夸克") { return "quark" }
@@ -78,6 +134,14 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         if lowerLine.contains("嘟嘟") { return "baidu" }
         if lowerLine.contains("阿狸") { return "ali" }
         if lowerLine.contains("115") { return "115" }
+        if lowerLine.contains("迅雷") || lowerLine.contains("xunlei") { return "xunlei" }
+        if lowerLine.contains("光鸭") || lowerLine.contains("guangya") { return "guangya" }
+        if lowerLine.contains("天翼") || lowerLine.contains("tianyi") || lowerLine.contains("189") { return "tianyi" }
+        if lowerLine.contains("移动") || lowerLine.contains("彩云") || lowerLine.contains("yidong") || lowerLine.contains("139") { return "yidong" }
+        if lowerLine.contains("123云盘") || lowerLine.contains("123 云盘") || lowerLine.contains("123网盘") || lowerLine.contains("123pan") || lowerLine.contains("pan123") || lowerLine.contains("我的 123") || lowerLine.contains("我的123") || lowerLine.contains("123原画") {
+            return "pan123"
+        }
+        if lowerLine.contains("pikpak") { return "pikpak" }
         return nil
     }
 
@@ -88,11 +152,18 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             || lower.hasPrefix("mmcloud://")
             || lower.hasPrefix("mmshare://")
             || lower.hasPrefix("mm115://")
+            || lower.hasPrefix("mmxunlei://")
+            || lower.hasPrefix("mmguangya://")
+            || lower.hasPrefix("mmtianyi://")
+            || lower.hasPrefix("mmyidong://")
+            || lower.hasPrefix("mmpan123://")
+            || lower.hasPrefix("mm123://")
+            || lower.hasPrefix("mmpikpak://")
             || lower.hasPrefix("push://")
         {
             return true
         }
-        if CloudShareUrlNormalizer.cloudProviderForShare(rawUrl) != nil {
+        if CloudShareUrlNormalizer.extendedCloudProviderForShare(rawUrl) != nil {
             return true
         }
         let sharePatterns = [
@@ -106,6 +177,19 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             "115.com/s/",
             "115cdn.com/s/",
             "anxia.com/s/",
+            "pan.xunlei.com/s/",
+            "guangyapan.com/",
+            "cloud.189.cn/",
+            "caiyun.139.com/",
+            "yun.139.com/",
+            "123pan.com/s/",
+            "123pan.cn/s/",
+            "123684.com/s/",
+            "123865.com/s/",
+            "123912.com/s/",
+            "123592.com/s/",
+            "mypikpak.com/s/",
+            "mypikpak.net/s/",
         ]
         return sharePatterns.contains { lower.contains($0) }
     }
@@ -115,7 +199,9 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         credential: String,
         extraHeaders: [String: String] = [:]
     ) -> NetdiskHeaderPolicy? {
-        guard let driveInfo = NetdiskDriveInfo.info(for: driveKey),
+        let canonical = NetdiskProvider.fromKey(driveKey)?.rawValue
+            ?? driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let driveInfo = NetdiskDriveInfo.info(for: canonical),
               let originUrl = URL(string: driveInfo.defaultOrigin)
         else {
             return nil
@@ -126,13 +212,13 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             if lower == "x-ali-refresh-token" || lower == "refresh-token" || lower == "x-refresh-token" {
                 return false
             }
-            if driveKey == "ali" && lower == "authorization" {
+            if (canonical == "ali" || canonical == "pikpak") && lower == "authorization" {
                 return false
             }
             return true
         }
 
-        if driveKey == "ali" {
+        if canonical == "ali" {
             headers["Referer"] = "https://www.aliyundrive.com/"
             headers["User-Agent"] = "Mozilla/5.0"
         } else {
@@ -143,11 +229,21 @@ public final class NetdiskShareResolver: @unchecked Sendable {
                 headers["Referer"] = "\(driveInfo.defaultOrigin)/"
             }
             if headers.keys.allSatisfy({ $0.lowercased() != "user-agent" }) {
-                headers["User-Agent"] = defaultUserAgent(for: driveKey)
+                headers["User-Agent"] = defaultUserAgent(for: canonical)
             }
-            let cookieHeader = NetdiskSessionValidator.extractCookieHeader(driveKey: driveKey, credential: credential)
-            if !cookieHeader.isEmpty && headers.keys.allSatisfy({ $0.lowercased() != "cookie" }) {
-                headers["Cookie"] = cookieHeader
+            if canonical != "pikpak" {
+                let cleanCred = NetdiskSessionValidator.extractCleanCredential(driveKey: canonical, credential: credential)
+                let lowerClean = cleanCred.lowercased()
+                if lowerClean.hasPrefix("bearer ") || lowerClean.hasPrefix("basic ") {
+                    if headers.keys.allSatisfy({ $0.lowercased() != "authorization" }) {
+                        headers["Authorization"] = cleanCred
+                    }
+                } else {
+                    let cookieHeader = NetdiskSessionValidator.extractCookieHeader(driveKey: canonical, credential: credential)
+                    if !cookieHeader.isEmpty && headers.keys.allSatisfy({ $0.lowercased() != "cookie" }) {
+                        headers["Cookie"] = cookieHeader
+                    }
+                }
             }
         }
 
@@ -155,7 +251,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             originUrl: originUrl,
             baseHeaders: headers,
             cookieDomains: driveInfo.trustedDomains,
-            defaultUserAgent: defaultUserAgent(for: driveKey)
+            defaultUserAgent: defaultUserAgent(for: canonical)
         )
     }
 
@@ -326,7 +422,7 @@ public final class NetdiskShareResolver: @unchecked Sendable {
 
     public static func parseShareDescriptor(_ rawUrl: String) -> (shareId: String, passcode: String, fid: String) {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(trimmed)) ?? trimmed
+        let normalized = (try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(trimmed)) ?? trimmed
         guard let comps = URLComponents(string: normalized) else { return ("", "", "") }
         let qItems = comps.queryItems ?? []
         func qVal(_ names: [String]) -> String {
@@ -344,14 +440,19 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         }
 
         var shareId = qVal(["pwd_id", "share_id", "share_code", "surl", "shorturl", "id"])
-        let passcode = qVal(["pwd", "passcode", "share_pwd", "receive_code", "password", "code"])
+        let passcode = qVal(["pwd", "passcode", "share_pwd", "sharepwd", "receive_code", "accesscode", "password", "code"])
         var fid = qVal(["fid", "file_id", "fs_id", "pc", "pick_code"])
 
         if shareId.isEmpty {
             let parts = comps.path.split(separator: "/").map(String.init)
-            if let sIdx = parts.firstIndex(of: "s"), sIdx + 1 < parts.count {
+            if let sIdx = parts.firstIndex(where: { ["s", "t", "share"].contains($0.lowercased()) }), sIdx + 1 < parts.count {
                 shareId = parts[sIdx + 1]
-            } else if comps.scheme?.lowercased() == "mm115", let last = parts.last, !last.isEmpty {
+            } else if parts.count >= 3 && (parts[0].lowercased() == "w" || parts[0].lowercased() == "link") {
+                shareId = parts[2]
+            } else if let scheme = comps.scheme?.lowercased(),
+                      ["mm115", "mmxunlei", "mmguangya", "mmtianyi", "mmyidong", "mmpan123", "mm123", "mmpikpak"].contains(scheme),
+                      let last = parts.last, !last.isEmpty
+            {
                 shareId = last
             }
         }

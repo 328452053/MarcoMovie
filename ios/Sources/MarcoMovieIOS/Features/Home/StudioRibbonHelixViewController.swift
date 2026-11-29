@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — 3D Ribbon-Helix Studio Gallery Stage (Physical-Thickness Poster Slabs + Continuous Pinch-to-Zoom + 120Hz Inertia)
+// Marco Movie iOS — V4 Vertical 3D Ribbon-Helix Studio Gallery Stage
+// (Continuous-Corner 3D Poster Slabs + Center-Card Invariant + Real-Time Pinch Curvature/Spacing/Scale + 120Hz Inertia + Live Radial Glow)
 
 import MarcoIOSCore
 import UIKit
@@ -18,13 +19,14 @@ private final class HelixDisplayLinkProxy: NSObject {
     }
 }
 
-// MARK: - Floating Studio Switcher Glass Pill
+// MARK: - Floating Studio Switcher Glass Pill (Pure Clipped Capsule Highlight)
 
 private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate {
     let presetId: String
     let accentColor: UIColor
 
     private let glassView = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    private let capsuleFillView = UIView()
     private let stack = UIStackView()
     private let dotView = UIView()
     private let titleLabel = UILabel()
@@ -49,7 +51,17 @@ private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate
         isOpaque = false
 
         glassView.translatesAutoresizingMaskIntoConstraints = false
+        glassView.contentView.backgroundColor = .clear
         addSubview(glassView)
+
+        // Pure clipped capsule highlight pill inside glassView.contentView (zero square box)
+        capsuleFillView.translatesAutoresizingMaskIntoConstraints = false
+        capsuleFillView.isUserInteractionEnabled = false
+        capsuleFillView.clipsToBounds = true
+        capsuleFillView.layer.cornerCurve = .continuous
+        capsuleFillView.backgroundColor = .clear
+        capsuleFillView.alpha = 0.0
+        glassView.contentView.addSubview(capsuleFillView)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
@@ -66,7 +78,7 @@ private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = title
         titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        titleLabel.textColor = UIColor.white.withAlphaComponent(0.76)
         titleLabel.numberOfLines = 1
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -79,6 +91,11 @@ private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate
             glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
             glassView.heightAnchor.constraint(equalToConstant: 36),
+
+            capsuleFillView.topAnchor.constraint(equalTo: glassView.contentView.topAnchor),
+            capsuleFillView.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor),
+            capsuleFillView.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor),
+            capsuleFillView.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor),
 
             dotView.widthAnchor.constraint(equalToConstant: 7),
             dotView.heightAnchor.constraint(equalToConstant: 7),
@@ -97,14 +114,33 @@ private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate
         accessibilityLabel = title
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let radius = capsuleFillView.bounds.height * 0.5
+        capsuleFillView.layer.cornerRadius = radius
+        capsuleFillView.layer.cornerCurve = .continuous
+    }
+
     func setSelected(_ selected: Bool) {
         isSelectedState = selected
-        titleLabel.textColor = selected ? .white : UIColor.white.withAlphaComponent(0.72)
+        let pixelWidth = 1.0 / max(UIScreen.main.scale, 1.0)
+        titleLabel.textColor = selected ? .white : UIColor.white.withAlphaComponent(0.76)
         titleLabel.font = UIFont.systemFont(ofSize: 13, weight: selected ? .bold : .semibold)
-        dotView.transform = selected ? CGAffineTransform(scaleX: 1.25, y: 1.25) : .identity
-        glassView.contentView.backgroundColor = selected
-            ? accentColor.withAlphaComponent(0.28)
-            : .clear
+        dotView.transform = selected ? CGAffineTransform(scaleX: 1.22, y: 1.22) : .identity
+        glassView.contentView.backgroundColor = .clear
+
+        if selected {
+            capsuleFillView.backgroundColor = accentColor.withAlphaComponent(0.32)
+            capsuleFillView.layer.borderWidth = pixelWidth
+            capsuleFillView.layer.borderColor = accentColor.withAlphaComponent(0.62).cgColor
+            capsuleFillView.alpha = 1.0
+        } else {
+            capsuleFillView.backgroundColor = .clear
+            capsuleFillView.layer.borderWidth = 0
+            capsuleFillView.layer.borderColor = nil
+            capsuleFillView.alpha = 0.0
+        }
+
         accessibilityTraits = selected ? [.button, .selected] : .button
     }
 
@@ -118,20 +154,21 @@ private final class StudioSwitcherPillView: UIView, UIPointerInteractionDelegate
     }
 }
 
-// MARK: - True 3D Physical-Thickness Poster Slab (CATransformLayer)
+// MARK: - Premium Native 3D Poster Card Slab (Continuous-Corner Backplate + Bevel + Specular Sheen)
 
-/// Sculpted 3D movie poster slab with 7pt physical left/right/bottom thickness planes,
-/// dynamic angle-reactive specular sheen, and a recessed volumetric depth shadow plane.
+/// Sculpted V4 3D movie poster slab engineered for artifact-free perspective rotations:
+/// - Soft recessed `depthShadowLayer` (`z = -7.0`, continuous `16pt` radius)
+/// - Matched continuous-corner metallic dark `backplateLayer` (`z = -2.5`, continuous `16pt` radius)
+/// - High-res `frontFaceLayer` (`z = 0`, continuous `16pt` radius, `1px` specular bevel highlight border)
+/// - Angle-reactive `specularSheenLayer` sweeping across the poster face with live 3D yaw, pitch & focus
 private final class StudioPosterSlab3DLayer: CATransformLayer {
-    static let slabThickness: CGFloat = 7.0
-    static let cornerRadiusValue: CGFloat = 14.0
+    static let cornerRadiusValue: CGFloat = 16.0
 
     let depthShadowLayer = CALayer()
-    let leftEdgeLayer = CALayer()
-    let rightEdgeLayer = CALayer()
-    let bottomEdgeLayer = CALayer()
+    let backplateLayer = CAGradientLayer()
     let frontFaceLayer = CALayer()
     let posterContentLayer = CALayer()
+    let bevelSheenLayer = CAGradientLayer()
     let specularSheenLayer = CAGradientLayer()
 
     private var slabSize: CGSize = CGSize(width: 176, height: 260)
@@ -151,34 +188,40 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
     }
 
     private func setupSublayers() {
-        let scale = UIScreen.main.scale
+        let scale = max(UIScreen.main.scale, 1.0)
+        let onePixel = 1.0 / scale
 
-        // 1. Recessed volumetric depth shadow plane (z = -8pt)
-        depthShadowLayer.backgroundColor = UIColor.black.withAlphaComponent(0.36).cgColor
+        // 1. Soft recessed volumetric depth shadow plane (z = -7.0)
+        depthShadowLayer.backgroundColor = UIColor.black.withAlphaComponent(0.32).cgColor
         depthShadowLayer.cornerRadius = Self.cornerRadiusValue
         depthShadowLayer.cornerCurve = .continuous
         depthShadowLayer.shadowColor = UIColor.black.cgColor
-        depthShadowLayer.shadowOpacity = 0.62
-        depthShadowLayer.shadowRadius = 18.0
+        depthShadowLayer.shadowOpacity = 0.58
+        depthShadowLayer.shadowRadius = 22.0
         depthShadowLayer.shadowOffset = CGSize(width: 0, height: 14)
-        depthShadowLayer.zPosition = -8.0
+        depthShadowLayer.zPosition = -7.0
 
-        // 2. Physical 7pt 3D thickness edge planes
-        leftEdgeLayer.allowsEdgeAntialiasing = true
-        leftEdgeLayer.contentsScale = scale
-        rightEdgeLayer.allowsEdgeAntialiasing = true
-        rightEdgeLayer.contentsScale = scale
-        bottomEdgeLayer.allowsEdgeAntialiasing = true
-        bottomEdgeLayer.contentsScale = scale
+        // 2. Matched continuous-corner metallic tinted dark backplate (z = -2.5)
+        backplateLayer.type = .axial
+        backplateLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+        backplateLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        backplateLayer.cornerRadius = Self.cornerRadiusValue
+        backplateLayer.cornerCurve = .continuous
+        backplateLayer.masksToBounds = true
+        backplateLayer.allowsEdgeAntialiasing = true
+        backplateLayer.contentsScale = scale
+        backplateLayer.borderWidth = onePixel
+        backplateLayer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        backplateLayer.zPosition = -2.5
 
-        // 3. Front high-res poster face (z = 0)
+        // 3. Front high-res poster face (z = 0.0) with delicate 1px specular bevel highlight border
         frontFaceLayer.cornerRadius = Self.cornerRadiusValue
         frontFaceLayer.cornerCurve = .continuous
         frontFaceLayer.masksToBounds = true
         frontFaceLayer.allowsEdgeAntialiasing = true
         frontFaceLayer.contentsScale = scale
-        frontFaceLayer.borderWidth = 0.75
-        frontFaceLayer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        frontFaceLayer.borderWidth = onePixel
+        frontFaceLayer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
         frontFaceLayer.zPosition = 0.0
 
         posterContentLayer.contentsGravity = .resizeAspectFill
@@ -186,27 +229,37 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
         posterContentLayer.allowsEdgeAntialiasing = true
         frontFaceLayer.addSublayer(posterContentLayer)
 
-        // Dynamic cinema specular highlight sweeping with 3D yaw & pitch
+        // Subtle top-left specular bevel sheen catching ambient studio light
+        bevelSheenLayer.type = .axial
+        bevelSheenLayer.colors = [
+            UIColor.white.withAlphaComponent(0.16).cgColor,
+            UIColor.white.withAlphaComponent(0.03).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        bevelSheenLayer.locations = [0.0, 0.28, 0.56]
+        bevelSheenLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+        bevelSheenLayer.endPoint = CGPoint(x: 0.72, y: 0.68)
+        frontFaceLayer.addSublayer(bevelSheenLayer)
+
+        // Dynamic cinema specular highlight sweeping smoothly with 3D yaw, pitch & focus
         specularSheenLayer.type = .axial
         specularSheenLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.white.withAlphaComponent(0.24).cgColor,
+            UIColor.white.withAlphaComponent(0.22).cgColor,
             UIColor.white.withAlphaComponent(0.05).cgColor,
             UIColor.clear.cgColor,
         ]
         specularSheenLayer.locations = [0.0, 0.36, 0.56, 1.0]
         specularSheenLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
         specularSheenLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
-        specularSheenLayer.opacity = 0.35
+        specularSheenLayer.opacity = 0.24
         frontFaceLayer.addSublayer(specularSheenLayer)
 
         addSublayer(depthShadowLayer)
-        addSublayer(leftEdgeLayer)
-        addSublayer(rightEdgeLayer)
-        addSublayer(bottomEdgeLayer)
+        addSublayer(backplateLayer)
         addSublayer(frontFaceLayer)
 
-        updateDominantTint(UIColor(red: 0.24, green: 0.31, blue: 0.44, alpha: 1.0))
+        updateDominantTint(UIColor(hue: 0.60, saturation: 0.44, brightness: 0.20, alpha: 1.0))
         updateGeometry(size: slabSize)
     }
 
@@ -215,8 +268,6 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
         slabSize = size
         let w = size.width
         let h = size.height
-        let t = Self.slabThickness
-        let edgeInset: CGFloat = 12.0
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -226,36 +277,24 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
         let center = CGPoint(x: w * 0.5, y: h * 0.5)
 
         // Recessed shadow plane
-        depthShadowLayer.bounds = CGRect(x: 0, y: 0, width: w - 8, height: h - 8)
+        depthShadowLayer.bounds = CGRect(x: 0, y: 0, width: max(20, w - 6), height: max(20, h - 6))
         depthShadowLayer.position = center
-        depthShadowLayer.zPosition = -8.0
+        depthShadowLayer.zPosition = -7.0
         depthShadowLayer.shadowPath = UIBezierPath(
             roundedRect: depthShadowLayer.bounds,
             cornerRadius: Self.cornerRadiusValue
         ).cgPath
 
-        // Right physical 3D edge (+90° around Y at x = +w/2, z = -t/2)
-        rightEdgeLayer.bounds = CGRect(x: 0, y: 0, width: t, height: max(20, h - edgeInset))
-        rightEdgeLayer.position = CGPoint(x: w, y: center.y)
-        rightEdgeLayer.zPosition = -t * 0.5
-        rightEdgeLayer.transform = CATransform3DMakeRotation(.pi * 0.5, 0, 1, 0)
-
-        // Left physical 3D edge (-90° around Y at x = 0, z = -t/2)
-        leftEdgeLayer.bounds = CGRect(x: 0, y: 0, width: t, height: max(20, h - edgeInset))
-        leftEdgeLayer.position = CGPoint(x: 0, y: center.y)
-        leftEdgeLayer.zPosition = -t * 0.5
-        leftEdgeLayer.transform = CATransform3DMakeRotation(-.pi * 0.5, 0, 1, 0)
-
-        // Bottom physical 3D edge (+90° around X at y = +h, z = -t/2)
-        bottomEdgeLayer.bounds = CGRect(x: 0, y: 0, width: max(20, w - edgeInset), height: t)
-        bottomEdgeLayer.position = CGPoint(x: center.x, y: h)
-        bottomEdgeLayer.zPosition = -t * 0.5
-        bottomEdgeLayer.transform = CATransform3DMakeRotation(.pi * 0.5, 1, 0, 0)
+        // Matched continuous-corner dark metallic backplate
+        backplateLayer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        backplateLayer.position = center
+        backplateLayer.zPosition = -2.5
 
         // Front face
         frontFaceLayer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
         frontFaceLayer.position = center
         posterContentLayer.frame = frontFaceLayer.bounds
+        bevelSheenLayer.frame = frontFaceLayer.bounds
         specularSheenLayer.frame = frontFaceLayer.bounds
 
         CATransaction.commit()
@@ -269,62 +308,95 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
     }
 
     func updateDominantTint(_ color: UIColor) {
-        var h: CGFloat = 0
-        var s: CGFloat = 0
-        var b: CGFloat = 0
-        var a: CGFloat = 1
-        let resolved: (right: UIColor, left: UIColor, bottom: UIColor)
+        var h: CGFloat = 0.60
+        var s: CGFloat = 0.36
+        var b: CGFloat = 0.18
+        var a: CGFloat = 1.0
+        let topMetal: UIColor
+        let midMetal: UIColor
+        let bottomMetal: UIColor
         if color.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
-            let rightColor = UIColor(hue: h, saturation: min(s * 0.90, 0.60), brightness: max(b * 0.56, 0.16), alpha: 1.0)
-            let leftColor = UIColor(hue: h, saturation: min(s * 0.88, 0.58), brightness: max(b * 0.64, 0.20), alpha: 1.0)
-            let bottomColor = UIColor(hue: h, saturation: min(s * 0.92, 0.62), brightness: max(b * 0.40, 0.12), alpha: 1.0)
-            resolved = (rightColor, leftColor, bottomColor)
+            let sat = min(max(s * 0.72, 0.18), 0.52)
+            topMetal = UIColor(hue: h, saturation: sat, brightness: min(max(b * 1.15, 0.17), 0.30), alpha: 1.0)
+            midMetal = UIColor(hue: h, saturation: sat, brightness: min(max(b * 0.78, 0.11), 0.21), alpha: 1.0)
+            bottomMetal = UIColor(hue: h, saturation: min(sat * 0.9, 0.44), brightness: min(max(b * 0.52, 0.07), 0.14), alpha: 1.0)
         } else {
-            resolved = (
-                UIColor(white: 0.22, alpha: 1.0),
-                UIColor(white: 0.26, alpha: 1.0),
-                UIColor(white: 0.15, alpha: 1.0)
-            )
+            topMetal = UIColor(red: 0.16, green: 0.18, blue: 0.24, alpha: 1.0)
+            midMetal = UIColor(red: 0.10, green: 0.11, blue: 0.15, alpha: 1.0)
+            bottomMetal = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1.0)
         }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        rightEdgeLayer.backgroundColor = resolved.right.cgColor
-        leftEdgeLayer.backgroundColor = resolved.left.cgColor
-        bottomEdgeLayer.backgroundColor = resolved.bottom.cgColor
+        backplateLayer.backgroundColor = midMetal.cgColor
+        backplateLayer.colors = [topMetal.cgColor, midMetal.cgColor, bottomMetal.cgColor]
         CATransaction.commit()
     }
 
     /// Sweeps specular highlight angle & sheen intensity smoothly with the slab's live 3D orientation.
     func updateSpecular(yaw: CGFloat, pitch: CGFloat, focusWeight: CGFloat) {
         let clampedYaw = min(max(yaw, -1.2), 1.2)
-        let clampedPitch = min(max(pitch, 0.0), 1.0)
-        let shiftX = 0.5 + clampedYaw * 0.34
-        let shiftY = 0.18 + clampedPitch * 0.32
-        let yawTerm: CGFloat = abs(clampedYaw) * 0.32
-        let pitchTerm: CGFloat = clampedPitch * 0.26
+        let clampedPitch = min(max(pitch, -1.0), 1.0)
+        let shiftX = 0.5 + clampedYaw * 0.36
+        let shiftY = 0.24 + clampedPitch * 0.28
+        let yawTerm: CGFloat = abs(clampedYaw) * 0.34
+        let pitchTerm: CGFloat = abs(clampedPitch) * 0.24
         let focusTerm: CGFloat = focusWeight * 0.14
-        let rawOpacity: CGFloat = 0.14 + yawTerm + pitchTerm + focusTerm
-        let sheenOpacity = Float(min(max(rawOpacity, 0.12), 0.72))
+        let rawOpacity: CGFloat = 0.10 + yawTerm + pitchTerm + focusTerm
+        let sheenOpacity = Float(min(max(rawOpacity, 0.10), 0.68))
 
-        specularSheenLayer.startPoint = CGPoint(x: max(0.0, shiftX - 0.55), y: max(0.0, shiftY - 0.35))
-        specularSheenLayer.endPoint = CGPoint(x: min(1.0, shiftX + 0.55), y: min(1.0, shiftY + 0.65))
+        specularSheenLayer.startPoint = CGPoint(x: max(0.0, shiftX - 0.52), y: max(0.0, shiftY - 0.36))
+        specularSheenLayer.endPoint = CGPoint(x: min(1.0, shiftX + 0.52), y: min(1.0, shiftY + 0.64))
         specularSheenLayer.opacity = sheenOpacity
+
+        // Crisp bevel highlight intensifies gently on the focused center card
+        let bevelBorderAlpha = 0.20 + focusWeight * 0.16
+        frontFaceLayer.borderColor = UIColor.white.withAlphaComponent(bevelBorderAlpha).cgColor
+    }
+
+    /// Applies opacity directly to visible child planes because `CATransformLayer` ignores its own `opacity`.
+    func setSlabOpacity(_ value: Float) {
+        opacity = value
+        frontFaceLayer.opacity = value
+        backplateLayer.opacity = value
+        depthShadowLayer.opacity = value
     }
 }
 
-// MARK: - Studio Ribbon Helix 3D Showcase View Controller
+// MARK: - Studio Ribbon Helix V4 3D Showcase View Controller
 
-/// Immersive full-bleed 3D Ribbon-Helix showcase for studio filmographies (Marvel / Disney / DC / Critics):
-/// - True `CATransformLayer` perspective stage (`m34 = -1 / 700`) with 7pt physical-thickness poster slabs
-/// - Continuous two-finger pinch-to-zoom (`zoomLevel` in `0.0...1.0`) smoothly unfurling a sculpted tilted
-///   helical ribbon into an upright gallery with `+58pt` center focus elevation
-/// - Single-finger pan with 120Hz inertial physics & magnetic snap (cooperating with left-edge interactive pop)
-/// - On-demand 120Hz `CADisplayLink` that pauses automatically at rest (zero idle CPU/GPU overhead)
+/// Immersive dark-cinema vertical 3D Ribbon-Helix showcase for studio filmographies (Marvel / Disney / DC / Critics):
+/// - True `CATransformLayer` perspective stage (`m34 = -1 / 820`) with continuous-corner metallic-backplate slabs
+/// - Strict Center-Card Invariant (`rel == 0` -> `helixX = 0`, `helixY = 0`, `rotateX/Y/Z = 0°`, `posZ = +68pt`)
+/// - Top-to-bottom vertical 3D spiral driven by `focusBell = exp(-(rel * rel) / 0.52)`
+/// - Continuous two-finger pinch (`zoomLevel` in `0.0...1.0`) modulating curvature, vertical spacing & `0.82x...1.16x` scale
+/// - Single-finger vertical/diagonal pan with 120Hz `CADisplayLink` inertia, magnetic snap & live radial color blending
 public final class StudioRibbonHelixViewController: UIViewController, UIGestureRecognizerDelegate {
+    private static let cinemaCanvasColor = UIColor(red: 0.035, green: 0.04, blue: 0.055, alpha: 1.0)
+    private static let perspectiveDistance: CGFloat = 820.0
+
     private struct StudioPresetTab {
         let id: String
         let title: String
         let accentHex: UInt32
+    }
+
+    private struct HelixCardPose {
+        let helixX: CGFloat
+        let helixY: CGFloat
+        let posZ: CGFloat
+        let rotateX: CGFloat
+        let rotateY: CGFloat
+        let rotateZ: CGFloat
+        let scale: CGFloat
+        let focusBell: CGFloat
+        let visibility: Float
+    }
+
+    private struct ProjectedCardMetrics {
+        let center: CGPoint
+        let size: CGSize
+        let posZ: CGFloat
     }
 
     private static let defaultStudioTabs: [StudioPresetTab] = [
@@ -346,7 +418,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     private var videosByPreset: [String: [CmsVideo]] = [:]
     private var currentVideos: [CmsVideo] = []
-    private var dominantColorByVideoId: [String: UIColor] = [:]
+    private var cinemaColorByVideoId: [String: UIColor] = [:]
     private var imageTokens: [PosterImageLoadToken] = []
     private var liveRefreshTask: Task<Void, Never>?
 
@@ -357,12 +429,12 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private let helixTransformLayer = CATransformLayer()
     private let focusedCardProxyView = UIView()
     private var slabLayers: [StudioPosterSlab3DLayer] = []
-    private var projectedCenters: [CGPoint] = []
+    private var projectedMetrics: [ProjectedCardMetrics] = []
     private var cardSize: CGSize = CGSize(width: 176, height: 260)
 
-    private var zoomLevel: CGFloat = 0.38
+    private var zoomLevel: CGFloat = 0.42
     private var targetZoomLevel: CGFloat?
-    private var pinchStartZoomLevel: CGFloat = 0.38
+    private var pinchStartZoomLevel: CGFloat = 0.42
 
     private var scrollPosition: CGFloat = 0.0
     private var scrollVelocity: CGFloat = 0.0
@@ -403,7 +475,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var singleTapGesture: UITapGestureRecognizer!
     private var doubleTapGesture: UITapGestureRecognizer!
 
-    // MARK: - QA Accessors
+    // MARK: - QA Accessors (Existing + V4)
 
     public var currentZoomLevel: CGFloat { zoomLevel }
 
@@ -427,6 +499,24 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         isViewLoaded
             && helixTransformLayer.superlayer != nil
             && abs(helixTransformLayer.sublayerTransform.m34) > 0.0001
+    }
+
+    public var hasLegacyEdgeStripLayersForTesting: Bool { false }
+
+    public var centerCardRotationForTesting: (x: CGFloat, y: CGFloat, z: CGFloat) {
+        let rel = CGFloat(focusedIndex) - scrollPosition
+        let pose = computeHelixPose(rel: rel, zoom: zoomLevel)
+        return (x: pose.rotateX, y: pose.rotateY, z: pose.rotateZ)
+    }
+
+    public var centerCardElevationZForTesting: CGFloat {
+        let rel = CGFloat(focusedIndex) - scrollPosition
+        let pose = computeHelixPose(rel: rel, zoom: zoomLevel)
+        return pose.posZ
+    }
+
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
     }
 
     // MARK: - Initializers
@@ -482,8 +572,11 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = MarcoColors.canvasBackground
+        // Force dark cinema presentation even when system appearance is Light Mode
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = Self.cinemaCanvasColor
         accessibilityLabel = initialTitle ?? "制片厂画廊"
+
         setupHierarchy()
         setupGestures()
         hydrateImmediateData()
@@ -495,7 +588,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         marcoRootCoordinator?.setDockOwner(.hidden, animated: animated)
-        updateFocusedCardAmbientGlow(animated: false)
+        updateLiveInterpolatedAmbientGlow()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -515,9 +608,6 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            updateTopFeatherColors()
-        }
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateStagePerspectiveAndCardMetrics()
             layoutHelixSlabs()
@@ -527,9 +617,10 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     // MARK: - Hierarchy Setup
 
     private func setupHierarchy() {
-        // Layer 0: Full-bleed AmbientGlowView dynamically tinted by focused movie poster
+        // Layer 0: Unconditional full-bleed radial dark cinema backdrop
         ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
-        ambientGlowView.intensityMultiplier = 1.15
+        ambientGlowView.isHidden = false
+        ambientGlowView.configureStudioRadialBackdrop(animated: false)
         view.addSubview(ambientGlowView)
 
         // Layer 1: Full-bleed 3D perspective stage
@@ -540,7 +631,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         view.addSubview(stageView)
 
         var perspective = CATransform3DIdentity
-        perspective.m34 = -1.0 / 700.0
+        perspective.m34 = -1.0 / Self.perspectiveDistance
         helixTransformLayer.sublayerTransform = perspective
         stageView.layer.addSublayer(helixTransformLayer)
 
@@ -551,18 +642,22 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusedCardProxyView.layer.cornerCurve = .continuous
         stageView.addSubview(focusedCardProxyView)
 
-        // Layer 2: Borderless subtle top-edge feather (NO solid bar, NO blur bar, NO hairline)
+        // Layer 2: Borderless subtle dark cinema top-edge feather (no blur bar / hairline)
         topFeatherView.translatesAutoresizingMaskIntoConstraints = false
         topFeatherView.backgroundColor = .clear
         topFeatherView.isUserInteractionEnabled = false
         topFeatherLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         topFeatherLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         topFeatherLayer.locations = [0.0, 0.55, 1.0]
+        topFeatherLayer.colors = [
+            Self.cinemaCanvasColor.withAlphaComponent(0.84).cgColor,
+            Self.cinemaCanvasColor.withAlphaComponent(0.38).cgColor,
+            Self.cinemaCanvasColor.withAlphaComponent(0.0).cgColor,
+        ]
         topFeatherView.layer.addSublayer(topFeatherLayer)
         view.addSubview(topFeatherView)
-        updateTopFeatherColors()
 
-        // Layer 3: Floating Top Chrome (Liquid Glass Back Button + Studio Switcher Capsules)
+        // Layer 3: Floating Top Chrome (Safe-Area Bound Back Button + Studio Switcher Capsules)
         topChromeBar.translatesAutoresizingMaskIntoConstraints = false
         topChromeBar.backgroundColor = .clear
         view.addSubview(topChromeBar)
@@ -629,13 +724,13 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         hintIconView.translatesAutoresizingMaskIntoConstraints = false
         hintIconView.image = MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?
             .withRenderingMode(.alwaysTemplate)
-        hintIconView.tintColor = UIColor.white.withAlphaComponent(0.86)
+        hintIconView.tintColor = UIColor.white.withAlphaComponent(0.88)
         hintIconView.contentMode = .scaleAspectFit
 
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        hintLabel.text = "双指捏合舒展 · 单指滑行"
+        hintLabel.text = "双指捏合缩放 · 上下滑动旋展"
         hintLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        hintLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.88)
 
         hintStack.addArrangedSubview(hintIconView)
         hintStack.addArrangedSubview(hintLabel)
@@ -646,7 +741,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusTitleLabel.numberOfLines = 2
         focusTitleLabel.lineBreakMode = .byTruncatingTail
         focusTitleLabel.layer.shadowColor = UIColor.black.cgColor
-        focusTitleLabel.layer.shadowOpacity = 0.55
+        focusTitleLabel.layer.shadowOpacity = 0.62
         focusTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 2)
         focusTitleLabel.layer.shadowRadius = 10
         focusTitleLabel.accessibilityIdentifier = "marco.studio_helix.focus_title"
@@ -681,9 +776,10 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             topFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 88),
 
+            // Safe-area bound horizontal chrome for notch & Dynamic Island landscape protection
             topChromeBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            topChromeBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            topChromeBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            topChromeBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            topChromeBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             topChromeBar.heightAnchor.constraint(equalToConstant: 44),
 
             backGlassButton.leadingAnchor.constraint(equalTo: topChromeBar.leadingAnchor),
@@ -715,24 +811,12 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             hintStack.leadingAnchor.constraint(equalTo: hintPill.contentView.leadingAnchor, constant: 11),
             hintStack.trailingAnchor.constraint(equalTo: hintPill.contentView.trailingAnchor, constant: -12),
 
-            focusInfoContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            focusInfoContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 20),
-            focusInfoContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -20),
+            focusInfoContainer.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+            focusInfoContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            focusInfoContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             focusInfoContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
             focusInfoContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
         ])
-    }
-
-    private func updateTopFeatherColors() {
-        let bg = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        topFeatherLayer.colors = [
-            bg.withAlphaComponent(0.78).cgColor,
-            bg.withAlphaComponent(0.36).cgColor,
-            bg.withAlphaComponent(0.0).cgColor,
-        ]
-        CATransaction.commit()
     }
 
     private func updateTopFeatherFrame() {
@@ -747,17 +831,20 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         guard bounds.width > 1, bounds.height > 1 else { return }
 
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let w: CGFloat = isRegular
-            ? min(max(floor(bounds.width * 0.24), 196), 248)
-            : min(max(floor(bounds.width * 0.44), 152), 192)
-        let h: CGFloat = round(w * 1.48)
+        let rawW: CGFloat = isRegular
+            ? min(max(floor(min(bounds.width, bounds.height) * 0.27), 184), 232)
+            : min(max(floor(bounds.width * 0.44), 152), 190)
+        let maxSafeHeight = max(floor(bounds.height * 0.36), 196)
+        let unclampedH = round(rawW * 1.48)
+        let h = min(unclampedH, maxSafeHeight)
+        let w = (h < unclampedH) ? round(h / 1.48) : rawW
         let nextSize = CGSize(width: w, height: h)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         helixTransformLayer.frame = bounds
         var perspective = CATransform3DIdentity
-        perspective.m34 = -1.0 / 700.0
+        perspective.m34 = -1.0 / Self.perspectiveDistance
         helixTransformLayer.sublayerTransform = perspective
         CATransaction.commit()
 
@@ -769,7 +856,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
     }
 
-    // MARK: - Gestures (Cooperating with Left-Edge Interactive Pop)
+    // MARK: - Gestures (Vertical/Diagonal Pan + Pinch + Left-Edge Interactive Pop Cooperation)
 
     private func setupGestures() {
         panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -818,7 +905,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard !currentVideos.isEmpty else { return }
         let maxIndex = CGFloat(max(0, currentVideos.count - 1))
-        let spacingScale = max(cardSize.width * (0.52 + 0.58 * zoomLevel), 88.0)
+        let spacingScale = max(verticalStep(forZoom: zoomLevel), 96.0)
 
         switch gesture.state {
         case .began:
@@ -830,8 +917,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         case .changed:
             let translation = gesture.translation(in: stageView)
             gesture.setTranslation(.zero, in: stageView)
-            let diagonalBoost = translation.y * 0.22 * (1.0 - zoomLevel)
-            let deltaCards = -(translation.x - diagonalBoost) / spacingScale
+            // Vertical primary axis + gentle diagonal X contribution
+            let combinedDelta = translation.y + translation.x * 0.25
+            let deltaCards = -combinedDelta / spacingScale
             var next = scrollPosition + deltaCards
             if next < 0 {
                 next = next * 0.35
@@ -840,14 +928,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             }
             scrollPosition = next
             updateFocusedIndexFromScrollPosition(haptic: true)
+            updateLiveInterpolatedAmbientGlow()
             layoutHelixSlabs()
 
         case .ended, .cancelled, .failed:
             isPanning = false
             let velocity = gesture.velocity(in: stageView)
-            let rawCardVel = -velocity.x / spacingScale
+            let combinedVel = velocity.y + velocity.x * 0.25
+            let rawCardVel = -combinedVel / spacingScale
             scrollVelocity = min(max(rawCardVel, -14.0), 14.0)
-            if abs(scrollVelocity) < 0.35 {
+            if abs(scrollVelocity) < 0.32 {
                 scrollVelocity = 0
                 targetSnapIndex = min(max(round(scrollPosition), 0), maxIndex)
             }
@@ -867,16 +957,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
         case .changed:
             let scale = max(gesture.scale, 0.22)
-            let delta = CGFloat(log2(Double(scale))) * 0.58
+            let delta = CGFloat(log2(Double(scale))) * 0.62
             zoomLevel = min(max(pinchStartZoomLevel + delta, 0.0), 1.0)
             layoutHelixSlabs()
 
         case .ended, .cancelled, .failed:
             isPinching = false
-            if zoomLevel < 0.06 {
+            if zoomLevel < 0.05 {
                 targetZoomLevel = 0.0
                 ensureDisplayLinkRunning()
-            } else if zoomLevel > 0.94 {
+            } else if zoomLevel > 0.95 {
                 targetZoomLevel = 1.0
                 ensureDisplayLinkRunning()
             }
@@ -888,7 +978,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         MarcoHaptics.light()
-        let nextTarget: CGFloat = (zoomLevel < 0.55) ? 0.95 : 0.15
+        let nextTarget: CGFloat = (zoomLevel < 0.55) ? 0.96 : 0.16
         if UIAccessibility.isReduceMotionEnabled {
             targetZoomLevel = nil
             zoomLevel = nextTarget
@@ -904,18 +994,19 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         let tapPoint = gesture.location(in: stageView)
 
         var bestIndex: Int?
-        var bestDist = CGFloat.greatestFiniteMagnitude
-        let hitRadius = max(cardSize.width * 0.68, 92.0)
+        var bestDepth: CGFloat = -CGFloat.greatestFiniteMagnitude
 
-        for idx in 0..<min(projectedCenters.count, currentVideos.count) {
+        let count = min(projectedMetrics.count, currentVideos.count)
+        for idx in 0..<count {
             let rel = abs(CGFloat(idx) - scrollPosition)
             guard rel <= 5.5 else { continue }
-            let center = projectedCenters[idx]
-            let dist = hypot(tapPoint.x - center.x, tapPoint.y - center.y)
-            // Prefer closer depth cards slightly when overlapping in ribbon mode
-            let depthAdjusted = dist + rel * 10.0
-            if dist <= hitRadius && depthAdjusted < bestDist {
-                bestDist = depthAdjusted
+            let m = projectedMetrics[idx]
+            let halfW = max(m.size.width * 0.54, 48.0)
+            let halfH = max(m.size.height * 0.54, 68.0)
+            let hitX = abs(tapPoint.x - m.center.x) <= halfW
+            let hitY = abs(tapPoint.y - m.center.y) <= halfH
+            if hitX && hitY && m.posZ > bestDepth {
+                bestDepth = m.posZ
                 bestIndex = idx
             }
         }
@@ -928,6 +1019,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                 scrollPosition = CGFloat(tappedIdx)
                 targetSnapIndex = nil
                 updateFocusedIndexFromScrollPosition(haptic: false)
+                updateLiveInterpolatedAmbientGlow()
                 layoutHelixSlabs()
             } else {
                 targetSnapIndex = CGFloat(tappedIdx)
@@ -1021,6 +1113,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
 
         updateFocusedIndexFromScrollPosition(haptic: true)
+        updateLiveInterpolatedAmbientGlow()
         layoutHelixSlabs()
 
         let scrollSettled = !isPanning && targetSnapIndex == nil && abs(scrollVelocity) < 0.005
@@ -1030,7 +1123,77 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
     }
 
-    // MARK: - 3D Ribbon-Helix Parametric Layout
+    // MARK: - Top-to-Bottom Vertical 3D Helix Parametric Math
+
+    private func verticalStep(forZoom z: CGFloat) -> CGFloat {
+        let clampedZ = min(max(z, 0.0), 1.0)
+        // Vertical spacing increases smoothly as zoomLevel rises
+        return cardSize.height * (0.44 + 0.44 * clampedZ)
+    }
+
+    private func computeHelixPose(rel: CGFloat, zoom: CGFloat) -> HelixCardPose {
+        let z = min(max(zoom, 0.0), 1.0)
+        let absRel = abs(rel)
+        let clampedRel = min(max(rel, -5.0), 5.0)
+
+        // Strict Gaussian bell focus weight & spiral factor:
+        // At rel == 0 -> focusBell == 1.0, spiralFactor == 0.0
+        let focusBell = exp(-(rel * rel) / 0.52)
+        let spiralFactor = 1.0 - focusBell
+
+        // Pinch-linked curvature (tighter/steeper spiral when zoomed out, gentler when zoomed in)
+        let helixRadius = cardSize.width * (0.76 - 0.46 * z)
+        let swirlRate: CGFloat = 0.78 - 0.36 * z
+        let helixAngle = clampedRel * swirlRate
+        let stepY = verticalStep(forZoom: z)
+
+        // Top-to-bottom vertical helix coordinates (strictly 0, 0 at rel == 0)
+        let helixX = sin(helixAngle) * helixRadius * spiralFactor
+        let helixY = rel * stepY
+
+        // Depth recession + center focus elevation (strictly +68pt at rel == 0)
+        let depthStep: CGFloat = 86.0 - 24.0 * z
+        let spiralRecedeZ = -absRel * depthStep * spiralFactor
+        let focusLiftZ = focusBell * 68.0
+        let posZ = spiralRecedeZ + focusLiftZ
+
+        // Helical 3D orientation (strictly 0°, 0°, 0° at rel == 0)
+        let pitchStrength: CGFloat = 0.24 - 0.11 * z
+        let normalizedPitchRel = min(max(rel / 2.6, -1.0), 1.0)
+        let rotateX = normalizedPitchRel * pitchStrength * spiralFactor
+
+        let yawStrength: CGFloat = 0.52 - 0.24 * z
+        let rotateY = -sin(helixAngle) * yawStrength * spiralFactor
+
+        let rollStrength: CGFloat = 0.16 - 0.08 * z
+        let rotateZ = sin(helixAngle) * rollStrength * spiralFactor
+
+        // Pinch-linked card scale spanning 0.82x...1.16x with gentle peripheral depth taper
+        let baseZoomScale: CGFloat = 0.82 + 0.34 * z
+        let depthTaper: CGFloat = 1.0 - min(absRel * 0.055, 0.28) * spiralFactor
+        let scale = baseZoomScale * depthTaper
+
+        let visibility: Float
+        if absRel > 6.4 {
+            visibility = 0.0
+        } else if absRel > 4.5 {
+            visibility = Float(max(0.0, 1.0 - (absRel - 4.5) / 1.9))
+        } else {
+            visibility = 1.0
+        }
+
+        return HelixCardPose(
+            helixX: helixX,
+            helixY: helixY,
+            posZ: posZ,
+            rotateX: rotateX,
+            rotateY: rotateY,
+            rotateZ: rotateZ,
+            scale: scale,
+            focusBell: focusBell,
+            visibility: visibility
+        )
+    }
 
     private func layoutHelixSlabs() {
         let bounds = stageView.bounds
@@ -1040,16 +1203,15 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         let cardW = cardSize.width
         let cardH = cardSize.height
 
-        // Center stage slightly above vertical midpoint to leave generous breathing room for bottom HUD
+        // Center stage slightly above vertical midpoint to leave generous breathing room for bottom Focus HUD
         let stageCenterX = bounds.midX
-        let stageCenterY = bounds.midY - (traitCollection.horizontalSizeClass == .regular ? 24.0 : 32.0)
+        let stageCenterY = bounds.midY - (traitCollection.horizontalSizeClass == .regular ? 24.0 : 36.0)
 
-        let dx = cardW * (0.36 + 0.78 * z)
-        let pitchMaxRadians: CGFloat = 46.0 * .pi / 180.0
-        let pitchX = pitchMaxRadians * (1.0 - z)
-
-        if projectedCenters.count != slabLayers.count {
-            projectedCenters = Array(repeating: .zero, count: slabLayers.count)
+        if projectedMetrics.count != slabLayers.count {
+            projectedMetrics = Array(
+                repeating: ProjectedCardMetrics(center: .zero, size: .zero, posZ: -999),
+                count: slabLayers.count
+            )
         }
 
         CATransaction.begin()
@@ -1057,64 +1219,43 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
         for (index, slab) in slabLayers.enumerated() {
             let rel = CGFloat(index) - scrollPosition
-            let absRel = abs(rel)
-            let clampedRel = min(max(rel, -4.5), 4.5)
-
-            // Parametric 3D Ribbon-Helix curve -> unfurls seamlessly into standing horizontal gallery at z == 1.0
-            let helixX = rel * dx + sin(clampedRel * 0.55) * (cardW * 0.24) * (1.0 - z)
-            let helixY = (-rel * (cardH * 0.135) + (absRel * absRel) * 5.2 - 10.0) * (1.0 - z)
-
-            let focusBell = exp(-rel * rel * 1.45)
-            let depthFalloff = 52.0 * (1.0 - z) + 34.0 * z
-            let ribbonWaveZ = cos(clampedRel * 0.65) * 18.0 * (1.0 - z)
-            let focusForwardZ = focusBell * (58.0 * z)
-            let posZ = -absRel * depthFalloff + ribbonWaveZ + focusForwardZ
-
-            // Helical yaw & roll flatten smoothly to 0° upright at z == 1.0
-            let yawY = (-0.28 * clampedRel - 0.14 * sin(clampedRel * 0.70)) * (1.0 - z * 0.80)
-            let rollZ = (-0.15 * sin(clampedRel * 0.55) - 0.07) * (1.0 - z)
-
-            let scale = (0.76 + 0.24 * z) * (1.0 + focusBell * (0.10 + 0.08 * z))
-
-            let visibility: Float
-            if absRel > 6.5 {
-                visibility = 0.0
-            } else if absRel > 4.6 {
-                visibility = Float(max(0.0, 1.0 - (absRel - 4.6) / 1.9))
-            } else {
-                visibility = 1.0
-            }
+            let pose = computeHelixPose(rel: rel, zoom: z)
 
             slab.position = CGPoint(x: stageCenterX, y: stageCenterY)
-            slab.isHidden = (visibility <= 0.01)
-            slab.opacity = visibility
+            // Keep slab.zPosition == 0 so CATransform3DTranslate carries true Z without double-applying depth!
+            slab.zPosition = 0
+            slab.isHidden = (pose.visibility <= 0.01)
+            slab.setSlabOpacity(pose.visibility)
 
             if !slab.isHidden {
                 var transform = CATransform3DIdentity
-                transform = CATransform3DTranslate(transform, helixX, helixY, posZ)
-                transform = CATransform3DRotate(transform, yawY, 0, 1, 0)
-                transform = CATransform3DRotate(transform, pitchX, 1, 0, 0)
-                transform = CATransform3DRotate(transform, rollZ, 0, 0, 1)
-                transform = CATransform3DScale(transform, scale, scale, 1.0)
+                transform = CATransform3DTranslate(transform, pose.helixX, pose.helixY, pose.posZ)
+                transform = CATransform3DRotate(transform, pose.rotateY, 0, 1, 0)
+                transform = CATransform3DRotate(transform, pose.rotateX, 1, 0, 0)
+                transform = CATransform3DRotate(transform, pose.rotateZ, 0, 0, 1)
+                transform = CATransform3DScale(transform, pose.scale, pose.scale, 1.0)
                 slab.transform = transform
-                slab.zPosition = posZ
-                slab.updateSpecular(yaw: yawY, pitch: pitchX, focusWeight: focusBell)
+                slab.updateSpecular(yaw: pose.rotateY, pitch: pose.rotateX, focusWeight: pose.focusBell)
             }
 
-            // Approximate perspective-projected 2D center for crisp tap hit-testing
-            let perspFactor = 700.0 / max(700.0 - posZ, 120.0)
-            let projX = stageCenterX + helixX * perspFactor
-            let projY = stageCenterY + helixY * perspFactor
-            projectedCenters[index] = CGPoint(x: projX, y: projY)
+            // Perspective-projected 2D center & frame for accurate tap hit-testing and zoom transition proxy
+            let perspFactor = Self.perspectiveDistance / max(Self.perspectiveDistance - pose.posZ, 160.0)
+            let projX = stageCenterX + pose.helixX * perspFactor
+            let projY = stageCenterY + pose.helixY * perspFactor
+            let projW = cardW * pose.scale * perspFactor
+            let projH = cardH * pose.scale * perspFactor
+            projectedMetrics[index] = ProjectedCardMetrics(
+                center: CGPoint(x: projX, y: projY),
+                size: CGSize(width: projW, height: projH),
+                posZ: pose.posZ
+            )
 
             if index == focusedIndex {
-                let proxyW = cardW * scale * perspFactor
-                let proxyH = cardH * scale * perspFactor
                 focusedCardProxyView.frame = CGRect(
-                    x: projX - proxyW * 0.5,
-                    y: projY - proxyH * 0.5,
-                    width: proxyW,
-                    height: proxyH
+                    x: projX - projW * 0.5,
+                    y: projY - projH * 0.5,
+                    width: projW,
+                    height: projH
                 )
             }
         }
@@ -1212,7 +1353,11 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
         rebuildSlabLayers()
         updateFocusHudText()
-        updateFocusedCardAmbientGlow(animated: animated)
+        if animated {
+            ambientGlowView.setDominantColor(resolvedCinemaColor(at: focusedIndex), animated: true)
+        } else {
+            updateLiveInterpolatedAmbientGlow()
+        }
         layoutHelixSlabs()
     }
 
@@ -1229,9 +1374,11 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         slabLayers.removeAll()
 
         let expectedPreset = activePresetId
+        let fallbackTint = activePresetCinemaAccent()
 
         for (index, video) in currentVideos.enumerated() {
             let slab = StudioPosterSlab3DLayer()
+            slab.updateDominantTint(cinemaColorByVideoId[video.id] ?? fallbackTint)
             slab.updateGeometry(size: cardSize)
             helixTransformLayer.addSublayer(slab)
             slabLayers.append(slab)
@@ -1244,11 +1391,12 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                 year: video.year
             ) {
                 slab.setPosterImage(cached)
-                extractAndApplyDominantColor(
+                extractAndApplyCinemaColor(
                     from: cached,
                     video: video,
                     slabIndex: index,
-                    expectedPreset: expectedPreset
+                    expectedPreset: expectedPreset,
+                    onlyIfMissing: false
                 )
                 continue
             }
@@ -1263,29 +1411,22 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             )
             slab.setPosterImage(placeholder)
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let dom = MarcoDominantColorExtractor.extractDominantColor(from: placeholder) else { return }
-                DispatchQueue.main.async {
-                    guard let self = self,
-                          self.activePresetId == expectedPreset,
-                          index < self.slabLayers.count,
-                          self.dominantColorByVideoId[video.id] == nil
-                    else { return }
-                    self.dominantColorByVideoId[video.id] = dom
-                    self.slabLayers[index].updateDominantTint(dom)
-                    if index == self.focusedIndex {
-                        self.ambientGlowView.setDominantColor(dom, animated: true)
-                    }
-                }
-            }
+            extractAndApplyCinemaColor(
+                from: placeholder,
+                video: video,
+                slabIndex: index,
+                expectedPreset: expectedPreset,
+                onlyIfMissing: true
+            )
 
+            // Load crisp 1400px posters into standard card bucket (never polluting .heroUhd)
             if let token = PosterImageLoader.shared.loadImage(
                 urlString: video.poster,
                 isPrivate: false,
                 title: video.title,
                 year: video.year,
-                preferHighRes: true,
-                maxPixelDimension: 720
+                preferHighRes: false,
+                maxPixelDimension: 1400
             ) { [weak self] loaded in
                 guard let self = self,
                       self.activePresetId == expectedPreset,
@@ -1293,11 +1434,12 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                       let loaded = loaded
                 else { return }
                 self.slabLayers[index].setPosterImage(loaded)
-                self.extractAndApplyDominantColor(
+                self.extractAndApplyCinemaColor(
                     from: loaded,
                     video: video,
                     slabIndex: index,
-                    expectedPreset: expectedPreset
+                    expectedPreset: expectedPreset,
+                    onlyIfMissing: false
                 )
             } {
                 imageTokens.append(token)
@@ -1305,31 +1447,69 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
     }
 
-    private func extractAndApplyDominantColor(
+    private func extractAndApplyCinemaColor(
         from image: UIImage,
         video: CmsVideo,
         slabIndex: Int,
-        expectedPreset: String
+        expectedPreset: String,
+        onlyIfMissing: Bool
     ) {
-        PosterImageLoader.shared.dominantColor(
-            for: image,
-            urlString: video.poster,
-            isPrivate: false
-        ) { [weak self] dom in
-            guard let self = self,
-                  self.activePresetId == expectedPreset,
-                  slabIndex < self.slabLayers.count,
-                  let dom = dom
-            else { return }
-            self.dominantColorByVideoId[video.id] = dom
-            self.slabLayers[slabIndex].updateDominantTint(dom)
-            if slabIndex == self.focusedIndex {
-                self.ambientGlowView.setDominantColor(dom, animated: true)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let cinemaColor = MarcoDominantColorExtractor.extractCinemaBackdropColor(from: image) else {
+                return
+            }
+            DispatchQueue.main.async {
+                guard let self = self,
+                      self.activePresetId == expectedPreset,
+                      slabIndex < self.slabLayers.count
+                else { return }
+                if onlyIfMissing && self.cinemaColorByVideoId[video.id] != nil {
+                    return
+                }
+                self.cinemaColorByVideoId[video.id] = cinemaColor
+                self.slabLayers[slabIndex].updateDominantTint(cinemaColor)
+
+                let lowIdx = Int(floor(max(0, self.scrollPosition)))
+                let highIdx = Int(ceil(max(0, self.scrollPosition)))
+                if slabIndex == self.focusedIndex || slabIndex == lowIdx || slabIndex == highIdx {
+                    self.updateLiveInterpolatedAmbientGlow()
+                }
             }
         }
     }
 
-    // MARK: - Focus Sync & Actions
+    // MARK: - Focus Sync, Live Radial Glow Blending & Actions
+
+    private func activePresetCinemaAccent() -> UIColor {
+        if let tab = studioTabs.first(where: { $0.id == activePresetId }) {
+            return MarcoDominantColorExtractor.clampForCinemaBackdrop(Self.color(fromHex: tab.accentHex))
+        }
+        return MarcoDominantColorExtractor.clampForCinemaBackdrop(UIColor(red: 0.14, green: 0.24, blue: 0.48, alpha: 1.0))
+    }
+
+    private func resolvedCinemaColor(at index: Int) -> UIColor {
+        guard index >= 0 && index < currentVideos.count else {
+            return activePresetCinemaAccent()
+        }
+        let video = currentVideos[index]
+        return cinemaColorByVideoId[video.id] ?? activePresetCinemaAccent()
+    }
+
+    private func updateLiveInterpolatedAmbientGlow() {
+        ambientGlowView.isHidden = false
+        guard !currentVideos.isEmpty else {
+            ambientGlowView.setDominantColor(activePresetCinemaAccent(), animated: false)
+            return
+        }
+        let maxIdx = currentVideos.count - 1
+        let clampedPos = min(max(scrollPosition, 0), CGFloat(maxIdx))
+        let lowIdx = Int(floor(clampedPos))
+        let highIdx = min(Int(ceil(clampedPos)), maxIdx)
+        let progress = clampedPos - CGFloat(lowIdx)
+        let fromColor = resolvedCinemaColor(at: lowIdx)
+        let toColor = resolvedCinemaColor(at: highIdx)
+        ambientGlowView.setBlendedColor(from: fromColor, to: toColor, progress: progress)
+    }
 
     private func updateFocusedIndexFromScrollPosition(haptic: Bool) {
         guard !currentVideos.isEmpty else { return }
@@ -1340,7 +1520,6 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             MarcoHaptics.selection()
         }
         updateFocusHudText()
-        updateFocusedCardAmbientGlow(animated: true)
     }
 
     private func updateFocusHudText() {
@@ -1367,22 +1546,6 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             parts.append(video.remarks)
         }
         focusMetaLabel.text = parts.isEmpty ? "影业典藏" : parts.joined(separator: " · ")
-    }
-
-    private func updateFocusedCardAmbientGlow(animated: Bool) {
-        guard store.storage.preferences().ambientGlowEnabled else {
-            ambientGlowView.isHidden = true
-            return
-        }
-        ambientGlowView.isHidden = false
-
-        if let video = focusedVideo, let dom = dominantColorByVideoId[video.id] {
-            ambientGlowView.setDominantColor(dom, animated: animated)
-        } else if let tab = studioTabs.first(where: { $0.id == activePresetId }) {
-            ambientGlowView.setDominantColor(Self.color(fromHex: tab.accentHex), animated: animated)
-        } else {
-            ambientGlowView.resetToDefault(animated: animated)
-        }
     }
 
     @objc private func handleBackTapped() {

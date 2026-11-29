@@ -121,6 +121,7 @@ public struct MarcoAvPlayerState: Equatable, Sendable {
     public var thermalState: ProcessInfo.ThermalState
     public var potentialEdrHeadroom: Double
     public var vocalLoudness: VocalLoudnessPreset
+    public var trackSpec: MediaTrackSpec
 
     public init(
         isPlaying: Bool = false,
@@ -140,7 +141,8 @@ public struct MarcoAvPlayerState: Equatable, Sendable {
         airPlayDeviceName: String = "",
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState,
         potentialEdrHeadroom: Double = 1.0,
-        vocalLoudness: VocalLoudnessPreset = .off
+        vocalLoudness: VocalLoudnessPreset = .off,
+        trackSpec: MediaTrackSpec = MediaTrackSpec()
     ) {
         self.isPlaying = isPlaying
         self.isBuffering = isBuffering
@@ -160,6 +162,7 @@ public struct MarcoAvPlayerState: Equatable, Sendable {
         self.thermalState = thermalState
         self.potentialEdrHeadroom = potentialEdrHeadroom
         self.vocalLoudness = vocalLoudness
+        self.trackSpec = trackSpec
     }
 }
 
@@ -214,6 +217,7 @@ public protocol MarcoAvPlayerEngineDelegate: AnyObject {
     func avPlayerEngineDidRequestPipRestoreForeground(_ engine: MarcoAvPlayerEngine)
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onThermalStateChanged state: ProcessInfo.ThermalState)
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSystemVolumeChanged volume: Float)
+    func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec)
 }
 
 public extension MarcoAvPlayerEngineDelegate {
@@ -222,6 +226,7 @@ public extension MarcoAvPlayerEngineDelegate {
     func avPlayerEngineDidRequestPipRestoreForeground(_ engine: MarcoAvPlayerEngine) {}
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onThermalStateChanged state: ProcessInfo.ThermalState) {}
     func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSystemVolumeChanged volume: Float) {}
+    func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec) {}
 }
 
 // MARK: - AVPlayerLayer Host View
@@ -295,6 +300,8 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     private var audioSessionConfigured = false
     private var audioSessionActive = false
+    private var lastAudioSessionCategory: AVAudioSession.Category?
+    private var lastAudioSessionMode: AVAudioSession.Mode?
     private var autoPipEnabled = true
     private var pipStarting = false
     private var cancelPendingPipStart = false
@@ -552,7 +559,10 @@ public final class MarcoAvPlayerEngine: NSObject,
 
             let asset = AVURLAsset(url: url, options: assetOptions)
             let item = AVPlayerItem(asset: asset)
-            item.preferredForwardBufferDuration = isLive ? 4.0 : max(4.0, preferredForwardBufferDuration)
+            let effectiveForwardBuffer: TimeInterval = isLive
+                ? (preferredForwardBufferDuration < 12.0 ? max(1.5, preferredForwardBufferDuration) : 4.0)
+                : max(4.0, preferredForwardBufferDuration)
+            item.preferredForwardBufferDuration = effectiveForwardBuffer
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isLive
 
             self.selectedLegibleStaticFormat = .unknown
@@ -566,7 +576,6 @@ public final class MarcoAvPlayerEngine: NSObject,
             item.add(output)
             self.legibleOutput = output
             self.legibleOutputItem = item
-            self.refreshSelectedLegibleTrackCapability(for: item)
             self.applyEffectiveLegibleSuppression()
 
             let player = self.ensurePlayer()
@@ -585,6 +594,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.state.positionMs = max(0, startPositionMs)
             self.state.durationMs = 0
             self.state.bufferedMs = 0
+            self.state.videoSize = .zero
+            self.state.isHdr = false
+            self.state.trackSpec = MediaTrackSpec()
             self.delegate?.avPlayerEngine(self, onBufferingChanged: true)
 
             self.observePlayerItem(item, sessionId: sessionId)
@@ -738,7 +750,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             guard let self = self else { return }
             self.vocalLoudnessPreset = preset
             self.state.vocalLoudness = preset
-            self.audioSessionConfigured = false
+            if Self.audioSessionMode(for: preset) != self.lastAudioSessionMode {
+                self.audioSessionConfigured = false
+            }
             self.configureAudioSession()
             self.queuePlayer?.volume = self.effectivePlayerVolume()
             if let item = self.queuePlayer?.currentItem {
@@ -1027,6 +1041,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.state.isReady = false
             self.state.isPipActive = false
             self.state.isPipPossible = false
+            self.state.videoSize = .zero
+            self.state.isHdr = false
+            self.state.trackSpec = MediaTrackSpec()
             self.emitPlaybackState()
         }
     }
@@ -1090,14 +1107,30 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     @discardableResult
     private func configureAudioSession(forceActivate: Bool = false) -> Bool {
-        let session = AVAudioSession.sharedInstance()
+        let desiredCategory: AVAudioSession.Category = .playback
         let desiredMode = Self.audioSessionMode(for: vocalLoudnessPreset)
-        if !audioSessionConfigured || session.category != .playback || session.mode != desiredMode {
+        if audioSessionActive,
+           audioSessionConfigured,
+           !forceActivate,
+           lastAudioSessionCategory == desiredCategory,
+           lastAudioSessionMode == desiredMode
+        {
+            return true
+        }
+        let session = AVAudioSession.sharedInstance()
+        if !audioSessionConfigured
+            || lastAudioSessionCategory != desiredCategory
+            || lastAudioSessionMode != desiredMode
+        {
             do {
-                try session.setCategory(.playback, mode: desiredMode, options: [])
+                try session.setCategory(desiredCategory, mode: desiredMode, options: [])
                 audioSessionConfigured = true
+                lastAudioSessionCategory = desiredCategory
+                lastAudioSessionMode = desiredMode
             } catch {
                 audioSessionConfigured = false
+                lastAudioSessionCategory = nil
+                lastAudioSessionMode = nil
             }
         }
         if forceActivate || !audioSessionActive {
@@ -1145,6 +1178,10 @@ public final class MarcoAvPlayerEngine: NSObject,
             for proc in activeVocalTapProcessors {
                 proc.updatePreset(vocalLoudnessPreset)
             }
+            return
+        }
+
+        guard item.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded else {
             return
         }
 
@@ -1495,23 +1532,42 @@ public final class MarcoAvPlayerEngine: NSObject,
                         self.pendingStartPositionMs = 0
                         self.queuePlayer?.seek(to: seekTarget, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
-                    self.applyAudioDialogueMixIfSupported(to: observedItem)
-                    self.inspectPlayabilityAndHdr(for: observedItem, sessionId: sessionId)
-                    self.refreshSelectedLegibleTrackCapability(for: observedItem)
-                    self.applyEffectiveLegibleSuppression()
+
+                    let asset = observedItem.asset
+                    let tracksLoaded = asset.statusOfValue(forKey: "tracks", error: nil) == .loaded
+                    let selectionLoaded = asset.statusOfValue(
+                        forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+                        error: nil
+                    ) == .loaded
 
                     self.state.durationMs = self.currentDurationMs()
                     self.state.positionMs = self.currentPositionMs()
                     self.state.videoSize = observedItem.presentationSize
-                    self.state.isHdr = self.isHdrItem(observedItem)
                     self.state.potentialEdrHeadroom = Self.potentialEdrHeadroom()
 
+                    if tracksLoaded {
+                        self.applyAudioDialogueMixIfSupported(to: observedItem)
+                        self.state.isHdr = self.isHdrItem(observedItem)
+                        self.collectAndEmitTrackSpec(for: observedItem)
+                    } else if observedItem.presentationSize.width > 0 && observedItem.presentationSize.height > 0 {
+                        self.updateDimensionOnlyTrackSpec(from: observedItem.presentationSize)
+                    }
+
+                    if selectionLoaded {
+                        self.refreshSelectedLegibleTrackCapability(for: observedItem)
+                        self.applyEffectiveLegibleSuppression()
+                        self.delegate?.avPlayerEngine(
+                            self,
+                            onTracksUpdated: self.readMediaSelectionTracks(characteristic: .audible),
+                            subtitleTracks: self.readMediaSelectionTracks(characteristic: .legible)
+                        )
+                    } else {
+                        self.applyEffectiveLegibleSuppression()
+                    }
+
+                    self.inspectPlayabilityAndHdr(for: observedItem, sessionId: sessionId)
+
                     self.delegate?.avPlayerEngine(self, onBufferingChanged: false)
-                    self.delegate?.avPlayerEngine(
-                        self,
-                        onTracksUpdated: self.readMediaSelectionTracks(characteristic: .audible),
-                        subtitleTracks: self.readMediaSelectionTracks(characteristic: .legible)
-                    )
                     self.emitPlaybackState()
                     self.pushNowPlayingInfo(force: true)
 
@@ -1534,7 +1590,12 @@ public final class MarcoAvPlayerEngine: NSObject,
                 let size = observedItem.presentationSize
                 if size.width > 0 && size.height > 0 {
                     self.state.videoSize = size
-                    self.state.isHdr = self.isHdrItem(observedItem)
+                    if observedItem.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded {
+                        self.state.isHdr = self.isHdrItem(observedItem)
+                        self.collectAndEmitTrackSpec(for: observedItem)
+                    } else {
+                        self.updateDimensionOnlyTrackSpec(from: size)
+                    }
                     self.emitPlaybackState()
                 }
             }
@@ -1590,7 +1651,12 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     private func inspectPlayabilityAndHdr(for item: AVPlayerItem, sessionId: Int) {
         let asset = item.asset
-        asset.loadValuesAsynchronously(forKeys: ["playable", "tracks"]) { [weak self] in
+        let keys = [
+            "playable",
+            "tracks",
+            "availableMediaCharacteristicsWithMediaSelectionOptions",
+        ]
+        asset.loadValuesAsynchronously(forKeys: keys) { [weak self] in
             DispatchQueue.main.async {
                 guard let self = self, self.currentSessionId == sessionId else { return }
                 var err: NSError?
@@ -1598,26 +1664,283 @@ public final class MarcoAvPlayerEngine: NSObject,
                     self.triggerFallbackToMpv(reason: err?.localizedDescription ?? "AVPlayer 无法解码此视频容器")
                     return
                 }
-                let audioTracks = asset.tracks(withMediaType: .audio)
-                let hasDisabledAudio = !audioTracks.isEmpty && audioTracks.allSatisfy { !$0.isPlayable }
-                if hasDisabledAudio {
-                    self.triggerFallbackToMpv(reason: "AVPlayer 不支持当前音轨编码")
-                    return
+
+                let tracksLoaded = asset.statusOfValue(forKey: "tracks", error: nil) == .loaded
+                if tracksLoaded {
+                    let audioTracks = asset.tracks(withMediaType: .audio)
+                    let hasDisabledAudio = !audioTracks.isEmpty && audioTracks.allSatisfy { !$0.isPlayable }
+                    if hasDisabledAudio {
+                        self.triggerFallbackToMpv(reason: "AVPlayer 不支持当前音轨编码")
+                        return
+                    }
+                    self.applyAudioDialogueMixIfSupported(to: item)
+                    self.state.isHdr = self.isHdrItem(item)
+                    self.collectAndEmitTrackSpec(for: item)
                 }
-                self.applyAudioDialogueMixIfSupported(to: item)
-                self.refreshSelectedLegibleTrackCapability(for: item)
-                self.applyEffectiveLegibleSuppression()
+
+                let selectionLoaded = asset.statusOfValue(
+                    forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+                    error: nil
+                ) == .loaded
+                if selectionLoaded {
+                    self.refreshSelectedLegibleTrackCapability(for: item)
+                    self.applyEffectiveLegibleSuppression()
+                    self.delegate?.avPlayerEngine(
+                        self,
+                        onTracksUpdated: self.readMediaSelectionTracks(characteristic: .audible),
+                        subtitleTracks: self.readMediaSelectionTracks(characteristic: .legible)
+                    )
+                    if tracksLoaded {
+                        self.collectAndEmitTrackSpec(for: item)
+                    }
+                }
+                self.emitPlaybackState()
             }
         }
     }
 
     private func isHdrItem(_ item: AVPlayerItem) -> Bool {
+        guard item.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded else {
+            return state.isHdr
+        }
         for track in item.asset.tracks(withMediaType: .video) {
             if track.hasMediaCharacteristic(.containsHDRVideo) {
                 return true
             }
         }
-        return false
+        return state.trackSpec.isHdr
+            || state.trackSpec.isDolbyVision
+            || state.trackSpec.isHdr10
+            || state.trackSpec.isHdr10Plus
+            || state.trackSpec.isHlg
+    }
+
+    // MARK: - Real Decoded MediaTrackSpec Collection
+
+    private static func fourCCString(_ code: FourCharCode) -> String {
+        let bytes: [UInt8] = [
+            UInt8((code >> 24) & 0xFF),
+            UInt8((code >> 16) & 0xFF),
+            UInt8((code >> 8) & 0xFF),
+            UInt8(code & 0xFF),
+        ]
+        return String(bytes: bytes, encoding: .ascii) ?? ""
+    }
+
+    private static func dec3AtomIndicatesAtmos(_ data: Data) -> Bool {
+        // ETSI TS 102 366 Annex F / Dolby Digital Plus JOC extension:
+        // trailing flag_ec3_extension_type_a + complexity_index_type_a (> 0).
+        guard data.count >= 6 else { return false }
+        let last = data[data.count - 1]
+        let prev = data[data.count - 2]
+        return (prev & 0x01) != 0 && last > 0 && last <= 16
+    }
+
+    private func updateDimensionOnlyTrackSpec(from size: CGSize) {
+        let w = Int(abs(size.width).rounded())
+        let h = Int(abs(size.height).rounded())
+        guard w > 0 && h > 0 else { return }
+        var next = state.trackSpec
+        if next.width == w && next.height == h {
+            return
+        }
+        next.width = w
+        next.height = h
+        state.trackSpec = next
+        delegate?.avPlayerEngine(self, onTrackSpecUpdated: next)
+    }
+
+    private func collectAndEmitTrackSpec(for item: AVPlayerItem) {
+        guard item.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded else {
+            return
+        }
+        let spec = extractTrackSpec(from: item)
+        let hdrActive = spec.isHdr || spec.isDolbyVision || spec.isHdr10 || spec.isHdr10Plus || spec.isHlg
+        if hdrActive {
+            state.isHdr = true
+        }
+        guard spec != state.trackSpec else { return }
+        state.trackSpec = spec
+        delegate?.avPlayerEngine(self, onTrackSpecUpdated: spec)
+    }
+
+    private func extractTrackSpec(from item: AVPlayerItem) -> MediaTrackSpec {
+        var spec = MediaTrackSpec()
+
+        var videoTracks = item.asset.tracks(withMediaType: .video)
+        if videoTracks.isEmpty {
+            videoTracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
+        }
+        let activeVideoTrack = videoTracks.first(where: { $0.isEnabled }) ?? videoTracks.first
+
+        if let vTrack = activeVideoTrack {
+            let transformed = vTrack.naturalSize.applying(vTrack.preferredTransform)
+            let tw = Int(abs(transformed.width).rounded())
+            let th = Int(abs(transformed.height).rounded())
+            if tw > 0 && th > 0 {
+                spec.width = tw
+                spec.height = th
+            }
+            let nominalFps = Double(vTrack.nominalFrameRate)
+            if nominalFps.isFinite && nominalFps > 0 {
+                spec.fps = (nominalFps * 100.0).rounded() / 100.0
+            }
+            if vTrack.hasMediaCharacteristic(.containsHDRVideo) {
+                spec.isHdr = true
+            }
+
+            for rawDesc in vTrack.formatDescriptions {
+                let cfObj = rawDesc as CFTypeRef
+                guard CFGetTypeID(cfObj) == CMFormatDescriptionGetTypeID() else { continue }
+                let desc = rawDesc as! CMFormatDescription
+                let subType = CMFormatDescriptionGetMediaSubType(desc)
+                let fourCC = Self.fourCCString(subType)
+
+                switch fourCC {
+                case "hvc1", "hev1":
+                    spec.videoCodec = "HEVC"
+                case "dvh1", "dvhe", "dva1", "dvav", "dav1":
+                    spec.videoCodec = "HEVC"
+                    spec.isDolbyVision = true
+                    spec.isHdr = true
+                case "av01":
+                    spec.videoCodec = "AV1"
+                case "avc1", "avc3":
+                    spec.videoCodec = "AVC"
+                case "vp09":
+                    spec.videoCodec = "VP9"
+                default:
+                    if spec.videoCodec == nil {
+                        let trimmed = fourCC.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            spec.videoCodec = trimmed.uppercased()
+                        }
+                    }
+                }
+
+                if let extensions = CMFormatDescriptionGetExtensions(desc) as? [String: Any] {
+                    if let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any] {
+                        if atoms["dvcC"] != nil || atoms["dvvC"] != nil {
+                            spec.isDolbyVision = true
+                            spec.isHdr = true
+                        }
+                    }
+                    if let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String {
+                        let pqRef = kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String
+                        let hlgRef = kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String
+                        if transfer == pqRef || transfer.contains("SMPTE_ST_2084_PQ") {
+                            spec.isHdr10 = true
+                            spec.isHdr = true
+                        } else if transfer == hlgRef || transfer.contains("ITU_R_2100_HLG") {
+                            spec.isHlg = true
+                            spec.isHdr = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fall back to decoded presentationSize when track naturalSize is unavailable (e.g. adaptive HLS).
+        if spec.width <= 0 || spec.height <= 0 {
+            let pres = item.presentationSize
+            let pw = Int(abs(pres.width).rounded())
+            let ph = Int(abs(pres.height).rounded())
+            if pw > 0 && ph > 0 {
+                spec.width = pw
+                spec.height = ph
+            }
+        }
+
+        var audioTracks = item.asset.tracks(withMediaType: .audio)
+        if audioTracks.isEmpty {
+            audioTracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .audio }
+        }
+        let activeAudioTrack = audioTracks.first(where: { $0.isEnabled }) ?? audioTracks.first
+
+        if let aTrack = activeAudioTrack {
+            for rawDesc in aTrack.formatDescriptions {
+                let cfObj = rawDesc as CFTypeRef
+                guard CFGetTypeID(cfObj) == CMFormatDescriptionGetTypeID() else { continue }
+                let desc = rawDesc as! CMFormatDescription
+                let subType = CMFormatDescriptionGetMediaSubType(desc)
+                let fourCC = Self.fourCCString(subType)
+
+                switch fourCC {
+                case "ec-3":
+                    spec.audioCodec = "EAC3"
+                case "ac-3":
+                    spec.audioCodec = "AC3"
+                case "mlpa":
+                    spec.audioCodec = "TrueHD"
+                case "aac ", "mp4a":
+                    spec.audioCodec = "AAC"
+                case "flac":
+                    spec.audioCodec = "FLAC"
+                case "Opus", "opus":
+                    spec.audioCodec = "Opus"
+                case "alac":
+                    spec.audioCodec = "ALAC"
+                default:
+                    if subType == kAudioFormatEnhancedAC3 {
+                        spec.audioCodec = "EAC3"
+                    } else if subType == kAudioFormatAC3 {
+                        spec.audioCodec = "AC3"
+                    } else if subType == kAudioFormatMPEG4AAC
+                        || subType == kAudioFormatMPEG4AAC_HE
+                        || subType == kAudioFormatMPEG4AAC_HE_V2
+                    {
+                        spec.audioCodec = "AAC"
+                    } else if subType == kAudioFormatFLAC {
+                        spec.audioCodec = "FLAC"
+                    } else if subType == kAudioFormatOpus {
+                        spec.audioCodec = "Opus"
+                    } else if subType == kAudioFormatAppleLossless {
+                        spec.audioCodec = "ALAC"
+                    }
+                }
+
+                if let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                    let ch = Int(asbdPtr.pointee.mChannelsPerFrame)
+                    if ch > 0 {
+                        spec.audioChannels = max(spec.audioChannels, ch)
+                    }
+                }
+
+                if let extensions = CMFormatDescriptionGetExtensions(desc) as? [String: Any],
+                   let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any],
+                   let dec3Raw = atoms["dec3"]
+                {
+                    if let dec3Data = dec3Raw as? Data, Self.dec3AtomIndicatesAtmos(dec3Data) {
+                        spec.isAtmos = true
+                    } else if spec.audioChannels >= 8 {
+                        spec.isAtmos = true
+                    }
+                }
+
+                if spec.audioCodec == "EAC3" && spec.audioChannels >= 12 {
+                    spec.isAtmos = true
+                }
+            }
+        }
+
+        // Check selected audible AVMediaSelectionOption for explicit Atmos / DTS:X indicators when loaded.
+        if item.asset.statusOfValue(
+            forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+            error: nil
+        ) == .loaded,
+           let audibleGroup = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible),
+           let selectedAudioOption = item.currentMediaSelection.selectedMediaOption(in: audibleGroup)
+        {
+            let lowerName = selectedAudioOption.displayName.lowercased()
+            if lowerName.contains("atmos") || lowerName.contains("全景声") {
+                spec.isAtmos = true
+            }
+            if lowerName.contains("dts:x") || lowerName.contains("dtsx") {
+                spec.isDtsX = true
+            }
+        }
+
+        return spec
     }
 
     private func triggerFallbackToMpv(reason: String) {
@@ -1704,6 +2027,9 @@ public final class MarcoAvPlayerEngine: NSObject,
         {
             return .text
         }
+        guard item.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded else {
+            return .unknown
+        }
         let optionLang = (option.locale?.identifier ?? option.extendedLanguageTag ?? "").lowercased()
         var sawText = false
         var sawBitmap = false
@@ -1741,7 +2067,11 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func refreshSelectedLegibleTrackCapability(for item: AVPlayerItem) {
-        guard let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible),
+        guard item.asset.statusOfValue(
+            forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+            error: nil
+        ) == .loaded,
+              let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible),
               let selected = item.currentMediaSelection.selectedMediaOption(in: group)
         else {
             selectedLegibleStaticFormat = .unknown
@@ -1761,6 +2091,10 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     private func readMediaSelectionTracks(characteristic: AVMediaCharacteristic) -> [MarcoMediaTrack] {
         guard let item = queuePlayer?.currentItem,
+              item.asset.statusOfValue(
+                  forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+                  error: nil
+              ) == .loaded,
               let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic)
         else {
             return []
@@ -1789,6 +2123,10 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     private func selectMediaTrack(characteristic: AVMediaCharacteristic, trackId: String?) {
         guard let item = queuePlayer?.currentItem,
+              item.asset.statusOfValue(
+                  forKey: "availableMediaCharacteristicsWithMediaSelectionOptions",
+                  error: nil
+              ) == .loaded,
               let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: characteristic)
         else {
             return
@@ -1815,6 +2153,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             item.select(group.options[idx], in: group)
             if characteristic == .audible {
                 applyAudioDialogueMixIfSupported(to: item, rebuild: true)
+                if item.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded {
+                    collectAndEmitTrackSpec(for: item)
+                }
             } else if characteristic == .legible {
                 selectedLegibleStaticFormat = .unknown
                 legibleTrackConfirmedText = false

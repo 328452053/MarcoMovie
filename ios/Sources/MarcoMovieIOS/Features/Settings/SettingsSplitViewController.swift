@@ -36,7 +36,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     public var subtitle: String {
         switch self {
         case .sources: return "订阅源、多仓切换、配置中心与运行时"
-        case .netdisk: return "夸克 / UC / 阿里云盘 / 百度 / 115"
+        case .netdisk: return "夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak"
         case .mediaLibrary: return "Emby / Jellyfin / Plex / WebDAV / SMB / AList"
         case .playback: return "AVPlayer / libmpv、工具栏、HDR 与片头片尾"
         case .danmu: return "三轨道、速度字号、屏蔽词与弹弹服务器"
@@ -127,13 +127,19 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "本机脚本与解码运行时", subtitle: "QuickJS / CatPaw Node / CPython / libmpv", category: .sources, keywords: ["quickjs", "catpaw", "python", "cpython", "运行时", "内核"], action: .categoryOnly),
 
         // Netdisks & Config Center
-        SettingsSearchEntry(title: "统一配置中心（五大网盘）", subtitle: "夸克 / UC / 阿里云盘 / 百度 / 115 一站式扫码授权", category: .netdisk, keywords: ["配置中心", "网盘", "夸克", "quark", "uc", "阿里", "alipan", "百度", "baidu", "115", "cookie", "token", "扫码"], action: .openConfigCenter(nil)),
+        SettingsSearchEntry(title: "统一配置中心（11 大网盘）", subtitle: "夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak 一键同步", category: .netdisk, keywords: ["配置中心", "网盘", "11大网盘", "夸克", "quark", "uc", "阿里", "alipan", "百度", "baidu", "115", "迅雷", "xunlei", "光鸭", "guangya", "天翼", "189", "tianyi", "移动", "139", "yidong", "123", "pan123", "pikpak", "cookie", "token", "扫码", "一键同步"], action: .openConfigCenter(nil)),
         SettingsSearchEntry(title: "夸克网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 验证", category: .netdisk, keywords: ["夸克", "夸父", "quark"], action: .openConfigCenter(.quark)),
         SettingsSearchEntry(title: "UC 网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 保存", category: .netdisk, keywords: ["uc", "优汐"], action: .openConfigCenter(.uc)),
         SettingsSearchEntry(title: "阿里云盘账号授权", subtitle: "网页登录 / 二维码扫码 / Refresh Token", category: .netdisk, keywords: ["阿里", "阿狸", "alipan", "aliyundrive"], action: .openConfigCenter(.ali)),
         SettingsSearchEntry(title: "百度网盘账号授权", subtitle: "网页登录 / 二维码扫码 / BDUSS", category: .netdisk, keywords: ["百度", "嘟嘟", "baidu"], action: .openConfigCenter(.baidu)),
         SettingsSearchEntry(title: "115 网盘账号授权", subtitle: "网页登录 / 扫码 / UID CID SEID", category: .netdisk, keywords: ["115", "drive115"], action: .openConfigCenter(.drive115)),
-        SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整五大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority"], action: .openDrivePriority),
+        SettingsSearchEntry(title: "迅雷云盘账号授权", subtitle: "网页登录 / 自动捕获 Cookie 与 Token", category: .netdisk, keywords: ["迅雷", "xunlei", "thunder", "xl"], action: .openConfigCenter(.xunlei)),
+        SettingsSearchEntry(title: "光鸭网盘账号授权", subtitle: "网页登录 / 自动捕获 Cookie 与 Token", category: .netdisk, keywords: ["光鸭", "guangya", "gy"], action: .openConfigCenter(.guangya)),
+        SettingsSearchEntry(title: "天翼云盘账号授权", subtitle: "网页登录 / 189 会话 Cookie 捕获", category: .netdisk, keywords: ["天翼", "189", "tianyi", "cloud189"], action: .openConfigCenter(.tianyi)),
+        SettingsSearchEntry(title: "移动云盘账号授权", subtitle: "网页登录 / 139 彩云 Cookie 捕获", category: .netdisk, keywords: ["移动", "139", "yidong", "caiyun", "和彩云"], action: .openConfigCenter(.yidong)),
+        SettingsSearchEntry(title: "123 云盘账号授权", subtitle: "网页登录 / authorToken 与 Cookie 保存", category: .netdisk, keywords: ["123", "123pan", "pan123", "123云盘"], action: .openConfigCenter(.pan123)),
+        SettingsSearchEntry(title: "PikPak 账号授权", subtitle: "网页登录 / 自动捕获 OAuth Token 与 Cookie", category: .netdisk, keywords: ["pikpak", "mypikpak", "pp"], action: .openConfigCenter(.pikpak)),
+        SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整 11 大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority", "11大网盘", "迅雷", "光鸭", "天翼", "189", "移动", "139", "123", "pikpak"], action: .openDrivePriority),
 
         // Media Library
         SettingsSearchEntry(title: "添加资源库向导", subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList", category: .mediaLibrary, keywords: ["资源库", "emby", "jellyfin", "plex", "smb", "nas", "alist", "openlist", "蓝光", "iso"], action: .openAddResourceLibrary),

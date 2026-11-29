@@ -1019,7 +1019,57 @@ public final class CspBridge: @unchecked Sendable {
                 }
             }
             let subtitle = Self.stringValue(item["card_subtitle"] ?? item["info"])
-            let year = Self.stringValue(item["year"])
+            let rawYear = Self.stringValue(item["year"])
+            let rawDirectors: [String] = ((item["directors"] as? [Any]) ?? []).compactMap { entry in
+                if let s = entry as? String {
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? nil : t
+                }
+                if let m = entry as? [String: Any] {
+                    let n = Self.stringValue(m["name"] ?? m["title"])
+                    return n.isEmpty ? nil : n
+                }
+                return nil
+            }
+            let rawActors: [String] = (((item["actors"] ?? item["casts"]) as? [Any]) ?? []).compactMap { entry in
+                if let s = entry as? String {
+                    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.isEmpty ? nil : t
+                }
+                if let m = entry as? [String: Any] {
+                    let n = Self.stringValue(m["name"] ?? m["title"])
+                    return n.isEmpty ? nil : n
+                }
+                return nil
+            }
+            let parsedMeta = CuratedDiscoveryService.parseDoubanCardSubtitle(
+                subtitle,
+                explicitYear: rawYear,
+                explicitDirectors: rawDirectors,
+                explicitActors: rawActors
+            )
+            let plotDescription = CuratedDiscoveryService.extractDoubanDescription(
+                from: item,
+                cardSubtitle: subtitle,
+                hasStructuredMeta: parsedMeta.hasStructuredMeta
+            )
+            var backdrop = ""
+            if let photos = item["photos"] as? [Any] {
+                for photoEntry in photos {
+                    let rawPhoto: String
+                    if let s = photoEntry as? String {
+                        rawPhoto = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else if let m = photoEntry as? [String: Any] {
+                        rawPhoto = Self.stringValue(m["url"])
+                    } else {
+                        rawPhoto = ""
+                    }
+                    if !rawPhoto.isEmpty {
+                        backdrop = Self.upgradeDoubanPosterToHd(CmsParser.cleanPosterUrl(rawPhoto))
+                        if !backdrop.isEmpty { break }
+                    }
+                }
+            }
             let remarks = !ratingStr.isEmpty ? ratingStr : Self.stringValue(item["episodes_info"])
             videos.append(
                 CmsVideo(
@@ -1027,10 +1077,14 @@ public final class CspBridge: @unchecked Sendable {
                     title: title,
                     poster: poster,
                     remarks: remarks,
-                    year: year,
-                    actor: subtitle,
-                    description: subtitle,
-                    doubanScore: parsedScore
+                    year: parsedMeta.year,
+                    area: parsedMeta.area,
+                    actor: parsedMeta.actor,
+                    director: parsedMeta.director,
+                    description: plotDescription,
+                    tag: parsedMeta.tag,
+                    doubanScore: parsedScore,
+                    backdropUrl: backdrop
                 )
             )
         }
@@ -1038,13 +1092,12 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     private static func upgradeDoubanPosterToHd(_ url: String) -> String {
-        guard !url.isEmpty else { return "" }
-        if url.contains("doubanio.com") {
-            return url
-                .replacingOccurrences(of: "/s_ratio_poster/", with: "/l/")
-                .replacingOccurrences(of: "/m_ratio_poster/", with: "/l/")
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.lowercased().contains("doubanio.com") {
+            return CuratedDiscoveryService.normalizeDoubanImageUrl(trimmed)
         }
-        return url
+        return trimmed
     }
 
     // MARK: - MyDrive / Config / Push
@@ -2298,7 +2351,10 @@ public final class CspBridge: @unchecked Sendable {
                     tag: v.tag.nonEmptyOrFallback(fallback.tag),
                     doubanScore: v.doubanScore ?? fallback.doubanScore,
                     rtScore: v.rtScore ?? fallback.rtScore,
-                    lines: v.lines
+                    lines: v.lines,
+                    sourceWarnings: v.sourceWarnings.isEmpty ? fallback.sourceWarnings : v.sourceWarnings,
+                    backdropUrl: v.backdropUrl.nonEmptyOrFallback(fallback.backdropUrl),
+                    logoUrl: v.logoUrl.nonEmptyOrFallback(fallback.logoUrl)
                 )
             } catch {
                 if bound != nil { throw error }
@@ -2403,6 +2459,9 @@ public final class CspBridge: @unchecked Sendable {
         if let customFetcher = customFetcher {
             return try await customFetcher(urlString, headers)
         }
+        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString) {
+            return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+        }
         guard let url = URL(string: CmsParser.normalizeUrl(urlString)),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https"
@@ -2439,7 +2498,10 @@ public final class CspBridge: @unchecked Sendable {
             tag: video.tag,
             doubanScore: video.doubanScore,
             rtScore: video.rtScore,
-            lines: []
+            lines: [],
+            sourceWarnings: video.sourceWarnings,
+            backdropUrl: video.backdropUrl,
+            logoUrl: video.logoUrl
         )
     }
 

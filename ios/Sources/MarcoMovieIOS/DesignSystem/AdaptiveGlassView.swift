@@ -120,10 +120,20 @@ public final class MarcoGlassSurfaceView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        if style == .capsule && !Self.usesNativeGlass26() {
-            let radius = min(bounds.width, bounds.height) * 0.5
-            effectView.layer.cornerRadius = radius
+        let resolvedRadius = (style == .capsule)
+            ? min(bounds.width, bounds.height) * 0.5
+            : cornerRadius
+        if Self.usesNativeGlass26() {
+            effectView.contentView.layer.cornerRadius = resolvedRadius
+            effectView.contentView.layer.cornerCurve = .continuous
+            effectView.contentView.clipsToBounds = true
+        } else {
+            effectView.layer.cornerRadius = resolvedRadius
             effectView.layer.cornerCurve = .continuous
+            effectView.clipsToBounds = true
+            effectView.contentView.layer.cornerRadius = resolvedRadius
+            effectView.contentView.layer.cornerCurve = .continuous
+            effectView.contentView.clipsToBounds = true
         }
     }
 
@@ -135,6 +145,10 @@ public final class MarcoGlassSurfaceView: UIView {
     }
 
     private func applyGeometry() {
+        let resolvedRadius = (style == .capsule)
+            ? min(bounds.width, bounds.height) * 0.5
+            : cornerRadius
+
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
             if style == .capsule {
@@ -144,16 +158,20 @@ public final class MarcoGlassSurfaceView: UIView {
                     radius: .containerConcentric(minimum: max(cornerRadius, 8))
                 )
             }
+            effectView.clipsToBounds = true
+            effectView.contentView.layer.cornerRadius = resolvedRadius
+            effectView.contentView.layer.cornerCurve = .continuous
+            effectView.contentView.clipsToBounds = true
             return
         }
         #endif
 
-        let resolvedRadius = (style == .capsule)
-            ? min(bounds.width, bounds.height) * 0.5
-            : cornerRadius
         effectView.layer.cornerRadius = resolvedRadius
         effectView.layer.cornerCurve = .continuous
         effectView.clipsToBounds = true
+        effectView.contentView.layer.cornerRadius = resolvedRadius
+        effectView.contentView.layer.cornerCurve = .continuous
+        effectView.contentView.clipsToBounds = true
     }
 
     private func applyBorder() {

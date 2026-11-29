@@ -412,6 +412,18 @@ public final class RootNavigationCoordinator: UIViewController,
     private var currentShellMode: ShellMode?
     private var embeddedShellController: UIViewController?
 
+    /// Exposes the installed shell mode (`"regularSplit"` vs `"compactDock"`) for Simulator QA verification.
+    public var currentShellModeDescriptionForTesting: String {
+        switch currentShellMode {
+        case .regularSplit:
+            return "regularSplit"
+        case .compactDock:
+            return "compactDock"
+        case .none:
+            return "none"
+        }
+    }
+
     // Regular iPad Split state
     private var splitController: UISplitViewController?
     private var sidebarController: SidebarNavigationViewController?
@@ -454,6 +466,11 @@ public final class RootNavigationCoordinator: UIViewController,
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             installShellIfNeeded(for: traitCollection)
         }
+        if previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+            || previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+        {
+            updateCompactDockMetricsForSafeArea(for: traitCollection)
+        }
     }
 
     public override func willTransition(
@@ -461,8 +478,12 @@ public final class RootNavigationCoordinator: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.willTransition(to: newCollection, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.updateCompactDockMetricsForSafeArea(for: newCollection)
+            self?.view.layoutIfNeeded()
+        }) { [weak self] _ in
             self?.installShellIfNeeded(for: newCollection)
+            self?.updateCompactDockMetricsForSafeArea(for: newCollection)
         }
     }
 
@@ -474,6 +495,7 @@ public final class RootNavigationCoordinator: UIViewController,
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self else { return }
             self.updateSplitDisplayMode(for: self.activeSection, targetSize: size)
+            self.updateCompactDockMetricsForSafeArea()
         })
     }
 
@@ -862,7 +884,8 @@ public final class RootNavigationCoordinator: UIViewController,
     // MARK: - Shell Construction
 
     private func installShellIfNeeded(for traits: UITraitCollection) {
-        let targetMode: ShellMode = (traits.horizontalSizeClass == .regular) ? .regularSplit : .compactDock
+        let isPadRegular = UIDevice.current.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular
+        let targetMode: ShellMode = isPadRegular ? .regularSplit : .compactDock
         guard targetMode != currentShellMode else { return }
 
         if let existing = embeddedShellController {
@@ -901,7 +924,7 @@ public final class RootNavigationCoordinator: UIViewController,
         nextShell.didMove(toParent: self)
         embeddedShellController = nextShell
         updateSplitDisplayMode(for: activeSection)
-        updateCompactDockMetricsForSafeArea()
+        updateCompactDockMetricsForSafeArea(for: traits)
     }
 
     // MARK: - iPad Regular Split Shell
@@ -1008,18 +1031,28 @@ public final class RootNavigationCoordinator: UIViewController,
 
     // MARK: - iPhone Compact Native UITabBarController + Liquid Glass Dock Shell
 
-    private func dockBottomMarginForCurrentSafeArea() -> CGFloat {
-        max(view.safeAreaInsets.bottom - 14.0, 12.0)
+    private func isCompactLandscape(for traits: UITraitCollection? = nil) -> Bool {
+        let resolved = traits ?? traitCollection
+        return resolved.verticalSizeClass == .compact
     }
 
-    private func updateCompactDockMetricsForSafeArea() {
+    private func dockBottomMarginForCurrentSafeArea(for traits: UITraitCollection? = nil) -> CGFloat {
+        if isCompactLandscape(for: traits) {
+            return max(view.safeAreaInsets.bottom - 6.0, 10.0)
+        }
+        return max(view.safeAreaInsets.bottom - 14.0, 12.0)
+    }
+
+    private func updateCompactDockMetricsForSafeArea(for traits: UITraitCollection? = nil) {
         guard currentShellMode == .compactDock else { return }
-        let margin = dockBottomMarginForCurrentSafeArea()
+        let compactLandscape = isCompactLandscape(for: traits)
+        floatingDockView?.isCompactLandscape = compactLandscape
+        let margin = dockBottomMarginForCurrentSafeArea(for: traits)
         if let bottomC = compactDockBottomConstraint, abs(bottomC.constant - (-margin)) > 0.5 {
             bottomC.constant = -margin
         }
         let isHiddenNow = !dockHideReasons.isEmpty || dockOwner == .hidden
-        syncCompactAdditionalSafeAreaInsets(isDockHidden: isHiddenNow)
+        syncCompactAdditionalSafeAreaInsets(isDockHidden: isHiddenNow, traits: traits)
     }
 
     private func buildCompactTabBarDockShell() -> UIViewController {
@@ -1046,6 +1079,7 @@ public final class RootNavigationCoordinator: UIViewController,
 
         let dock = MarcoFloatingDockView()
         dock.translatesAutoresizingMaskIntoConstraints = false
+        dock.isCompactLandscape = isCompactLandscape()
         dock.onSelectTab = { [weak self] section in
             self?.selectSection(section)
         }
@@ -1061,9 +1095,10 @@ public final class RootNavigationCoordinator: UIViewController,
 
         tabController.view.addSubview(dock)
 
+        let safeGuide = tabController.view.safeAreaLayoutGuide
         let preferredWidth = dock.widthAnchor.constraint(lessThanOrEqualToConstant: 430)
         preferredWidth.priority = .required
-        let fillWidth = dock.widthAnchor.constraint(equalTo: tabController.view.widthAnchor, constant: -40)
+        let fillWidth = dock.widthAnchor.constraint(equalTo: safeGuide.widthAnchor, constant: -32)
         fillWidth.priority = .defaultHigh
         let bottomC = dock.bottomAnchor.constraint(
             equalTo: tabController.view.bottomAnchor,
@@ -1072,9 +1107,9 @@ public final class RootNavigationCoordinator: UIViewController,
         compactDockBottomConstraint = bottomC
 
         NSLayoutConstraint.activate([
-            dock.centerXAnchor.constraint(equalTo: tabController.view.centerXAnchor),
-            dock.leadingAnchor.constraint(greaterThanOrEqualTo: tabController.view.leadingAnchor, constant: 20),
-            dock.trailingAnchor.constraint(lessThanOrEqualTo: tabController.view.trailingAnchor, constant: -20),
+            dock.centerXAnchor.constraint(equalTo: safeGuide.centerXAnchor),
+            dock.leadingAnchor.constraint(greaterThanOrEqualTo: safeGuide.leadingAnchor, constant: 16),
+            dock.trailingAnchor.constraint(lessThanOrEqualTo: safeGuide.trailingAnchor, constant: -16),
             preferredWidth,
             fillWidth,
             bottomC,
@@ -1165,12 +1200,20 @@ public final class RootNavigationCoordinator: UIViewController,
         applyDockPresentation(animated: animated)
     }
 
-    private func syncCompactAdditionalSafeAreaInsets(isDockHidden: Bool) {
+    private func syncCompactAdditionalSafeAreaInsets(
+        isDockHidden: Bool,
+        traits: UITraitCollection? = nil
+    ) {
         guard currentShellMode == .compactDock else { return }
-        let margin = dockBottomMarginForCurrentSafeArea()
-        let dockTopFromBottom = margin + MarcoFloatingDockView.expandedHeight
+        let compactLandscape = isCompactLandscape(for: traits)
+        let margin = dockBottomMarginForCurrentSafeArea(for: traits)
+        let dockHeight = floatingDockView?.currentDockHeight
+            ?? (compactLandscape ? MarcoFloatingDockView.compactLandscapeHeight : MarcoFloatingDockView.expandedHeight)
+        let dockTopFromBottom = margin + dockHeight
         let safeBottom = view.safeAreaInsets.bottom
-        let neededExtra = max(dockTopFromBottom - safeBottom + 16.0, 62.0)
+        let minExtra: CGFloat = compactLandscape ? 54.0 : 62.0
+        let extraPadding: CGFloat = compactLandscape ? 10.0 : 16.0
+        let neededExtra = max(dockTopFromBottom - safeBottom + extraPadding, minExtra)
 
         for (section, nav) in compactNavControllers {
             // Home manages full-bleed hero & bottom insets independently.

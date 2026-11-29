@@ -18,6 +18,8 @@ public enum MarcoModalDetent: Equatable, Sendable {
 public struct MarcoModalOptions {
     /// Compact-width (iPhone) sheet detents on iOS 15+.
     public var detents: [MarcoModalDetent]
+    /// Optional initial detent selected on iOS 15+ compact sheets (defaults to the first entry in `detents`).
+    public var initialDetent: MarcoModalDetent?
     /// Compact centered `.formSheet` size used on iPad / regular horizontal size class.
     public var preferredFormSheetSize: CGSize
     public var prefersGrabberVisible: Bool
@@ -41,6 +43,7 @@ public struct MarcoModalOptions {
 
     public init(
         detents: [MarcoModalDetent] = [.medium, .large],
+        initialDetent: MarcoModalDetent? = nil,
         preferredFormSheetSize: CGSize = CGSize(width: 540, height: 620),
         prefersGrabberVisible: Bool = true,
         preferredCornerRadius: CGFloat = MarcoRadii.sheet,
@@ -54,6 +57,7 @@ public struct MarcoModalOptions {
         presentationDelegate: UIAdaptivePresentationControllerDelegate? = nil
     ) {
         self.detents = detents
+        self.initialDetent = initialDetent
         self.preferredFormSheetSize = preferredFormSheetSize
         self.prefersGrabberVisible = prefersGrabberVisible
         self.preferredCornerRadius = preferredCornerRadius
@@ -80,6 +84,34 @@ public enum MarcoModalPresenter {
         return current
     }
 
+    /// Smoothly expands the enclosing iOS 15+ compact sheet to `.large` when navigating into
+    /// a secondary detail or connection form from a medium/custom-fraction sheet.
+    public static func expandSheetToLarge(for viewController: UIViewController) {
+        if #available(iOS 15.0, *) {
+            let sheet = viewController.sheetPresentationController
+                ?? viewController.navigationController?.sheetPresentationController
+                ?? sequence(first: viewController, next: { $0.parent })
+                    .compactMap { $0.sheetPresentationController }
+                    .first
+            guard let sheet = sheet else { return }
+            if sheet.selectedDetentIdentifier == .large {
+                return
+            }
+            sheet.animateChanges {
+                let hasLarge: Bool
+                if #available(iOS 16.0, *) {
+                    hasLarge = sheet.detents.contains { $0.identifier == .large }
+                } else {
+                    hasLarge = sheet.detents.contains(.large())
+                }
+                if !hasLarge {
+                    sheet.detents.append(.large())
+                }
+                sheet.selectedDetentIdentifier = .large
+            }
+        }
+    }
+
     /// Presents `viewController` with true iPhone vs iPadOS ergonomics:
     /// - iPad / `.regular`: anchored `UIPopoverPresentationController` (when anchor provided) or centered `.formSheet` (`540x620` default).
     /// - iPhone / `.compact`: iOS 15+ `UISheetPresentationController` with configurable detents (and iOS 16+ custom detents), falling back cleanly to `.pageSheet` on iOS 14.
@@ -100,7 +132,15 @@ public enum MarcoModalPresenter {
             target = viewController
         }
 
-        target.overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
+        let desiredStyle = MarcoThemeManager.shared.currentInterfaceStyle
+        if let hostWindow = host.viewIfLoaded?.window,
+           hostWindow.overrideUserInterfaceStyle == desiredStyle
+        {
+            // Inherit live from window so open modals never hold a stale locked interface style.
+            target.overrideUserInterfaceStyle = .unspecified
+        } else {
+            target.overrideUserInterfaceStyle = desiredStyle
+        }
         let isRegularWidth = host.traitCollection.horizontalSizeClass == .regular
 
         if isRegularWidth {
@@ -125,6 +165,9 @@ public enum MarcoModalPresenter {
             if #available(iOS 15.0, *), let sheet = target.sheetPresentationController {
                 let mappedDetents = options.detents.map { makeSheetDetent(for: $0) }
                 sheet.detents = mappedDetents.isEmpty ? [.medium(), .large()] : mappedDetents
+                if let initialDetent = options.initialDetent {
+                    sheet.selectedDetentIdentifier = sheetIdentifier(for: initialDetent)
+                }
                 sheet.prefersGrabberVisible = options.prefersGrabberVisible
                 sheet.preferredCornerRadius = options.preferredCornerRadius
                 sheet.prefersScrollingExpandsWhenScrolledToEdge = options.prefersScrollingExpandsWhenScrolledToEdge

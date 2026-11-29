@@ -50,15 +50,6 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             defaultOrigin: "https://drive.uc.cn"
         ),
         NetdiskDriveInfo(
-            key: "baidu",
-            tvName: "我的嘟嘟",
-            providerName: "百度网盘",
-            appHint: "请使用百度网盘 App 扫描二维码登录",
-            linePrefix: "嘟嘟4K",
-            trustedDomains: ["baidu.com", "baidupcs.com"],
-            defaultOrigin: "https://pan.baidu.com"
-        ),
-        NetdiskDriveInfo(
             key: "ali",
             tvName: "我的阿狸",
             providerName: "阿里云盘",
@@ -66,6 +57,15 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             linePrefix: "阿狸4K",
             trustedDomains: ["alipan.com", "aliyundrive.com", "aliyundrive.net", "aliyunpds.com"],
             defaultOrigin: "https://www.alipan.com"
+        ),
+        NetdiskDriveInfo(
+            key: "baidu",
+            tvName: "我的嘟嘟",
+            providerName: "百度网盘",
+            appHint: "请使用百度网盘 App 扫描二维码登录",
+            linePrefix: "嘟嘟4K",
+            trustedDomains: ["baidu.com", "baidupcs.com"],
+            defaultOrigin: "https://pan.baidu.com"
         ),
         NetdiskDriveInfo(
             key: "115",
@@ -76,11 +76,66 @@ public struct NetdiskDriveInfo: Hashable, Identifiable, Sendable {
             trustedDomains: ["115.com", "115cdn.com", "anxia.com"],
             defaultOrigin: "https://115.com"
         ),
+        NetdiskDriveInfo(
+            key: "xunlei",
+            tvName: "我的迅雷",
+            providerName: "迅雷云盘",
+            appHint: "请使用网页登录迅雷云盘或粘贴会话 Cookie / Token 授权",
+            linePrefix: "迅雷4K",
+            trustedDomains: ["xunlei.com", "sandai.net"],
+            defaultOrigin: "https://pan.xunlei.com"
+        ),
+        NetdiskDriveInfo(
+            key: "guangya",
+            tvName: "我的光鸭",
+            providerName: "光鸭云盘",
+            appHint: "请使用网页登录光鸭云盘或粘贴会话 Cookie / Token 授权",
+            linePrefix: "光鸭4K",
+            trustedDomains: ["guangyapan.com"],
+            defaultOrigin: "https://pan.guangyapan.com"
+        ),
+        NetdiskDriveInfo(
+            key: "tianyi",
+            tvName: "我的天翼",
+            providerName: "天翼云盘",
+            appHint: "请使用网页登录天翼云盘或粘贴 COOKIE_LOGIN_USER 会话 Cookie 授权",
+            linePrefix: "天翼4K",
+            trustedDomains: ["189.cn", "cloud.189.cn"],
+            defaultOrigin: "https://cloud.189.cn"
+        ),
+        NetdiskDriveInfo(
+            key: "yidong",
+            tvName: "我的移动",
+            providerName: "中国移动云盘",
+            appHint: "请使用网页登录中国移动云盘或粘贴会话 Cookie / Authorization 授权",
+            linePrefix: "移动4K",
+            trustedDomains: ["139.com", "caiyun.139.com", "mcloud.139.com"],
+            defaultOrigin: "https://caiyun.139.com"
+        ),
+        NetdiskDriveInfo(
+            key: "pan123",
+            tvName: "我的 123",
+            providerName: "123 云盘",
+            appHint: "请使用网页登录 123 云盘或粘贴会话 Cookie / Bearer Token 授权",
+            linePrefix: "123原画",
+            trustedDomains: ["123pan.com", "123pan.cn", "123684.com", "123865.com", "123912.com", "123592.com"],
+            defaultOrigin: "https://www.123pan.com"
+        ),
+        NetdiskDriveInfo(
+            key: "pikpak",
+            tvName: "我的 PikPak",
+            providerName: "PikPak",
+            appHint: "请使用网页登录 PikPak 或粘贴 Refresh Token / Bearer Token 授权",
+            linePrefix: "PikPak4K",
+            trustedDomains: ["mypikpak.com", "mypikpak.net", "pikpakdrive.com"],
+            defaultOrigin: "https://mypikpak.com"
+        ),
     ]
 
     public static func info(for driveKey: String) -> NetdiskDriveInfo? {
-        let normalized = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allDrives.first { $0.key == normalized }
+        let trimmed = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canonical = NetdiskProvider.fromKey(trimmed)?.rawValue ?? trimmed
+        return allDrives.first { $0.key == canonical }
     }
 }
 
@@ -138,7 +193,8 @@ public struct NetdiskPollResult: Equatable, Sendable {
     }
 }
 
-/// Validates and normalizes Netdisk credentials across Quark, UC, Baidu, AliyunDrive, and 115,
+/// Validates and normalizes Netdisk credentials across all 11 supported providers
+/// (Quark, UC, AliyunDrive, Baidu, 115, Xunlei, Guangya, Tianyi, Yidong, 123Pan, and PikPak),
 /// rejecting CRLF header injection, oversized payloads, and synthetic placeholder tokens.
 public enum NetdiskSessionValidator {
     public static let maxCredentialBytes = 65_536
@@ -152,6 +208,17 @@ public enum NetdiskSessionValidator {
         "ali_refresh_token_",
         "placeholder_",
         "mock_placeholder_",
+        "your_",
+        "dummy_",
+        "fake_",
+        "example_",
+        "test_placeholder_",
+        "todo_",
+        "changeme",
+    ]
+
+    private static let exactPlaceholders: Set<String> = [
+        "token", "cookie", "null", "undefined", "none", "empty", "test", "xxxx", "xxxxxx",
     ]
 
     private static func containsForbiddenControl(_ text: String) -> Bool {
@@ -160,18 +227,40 @@ public enum NetdiskSessionValidator {
         }
     }
 
+    private static func isPlaceholderValue(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty { return true }
+        if exactPlaceholders.contains(lower) { return true }
+        if placeholderPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
+        if lower.hasPrefix("{{") && lower.hasSuffix("}}") { return true }
+        if lower.hasPrefix("http://127.0.0.1:9978/")
+            || lower.hasPrefix("https://127.0.0.1:9978/")
+            || lower.hasPrefix("http://localhost:9978/")
+            || lower.hasPrefix("https://localhost:9978/")
+            || lower.hasPrefix("clan://")
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func stripCookieHeaderPrefix(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("cookie:") {
+            return String(trimmed.dropFirst("cookie:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
     public static func isUsable(driveKey: String, credential rawCredential: String) -> Bool {
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
         let trimmed = rawCredential.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               trimmed.utf8.count <= maxCredentialBytes,
-              !containsForbiddenControl(trimmed)
+              !containsForbiddenControl(trimmed),
+              !isPlaceholderValue(trimmed)
         else {
-            return false
-        }
-
-        let lower = trimmed.lowercased()
-        if placeholderPrefixes.contains(where: { lower.hasPrefix($0) }) {
             return false
         }
 
@@ -183,15 +272,17 @@ public enum NetdiskSessionValidator {
             let pus = pairs["__pus"] ?? ""
             let puus = pairs["__puus"] ?? ""
             if pus.isEmpty && puus.isEmpty { return false }
-            if placeholderPrefixes.contains(where: { pus.lowercased().hasPrefix($0) || puus.lowercased().hasPrefix($0) }) {
+            if (!pus.isEmpty && isPlaceholderValue(pus)) || (!puus.isEmpty && isPlaceholderValue(puus)) {
                 return false
             }
             return true
 
         case "baidu":
-            let pairs = parseCookiePairs(trimmed)
+            let cookieStr = extractCookieHeader(driveKey: key, credential: trimmed)
+            guard !cookieStr.isEmpty, !containsForbiddenControl(cookieStr) else { return false }
+            let pairs = parseCookiePairs(cookieStr)
             guard let bduss = pairs["BDUSS"], bduss.count >= 6 else { return false }
-            if placeholderPrefixes.contains(where: { bduss.lowercased().hasPrefix($0) }) { return false }
+            if isPlaceholderValue(bduss) { return false }
             return true
 
         case "ali":
@@ -206,37 +297,250 @@ public enum NetdiskSessionValidator {
             let cid = pairs["CID"] ?? pairs["cid"] ?? ""
             let seid = pairs["SEID"] ?? pairs["seid"] ?? ""
             guard uid.count >= 4, cid.count >= 6, seid.count >= 8 else { return false }
+            if isPlaceholderValue(uid) || isPlaceholderValue(cid) || isPlaceholderValue(seid) { return false }
             return true
+
+        case "xunlei":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["sessionid", "userid", "xunlei_session", "credentials"],
+                tokenPrefixes: ["xunlei_token=", "xl_token=", "xunlei_cookie="]
+            )
+
+        case "guangya":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["session", "sessionid", "token", "access_token", "gy_session", "uid"],
+                tokenPrefixes: ["guangya_token=", "gy_token=", "guangya_cookie="]
+            )
+
+        case "tianyi":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["cookie_login_user", "session_key", "jsessionid", "sson", "cookie_login_update"],
+                tokenPrefixes: ["tianyi_token=", "ty_token=", "189_token=", "tianyi_cookie=", "189_cookie="]
+            )
+
+        case "yidong":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["orches-c-token", "orches-c-account", "orches-i-account-encrypt", "authorization", "jsessionid"],
+                tokenPrefixes: ["yidong_token=", "yd_token=", "139_token=", "yidong_cookie=", "139_cookie="],
+                allowBasicAuth: true
+            )
+
+        case "pan123":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["authortoken", "ssotoken", "authorization", "uid", "token"],
+                tokenPrefixes: ["pan123_token=", "123_token=", "pan123_cookie=", "123_cookie="]
+            )
+
+        case "pikpak":
+            return validateFlexibleSessionCredential(
+                trimmed,
+                driveKey: key,
+                preferredCookieKeys: ["refresh_token", "access_token", "authorization", "session", "token"],
+                tokenPrefixes: ["pikpak_token=", "pikpak_cookie="]
+            )
 
         default:
             return false
         }
     }
 
+    private static func validateFlexibleSessionCredential(
+        _ raw: String,
+        driveKey: String,
+        preferredCookieKeys: Set<String>,
+        tokenPrefixes: [String],
+        allowBasicAuth: Bool = false
+    ) -> Bool {
+        let extracted = extractCleanCredential(driveKey: driveKey, credential: raw)
+        guard !extracted.isEmpty,
+              extracted.utf8.count <= maxCredentialBytes,
+              !containsForbiddenControl(extracted),
+              !isPlaceholderValue(extracted)
+        else {
+            return false
+        }
+
+        // Check Bearer / Basic Authorization tokens
+        let lowerExtracted = extracted.lowercased()
+        if lowerExtracted.hasPrefix("bearer ") {
+            let tok = String(extracted.dropFirst("bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return isUsableOpaqueToken(tok, minLength: 16)
+        }
+        if allowBasicAuth && lowerExtracted.hasPrefix("basic ") {
+            let tok = String(extracted.dropFirst("basic ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return isUsableOpaqueToken(tok, minLength: 12)
+        }
+
+        // Strip explicit `<drive>_token=` prefixes
+        for prefix in tokenPrefixes {
+            if lowerExtracted.hasPrefix(prefix) {
+                let rest = String(extracted.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if isUsableOpaqueToken(rest, minLength: 16) {
+                    return true
+                }
+                if hasUsableCookieHeader(rest, preferredKeys: preferredCookieKeys) {
+                    return true
+                }
+                return false
+            }
+        }
+
+        // Check browser Cookie string (`k1=v1; k2=v2`)
+        if hasUsableCookieHeader(extracted, preferredKeys: preferredCookieKeys) {
+            return true
+        }
+
+        // Check raw refresh / access / JWT token
+        return isUsableOpaqueToken(extracted, minLength: 16)
+    }
+
+    private static func hasUsableCookieHeader(_ cookieStr: String, preferredKeys: Set<String>) -> Bool {
+        let cleaned = stripCookieHeaderPrefix(cookieStr)
+        guard !cleaned.isEmpty, !containsForbiddenControl(cleaned), cleaned.contains("=") else { return false }
+        let pairs = parseCookiePairs(cleaned)
+        guard !pairs.isEmpty else { return false }
+        for (k, v) in pairs {
+            if isPlaceholderValue(v) || containsForbiddenControl(v) {
+                continue
+            }
+            if preferredKeys.contains(k.lowercased()) && v.count >= 6 {
+                return true
+            }
+        }
+        if cleaned.count >= 12 {
+            for (k, v) in pairs {
+                if k.count >= 2 && v.count >= 8 && !isPlaceholderValue(v) && !containsForbiddenControl(v) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isUsableOpaqueToken(_ token: String, minLength: Int) -> Bool {
+        guard token.count >= minLength,
+              token.count <= 16_384,
+              !containsForbiddenControl(token),
+              !isPlaceholderValue(token),
+              !token.contains(" "),
+              !token.contains("\t"),
+              !token.contains(";"),
+              !token.contains("\""),
+              !token.contains("{"),
+              !token.contains("}")
+        else {
+            return false
+        }
+        // Reject key=value cookie fragments mistakenly passed as raw tokens, while allowing Base64 `=` suffix padding
+        let trimmedPadding = token.trimmingCharacters(in: CharacterSet(charactersIn: "="))
+        if trimmedPadding.contains("=") {
+            return false
+        }
+        return !trimmedPadding.isEmpty
+    }
+
     public static func normalizeCredential(driveKey: String, rawCredential: String) -> String {
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
         let trimmed = rawCredential.trimmingCharacters(in: .whitespacesAndNewlines)
         if key == "ali", let token = extractAliRefreshToken(from: trimmed) {
             return "ali_token=\(token)"
         }
+        if trimmed.lowercased().hasPrefix("cookie:") {
+            return stripCookieHeaderPrefix(trimmed)
+        }
+        if trimmed.lowercased().hasPrefix("bearer ") {
+            let tok = String(trimmed.dropFirst("bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tok.isEmpty { return "Bearer \(tok)" }
+        }
+        if trimmed.lowercased().hasPrefix("basic ") {
+            let tok = String(trimmed.dropFirst("basic ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tok.isEmpty { return "Basic \(tok)" }
+        }
         return trimmed
     }
 
+    public static func validateCredential(driveKey: String, rawCredential: String) throws -> String {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let provider = NetdiskProvider.fromKey(rawKey) else {
+            throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
+        }
+        let canonical = provider.rawValue
+        guard isUsable(driveKey: canonical, credential: rawCredential) else {
+            throw MarcoError.invalidFormat("网盘凭据格式无效或缺少核心会话字段")
+        }
+        return normalizeCredential(driveKey: canonical, rawCredential: rawCredential)
+    }
+
     public static func extractCookieHeader(driveKey: String, credential: String) -> String {
-        let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = stripCookieHeaderPrefix(credential)
         if trimmed.hasPrefix("{"),
            let data = trimmed.data(using: .utf8),
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let nestedCookie = (json["cookie"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !nestedCookie.isEmpty
         {
-            return nestedCookie
+            return stripCookieHeaderPrefix(nestedCookie)
         }
         return trimmed
     }
 
+    public static func extractCleanCredential(driveKey: String, credential: String) -> String {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let trimmed = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        if key == "ali" {
+            return extractAliRefreshToken(from: trimmed) ?? ""
+        }
+
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            let preferredFields = (key == "pikpak")
+                ? ["refresh_token", "refreshToken", "token", "access_token", "accessToken", "authorization", "cookie"]
+                : ["cookie", "token", "refresh_token", "refreshToken", "access_token", "accessToken", "authorization"]
+            for field in preferredFields {
+                if let val = (json[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty
+                {
+                    return stripCookieHeaderPrefix(val)
+                }
+            }
+        }
+
+        let clean = stripCookieHeaderPrefix(trimmed)
+        if key == "pikpak", clean.lowercased().hasPrefix("pikpak_token=") {
+            return String(clean.dropFirst("pikpak_token=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return clean
+    }
+
     public static func extractAliRefreshToken(from credential: String) -> String? {
         var token = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        if token.hasPrefix("{"),
+           let data = token.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            for field in ["refresh_token", "refreshToken", "token", "ali_token"] {
+                if let nested = (json[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !nested.isEmpty {
+                    token = nested
+                    break
+                }
+            }
+        }
         if token.lowercased().hasPrefix("ali_token=") {
             token = String(token.dropFirst("ali_token=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -251,8 +555,7 @@ public enum NetdiskSessionValidator {
               !token.contains("\r"),
               !token.contains("\n")
         else { return nil }
-        let lower = token.lowercased()
-        if placeholderPrefixes.contains(where: { lower.hasPrefix($0) }) { return nil }
+        if isPlaceholderValue(token) { return nil }
         if isLegacyAliBizExtEnvelope(token) { return nil }
         return token
     }
@@ -299,8 +602,8 @@ private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
     }
 }
 
-/// Native QR authentication service supporting all 5 netdisks:
-/// Quark, UC, Baidu, AliyunDrive, and 115.
+/// Native QR & web-auth service supporting all 11 netdisks:
+/// Quark, UC, AliyunDrive, Baidu, 115, Xunlei, Guangya, Tianyi, Yidong, 123Pan, and PikPak.
 public final class NetdiskService: @unchecked Sendable {
     public static let desktopChromeUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -331,7 +634,8 @@ public final class NetdiskService: @unchecked Sendable {
     ) -> [String] {
         let trimmed = qrContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
         let parsed = URLComponents(string: trimmed)
         let token = parsed?.queryItems?.first(where: { $0.name == "token" })?.value ?? ""
 
@@ -374,7 +678,9 @@ public final class NetdiskService: @unchecked Sendable {
     }
 
     public static func buildNativeWebAuthUrl(driveKey: String, qrContent: String = "") -> String {
-        switch driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        switch key {
         case "baidu":
             return "https://wappass.baidu.com/passport/?login&tpl=netdisk&authsite=1&overseas=1&smsLoginLink=1&display=mobile&realName=1&force=true&u=https%3A%2F%2Fwww.baidu.com"
         case "ali":
@@ -385,6 +691,18 @@ public final class NetdiskService: @unchecked Sendable {
             return "https://drive.uc.cn/"
         case "115":
             return "https://115.com/"
+        case "xunlei":
+            return "https://pan.xunlei.com/"
+        case "guangya":
+            return "https://pan.guangyapan.com/"
+        case "tianyi":
+            return "https://cloud.189.cn/"
+        case "yidong":
+            return "https://caiyun.139.com/"
+        case "pan123":
+            return "https://www.123pan.com/"
+        case "pikpak":
+            return "https://mypikpak.com/"
         default:
             return qrContent.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -427,23 +745,31 @@ public final class NetdiskService: @unchecked Sendable {
     }
 
     public func startQrSession(driveKey: String) async throws -> NetdiskQrSession {
-        switch driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        switch key {
         case "quark": return try await startQuarkQrSession()
         case "uc": return try await startUcQrSession()
         case "baidu": return try await startBaiduQrSession()
         case "ali": return try await startAliQrSession()
         case "115": return try await start115QrSession()
+        case "xunlei", "guangya", "tianyi", "yidong", "pan123", "pikpak":
+            throw MarcoError.unsupported("该网盘请使用内置网页登录或粘贴会话 Cookie / Token 授权")
         default: throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
         }
     }
 
     public func pollQrSession(_ qrSession: NetdiskQrSession) async -> NetdiskPollResult {
-        switch qrSession.driveKey.lowercased() {
+        let rawKey = qrSession.driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        switch key {
         case "quark": return await pollQuarkQrSession(qrSession)
         case "uc": return await pollUcQrSession(qrSession)
         case "baidu": return await pollBaiduQrSession(qrSession)
         case "ali": return await pollAliQrSession(qrSession)
         case "115": return await poll115QrSession(qrSession)
+        case "xunlei", "guangya", "tianyi", "yidong", "pan123", "pikpak":
+            return NetdiskPollResult(state: .error, message: "该网盘请使用网页登录或手动粘贴凭据")
         default: return NetdiskPollResult(state: .error, message: "未知的网盘会话类型")
         }
     }

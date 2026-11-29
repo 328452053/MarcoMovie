@@ -563,6 +563,29 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
             return
         }
         let segments = comps.path.split(separator: "/").map(String.init)
+        if let firstSeg = segments.first?.lowercased(),
+           firstSeg == "file",
+           !segments.contains(where: { $0 == "." || $0 == ".." })
+        {
+            var virtualUrl = "http://127.0.0.1:9978\(comps.path)"
+            if let query = comps.percentEncodedQuery, !query.isEmpty {
+                virtualUrl += "?\(query)"
+            }
+            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: virtualUrl) {
+                let decoded = PythonProxyDecodedResponse(
+                    statusCode: 200,
+                    contentType: virtual.contentType,
+                    body: virtual.data
+                )
+                sendDecodedResponse(
+                    decoded,
+                    method: method,
+                    requestRange: rawHeaders["range"],
+                    connection: connection
+                )
+                return
+            }
+        }
         guard segments.count >= 3,
               segments[0] == "_spider",
               !segments.contains(where: { $0 == "." || $0 == ".." })
@@ -767,6 +790,45 @@ public actor PythonSourceHost {
         transport.capabilities()
     }
 
+    public static func virtualLocalConfigResponse(for urlString: String) -> VirtualLocalConfigPayload? {
+        NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString)
+    }
+
+    public func syncNetdiskSandboxFiles(from storage: IOSStorageManager? = nil) {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let stateDir = caches.appendingPathComponent("MarcoMovieIOS/python-state", isDirectory: true)
+        let activeCreds: [String: String]
+        let combinedObj: [String: Any]
+        if let storage = storage {
+            activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
+            combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
+        } else {
+            activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap()
+            combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject()
+        }
+        let tokenUrl = stateDir.appendingPathComponent("token.json")
+        let wexUrl = stateDir.appendingPathComponent("wexfnwconfig.json")
+        let centerUrl = stateDir.appendingPathComponent("config_center.json")
+        let anyExisting = fm.fileExists(atPath: tokenUrl.path)
+            || fm.fileExists(atPath: wexUrl.path)
+            || fm.fileExists(atPath: centerUrl.path)
+        guard !activeCreds.isEmpty || anyExisting else { return }
+
+        try? fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        if JSONSerialization.isValidJSONObject(combinedObj),
+           let data = try? JSONSerialization.data(withJSONObject: combinedObj, options: [.sortedKeys])
+        {
+            var lineData = data
+            lineData.append(0x0A)
+            try? lineData.write(to: tokenUrl, options: [.atomic])
+            try? lineData.write(to: wexUrl, options: [.atomic])
+            try? lineData.write(to: centerUrl, options: [.atomic])
+        }
+    }
+
     public func ensureSession(
         for site: CmsSite,
         scriptSource: String,
@@ -775,7 +837,22 @@ public actor PythonSourceHost {
         guard transport.isAvailable else {
             throw MarcoError.unsupported("当前轻量模式未嵌入 Python 运行库，请安装完整版 IPA")
         }
-        let sessionKey = "\(site.subscriptionId)|\(site.key)|\(site.api)|\(site.ext.hashValue)"
+        let effectiveSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: site)
+        let effectiveExt: String = {
+            if let raw = effectiveSite.rawExtension, !raw.isEmpty {
+                return (raw == site.rawExtension && effectiveSite.ext != site.ext) ? effectiveSite.ext : raw
+            }
+            return effectiveSite.ext
+        }()
+
+        let credFingerprint: String = {
+            guard !effectiveSite.isEffectivelyPrivate else { return "private" }
+            let map = NetdiskCredentialSyncBridge.activeCredentialMap()
+            guard !map.isEmpty else { return "" }
+            return map.keys.sorted().map { "\($0)=\(map[$0] ?? "")" }.joined(separator: "&")
+        }()
+
+        let sessionKey = "\(effectiveSite.subscriptionId)|\(effectiveSite.key)|\(effectiveSite.api)|\(effectiveExt.hashValue)|\(credFingerprint.hashValue)"
         if let existingId = openSessionsByKey[sessionKey] {
             touchSessionOrder(sessionKey)
             return existingId
@@ -793,12 +870,27 @@ public actor PythonSourceHost {
         }
 
         let entryName = "spider.py"
+        var packageFiles: [String: Data] = [entryName: Data(scriptSource.utf8)]
+        if !effectiveSite.isEffectivelyPrivate {
+            syncNetdiskSandboxFiles()
+            if let tokenPayload = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+                for: "http://127.0.0.1:9978/file/token.json"
+            ), !tokenPayload.data.isEmpty, tokenPayload.data.count <= 512 * 1024 {
+                packageFiles["token.json"] = tokenPayload.data
+            }
+            if let wexPayload = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+                for: "http://127.0.0.1:9978/file/wexfnwconfig.json"
+            ), !wexPayload.data.isEmpty, wexPayload.data.count <= 512 * 1024 {
+                packageFiles["wexfnwconfig.json"] = wexPayload.data
+            }
+        }
+
         let pkg = try PythonPackageDescriptor(
             entryModule: entryName,
-            files: [entryName: Data(scriptSource.utf8)],
-            extensionValue: site.rawExtension ?? site.ext,
-            remoteUrl: site.isHttpApi ? site.api : nil,
-            remoteHeaders: site.headers
+            files: packageFiles,
+            extensionValue: effectiveExt,
+            remoteUrl: effectiveSite.isHttpApi ? effectiveSite.api : nil,
+            remoteHeaders: effectiveSite.headers
         )
         let sessionId = UUID().uuidString.lowercased()
 

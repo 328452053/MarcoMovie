@@ -680,6 +680,11 @@ public final class JsSourceHost: @unchecked Sendable {
     }
 
     private func fetchRemoteModule(url: String, parentUrl: String) async throws -> String {
+        if !site.isEffectivelyPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: url)
+        {
+            return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+        }
         let sameOrigin: Bool = {
             guard let u1 = URL(string: CmsParser.normalizeUrl(parentUrl)),
                   let u2 = URL(string: CmsParser.normalizeUrl(url))
@@ -739,18 +744,31 @@ public final class JsSourceHost: @unchecked Sendable {
     }
 
     private func extractEffectiveExtension() -> (Any, String) {
-        var rawExt = site.rawExtension ?? site.ext
-        if site.api == "csp_LocalScript.js",
-           let data = site.ext.data(using: .utf8),
+        let effectiveSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: site)
+        var rawExt: String
+        if let raw = effectiveSite.rawExtension, !raw.isEmpty {
+            rawExt = (raw == site.rawExtension && effectiveSite.ext != site.ext) ? effectiveSite.ext : raw
+        } else {
+            rawExt = effectiveSite.ext
+        }
+        if effectiveSite.api == "csp_LocalScript.js",
+           let data = effectiveSite.ext.data(using: .utf8),
            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let innerExt = obj["ext"]
         {
             if let s = innerExt as? String {
-                rawExt = s
+                rawExt = NetdiskCredentialSyncBridge.injectNetdiskCredentials(
+                    intoRawExt: s,
+                    isPrivate: effectiveSite.isEffectivelyPrivate
+                )
             } else if JSONSerialization.isValidJSONObject(innerExt),
                       let d = try? JSONSerialization.data(withJSONObject: innerExt)
             {
-                rawExt = String(decoding: d, as: UTF8.self)
+                let innerStr = String(decoding: d, as: UTF8.self)
+                rawExt = NetdiskCredentialSyncBridge.injectNetdiskCredentials(
+                    intoRawExt: innerStr,
+                    isPrivate: effectiveSite.isEffectivelyPrivate
+                )
             }
         }
         let trimmed = rawExt.trimmingCharacters(in: .whitespacesAndNewlines)

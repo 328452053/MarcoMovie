@@ -132,55 +132,143 @@ public actor CatpawSourceHost {
         return (url, seq)
     }
 
-    /// Syncs clean raw netdisk credentials into `wexfnwconfig.json`, `config_center.json`,
-    /// and legacy compat text files (`quark_cookie.txt`, `uc_cookie.txt`, `baidu_cookie.txt`,
-    /// `ali_token.txt`, `pan_order.txt`) inside CatPaw's sandbox directory.
-    public func syncNetdiskConfig(from storage: IOSStorageManager) {
+    /// Syncs clean raw netdisk credentials across all 11 netdisk drives into `wexfnwconfig.json`,
+    /// `config_center.json`, `token.json`, `tokentemplate.json` (root and `<bundle>/state/`),
+    /// plus all 11 plain-text credential files and `pan_order.txt`.
+    @discardableResult
+    public func syncNetdiskConfig(from storage: IOSStorageManager) -> Int {
         let fm = FileManager.default
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
 
-        let quarkCookie = Self.extractCleanCookie(driveKey: "quark", raw: storage.netdiskCredential(for: "quark"))
-        let ucCookie = Self.extractCleanCookie(driveKey: "uc", raw: storage.netdiskCredential(for: "uc"))
-        let baiduCookie = Self.extractCleanCookie(driveKey: "baidu", raw: storage.netdiskCredential(for: "baidu"))
-        let aliToken = Self.extractCleanAliToken(raw: storage.netdiskCredential(for: "ali"))
-        let drive115Cookie = Self.extractCleanCookie(driveKey: "115", raw: storage.netdiskCredential(for: "115"))
-        let order = storage.preferences().netdiskDriveOrder
+        let activeMap = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
 
-        let cfgUrl = rootDirectory.appendingPathComponent("wexfnwconfig.json")
-        let centerUrl = rootDirectory.appendingPathComponent("config_center.json")
-        let compatFiles = [
+        func resolveCleanCredential(
+            provider: NetdiskProvider,
+            aliases: [String],
+            isAli: Bool = false,
+            isToken: Bool = false
+        ) -> String {
+            var candidates: [String] = []
+            if let direct = activeMap[provider.rawValue], !direct.isEmpty {
+                candidates.append(direct)
+            }
+            for alias in aliases {
+                if let hit = activeMap[alias], !hit.isEmpty {
+                    candidates.append(hit)
+                }
+            }
+            let directStored = storage.netdiskCredential(for: provider.rawValue)
+            if !directStored.isEmpty {
+                candidates.append(directStored)
+            }
+            for alias in aliases where alias != provider.rawValue {
+                let stored = storage.netdiskCredential(for: alias)
+                if !stored.isEmpty {
+                    candidates.append(stored)
+                }
+            }
+            for raw in candidates {
+                let cleaned: String
+                if isAli {
+                    cleaned = Self.extractCleanAliToken(raw: raw)
+                } else if isToken {
+                    cleaned = Self.extractCleanToken(raw: raw)
+                } else {
+                    cleaned = Self.extractCleanCookie(driveKey: provider.rawValue, raw: raw)
+                }
+                if !cleaned.isEmpty {
+                    return cleaned
+                }
+            }
+            return ""
+        }
+
+        let quarkCookie = resolveCleanCredential(provider: .quark, aliases: ["quark", "quark_cookie"])
+        let ucCookie = resolveCleanCredential(provider: .uc, aliases: ["uc", "uc_cookie"])
+        let aliToken = resolveCleanCredential(provider: .ali, aliases: ["ali", "alipan", "aliyundrive", "ali_token"], isAli: true)
+        let baiduCookie = resolveCleanCredential(provider: .baidu, aliases: ["baidu", "baidu_cookie"])
+        let drive115Cookie = resolveCleanCredential(provider: .drive115, aliases: ["115", "drive115", "115_cookie"])
+        let xunleiCookie = resolveCleanCredential(provider: .xunlei, aliases: ["xunlei", "thunder", "xunlei_cookie"])
+        let guangyaCookie = resolveCleanCredential(provider: .guangya, aliases: ["guangya", "guangya_cookie"])
+        let tianyiCookie = resolveCleanCredential(provider: .tianyi, aliases: ["tianyi", "189", "cloud189", "189_cookie", "tianyi_cookie"])
+        let yidongCookie = resolveCleanCredential(provider: .yidong, aliases: ["yidong", "139", "yun139", "139_cookie", "yidong_cookie"])
+        let pan123Cookie = resolveCleanCredential(provider: .pan123, aliases: ["123", "pan123", "123pan", "123_cookie"])
+        let pikpakToken = resolveCleanCredential(provider: .pikpak, aliases: ["pikpak", "pikpak_token", "pikpak_cookie"], isToken: true)
+
+        let rawOrder = storage.preferences().netdiskDriveOrder
+        let order = rawOrder.isEmpty ? NetdiskProvider.defaultOrder.map(\.rawValue) : rawOrder
+
+        let jsonConfigNames = [
+            "wexfnwconfig.json",
+            "config_center.json",
+            "token.json",
+            "tokentemplate.json",
+        ]
+        let compatFiles: [(String, String)] = [
             ("quark_cookie.txt", quarkCookie),
             ("uc_cookie.txt", ucCookie),
-            ("baidu_cookie.txt", baiduCookie),
             ("ali_token.txt", aliToken),
+            ("baidu_cookie.txt", baiduCookie),
+            ("115_cookie.txt", drive115Cookie),
+            ("xunlei_cookie.txt", xunleiCookie),
+            ("guangya_cookie.txt", guangyaCookie),
+            ("189_cookie.txt", tianyiCookie),
+            ("139_cookie.txt", yidongCookie),
+            ("123_cookie.txt", pan123Cookie),
+            ("pikpak_token.txt", pikpakToken),
             ("pan_order.txt", order.joined(separator: ",")),
         ]
 
-        let hasAnyCred = !quarkCookie.isEmpty || !ucCookie.isEmpty || !baiduCookie.isEmpty || !aliToken.isEmpty || !drive115Cookie.isEmpty
-        let anyExisting = fm.fileExists(atPath: cfgUrl.path)
-            || fm.fileExists(atPath: centerUrl.path)
+        let allCredValues = [
+            quarkCookie, ucCookie, aliToken, baiduCookie, drive115Cookie,
+            xunleiCookie, guangyaCookie, tianyiCookie, yidongCookie, pan123Cookie, pikpakToken,
+        ]
+        let hasAnyCred = allCredValues.contains(where: { !$0.isEmpty }) || !activeMap.isEmpty
+        let anyExisting = jsonConfigNames.contains { fm.fileExists(atPath: rootDirectory.appendingPathComponent($0).path) }
             || compatFiles.contains { fm.fileExists(atPath: rootDirectory.appendingPathComponent($0.0).path) }
         if !hasAnyCred && !anyExisting {
-            return
+            return 0
         }
 
-        let payload: [String: Any] = [
-            "pan": [
-                "quark": ["cookie": quarkCookie],
-                "uc": ["cookie": ucCookie],
-                "baidu": ["cookie": baiduCookie],
-                "ali": ["token": aliToken, "cookie": aliToken],
-                "115": ["cookie": drive115Cookie],
-            ],
-            "order": order,
-            "panOrder": order.joined(separator: ","),
-        ]
+        var payload = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
+        var panObj = (payload["pan"] as? [String: Any]) ?? [:]
+        func mergePan(_ key: String, entries: [String: String]) {
+            var existing = (panObj[key] as? [String: Any]) ?? [:]
+            for (k, v) in entries {
+                existing[k] = v
+            }
+            panObj[key] = existing
+        }
+        mergePan("quark", entries: ["cookie": quarkCookie])
+        mergePan("uc", entries: ["cookie": ucCookie])
+        mergePan("baidu", entries: ["cookie": baiduCookie])
+        mergePan("ali", entries: ["token": aliToken, "cookie": aliToken])
+        mergePan("115", entries: ["cookie": drive115Cookie])
+        mergePan("xunlei", entries: ["cookie": xunleiCookie])
+        mergePan("guangya", entries: ["cookie": guangyaCookie])
+        mergePan("tianyi", entries: ["cookie": tianyiCookie])
+        mergePan("189", entries: ["cookie": tianyiCookie])
+        mergePan("yidong", entries: ["cookie": yidongCookie])
+        mergePan("139", entries: ["cookie": yidongCookie])
+        mergePan("123", entries: ["cookie": pan123Cookie])
+        mergePan("pan123", entries: ["cookie": pan123Cookie])
+        mergePan("pikpak", entries: ["token": pikpakToken, "cookie": pikpakToken])
+        payload["pan"] = panObj
+        payload["order"] = order
+        payload["panOrder"] = order.joined(separator: ",")
 
-        if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+        var syncedFileCount = 0
+        if JSONSerialization.isValidJSONObject(payload),
+           let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        {
             var lineData = jsonData
             lineData.append(0x0A)
-            try? lineData.write(to: cfgUrl, options: [.atomic])
-            try? lineData.write(to: centerUrl, options: [.atomic])
+            for name in jsonConfigNames {
+                let target = rootDirectory.appendingPathComponent(name)
+                if (try? lineData.write(to: target, options: [.atomic])) != nil {
+                    syncedFileCount += 1
+                }
+            }
 
             if let children = try? fm.contentsOfDirectory(
                 at: rootDirectory,
@@ -193,8 +281,12 @@ public actor CatpawSourceHost {
                     let stateDir = child.appendingPathComponent("state", isDirectory: true)
                     var stateIsDir: ObjCBool = false
                     if fm.fileExists(atPath: stateDir.path, isDirectory: &stateIsDir), stateIsDir.boolValue {
-                        try? lineData.write(to: stateDir.appendingPathComponent("wexfnwconfig.json"), options: [.atomic])
-                        try? lineData.write(to: stateDir.appendingPathComponent("config_center.json"), options: [.atomic])
+                        for name in jsonConfigNames {
+                            let target = stateDir.appendingPathComponent(name)
+                            if (try? lineData.write(to: target, options: [.atomic])) != nil {
+                                syncedFileCount += 1
+                            }
+                        }
                     }
                 }
             }
@@ -207,9 +299,12 @@ public actor CatpawSourceHost {
                     try? fm.removeItem(at: fileUrl)
                 }
             } else {
-                try? Data(value.utf8).write(to: fileUrl, options: [.atomic])
+                if (try? Data(value.utf8).write(to: fileUrl, options: [.atomic])) != nil {
+                    syncedFileCount += 1
+                }
             }
         }
+        return syncedFileCount
     }
 
     private static func extractCleanCookie(driveKey: String, raw: String) -> String {
@@ -221,6 +316,27 @@ public actor CatpawSourceHost {
             return ""
         }
         return extracted
+    }
+
+    private static func extractCleanToken(raw: String) -> String {
+        var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return "" }
+        if candidate.hasPrefix("{"),
+           let data = candidate.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            candidate = (
+                (json["token"] as? String)
+                    ?? (json["refresh_token"] as? String)
+                    ?? (json["access_token"] as? String)
+                    ?? (json["cookie"] as? String)
+                    ?? ""
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if candidate.hasPrefix("{") && candidate.hasSuffix("}") {
+            return ""
+        }
+        return candidate
     }
 
     private static func extractCleanAliToken(raw: String) -> String {
@@ -338,15 +454,110 @@ public actor CatpawSourceHost {
         body: [String: Any],
         storage: IOSStorageManager? = nil
     ) async throws -> String {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let virtualLookupUrl: String? = {
+            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(trimmedPath) {
+                return trimmedPath
+            }
+            let lower = trimmedPath.lowercased()
+            if lower.hasPrefix("/file/") {
+                return "http://127.0.0.1:9978\(trimmedPath)"
+            }
+            if lower.hasPrefix("file/") {
+                return "http://127.0.0.1:9978/\(trimmedPath)"
+            }
+            if let bodyUrl = body["url"] as? String,
+               NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(bodyUrl)
+            {
+                return bodyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return nil
+        }()
+        if let lookupUrl = virtualLookupUrl {
+            let virtual: VirtualLocalConfigPayload?
+            if let storage = storage {
+                virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl, storage: storage)
+            } else {
+                virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl)
+            }
+            if let virtual = virtual {
+                return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+            }
+        }
+
+        var effectiveBody = body
+        if var siteDict = effectiveBody["site"] as? [String: Any] {
+            let siteKey = (siteDict["key"] as? String) ?? ""
+            let siteName = (siteDict["name"] as? String) ?? ""
+            let siteApi = (siteDict["api"] as? String) ?? ""
+            let siteType = (siteDict["type"] as? NSNumber)?.intValue ?? 3
+            let siteGroup = (siteDict["group"] as? String) ?? "默认分组"
+            let siteIsPrivate = (siteDict["isPrivate"] as? Bool) ?? false
+            let siteJar = (siteDict["jar"] as? String) ?? ""
+            let siteSpider = (siteDict["spider"] as? String) ?? ""
+
+            let rawExtString: String
+            let wasExtDict: Bool
+            if let s = siteDict["ext"] as? String {
+                rawExtString = s
+                wasExtDict = false
+            } else if let obj = siteDict["ext"],
+                      !(obj is NSNull),
+                      JSONSerialization.isValidJSONObject(obj),
+                      let d = try? JSONSerialization.data(withJSONObject: obj)
+            {
+                rawExtString = String(decoding: d, as: UTF8.self)
+                wasExtDict = obj is [String: Any]
+            } else {
+                rawExtString = ""
+                wasExtDict = false
+            }
+
+            let tempSite = CmsSite(
+                key: siteKey,
+                name: siteName,
+                type: siteType,
+                api: siteApi,
+                ext: rawExtString,
+                rawExtension: rawExtString.isEmpty ? nil : rawExtString,
+                jar: siteJar,
+                spider: siteSpider,
+                group: siteGroup,
+                isPrivate: siteIsPrivate
+            )
+            let injectedSite: CmsSite
+            if let storage = storage {
+                injectedSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: tempSite, storage: storage)
+            } else {
+                injectedSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: tempSite)
+            }
+            let injectedExt: String
+            if let raw = injectedSite.rawExtension, !raw.isEmpty {
+                injectedExt = (raw == tempSite.rawExtension && injectedSite.ext != tempSite.ext) ? injectedSite.ext : raw
+            } else {
+                injectedExt = injectedSite.ext
+            }
+            if wasExtDict,
+               let data = injectedExt.data(using: .utf8),
+               let parsedObj = try? JSONSerialization.jsonObject(with: data)
+            {
+                siteDict["ext"] = parsedObj
+            } else {
+                siteDict["ext"] = injectedExt
+            }
+            siteDict.removeValue(forKey: "isPrivate")
+            effectiveBody["site"] = siteDict
+        }
+
         let base = try await ensureRunning(storage: storage)
-        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
+        let cleanPath = trimmedPath.hasPrefix("/") ? trimmedPath : "/\(trimmedPath)"
         guard let url = URL(string: base.absoluteString + cleanPath) else {
             throw MarcoError.invalidFormat("无效的 CatPaw 接口路径")
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         req.httpMethod = "POST"
         req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.httpBody = try JSONSerialization.data(withJSONObject: effectiveBody)
 
         do {
             let (data, resp) = try await session.marcoData(for: req)

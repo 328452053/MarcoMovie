@@ -239,7 +239,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         contentView.addSubview(subtitleLabel)
 
         let aspect = posterContainer.heightAnchor.constraint(equalTo: posterContainer.widthAnchor, multiplier: 1.5)
-        aspect.priority = .defaultHigh
+        aspect.priority = UILayoutPriority(999)
         let fillW = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.05)
         progressWidthConstraint = fillW
 
@@ -728,16 +728,20 @@ private final class DownloadEpisodeRowCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Personal Resource Library Tile Cell
+// MARK: - Personal Resource Library Tile Cell (Bento Card + Full-Width Quick-Add Strip)
 
 private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "ResourceHubTileCell"
 
     private let card = UIView()
-    private let iconBadge = MarcoGradientSquircleView(cornerRadius: 12, iconSize: 26)
+    private let iconBadge = MarcoGradientSquircleView(cornerRadius: 14, iconSize: 36)
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let statusPill = UILabel()
+
+    private var bentoConstraints: [NSLayoutConstraint] = []
+    private var stripConstraints: [NSLayoutConstraint] = []
+    private var isBentoLayout: Bool = true
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -761,18 +765,22 @@ private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteract
         card.addSubview(iconBadge)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.font = MarcoTypography.bodySemibold
         titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
 
         statusPill.translatesAutoresizingMaskIntoConstraints = false
         statusPill.font = MarcoTypography.badge
         statusPill.textAlignment = .center
-        statusPill.applyContinuousCorners(8)
+        statusPill.applyContinuousCorners(10)
+        statusPill.setContentHuggingPriority(.required, for: .horizontal)
         statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         card.addSubview(titleLabel)
@@ -785,23 +793,84 @@ private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteract
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            iconBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            iconBadge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-            iconBadge.widthAnchor.constraint(equalToConstant: 42),
-            iconBadge.heightAnchor.constraint(equalToConstant: 42),
+            iconBadge.widthAnchor.constraint(equalToConstant: 52),
+            iconBadge.heightAnchor.constraint(equalToConstant: 52),
 
+            statusPill.heightAnchor.constraint(equalToConstant: 22),
+        ])
+
+        let bentoSubtitleBottom = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -8)
+        bentoSubtitleBottom.priority = UILayoutPriority(950)
+
+        bentoConstraints = [
+            iconBadge.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
+            iconBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+
+            statusPill.topAnchor.constraint(equalTo: card.topAnchor, constant: 13),
             statusPill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            statusPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            statusPill.heightAnchor.constraint(equalToConstant: 20),
+            statusPill.leadingAnchor.constraint(greaterThanOrEqualTo: iconBadge.trailingAnchor, constant: 8),
 
-            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
-            titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -8),
+            titleLabel.topAnchor.constraint(equalTo: iconBadge.bottomAnchor, constant: 10),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
             subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-        ])
+            subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            bentoSubtitleBottom,
+        ]
+
+        let stripSubtitleBottom = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10)
+        stripSubtitleBottom.priority = UILayoutPriority(950)
+
+        stripConstraints = [
+            iconBadge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            iconBadge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+
+            statusPill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+            statusPill.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -10),
+
+            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
+            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -10),
+            stripSubtitleBottom,
+        ]
+
+        NSLayoutConstraint.activate(bentoConstraints)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.card.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.97, y: 0.97)
+                    : .identity
+                self.card.alpha = self.isHighlighted ? 0.88 : 1.0
+            }
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            card.applyHairlineBorder(color: MarcoColors.hairlineBorder.resolvedColor(with: traitCollection))
+        }
+    }
+
+    private func applyLayoutStyle(bento: Bool) {
+        guard bento != isBentoLayout else { return }
+        isBentoLayout = bento
+        if bento {
+            NSLayoutConstraint.deactivate(stripConstraints)
+            NSLayoutConstraint.activate(bentoConstraints)
+        } else {
+            NSLayoutConstraint.deactivate(bentoConstraints)
+            NSLayoutConstraint.activate(stripConstraints)
+        }
     }
 
     func configure(
@@ -811,9 +880,10 @@ private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteract
         statusText: String,
         active: Bool
     ) {
+        applyLayoutStyle(bento: true)
         titleLabel.text = title
         subtitleLabel.text = subtitle
-        iconBadge.configure(brand: brand, iconSize: 26, cornerRadius: 12)
+        iconBadge.configure(brand: brand, iconSize: 36, cornerRadius: 14)
         applyCardStatus(statusText: statusText, active: active, isDashedAddCard: false)
     }
 
@@ -827,15 +897,16 @@ private final class ResourceHubTileCell: UICollectionViewCell, UIPointerInteract
         active: Bool,
         isDashedAddCard: Bool = false
     ) {
+        applyLayoutStyle(bento: false)
         titleLabel.text = title
         subtitleLabel.text = subtitle
-        let glyph = MarcoSymbols.image(symbol, pointSize: 19, weight: .semibold, hierarchicalColor: .white)
+        let glyph = MarcoSymbols.image(symbol, pointSize: 22, weight: .semibold, hierarchicalColor: .white)
         iconBadge.configure(
             colorStart: colorStart,
             colorEnd: colorEnd,
             image: glyph,
-            iconSize: 24,
-            cornerRadius: 12
+            iconSize: 28,
+            cornerRadius: 14
         )
         applyCardStatus(statusText: statusText, active: active, isDashedAddCard: isDashedAddCard)
     }
@@ -923,6 +994,8 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
     private var activeSegment: LibrarySegment = .favorites
     private var cachedDownloads: [DownloadTask] = []
     private var expandedSeriesKeys: Set<String> = []
+    private var lastGridDensity: String = ""
+    private var lastCardSubtitleMode: String = ""
 
     public var pageTitleTopViewForTesting: UIView {
         inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
@@ -969,6 +1042,10 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
+        let initialPrefs = store.storage.preferences()
+        lastGridDensity = initialPrefs.gridDensity
+        lastCardSubtitleMode = initialPrefs.cardSubtitleMode
+
         setupSegmentHeader()
         setupCollectionView()
         if #available(iOS 15.0, *) {
@@ -983,6 +1060,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
         segmentedControl.selectedSegmentIndex = activeSegment.rawValue
         reloadData()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshLayoutForAppearancePreferencesIfNeeded()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -1089,7 +1171,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 let cols = isRegular ? max(4, min(6, Int(availW / 162), baseRegularCols)) : baseCompactCols
                 let spacing: CGFloat = isRegular ? 16 : 12
                 let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-                let itemH = itemW * 1.5 + (sectionKind == .history ? 46 : 56)
+                let itemH = itemW * 1.5 + (sectionKind == .history ? 46 : 68)
 
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
@@ -1118,29 +1200,48 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 sec.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: margin, bottom: 20, trailing: margin)
                 return sec
 
-            case .personalNetdisks, .mediaServers, .quickAdd:
-                let cols = (sectionKind == .quickAdd) ? 1 : (isRegular ? 2 : 1)
+            case .personalNetdisks, .mediaServers:
+                let cols = isRegular ? (availW >= 780 ? 4 : 3) : 2
+                let cardHeight: CGFloat = isRegular ? 128 : 122
                 let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(74))
+                    layoutSize: NSCollectionLayoutSize(
+                        widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
+                        heightDimension: .absolute(cardHeight)
+                    )
                 )
                 let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(74)),
+                    layoutSize: NSCollectionLayoutSize(
+                        widthDimension: .fractionalWidth(1.0),
+                        heightDimension: .absolute(cardHeight)
+                    ),
                     subitem: item,
                     count: cols
                 )
                 group.interItemSpacing = .fixed(12)
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = 10
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: margin, bottom: 16, trailing: margin)
-                if sectionKind != .quickAdd {
-                    sec.boundarySupplementaryItems = [
-                        NSCollectionLayoutBoundarySupplementaryItem(
-                            layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(38)),
-                            elementKind: ShelfHeaderReusableView.elementKind,
-                            alignment: .top
-                        ),
-                    ]
-                }
+                sec.interGroupSpacing = 12
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: margin, bottom: 18, trailing: margin)
+                sec.boundarySupplementaryItems = [
+                    NSCollectionLayoutBoundarySupplementaryItem(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(38)),
+                        elementKind: ShelfHeaderReusableView.elementKind,
+                        alignment: .top
+                    ),
+                ]
+                return sec
+
+            case .quickAdd:
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(76))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(76)),
+                    subitem: item,
+                    count: 1
+                )
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.interGroupSpacing = 12
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 20, trailing: margin)
                 return sec
             }
         }
@@ -1220,6 +1321,59 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         return store.headers(forSiteKey: group.siteKey)
     }
 
+    private func favoriteSubtitle(for fav: FavoriteItem, mode: String) -> String? {
+        let trimmedRemarks = fav.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case "none":
+            return nil
+        case "site":
+            if let resolved = store.storage.resolveSite(matching: fav.site, in: store.visibleAvailableSites()) {
+                let siteName = resolved.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !siteName.isEmpty {
+                    return siteName
+                }
+            }
+            #if DEBUG || targetEnvironment(simulator)
+            if store.isSimulatorDemoMode, fav.site == SimulatorDemoFixtures.demoSite.key {
+                return SimulatorDemoFixtures.demoSite.name
+            }
+            #endif
+            let cleanSite = fav.site.trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleanSite.isEmpty ? (trimmedRemarks.isEmpty ? nil : trimmedRemarks) : cleanSite
+        case "year_area":
+            if let matched = store.activeSiteHomeVideos.first(where: { $0.id == fav.id }) {
+                let parts = [matched.year, matched.area]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    return parts.joined(separator: " · ")
+                }
+            }
+            #if DEBUG || targetEnvironment(simulator)
+            if store.isSimulatorDemoMode,
+               let demoVideo = SimulatorDemoFixtures.videos.first(where: { $0.id == fav.id })
+            {
+                let parts = [demoVideo.year, demoVideo.area]
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                if !parts.isEmpty {
+                    return parts.joined(separator: " · ")
+                }
+            }
+            #endif
+            if fav.updated > 0 {
+                let date = Date(timeIntervalSince1970: TimeInterval(fav.updated) / 1000.0)
+                let year = Calendar.current.component(.year, from: date)
+                if year >= 2000 {
+                    return trimmedRemarks.isEmpty ? "\(year) 收藏" : "\(year) · \(trimmedRemarks)"
+                }
+            }
+            return trimmedRemarks.isEmpty ? nil : trimmedRemarks
+        default:
+            return trimmedRemarks.isEmpty ? nil : trimmedRemarks
+        }
+    }
+
     private func configureDataSource() {
         dataSource = UICollectionViewDiffableDataSource<SectionKind, LibraryItem>(
             collectionView: collectionView
@@ -1231,10 +1385,11 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             case .favorite(let fav):
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: PosterCardCell.reuseIdentifier, for: ip) as! PosterCardCell
                 let isPriv = store.config.isPrivateSiteKey(fav.site)
+                let subtitleMode = store.storage.preferences().cardSubtitleMode
                 cell.configure(with: PosterCardModel(
                     id: fav.key,
                     title: fav.title,
-                    subtitle: fav.remarks.isEmpty ? nil : fav.remarks,
+                    subtitle: self.favoriteSubtitle(for: fav, mode: subtitleMode),
                     badge: store.isPrivacySpaceUnlocked && isPriv ? "私密" : nil,
                     posterURL: fav.poster,
                     headers: store.headers(forSiteKey: fav.site),
@@ -1270,7 +1425,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 let loggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
                 cell.configure(
                     title: provider.displayName,
-                    subtitle: loggedIn ? "已登录 · 轻点直接浏览云盘目录树" : "未授权 · 轻点打开配置中心扫码或网页登录",
+                    subtitle: loggedIn ? "已登录 · 浏览云盘目录" : "未授权 · 扫码或网页登录",
                     brand: MarcoResourceBrandIcon.from(provider: provider),
                     statusText: loggedIn ? "已登录" : "去登录",
                     active: loggedIn
@@ -1304,7 +1459,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: ResourceHubTileCell.reuseIdentifier, for: ip) as! ResourceHubTileCell
                 cell.configureCustom(
                     title: "添加资源库",
-                    subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList / 5大网盘 / 订阅",
+                    subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList / 11 大网盘 / 订阅",
                     symbol: "plus",
                     colorStart: MarcoColors.accentTint,
                     colorEnd: MarcoColors.accentTint.withAlphaComponent(0.75),
@@ -1329,9 +1484,9 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
             guard ip.section < sections.count else { return header }
             switch sections[ip.section] {
             case .personalNetdisks:
-                let loggedCount = NetdiskProvider.allCases.filter { self.store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+                let loggedCount = NetdiskProvider.defaultOrder.filter { self.store.storage.isNetdiskLoggedIn($0.rawValue) }.count
                 header.configure(
-                    title: "个人网盘（\(loggedCount)/5）",
+                    title: "个人网盘（\(loggedCount)/\(NetdiskProvider.defaultOrder.count)）",
                     actionTitle: "配置中心",
                     onAction: { [weak self] in
                         guard let self = self else { return }
@@ -1420,7 +1575,40 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
     }
 
+    private func refreshLayoutForAppearancePreferencesIfNeeded() {
+        guard isViewLoaded, collectionView != nil, dataSource != nil else { return }
+        let prefs = store.storage.preferences()
+        let densityChanged = prefs.gridDensity != lastGridDensity
+        let subtitleChanged = prefs.cardSubtitleMode != lastCardSubtitleMode
+        guard densityChanged || subtitleChanged else { return }
+
+        lastGridDensity = prefs.gridDensity
+        lastCardSubtitleMode = prefs.cardSubtitleMode
+
+        collectionView.collectionViewLayout.invalidateLayout()
+        var snapshot = dataSource.snapshot()
+        let itemsToRefresh = snapshot.itemIdentifiers.filter { item in
+            switch item {
+            case .favorite, .history:
+                return true
+            default:
+                return false
+            }
+        }
+        if !itemsToRefresh.isEmpty {
+            if #available(iOS 15.0, *) {
+                snapshot.reconfigureItems(itemsToRefresh)
+            } else {
+                snapshot.reloadItems(itemsToRefresh)
+            }
+            dataSource.apply(snapshot, animatingDifferences: false)
+        }
+        collectionView.collectionViewLayout.invalidateLayout()
+        collectionView.layoutIfNeeded()
+    }
+
     @objc private func handleStateChanged() {
+        refreshLayoutForAppearancePreferencesIfNeeded()
         reloadData()
     }
 
@@ -1494,7 +1682,7 @@ public final class LibraryViewController: UIViewController, UICollectionViewDele
 
         case .personalLibrary:
             snapshot.appendSections([.personalNetdisks])
-            let drives: [NetdiskProvider] = [.quark, .uc, .ali, .baidu, .drive115]
+            let drives = NetdiskProvider.defaultOrder
             snapshot.appendItems(drives.map { .netdisk($0) }, toSection: .personalNetdisks)
 
             var serverItems: [LibraryItem] = store.storage.embyAccounts().map { .emby($0) }

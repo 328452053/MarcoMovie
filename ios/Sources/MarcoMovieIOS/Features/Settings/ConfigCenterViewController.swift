@@ -4,7 +4,7 @@
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Brand Visual Styling for All 5 Personal Netdisks
+// MARK: - Brand Visual Styling for All 11 Personal Netdisks
 
 internal struct NetdiskBrandStyle {
     let provider: NetdiskProvider
@@ -13,6 +13,8 @@ internal struct NetdiskBrandStyle {
     let symbolName: String
     let shortTag: String
     let manualPlaceholder: String
+    let supportsNativeQr: Bool
+    let supportsPersonalBrowse: Bool
 
     static func style(for provider: NetdiskProvider) -> NetdiskBrandStyle {
         switch provider {
@@ -23,7 +25,9 @@ internal struct NetdiskBrandStyle {
                 colorEnd: UIColor(red: 0.36, green: 0.24, blue: 0.88, alpha: 1.0),
                 symbolName: "bolt.circle.fill",
                 shortTag: "夸父4K",
-                manualPlaceholder: "粘贴夸克 Cookie（含 __pus / __puus）…"
+                manualPlaceholder: "粘贴夸克 Cookie（含 __pus / __puus）…",
+                supportsNativeQr: true,
+                supportsPersonalBrowse: true
             )
         case .uc:
             return NetdiskBrandStyle(
@@ -32,7 +36,9 @@ internal struct NetdiskBrandStyle {
                 colorEnd: UIColor(red: 0.88, green: 0.32, blue: 0.12, alpha: 1.0),
                 symbolName: "flame.fill",
                 shortTag: "优汐4K",
-                manualPlaceholder: "粘贴 UC 网盘 Cookie（含 __pus / __puus）…"
+                manualPlaceholder: "粘贴 UC 网盘 Cookie（含 __pus / __puus）…",
+                supportsNativeQr: true,
+                supportsPersonalBrowse: true
             )
         case .ali:
             return NetdiskBrandStyle(
@@ -41,7 +47,9 @@ internal struct NetdiskBrandStyle {
                 colorEnd: UIColor(red: 0.24, green: 0.26, blue: 0.78, alpha: 1.0),
                 symbolName: "icloud.fill",
                 shortTag: "阿狸4K",
-                manualPlaceholder: "粘贴阿里云盘 refresh_token 或 ali_token=…"
+                manualPlaceholder: "粘贴阿里云盘 refresh_token 或 ali_token=…",
+                supportsNativeQr: true,
+                supportsPersonalBrowse: true
             )
         case .baidu:
             return NetdiskBrandStyle(
@@ -50,7 +58,9 @@ internal struct NetdiskBrandStyle {
                 colorEnd: UIColor(red: 0.04, green: 0.34, blue: 0.82, alpha: 1.0),
                 symbolName: "cloud.fill",
                 shortTag: "嘟嘟4K",
-                manualPlaceholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）…"
+                manualPlaceholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）…",
+                supportsNativeQr: true,
+                supportsPersonalBrowse: true
             )
         case .drive115:
             return NetdiskBrandStyle(
@@ -59,7 +69,75 @@ internal struct NetdiskBrandStyle {
                 colorEnd: UIColor(red: 0.05, green: 0.44, blue: 0.46, alpha: 1.0),
                 symbolName: "externaldrive.fill.badge.icloud",
                 shortTag: "115原画",
-                manualPlaceholder: "粘贴 115 Cookie（含 UID / CID / SEID）…"
+                manualPlaceholder: "粘贴 115 Cookie（含 UID / CID / SEID）…",
+                supportsNativeQr: true,
+                supportsPersonalBrowse: true
+            )
+        case .xunlei:
+            return NetdiskBrandStyle(
+                provider: .xunlei,
+                colorStart: UIColor(red: 0.220, green: 0.741, blue: 0.973, alpha: 1.0),
+                colorEnd: UIColor(red: 0.008, green: 0.518, blue: 0.780, alpha: 1.0),
+                symbolName: "bolt.fill",
+                shortTag: "迅雷4K",
+                manualPlaceholder: "粘贴迅雷云盘 Cookie 或 refresh_token / access_token…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
+            )
+        case .guangya:
+            return NetdiskBrandStyle(
+                provider: .guangya,
+                colorStart: UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1.0),
+                colorEnd: UIColor(red: 0.918, green: 0.345, blue: 0.047, alpha: 1.0),
+                symbolName: "sparkles",
+                shortTag: "光鸭4K",
+                manualPlaceholder: "粘贴光鸭网盘 Cookie 或会话 Token…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
+            )
+        case .tianyi:
+            return NetdiskBrandStyle(
+                provider: .tianyi,
+                colorStart: UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0),
+                colorEnd: UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1.0),
+                symbolName: "cloud.fill",
+                shortTag: "天翼189",
+                manualPlaceholder: "粘贴天翼云盘 Cookie（含 COOKIE_LOGIN_USER / SESSIONKEY）…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
+            )
+        case .yidong:
+            return NetdiskBrandStyle(
+                provider: .yidong,
+                colorStart: UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1.0),
+                colorEnd: UIColor(red: 0.055, green: 0.647, blue: 0.914, alpha: 1.0),
+                symbolName: "antenna.radiowaves.left.and.right",
+                shortTag: "移动139",
+                manualPlaceholder: "粘贴移动云盘 Cookie（含 ORCHES-C-TOKEN / authorization）…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
+            )
+        case .pan123:
+            return NetdiskBrandStyle(
+                provider: .pan123,
+                colorStart: UIColor(red: 0.388, green: 0.400, blue: 0.945, alpha: 1.0),
+                colorEnd: UIColor(red: 0.263, green: 0.220, blue: 0.792, alpha: 1.0),
+                symbolName: "tray.full.fill",
+                shortTag: "123云盘",
+                manualPlaceholder: "粘贴 123 云盘 Cookie 或 authorToken…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
+            )
+        case .pikpak:
+            return NetdiskBrandStyle(
+                provider: .pikpak,
+                colorStart: UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0),
+                colorEnd: UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0),
+                symbolName: "paperplane.fill",
+                shortTag: "PikPak",
+                manualPlaceholder: "粘贴 PikPak refresh_token / access_token 或 Cookie…",
+                supportsNativeQr: false,
+                supportsPersonalBrowse: false
             )
         }
     }
@@ -117,6 +195,7 @@ private final class ExpandableNetdiskCardView: UIView {
     var onOpenQrApp: (() -> Void)?
     var onShareQr: ((UIView) -> Void)?
     var onBrowse: (() -> Void)?
+    var onQuickSync: (() -> Void)?
     var onLogout: (() -> Void)?
     var onSaveManual: ((String) -> Void)?
 
@@ -256,10 +335,10 @@ private final class ExpandableNetdiskCardView: UIView {
         divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)).isActive = true
         detailStack.addArrangedSubview(divider)
 
-        // Row 1: Web Auth + QR Login
+        // Row 1: Web Auth (+ QR Login for native-QR providers)
         styleActionPill(
             webAuthButton,
-            title: "网页授权登录",
+            title: brand.supportsNativeQr ? "网页授权登录" : "网页 / 扫码授权登录",
             symbol: "safari.fill",
             fillColor: brand.colorStart,
             foreground: .white
@@ -274,19 +353,22 @@ private final class ExpandableNetdiskCardView: UIView {
             foreground: MarcoColors.primaryText
         )
         qrAuthButton.addTarget(self, action: #selector(handleStartQr), for: .touchUpInside)
+        qrAuthButton.isHidden = !brand.supportsNativeQr
 
         actionRowPrimary.axis = .horizontal
         actionRowPrimary.distribution = .fillEqually
         actionRowPrimary.spacing = 10
         actionRowPrimary.addArrangedSubview(webAuthButton)
-        actionRowPrimary.addArrangedSubview(qrAuthButton)
+        if brand.supportsNativeQr {
+            actionRowPrimary.addArrangedSubview(qrAuthButton)
+        }
         detailStack.addArrangedSubview(actionRowPrimary)
 
-        // Row 2: Browse + Logout (visible when logged in)
+        // Row 2: Browse (or Sync to Subscriptions for extended drives) + Logout (visible when logged in)
         styleActionPill(
             browseButton,
-            title: "浏览网盘文件",
-            symbol: "folder.fill",
+            title: brand.supportsPersonalBrowse ? "浏览网盘文件" : "同步至订阅源",
+            symbol: brand.supportsPersonalBrowse ? "folder.fill" : "arrow.triangle.2.circlepath",
             fillColor: MarcoColors.accentTint.withAlphaComponent(0.14),
             foreground: MarcoColors.accentTint
         )
@@ -597,7 +679,11 @@ private final class ExpandableNetdiskCardView: UIView {
 
     @objc private func handleBrowse() {
         MarcoHaptics.selection()
-        onBrowse?()
+        if brand.supportsPersonalBrowse {
+            onBrowse?()
+        } else {
+            onQuickSync?()
+        }
     }
 
     @objc private func handleLogout() {
@@ -620,10 +706,12 @@ private final class ExpandableNetdiskCardView: UIView {
     }
 }
 
-// MARK: - Unified Config Center View Controller (1:1 Flutter netdisk_sheet.dart)
+// MARK: - Unified Config Center View Controller (All 11 Mainstream Drives & Chain C One-Tap Sync)
 
 public final class ConfigCenterViewController: UIViewController {
-    private static let displayProviders: [NetdiskProvider] = [.quark, .uc, .ali, .baidu, .drive115]
+    private static var displayProviders: [NetdiskProvider] {
+        NetdiskProvider.defaultOrder
+    }
 
     private let store: AppStateStore
     private let initialDriveFilter: NetdiskProvider?
@@ -641,12 +729,19 @@ public final class ConfigCenterViewController: UIViewController {
     private let summaryTitleLabel = UILabel()
     private let summaryStatsLabel = UILabel()
     private let prioritySummaryLabel = UILabel()
+    private let syncAllButton = UIButton(type: .system)
+    private let syncReceiptBanner = UIView()
+    private let syncReceiptLabel = UILabel()
     private let priorityButton = UIButton(type: .system)
     private let lanTransferButton = UIButton(type: .system)
     private let validateAllButton = UIButton(type: .system)
 
-    // Filter Segmented Control
-    private let filterSegment = UISegmentedControl(items: ["全部", "夸克", "UC", "阿里", "百度", "115"])
+    // Horizontal Scrollable Filter Pill Strip ("全部" + 11 Drives)
+    private let filterScrollView = UIScrollView()
+    private let filterPillStack = UIStackView()
+    private var selectedFilterProvider: NetdiskProvider?
+    private var filterAllPillButton: UIButton?
+    private var filterProviderPillButtons: [NetdiskProvider: UIButton] = [:]
 
     private var driveCards: [NetdiskProvider: ExpandableNetdiskCardView] = [:]
     private var expandedProviders: Set<NetdiskProvider> = []
@@ -745,6 +840,10 @@ public final class ConfigCenterViewController: UIViewController {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateContentHorizontalMargins()
+        }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateFilterPillStyles()
+            syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
         }
     }
 
@@ -880,7 +979,64 @@ public final class ConfigCenterViewController: UIViewController {
         prioritySummaryLabel.textColor = MarcoColors.accentTint
         prioritySummaryLabel.numberOfLines = 2
 
-        configureSummaryPill(priorityButton, title: "线路排序", symbol: "arrow.up.arrow.down", primary: true)
+        // Chain C Prominent One-Tap Full-Chain Cookie Sync CTA
+        syncAllButton.translatesAutoresizingMaskIntoConstraints = false
+        syncAllButton.accessibilityIdentifier = "marco.config_center.sync_all_button"
+        syncAllButton.setTitle(" 一键同步 Cookie 至全部订阅源", for: .normal)
+        syncAllButton.setTitleColor(.white, for: .normal)
+        syncAllButton.tintColor = .white
+        syncAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        syncAllButton.titleLabel?.numberOfLines = 1
+        syncAllButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        syncAllButton.titleLabel?.minimumScaleFactor = 0.85
+        syncAllButton.setImage(
+            MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 14, weight: .semibold, hierarchicalColor: .white),
+            for: .normal
+        )
+        syncAllButton.backgroundColor = MarcoColors.accentTint
+        syncAllButton.applyContinuousCorners(12)
+        syncAllButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)
+        syncAllButton.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        syncAllButton.addTarget(self, action: #selector(syncAllNetdiskCredentialsTapped), for: .touchUpInside)
+
+        // Inline Verification Receipt Banner (shown after one-tap or automatic sync)
+        syncReceiptBanner.translatesAutoresizingMaskIntoConstraints = false
+        syncReceiptBanner.accessibilityIdentifier = "marco.config_center.sync_receipt_banner"
+        syncReceiptBanner.backgroundColor = MarcoColors.success.withAlphaComponent(0.13)
+        syncReceiptBanner.applyContinuousCorners(10)
+        syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
+        syncReceiptBanner.isHidden = true
+
+        let receiptIcon = UIImageView(image: MarcoSymbols.image(
+            "checkmark.circle.fill",
+            pointSize: 15,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.success
+        ))
+        receiptIcon.translatesAutoresizingMaskIntoConstraints = false
+        receiptIcon.contentMode = .scaleAspectFit
+        receiptIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        syncReceiptLabel.translatesAutoresizingMaskIntoConstraints = false
+        syncReceiptLabel.font = MarcoTypography.caption
+        syncReceiptLabel.textColor = MarcoColors.primaryText
+        syncReceiptLabel.numberOfLines = 0
+
+        syncReceiptBanner.addSubview(receiptIcon)
+        syncReceiptBanner.addSubview(syncReceiptLabel)
+        NSLayoutConstraint.activate([
+            receiptIcon.leadingAnchor.constraint(equalTo: syncReceiptBanner.leadingAnchor, constant: 10),
+            receiptIcon.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 9),
+            receiptIcon.widthAnchor.constraint(equalToConstant: 16),
+            receiptIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            syncReceiptLabel.leadingAnchor.constraint(equalTo: receiptIcon.trailingAnchor, constant: 8),
+            syncReceiptLabel.trailingAnchor.constraint(equalTo: syncReceiptBanner.trailingAnchor, constant: -10),
+            syncReceiptLabel.topAnchor.constraint(equalTo: syncReceiptBanner.topAnchor, constant: 8),
+            syncReceiptLabel.bottomAnchor.constraint(equalTo: syncReceiptBanner.bottomAnchor, constant: -8),
+        ])
+
+        configureSummaryPill(priorityButton, title: "线路排序", symbol: "arrow.up.arrow.down", primary: false)
         priorityButton.addTarget(self, action: #selector(openDrivePriorityTapped), for: .touchUpInside)
 
         configureSummaryPill(lanTransferButton, title: "扫码快传", symbol: "qrcode.viewfinder", primary: false)
@@ -897,6 +1053,8 @@ public final class ConfigCenterViewController: UIViewController {
         vStack.addArrangedSubview(headerRow)
         vStack.addArrangedSubview(summaryStatsLabel)
         vStack.addArrangedSubview(prioritySummaryLabel)
+        vStack.addArrangedSubview(syncAllButton)
+        vStack.addArrangedSubview(syncReceiptBanner)
         vStack.addArrangedSubview(btnRow)
 
         NSLayoutConstraint.activate([
@@ -926,11 +1084,39 @@ public final class ConfigCenterViewController: UIViewController {
     }
 
     private func buildFilterAndDriveCards() {
-        filterSegment.selectedSegmentIndex = 0
-        filterSegment.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        filterSegment.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        filterSegment.addTarget(self, action: #selector(filterSegmentChanged), for: .valueChanged)
-        contentStack.addArrangedSubview(filterSegment)
+        // Sleek Horizontal Scrollable Filter Pill Strip ("全部" + all 11 drives)
+        filterScrollView.translatesAutoresizingMaskIntoConstraints = false
+        filterScrollView.showsHorizontalScrollIndicator = false
+        filterScrollView.showsVerticalScrollIndicator = false
+        filterScrollView.alwaysBounceHorizontal = true
+        filterScrollView.clipsToBounds = true
+        filterScrollView.heightAnchor.constraint(equalToConstant: 36).isActive = true
+
+        filterPillStack.translatesAutoresizingMaskIntoConstraints = false
+        filterPillStack.axis = .horizontal
+        filterPillStack.spacing = 8
+        filterPillStack.alignment = .center
+        filterScrollView.addSubview(filterPillStack)
+
+        NSLayoutConstraint.activate([
+            filterPillStack.topAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.topAnchor),
+            filterPillStack.bottomAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.bottomAnchor),
+            filterPillStack.leadingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.leadingAnchor),
+            filterPillStack.trailingAnchor.constraint(equalTo: filterScrollView.contentLayoutGuide.trailingAnchor),
+            filterPillStack.heightAnchor.constraint(equalTo: filterScrollView.frameLayoutGuide.heightAnchor),
+        ])
+
+        let allBtn = makeFilterPillButton(title: "全部", provider: nil)
+        filterAllPillButton = allBtn
+        filterPillStack.addArrangedSubview(allBtn)
+
+        for provider in Self.displayProviders {
+            let shortTitle = IOSDrivePrioritySheetViewController.driveShortName(for: provider.rawValue)
+            let pill = makeFilterPillButton(title: shortTitle, provider: provider)
+            filterProviderPillButtons[provider] = pill
+            filterPillStack.addArrangedSubview(pill)
+        }
+        contentStack.addArrangedSubview(filterScrollView)
 
         for provider in Self.displayProviders {
             let card = ExpandableNetdiskCardView(provider: provider)
@@ -952,6 +1138,7 @@ public final class ConfigCenterViewController: UIViewController {
             card.onOpenQrApp = { [weak self] in self?.openNativeDriveAppForActiveQr() }
             card.onShareQr = { [weak self] anchor in self?.shareActiveQrImage(from: anchor) }
             card.onBrowse = { [weak self] in self?.openDriveBrowser(for: provider) }
+            card.onQuickSync = { [weak self] in self?.syncAllNetdiskCredentialsTapped() }
             card.onLogout = { [weak self] in self?.confirmLogout(for: provider) }
             card.onSaveManual = { [weak self] raw in self?.saveManualCredential(raw, for: provider) }
 
@@ -960,14 +1147,74 @@ public final class ConfigCenterViewController: UIViewController {
         }
     }
 
+    private func makeFilterPillButton(title: String, provider: NetdiskProvider?) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.setTitle(title, for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        btn.titleLabel?.numberOfLines = 1
+        btn.applyContinuousCorners(16)
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
+        btn.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        btn.setContentHuggingPriority(.required, for: .horizontal)
+        btn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        btn.addAction(UIAction { [weak self, weak btn] _ in
+            guard let self = self else { return }
+            self.selectFilterProvider(provider, sourceButton: btn)
+        }, for: .touchUpInside)
+        return btn
+    }
+
+    private func updateFilterPillStyles() {
+        let totalLogged = Self.displayProviders.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+        if let allBtn = filterAllPillButton {
+            let isSelected = (selectedFilterProvider == nil)
+            allBtn.setTitle("全部 (\(totalLogged)/\(Self.displayProviders.count))", for: .normal)
+            allBtn.backgroundColor = isSelected ? MarcoColors.primaryActionFill : MarcoColors.cardSurface
+            allBtn.setTitleColor(isSelected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
+            if isSelected {
+                allBtn.layer.borderWidth = 0
+                allBtn.layer.borderColor = nil
+            } else {
+                allBtn.applyHairlineBorder()
+            }
+        }
+
+        for provider in Self.displayProviders {
+            guard let btn = filterProviderPillButtons[provider] else { continue }
+            let isSelected = (selectedFilterProvider == provider)
+            let isLoggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
+            let shortName = IOSDrivePrioritySheetViewController.driveShortName(for: provider.rawValue)
+            let title = isLoggedIn ? "● \(shortName)" : shortName
+            let brand = NetdiskBrandStyle.style(for: provider)
+
+            btn.setTitle(title, for: .normal)
+            if isSelected {
+                btn.backgroundColor = brand.colorStart
+                btn.setTitleColor(.white, for: .normal)
+                btn.layer.borderWidth = 0
+                btn.layer.borderColor = nil
+            } else {
+                btn.backgroundColor = isLoggedIn
+                    ? brand.colorStart.withAlphaComponent(0.11)
+                    : MarcoColors.cardSurface
+                btn.setTitleColor(isLoggedIn ? brand.colorStart : MarcoColors.primaryText, for: .normal)
+                btn.applyHairlineBorder(
+                    color: isLoggedIn ? brand.colorStart.withAlphaComponent(0.35) : MarcoColors.hairlineBorder
+                )
+            }
+        }
+    }
+
     // MARK: - Refresh UI
 
     private func refreshAllUI() {
-        let loggedCount = Self.displayProviders.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+        let providers = Self.displayProviders
+        let loggedCount = providers.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
         let visibleSubs = store.storage.subscriptions().filter { store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
         let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
 
-        summaryTitleLabel.text = "多源网盘与配置中心（\(loggedCount)/5）"
+        summaryTitleLabel.text = "多源网盘与配置中心（\(loggedCount)/\(providers.count)）"
         summaryStatsLabel.text = "已配置 \(visibleSubs.count) 条片源订阅 · \(mediaCount) 个媒体库 · 一次登录全片源通用（Apple Keychain 加密）"
 
         let prefs = store.storage.preferences()
@@ -977,9 +1224,10 @@ public final class ConfigCenterViewController: UIViewController {
             : orderNames.joined(separator: " > ")
         prioritySummaryLabel.text = "当前网盘优先序：\(orderText)"
 
-        let filterIdx = filterSegment.selectedSegmentIndex
-        for (idx, provider) in Self.displayProviders.enumerated() {
-            let visible = (filterIdx == 0) || (filterIdx == idx + 1)
+        updateFilterPillStyles()
+
+        for provider in providers {
+            let visible = (selectedFilterProvider == nil) || (selectedFilterProvider == provider)
             driveCards[provider]?.isHidden = !visible
             refreshCard(for: provider)
         }
@@ -1013,7 +1261,10 @@ public final class ConfigCenterViewController: UIViewController {
         isUsable: Bool
     ) -> String {
         guard isLoggedIn else {
-            return "未授权 · 展开支持网页登录、二维码扫码或手动粘贴凭证"
+            let brand = NetdiskBrandStyle.style(for: provider)
+            return brand.supportsNativeQr
+                ? "未授权 · 展开支持网页登录、二维码扫码或手动粘贴凭证"
+                : "未授权 · 展开支持网页/扫码授权自动捕获或手动粘贴凭证"
         }
         let meta = extractCredentialMetadata(credential)
         var parts: [String] = []
@@ -1024,7 +1275,7 @@ public final class ConfigCenterViewController: UIViewController {
             parts.append(vip)
         }
         if parts.isEmpty {
-            parts.append(isUsable ? "会话凭证有效 · 支持 4K 原画直出与云盘浏览" : "凭证格式待重新校验，建议重新授权")
+            parts.append(isUsable ? "会话凭证有效 · 已接入全片源网盘解析" : "凭证格式待重新校验，建议重新授权")
         } else {
             parts.append(isUsable ? "会话有效" : "待校验")
         }
@@ -1052,15 +1303,50 @@ public final class ConfigCenterViewController: UIViewController {
         return (nickname, vipBadge)
     }
 
+    private func formatSyncReceipt(_ report: NetdiskSyncAuditReport) -> String {
+        "已同步 \(report.loggedInDriveCount) 个已登录网盘凭证至 \(report.matchedSiteCount) 个订阅源站点与本地沙盒（\(report.syncedFileCount) 份配置文件），旧无凭证详情缓存已清空。"
+    }
+
+    private func showSyncReceiptBanner(_ message: String) {
+        syncReceiptLabel.text = message
+        if syncReceiptBanner.isHidden {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                self.syncReceiptBanner.isHidden = false
+                self.view.layoutIfNeeded()
+            }
+        }
+    }
+
     // MARK: - Actions
 
-    @objc private func filterSegmentChanged() {
+    private func selectFilterProvider(_ provider: NetdiskProvider?, sourceButton: UIButton?) {
         MarcoHaptics.selection()
-        let idx = filterSegment.selectedSegmentIndex
-        if idx > 0 && idx - 1 < Self.displayProviders.count {
-            expandedProviders.insert(Self.displayProviders[idx - 1])
+        selectedFilterProvider = provider
+        if let target = provider {
+            expandedProviders.insert(target)
         }
         refreshAllUI()
+        if let btn = sourceButton {
+            filterScrollView.layoutIfNeeded()
+            filterScrollView.scrollRectToVisible(btn.frame.insetBy(dx: -16, dy: 0), animated: true)
+        }
+    }
+
+    @objc private func syncAllNetdiskCredentialsTapped() {
+        MarcoHaptics.success()
+        let report = store.syncAllNetdiskCredentials()
+        let message = formatSyncReceipt(report)
+        showSyncReceiptBanner(message)
+        syncCatPawIfAvailable()
+        refreshAllUI()
+
+        let alert = UIAlertController(
+            title: "凭证同步完成",
+            message: message,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
     }
 
     @objc private func openDrivePriorityTapped() {
@@ -1110,7 +1396,7 @@ public final class ConfigCenterViewController: UIViewController {
                         : ("\(provider.displayName)凭证无效或已失效，请重新登录", true)
                 }
             }
-            self.syncCatPawIfAvailable()
+            self.syncAllCredentialsAfterMutation()
             self.refreshAllUI()
         }
     }
@@ -1199,9 +1485,9 @@ public final class ConfigCenterViewController: UIViewController {
                         do {
                             try self.store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
                             MarcoHaptics.success()
-                            self.feedbackByProvider[provider] = ("\(provider.displayName)扫码授权成功，凭证已安全存入钥匙串", false)
+                            self.feedbackByProvider[provider] = ("\(provider.displayName)扫码授权成功，凭证已安全存入钥匙串并同步至全部订阅源", false)
                             self.cancelActiveQr()
-                            self.syncCatPawIfAvailable()
+                            self.syncAllCredentialsAfterMutation()
                             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                             self.refreshAllUI()
                         } catch {
@@ -1292,8 +1578,8 @@ public final class ConfigCenterViewController: UIViewController {
                 }
                 try self.store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
                 MarcoHaptics.success()
-                self.feedbackByProvider[provider] = ("验证通过并已加密保存", false)
-                self.syncCatPawIfAvailable()
+                self.feedbackByProvider[provider] = ("验证通过并已加密保存，已同步至全部订阅源", false)
+                self.syncAllCredentialsAfterMutation()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                 self.refreshAllUI()
             } catch {
@@ -1337,12 +1623,18 @@ public final class ConfigCenterViewController: UIViewController {
                 self.cancelActiveQr()
             }
             try? self.store.storage.removeNetdiskCredential(for: provider.rawValue)
-            self.feedbackByProvider[provider] = ("已清除本地授权凭证", false)
-            self.syncCatPawIfAvailable()
+            self.feedbackByProvider[provider] = ("已清除本地授权凭证并刷新订阅源配置", false)
+            self.syncAllCredentialsAfterMutation()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
             self.refreshAllUI()
         })
         present(alert, animated: true)
+    }
+
+    private func syncAllCredentialsAfterMutation() {
+        let report = store.syncAllNetdiskCredentials()
+        showSyncReceiptBanner(formatSyncReceipt(report))
+        syncCatPawIfAvailable()
     }
 
     private func syncCatPawIfAvailable() {

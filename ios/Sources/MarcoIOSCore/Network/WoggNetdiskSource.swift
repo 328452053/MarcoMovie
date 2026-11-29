@@ -27,7 +27,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
     ]
 
     private static let supportedApiPattern = try! NSRegularExpression(
-        pattern: #"^csp_(?:wogg|wobg|wanou|panhub|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|fengye|fengye4k|fengqi4k|kaka|jike|qiwei|leijing|haimian|panta|yiso|mogg|tianyi|feimao|ok|pg|qiaoji)(?:guard)?$"#,
+        pattern: #"^csp_(?:wogg|wobg|wanou|panhub|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|fengye|fengye4k|fengqi4k|kaka|jike|qiwei|leijing|haimian|panta|yiso|mogg|tianyi|xunlei|guangya|pan123|123pan|pikpak|feimao|ok|pg|qiaoji)(?:guard)?$"#,
         options: [.caseInsensitive]
     )
 
@@ -144,7 +144,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
 
             let lowerPath = comps.path.lowercased()
             if blockedAssetExtensions.contains(where: { lowerPath.hasSuffix($0) }) { return nil }
-            if CloudShareUrlNormalizer.cloudProviderForShare(token) != nil { return nil }
+            if CloudShareUrlNormalizer.extendedCloudProviderForShare(token) != nil { return nil }
 
             comps.fragment = nil
             if comps.path.isEmpty { comps.path = "/" }
@@ -416,20 +416,20 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             .flatMap(\.episodes)
             .filter { ep in
                 ep.url.lowercased().hasPrefix("mmshare://")
-                    || CloudShareUrlNormalizer.cloudProviderForShare(ep.url) != nil
+                    || CloudShareUrlNormalizer.extendedCloudProviderForShare(ep.url) != nil
             }
         if !existingShares.isEmpty {
             let grouped = Self.groupShares(existingShares)
             let nonShareLines = video.lines.filter { line in
                 !line.episodes.contains { ep in
                     ep.url.lowercased().hasPrefix("mmshare://")
-                        || CloudShareUrlNormalizer.cloudProviderForShare(ep.url) != nil
+                        || CloudShareUrlNormalizer.extendedCloudProviderForShare(ep.url) != nil
                 }
             }
             return Self.copyVideo(video, lines: grouped + nonShareLines)
         }
 
-        if CloudShareUrlNormalizer.cloudProviderForShare(video.id) != nil {
+        if CloudShareUrlNormalizer.extendedCloudProviderForShare(video.id) != nil {
             return Self.copyVideo(
                 video,
                 lines: Self.groupShares([CmsEpisode(name: video.title, url: video.id)])
@@ -571,7 +571,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                         siteName: site.name
                     )
                     for rawOrigin in analysis.candidateDomains {
-                        guard CloudShareUrlNormalizer.cloudProviderForShare(rawOrigin) == nil,
+                        guard CloudShareUrlNormalizer.extendedCloudProviderForShare(rawOrigin) == nil,
                               let u = URL(string: rawOrigin)
                         else { continue }
                         if !domains.contains(u) {
@@ -1162,8 +1162,8 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             if raw.lowercased().hasPrefix("mmshare://") {
                 raw = String(raw.dropFirst("mmshare://".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            guard let normalized = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(raw),
-                  let provider = CloudShareUrlNormalizer.cloudProviderForShare(normalized),
+            guard let normalized = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(raw),
+                  let provider = CloudShareUrlNormalizer.extendedCloudProviderForShare(normalized),
                   var comps = URLComponents(string: normalized)
             else { continue }
 
@@ -1195,7 +1195,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             byProvider[label] = list
         }
 
-        let orderedLabels = ["夸克", "UC", "阿里云盘", "百度", "115"]
+        let orderedLabels = ["夸克", "UC", "阿里云盘", "百度", "115", "迅雷", "光鸭", "天翼", "移动", "123", "PikPak", "网盘"]
         var lines: [CmsLine] = []
         for label in orderedLabels {
             if let eps = byProvider[label], !eps.isEmpty {
@@ -1209,7 +1209,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         var clean = CmsParser.cleanHtml(value)
         clean = clean.replacingOccurrences(of: #"(?:提取码|访问码|密码)\s*[:：]?\s*[a-zA-Z0-9]+"#, with: "", options: .regularExpression)
         clean = clean.replacingOccurrences(
-            of: #"(?i)(?:夸克|UC|阿里云?|阿里|百度|115|迅雷)\s*网盘|复制链接|点击(?:下载|播放|查看|获取)|立即播放"#,
+            of: #"(?i)(?:夸克|UC|阿里云?|阿里|百度|115|迅雷|光鸭|天翼|中国?移动|和彩云|123|PikPak)\s*(?:网盘|云盘)|复制链接|点击(?:下载|播放|查看|获取)|立即播放"#,
             with: "",
             options: .regularExpression
         )
@@ -1252,7 +1252,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         for m in re.matches(in: text, range: fullRange) {
             guard let r = Range(m.range, in: text) else { continue }
             let rawCandidate = String(text[r])
-            guard var normalized = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(rawCandidate) else {
+            guard var normalized = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(rawCandidate) else {
                 continue
             }
             let tailStart = r.upperBound
@@ -1308,7 +1308,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             guard depth <= 8 else { return }
             if let dict = value as? [String: Any] {
                 var name = str(dict["name"] ?? dict["title"] ?? dict["episode"])
-                if name.isEmpty || matchesRegex(name, pattern: #"^(?:quark|uc|baidu|115|ali(?:yun)?|夸克(?:网盘)?|UC网盘|百度(?:网盘)?|阿里(?:云盘|网盘)?)$"#) {
+                if name.isEmpty || matchesRegex(name, pattern: #"^(?:quark|uc|baidu|115|ali(?:yun)?|xunlei|guangya|tianyi|189|yidong|139|pan123|123pan|pikpak|夸克(?:网盘)?|UC网盘|百度(?:网盘)?|阿里(?:云盘|网盘)?|迅雷(?:云盘|网盘)?|光鸭(?:云盘|网盘)?|天翼(?:云盘|网盘)?|移动(?:云盘|网盘)?|123(?:云盘|网盘)?)$"#) {
                     name = label
                 }
                 if let season = firstMatchGroup(in: label, pattern: #"(第[零一二三四五六七八九十百\d]+季|S\d{1,2}(?!\d))"#, group: 1),
@@ -1340,7 +1340,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             let playFrom = str(item["vod_play_from"])
             for line in CmsParser.parseLines(playFrom: playFrom, playUrl: playUrl) {
                 for ep in line.episodes {
-                    if let norm = try? CloudShareUrlNormalizer.normalizeCloudShareUrl(ep.url) {
+                    if let norm = try? CloudShareUrlNormalizer.normalizeExtendedCloudShareUrl(ep.url) {
                         shares.append(CmsEpisode(name: cleanEpisodeName(ep.name, fallback: title), url: norm))
                     }
                 }
@@ -1482,6 +1482,12 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         case "ali": return "阿里云盘"
         case "baidu": return "百度"
         case "115": return "115"
+        case "xunlei": return "迅雷"
+        case "guangya": return "光鸭"
+        case "tianyi": return "天翼"
+        case "yidong": return "移动"
+        case "pan123": return "123"
+        case "pikpak": return "PikPak"
         default: return "网盘"
         }
     }

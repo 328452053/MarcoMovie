@@ -31,7 +31,7 @@ public enum CloudShareUrlNormalizer {
         if normalized == "pan.baidu.com" { return "baidu" }
         if aliHosts.contains(normalized) { return "ali" }
         if drive115Hosts.contains(normalized) { return "115" }
-        return nil
+        return extraSixCloudProviderForHost(normalized)
     }
 
     public static func cloudProviderForUrl(_ raw: String) -> String? {
@@ -52,6 +52,9 @@ public enum CloudShareUrlNormalizer {
         }
         if lower.hasPrefix("mm115://") || lower.hasPrefix("mmwogg://115") || lower.hasPrefix("mmcloud://115") {
             return "115"
+        }
+        if let extra = extraSixCloudProviderForCustomScheme(lower) {
+            return extra
         }
         if let normalized = try? normalizeCloudShareUrl(trimmed),
            let url = URL(string: normalized),
@@ -216,6 +219,11 @@ public enum CloudShareUrlNormalizer {
                 if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
                 return nil
             }
+        } else if ["xunlei", "guangya", "tianyi", "yidong", "pan123", "pikpak"].contains(provider) {
+            guard Self.isValidExtraSixCloudSharePath(provider: provider, comps: comps) else {
+                if strictClipboard { throw MarcoError.invalidFormat("分享地址或提取码不明确") }
+                return nil
+            }
         } else {
             guard Self.matchesFull(
                 originalPath,
@@ -230,6 +238,7 @@ public enum CloudShareUrlNormalizer {
         let existingPwd = currentItems.first(where: { $0.name == "pwd" })?.value
             ?? currentItems.first(where: { $0.name == "passcode" })?.value
             ?? currentItems.first(where: { $0.name == "password" })?.value
+            ?? currentItems.first(where: { $0.name.lowercased() == "accesscode" })?.value
 
         if let extraPwd = extraPwd, !extraPwd.isEmpty {
             if let existing = existingPwd, !existing.isEmpty, existing != extraPwd {
@@ -263,7 +272,9 @@ public enum CloudShareUrlNormalizer {
             }
         }
 
-        normalized.fragment = nil
+        if provider != "yidong" && provider != "guangya" {
+            normalized.fragment = nil
+        }
         return normalized.url?.absoluteString
     }
 
@@ -419,6 +430,12 @@ public final class ResilientHttpClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("请求缺少 URL")
         }
 
+        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: initialUrl.absoluteString),
+           let synthetic = Self.makeVirtualLocalConfigResponse(url: initialUrl, payload: virtual)
+        {
+            return (virtual.data, synthetic, initialUrl)
+        }
+
         var currentRequest = request
         currentRequest.httpShouldHandleCookies = false
         var currentUrl = initialUrl
@@ -451,7 +468,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                    !location.isEmpty,
                    let nextUrl = URL(string: location, relativeTo: currentUrl)?.absoluteURL,
                    let nextScheme = nextUrl.scheme?.lowercased(),
-                   (nextScheme == "http" || nextScheme == "https")
+                   (nextScheme == "http" || nextScheme == "https" || NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(nextUrl.absoluteString))
                 {
                     let sameOrigin = Self.isSameOrigin(currentUrl, nextUrl)
                     var nextRequest = URLRequest(
@@ -500,12 +517,43 @@ public final class ResilientHttpClient: @unchecked Sendable {
 
     // MARK: - Internal Execution
 
+    private static func makeVirtualLocalConfigResponse(
+        url: URL,
+        payload: VirtualLocalConfigPayload
+    ) -> HTTPURLResponse? {
+        let headers = [
+            "Content-Type": payload.contentType,
+            "Content-Length": "\(payload.data.count)",
+            "Cache-Control": "no-store",
+        ]
+        if let resp = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        ) {
+            return resp
+        }
+        let fallbackUrl = URL(string: "http://127.0.0.1:9978/file/") ?? url
+        return HTTPURLResponse(
+            url: fallbackUrl,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        )
+    }
+
     private func performSingleAttempt(
         _ request: URLRequest,
         retryWithDoh: Bool
     ) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url else {
             throw MarcoError.invalidFormat("请求缺少 URL")
+        }
+        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: url.absoluteString),
+           let synthetic = Self.makeVirtualLocalConfigResponse(url: url, payload: virtual)
+        {
+            return (virtual.data, synthetic)
         }
         let host = url.host ?? ""
         let isLoopback = Self.isLoopbackHost(host)
