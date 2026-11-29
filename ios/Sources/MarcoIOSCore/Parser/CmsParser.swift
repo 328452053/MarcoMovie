@@ -1210,7 +1210,7 @@ public enum CmsParser {
                 CmsVideo(
                     id: id,
                     title: title,
-                    poster: cleanPosterUrl(nonNullString(item["vod_pic"])),
+                    poster: cleanPosterUrl(firstNonEmpty(item["vod_pic"], item["pic"], item["cover"], item["vod_pic_thumb"])),
                     remarks: remarks,
                     year: nonNullString(item["vod_year"]).trimmingCharacters(in: .whitespacesAndNewlines),
                     area: nonNullString(item["vod_area"]).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1499,15 +1499,36 @@ public enum CmsParser {
     }
 
     public static func upgradePosterUrlToHd(_ raw: String) -> String {
-        let cleaned = cleanPosterUrl(raw)
-        guard !cleaned.isEmpty else { return "" }
-        var upgraded = SeriesScraperService.upgradeCoverUrl(cleaned)
-        if upgraded.contains("doubanio.com") {
-            upgraded = upgraded
-                .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l/")
-                .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l/")
+        let extracted = extractPosterUrlAndHeaders(raw)
+        guard !extracted.url.isEmpty else { return "" }
+        let lower = extracted.url.lowercased()
+        if lower.hasPrefix("data:image/") || lower.hasPrefix("file://") {
+            return extracted.url
         }
-        return upgraded
+
+        let host = URLComponents(string: extracted.url)?.host?.lowercased() ?? ""
+        func matchesDomain(_ domain: String) -> Bool {
+            host == domain || host.hasSuffix(".\(domain)")
+        }
+
+        var upgraded = extracted.url
+        if matchesDomain("doubanio.com")
+            || matchesDomain("bgm.tv")
+            || matchesDomain("hdslb.com")
+            || matchesDomain("biliimg.com")
+        {
+            upgraded = SeriesScraperService.upgradeCoverUrl(upgraded)
+            if matchesDomain("doubanio.com") {
+                upgraded = upgraded
+                    .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l/")
+                    .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l/")
+            }
+        } else if matchesDomain("bcebos.com") {
+            if upgraded.lowercased().hasPrefix("http://") {
+                upgraded = "https://" + upgraded.dropFirst(7)
+            }
+        }
+        return serializePosterUrl(upgraded, headers: extracted.headers)
     }
 
     // MARK: - Private XML & JSON Helpers
@@ -1685,23 +1706,97 @@ public enum CmsParser {
         return trimmed
     }
 
-    public static func cleanPosterUrl(_ raw: String) -> String {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let regex = try? NSRegularExpression(pattern: #"@(?:Referer|User-Agent)="#, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
-           let range = Range(match.range, in: cleaned),
-           range.lowerBound > cleaned.startIndex
+    private static let posterHeaderCanonicalOrder: [String] = [
+        "Referer", "User-Agent", "Cookie", "Origin", "Authorization",
+    ]
+
+    private static let posterHeaderCanonicalMap: [String: String] = [
+        "referer": "Referer",
+        "user-agent": "User-Agent",
+        "cookie": "Cookie",
+        "origin": "Origin",
+        "authorization": "Authorization",
+    ]
+
+    private static let posterInlineHeaderRegex = try! NSRegularExpression(
+        pattern: #"[@|](Referer|User-Agent|Cookie|Origin|Authorization)\s*="#,
+        options: [.caseInsensitive]
+    )
+
+    public static func extractPosterUrlAndHeaders(_ raw: String) -> (url: String, headers: [String: String]) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", [:]) }
+
+        let lowerTrimmed = trimmed.lowercased()
+        if lowerTrimmed.hasPrefix("data:image/") || lowerTrimmed.hasPrefix("file://") {
+            return (trimmed, [:])
+        }
+
+        var basePart = trimmed
+        var headers: [String: String] = [:]
+        let matches = posterInlineHeaderRegex.matches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
+        if let firstMatch = matches.first,
+           let firstRange = Range(firstMatch.range, in: trimmed),
+           firstRange.lowerBound > trimmed.startIndex
         {
-            cleaned = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            basePart = String(trimmed[..<firstRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            for idx in matches.indices {
+                let match = matches[idx]
+                guard let fullRange = Range(match.range, in: trimmed),
+                      let keyRange = Range(match.range(at: 1), in: trimmed)
+                else { continue }
+                let rawKey = String(trimmed[keyRange]).lowercased()
+                guard let canonicalKey = posterHeaderCanonicalMap[rawKey] else { continue }
+                let valEnd: String.Index
+                if idx + 1 < matches.count, let nextRange = Range(matches[idx + 1].range, in: trimmed) {
+                    valEnd = nextRange.lowerBound
+                } else {
+                    valEnd = trimmed.endIndex
+                }
+                let val = String(trimmed[fullRange.upperBound..<valEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && !val.contains("\r") && !val.contains("\n") {
+                    headers[canonicalKey] = val
+                }
+            }
         }
-        if cleaned.hasPrefix("//") {
-            cleaned = "https:\(cleaned)"
+
+        if basePart.hasPrefix("//") {
+            basePart = "https:\(basePart)"
         }
-        let lower = cleaned.lowercased()
-        if lower.isEmpty || (!lower.hasPrefix("http://") && !lower.hasPrefix("https://")) {
-            return ""
+        let baseLower = basePart.lowercased()
+        guard baseLower.hasPrefix("http://") || baseLower.hasPrefix("https://") else {
+            return ("", [:])
         }
-        return cleaned
+
+        var normalized = normalizeUrl(basePart)
+        if let schemeEnd = normalized.range(of: "://") {
+            let afterScheme = String(normalized[schemeEnd.upperBound...])
+            let boundaryIdx = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+            let authority = String(afterScheme[..<boundaryIdx])
+            guard !authority.isEmpty else { return ("", [:]) }
+            let tail = String(afterScheme[boundaryIdx...])
+            let schemePrefix = String(normalized[..<schemeEnd.upperBound])
+            normalized = "\(schemePrefix)\(authority)\(percentEncodeUrlTail(tail))"
+        }
+        return (normalized, headers)
+    }
+
+    private static func serializePosterUrl(_ baseUrl: String, headers: [String: String]) -> String {
+        guard !baseUrl.isEmpty else { return "" }
+        guard !headers.isEmpty else { return baseUrl }
+        var suffix = ""
+        for key in posterHeaderCanonicalOrder {
+            if let val = headers[key], !val.isEmpty {
+                suffix += "@\(key)=\(val)"
+            }
+        }
+        return suffix.isEmpty ? baseUrl : "\(baseUrl)\(suffix)"
+    }
+
+    public static func cleanPosterUrl(_ raw: String) -> String {
+        let extracted = extractPosterUrlAndHeaders(raw)
+        guard !extracted.url.isEmpty else { return "" }
+        return serializePosterUrl(extracted.url, headers: extracted.headers)
     }
 
     private static func parseStructuredLines(_ values: [Any]) -> [CmsLine] {

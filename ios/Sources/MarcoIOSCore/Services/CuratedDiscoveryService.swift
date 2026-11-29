@@ -76,6 +76,18 @@ public enum CuratedDiscoveryService {
 
     private static let mobileUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private static let desktopUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+    private static let sharedDoubanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 10
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieAcceptPolicy = .onlyFromMainDocumentDomain
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
 
     private static let state = CuratedDiscoveryStateBox()
 
@@ -101,7 +113,7 @@ public enum CuratedDiscoveryService {
             subtitle: "院线热映与近期飙升佳作",
             badgeText: "趋势",
             accentHex: 0xFF9F0A,
-            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot_gaia/items?start=0&count=16",
+            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_hot_gaia/items?start=0&count=16&for_mobile=1",
             referer: "https://m.douban.com/movie/",
             wave: 1,
             seedItems: [
@@ -121,7 +133,7 @@ public enum CuratedDiscoveryService {
             subtitle: "近一月 · 热播剧集与华语口碑新作",
             badgeText: "热播",
             accentHex: 0xFF5E3A,
-            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/tv_hot/items?start=0&count=16",
+            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/tv_hot/items?start=0&count=16&for_mobile=1",
             referer: "https://m.douban.com/tv/chinese",
             wave: 1,
             seedItems: [
@@ -141,7 +153,7 @@ public enum CuratedDiscoveryService {
             subtitle: "豆瓣影迷公认必看佳片",
             badgeText: "豆瓣",
             accentHex: 0x00B51D,
-            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_top250/items?start=0&count=16",
+            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_top250/items?start=0&count=16&for_mobile=1",
             referer: "https://m.douban.com/movie/top250",
             wave: 1,
             seedItems: [
@@ -161,7 +173,7 @@ public enum CuratedDiscoveryService {
             subtitle: "海外影评高分口碑榜单",
             badgeText: "RT",
             accentHex: 0xFA320A,
-            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_score/items?start=0&count=16",
+            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/movie_score/items?start=0&count=16&for_mobile=1",
             referer: "https://m.douban.com/movie/",
             wave: 1,
             seedItems: [
@@ -181,7 +193,7 @@ public enum CuratedDiscoveryService {
             subtitle: "真人秀与热门口碑综艺合集",
             badgeText: "综艺",
             accentHex: 0xBF5AF2,
-            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/show_domestic/items?start=0&count=16",
+            liveUrlString: "https://m.douban.com/rexxar/api/v2/subject_collection/show_domestic/items?start=0&count=16&for_mobile=1",
             referer: "https://m.douban.com/tv/variety",
             wave: 2,
             seedItems: [
@@ -634,28 +646,88 @@ public enum CuratedDiscoveryService {
         session: URLSession?
     ) async -> [CmsVideo]? {
         guard let url = URL(string: spec.liveUrlString) else { return nil }
-        let activeSession: URLSession = session ?? {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 6
-            cfg.timeoutIntervalForResource = 8
-            cfg.httpShouldSetCookies = false
-            return URLSession(configuration: cfg)
-        }()
+        let activeSession = session ?? sharedDoubanSession
+        let isMovieWebApi = (url.host?.lowercased() == "movie.douban.com")
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        req.httpMethod = "GET"
-        req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue(spec.referer, forHTTPHeaderField: "Referer")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (data, resp) = try? await activeSession.marcoData(for: req),
-              let http = resp as? HTTPURLResponse,
-              http.statusCode == 200
-        else {
-            return nil
+        func buildRequest(useDesktopUa: Bool) -> URLRequest {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            req.httpMethod = "GET"
+            if isMovieWebApi {
+                req.setValue(useDesktopUa ? desktopUserAgent : mobileUserAgent, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://movie.douban.com/explore", forHTTPHeaderField: "Referer")
+                req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+                req.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+                req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+            } else {
+                req.setValue(mobileUserAgent, forHTTPHeaderField: "User-Agent")
+                req.setValue(spec.referer, forHTTPHeaderField: "Referer")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+            }
+            return req
         }
-        let parsed = parseDoubanDiscoveryJson(data, moduleId: spec.id)
-        return parsed.isEmpty ? nil : parsed
+
+        func attempt(_ req: URLRequest) async -> (items: [CmsVideo], statusCode: Int?) {
+            guard let (data, resp) = try? await activeSession.marcoData(for: req),
+                  let http = resp as? HTTPURLResponse
+            else {
+                return ([], nil)
+            }
+            guard http.statusCode == 200 else {
+                return ([], http.statusCode)
+            }
+            return (parseDoubanDiscoveryJson(data, moduleId: spec.id), http.statusCode)
+        }
+
+        let first = await attempt(buildRequest(useDesktopUa: isMovieWebApi))
+        if !first.items.isEmpty {
+            return first.items
+        }
+
+        if isMovieWebApi,
+           (first.statusCode == 403 || first.statusCode == 418 || first.statusCode == 200 || first.statusCode == nil)
+        {
+            if let warmUrl = URL(string: "https://movie.douban.com/") {
+                var warmReq = URLRequest(url: warmUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+                warmReq.httpMethod = "HEAD"
+                warmReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                warmReq.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
+                _ = try? await activeSession.marcoData(for: warmReq)
+            }
+            let retry = await attempt(buildRequest(useDesktopUa: false))
+            if !retry.items.isEmpty {
+                return retry.items
+            }
+        }
+        return nil
+    }
+
+    private static func normalizeDoubanImageUrl(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        if s.hasPrefix("//") {
+            s = "https:\(s)"
+        }
+        let cleaned = URLComponents(string: s) != nil ? s : CmsParser.cleanPosterUrl(s)
+        guard var comps = URLComponents(string: cleaned) else {
+            return cleaned
+        }
+        let schemeLower = comps.scheme?.lowercased() ?? ""
+        if schemeLower == "http" {
+            comps.scheme = "https"
+        } else if schemeLower != "https" {
+            return ""
+        }
+        if comps.host?.lowercased() == "img9.doubanio.com" {
+            comps.host = "img3.doubanio.com"
+        }
+        if comps.path.contains("/s_ratio_poster/") {
+            comps.path = comps.path.replacingOccurrences(of: "/s_ratio_poster/", with: "/m_ratio_poster/")
+        }
+        if comps.path.lowercased().hasSuffix(".webp") {
+            comps.path = String(comps.path.dropLast(5)) + ".jpg"
+        }
+        return comps.string ?? cleaned
     }
 
     /// Parses both Douban Rexxar (`subject_collection_items`) and `new_search_subjects` (`data`)
@@ -688,9 +760,7 @@ public enum CuratedDiscoveryService {
                     poster = stringValue(raw["cover"])
                 }
             }
-            if poster.contains("/s_ratio_poster/") {
-                poster = poster.replacingOccurrences(of: "/s_ratio_poster/", with: "/m_ratio_poster/")
-            }
+            poster = normalizeDoubanImageUrl(poster)
 
             var backdrop = ""
             if let photos = raw["photos"] as? [Any] {
@@ -704,8 +774,8 @@ public enum CuratedDiscoveryService {
                         u = ""
                     }
                     if !u.isEmpty {
-                        backdrop = u
-                        break
+                        backdrop = normalizeDoubanImageUrl(u)
+                        if !backdrop.isEmpty { break }
                     }
                 }
             }

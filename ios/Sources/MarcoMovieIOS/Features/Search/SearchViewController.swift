@@ -378,7 +378,9 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         posterImageView.image = nil
     }
 
-    func configure(group: AggregatedWorkGroup, expanded: Bool, isPrivate: Bool) {
+    func configure(group: AggregatedWorkGroup, expanded: Bool, headers: [String: String], isPrivate: Bool) {
+        imageToken?.cancel()
+        imageToken = nil
         currentGroupId = group.id
         titleLabel.text = group.displayTitle
 
@@ -428,6 +430,18 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         }
         sourcePillsFlow.setChips(pills)
 
+        // Sync memory cache fast-path prevents placeholder flash on scroll
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: group.poster,
+            headers: headers,
+            isPrivate: isPrivate,
+            title: group.displayTitle,
+            year: group.year
+        ) {
+            posterImageView.image = cached
+            return
+        }
+
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: group.displayTitle,
             subtitle: group.year,
@@ -438,8 +452,14 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         posterImageView.image = placeholder
 
         let expectedId = group.id
-        imageToken?.cancel()
-        imageToken = PosterImageLoader.shared.loadImage(urlString: group.poster, isPrivate: isPrivate) { [weak self] img in
+        imageToken = PosterImageLoader.shared.loadImage(
+            urlString: group.poster,
+            headers: headers,
+            isPrivate: isPrivate,
+            title: group.displayTitle,
+            year: group.year,
+            maxPixelDimension: 480
+        ) { [weak self] img in
             guard let self = self, self.currentGroupId == expectedId, let img = img else { return }
             self.posterImageView.image = img
         }
@@ -587,8 +607,12 @@ private final class SearchFilterSheetViewController: UITableViewController {
 /// - True streaming concurrent search updating `WorkAggregationService.aggregateSearchResults(...)` incrementally
 /// - Dynamic per-site hit filter strip (`全部 (N)`, `玩偶 (6)`, ...)
 /// - Manual per-site verification banner launching `SourceVerificationViewController` without blocking other sites
-/// - `112pt` bottom inset on compact iPhone to clear the floating Dock
-public final class SearchViewController: UIViewController, UISearchBarDelegate, UICollectionViewDelegate {
+/// - Clean `24pt` compact bottom inset with live keyboard avoidance (Dock hidden when pushed on iPhone)
+public final class SearchViewController: UIViewController,
+    UISearchBarDelegate,
+    UICollectionViewDelegate,
+    UICollectionViewDataSourcePrefetching
+{
     private enum DisplayMode: Int {
         case aggregated = 0
         case allPosters = 1
@@ -604,6 +628,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
     private struct PosterHitKey: Hashable {
         let siteKey: String
         let siteName: String
+        let headers: [String: String]
         let isPrivate: Bool
         let video: CmsVideo
     }
@@ -631,6 +656,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
     private var isSearching = false
     private var totalSitesToSearch = 0
     private var completedSitesCount = 0
+    private var keyboardBottomOverlap: CGFloat = 0
 
     private var rawHits: [(site: CmsSite, video: CmsVideo)] = []
     private var aggregatedGroups: [AggregatedWorkGroup] = []
@@ -701,6 +727,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
         }
         if isViewLoaded {
             searchBar.text = trimmed
+            searchBar.setShowsCancelButton(false, animated: true)
             searchBar.resignFirstResponder()
             startStreamingSearch(query: trimmed, preserveAiSuggestions: false)
         } else {
@@ -731,6 +758,8 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateOrPrivacyChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleKeyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleKeyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
 
         let pendingQuery = !currentQuery.isEmpty ? currentQuery : (initialQuery ?? "")
         if !pendingQuery.isEmpty {
@@ -750,16 +779,38 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
 
     private func updateBottomInsets() {
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        let bottomInset: CGFloat = isRegular ? 36 : 112
+        let baseBottom: CGFloat = isRegular ? 36 : 24
+        let bottomInset = max(baseBottom, keyboardBottomOverlap + 12)
         collectionView.contentInset.bottom = bottomInset
         collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+    }
+
+    @objc private func handleKeyboardWillChangeFrame(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let endFrameScreen = userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        else { return }
+        let endFrame = view.convert(endFrameScreen, from: nil)
+        let overlap = max(0, view.bounds.maxY - endFrame.minY - view.safeAreaInsets.bottom)
+        keyboardBottomOverlap = overlap
+        let duration = (userInfo[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) ?? 0.25
+        UIView.animate(withDuration: duration) {
+            self.updateBottomInsets()
+        }
+    }
+
+    @objc private func handleKeyboardWillHide(_ notification: Notification) {
+        keyboardBottomOverlap = 0
+        let duration = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval) ?? 0.25
+        UIView.animate(withDuration: duration) {
+            self.updateBottomInsets()
+        }
     }
 
     // MARK: - UI Construction
 
     private func setupNavigationItems() {
         let filterItem = UIBarButtonItem(
-            image: MarcoSymbols.image("line.3.horizontal.decrease.circle", pointSize: 17, weight: .medium),
+            image: MarcoSymbols.image("line.horizontal.3.decrease.circle", pointSize: 17, weight: .medium),
             style: .plain,
             target: self,
             action: #selector(openFilterSheet(_:))
@@ -1027,6 +1078,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.keyboardDismissMode = .onDrag
         collectionView.register(SearchHistoryChipsCell.self, forCellWithReuseIdentifier: SearchHistoryChipsCell.reuseIdentifier)
         collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
@@ -1129,6 +1181,10 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                     for: indexPath
                 ) as! PosterCardCell
                 let rating = video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
+                let resolvedSite = self.store.storage.resolveSite(matching: siteKey, in: self.store.visibleAvailableSites())
+                    ?? self.resolvedHotSite()
+                let headers = resolvedSite?.headers ?? self.store.headers(forSiteKey: siteKey)
+                let isPrivate = resolvedSite?.isEffectivelyPrivate ?? self.store.config.isPrivateSiteKey(siteKey)
                 cell.configure(with: PosterCardModel(
                     id: "hot|\(siteKey)|\(video.id)",
                     title: video.title,
@@ -1136,7 +1192,9 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                     badge: video.remarks.isEmpty ? nil : video.remarks,
                     rating: rating,
                     posterURL: video.poster,
-                    isPrivate: self.store.isPrivacySpaceUnlocked
+                    headers: headers,
+                    isPrivate: isPrivate,
+                    year: video.year
                 ))
                 return cell
 
@@ -1145,7 +1203,13 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                     withReuseIdentifier: AggregatedWorkCardCell.reuseIdentifier,
                     for: indexPath
                 ) as! AggregatedWorkCardCell
-                cell.configure(group: group, expanded: expanded, isPrivate: self.store.isPrivacySpaceUnlocked)
+                let primarySite = group.primarySource.site
+                cell.configure(
+                    group: group,
+                    expanded: expanded,
+                    headers: primarySite.headers,
+                    isPrivate: primarySite.isEffectivelyPrivate
+                )
                 cell.onSelectSource = { [weak self] ref, sourceView in
                     self?.openDetail(for: group, preferredSource: ref, zoomView: sourceView)
                 }
@@ -1173,7 +1237,9 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                     badge: hit.siteName.isEmpty ? hit.video.remarks : hit.siteName,
                     rating: rating,
                     posterURL: hit.video.poster,
-                    isPrivate: hit.isPrivate
+                    headers: hit.headers,
+                    isPrivate: hit.isPrivate,
+                    year: hit.video.year
                 ))
                 return cell
             }
@@ -1191,6 +1257,79 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
             let siteName = self.resolvedHotSite()?.name ?? "当前片源"
             header.configure(title: "本源热播", subtitle: siteName, actionTitle: "", onAction: nil)
             return header
+        }
+    }
+
+    // MARK: - UICollectionViewDataSourcePrefetching
+
+    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath) else { continue }
+            switch item {
+            case .historyBlock:
+                break
+            case .hotVideo(let siteKey, let video):
+                let site = store.storage.resolveSite(matching: siteKey, in: store.visibleAvailableSites())
+                    ?? resolvedHotSite()
+                PosterImageLoader.shared.prefetch(
+                    urlString: video.poster,
+                    headers: site?.headers ?? store.headers(forSiteKey: siteKey),
+                    isPrivate: site?.isEffectivelyPrivate ?? store.config.isPrivateSiteKey(siteKey),
+                    title: video.title,
+                    year: video.year,
+                    maxPixelDimension: 720
+                )
+            case .aggregatedGroup(let group, _):
+                let primarySite = group.primarySource.site
+                PosterImageLoader.shared.prefetch(
+                    urlString: group.poster,
+                    headers: primarySite.headers,
+                    isPrivate: primarySite.isEffectivelyPrivate,
+                    title: group.displayTitle,
+                    year: group.year,
+                    maxPixelDimension: 480
+                )
+            case .posterHit(let hit):
+                PosterImageLoader.shared.prefetch(
+                    urlString: hit.video.poster,
+                    headers: hit.headers,
+                    isPrivate: hit.isPrivate,
+                    title: hit.video.title,
+                    year: hit.video.year,
+                    maxPixelDimension: 720
+                )
+            }
+        }
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath) else { continue }
+            switch item {
+            case .historyBlock:
+                break
+            case .hotVideo(let siteKey, let video):
+                let site = store.storage.resolveSite(matching: siteKey, in: store.visibleAvailableSites())
+                    ?? resolvedHotSite()
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: video.poster,
+                    headers: site?.headers ?? store.headers(forSiteKey: siteKey),
+                    isPrivate: site?.isEffectivelyPrivate ?? store.config.isPrivateSiteKey(siteKey)
+                )
+            case .aggregatedGroup(let group, _):
+                let primarySite = group.primarySource.site
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: group.poster,
+                    headers: primarySite.headers,
+                    isPrivate: primarySite.isEffectivelyPrivate
+                )
+            case .posterHit(let hit):
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: hit.video.poster,
+                    headers: hit.headers,
+                    isPrivate: hit.isPrivate
+                )
+            }
         }
     }
 
@@ -1364,6 +1503,9 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                         self.completedSitesCount += 1
                         switch outcome {
                         case .success(let site, let videos):
+                            if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                                break
+                            }
                             if !videos.isEmpty {
                                 for v in videos {
                                     self.rawHits.append((site: site, video: v))
@@ -1373,6 +1515,9 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                                 self.applySnapshot()
                             }
                         case .verificationRequired(let site, let message):
+                            if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                                break
+                            }
                             self.pendingVerifications[site.key] = VerificationNotice(site: site, message: message)
                             self.rebuildVerificationBanner()
                         case .failed:
@@ -1410,6 +1555,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self = self, self.searchEpoch == expectedEpoch else { return }
+                    guard self.store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate else { return }
                     self.rawHits.removeAll { $0.site.key == site.key }
                     for v in found {
                         self.rawHits.append((site: site, video: v))
@@ -1422,6 +1568,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
             } catch let verifyErr as SourceVerificationError {
                 await MainActor.run { [weak self] in
                     guard let self = self, self.searchEpoch == expectedEpoch else { return }
+                    guard self.store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate else { return }
                     self.pendingVerifications[site.key] = VerificationNotice(
                         site: site,
                         message: verifyErr.errorDescription ?? "仍需验证"
@@ -1715,6 +1862,7 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
                     return .posterHit(PosterHitKey(
                         siteKey: hit.site.key,
                         siteName: hit.site.name,
+                        headers: hit.site.headers,
                         isPrivate: hit.site.isEffectivelyPrivate,
                         video: hit.video
                     ))
@@ -1744,6 +1892,31 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
     @objc private func handleStateOrPrivacyChanged() {
         syncSearchableSiteSelection(resetAll: false)
         historyRevision &+= 1
+        if !store.isPrivacySpaceUnlocked {
+            let hadPrivateHits = rawHits.contains { $0.site.isEffectivelyPrivate }
+            let hadPrivatePending = pendingVerifications.values.contains { $0.site.isEffectivelyPrivate }
+            if hadPrivateHits || hadPrivatePending {
+                for (siteKey, task) in retryTasks {
+                    if store.config.isPrivateSiteKey(siteKey) {
+                        task.cancel()
+                        retryTasks.removeValue(forKey: siteKey)
+                    }
+                }
+                rawHits.removeAll { $0.site.isEffectivelyPrivate }
+                pendingVerifications = pendingVerifications.filter { !$0.value.site.isEffectivelyPrivate }
+                if let activeKey = activeSiteFilterKey,
+                   !rawHits.contains(where: { $0.site.key == activeKey })
+                {
+                    activeSiteFilterKey = nil
+                }
+                recomputeAggregatedGroups()
+                updateProgressPill()
+                rebuildSiteFilterStrip()
+                rebuildVerificationBanner()
+                applySnapshot()
+                return
+            }
+        }
         if !hasPerformedSearch {
             applySnapshot()
         }
@@ -1850,7 +2023,21 @@ public final class SearchViewController: UIViewController, UISearchBarDelegate, 
 
     // MARK: - UISearchBarDelegate
 
+    public func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+        searchBar.setShowsCancelButton(true, animated: true)
+    }
+
+    public func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
+        searchBar.setShowsCancelButton(false, animated: true)
+    }
+
+    public func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.setShowsCancelButton(false, animated: true)
+        searchBar.resignFirstResponder()
+    }
+
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.setShowsCancelButton(false, animated: true)
         searchBar.resignFirstResponder()
         guard let q = searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty else {
             clearSearchToZeroState()

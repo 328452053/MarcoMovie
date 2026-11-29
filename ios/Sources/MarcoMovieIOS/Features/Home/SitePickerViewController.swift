@@ -374,7 +374,7 @@ public final class SitePickerViewController: UIViewController,
             title: "+ 导入订阅",
             style: .plain,
             target: self,
-            action: #selector(handleOpenConfigCenter)
+            action: #selector(handleOpenSubscriptionImport)
         )
     }
 
@@ -392,16 +392,25 @@ public final class SitePickerViewController: UIViewController,
         onlyAvailableLabel.text = "仅看可用"
         onlyAvailableLabel.font = MarcoTypography.cardTitle
         onlyAvailableLabel.textColor = MarcoColors.primaryText
+        onlyAvailableLabel.setContentHuggingPriority(.required, for: .horizontal)
+        onlyAvailableLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         controlBar.addSubview(onlyAvailableLabel)
 
         onlyAvailableSwitch.translatesAutoresizingMaskIntoConstraints = false
         onlyAvailableSwitch.onTintColor = MarcoColors.accentTint
         onlyAvailableSwitch.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+        onlyAvailableSwitch.setContentHuggingPriority(.required, for: .horizontal)
+        onlyAvailableSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
         onlyAvailableSwitch.addTarget(self, action: #selector(handleOnlyAvailableChanged), for: .valueChanged)
         controlBar.addSubview(onlyAvailableSwitch)
 
         utilityToggleButton.translatesAutoresizingMaskIntoConstraints = false
         utilityToggleButton.titleLabel?.font = MarcoTypography.caption
+        utilityToggleButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        utilityToggleButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        utilityToggleButton.titleLabel?.minimumScaleFactor = 0.85
+        utilityToggleButton.contentHorizontalAlignment = .trailing
+        utilityToggleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         utilityToggleButton.setTitleColor(MarcoColors.secondaryText, for: .normal)
         utilityToggleButton.addTarget(self, action: #selector(handleToggleUtilitySites), for: .touchUpInside)
         controlBar.addSubview(utilityToggleButton)
@@ -450,6 +459,7 @@ public final class SitePickerViewController: UIViewController,
             onlyAvailableSwitch.leadingAnchor.constraint(equalTo: onlyAvailableLabel.trailingAnchor, constant: 8),
             onlyAvailableSwitch.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
+            utilityToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: onlyAvailableSwitch.trailingAnchor, constant: 10),
             utilityToggleButton.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
             utilityToggleButton.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
@@ -597,13 +607,22 @@ public final class SitePickerViewController: UIViewController,
             tableView.backgroundView = nil
             return
         }
+        let container = UIView()
         let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
         label.text = searchQuery.isEmpty ? "暂无可切换片源，请先导入订阅配置" : "未找到匹配「\(searchQuery)」的片源"
         label.font = MarcoTypography.body
         label.textColor = MarcoColors.secondaryText
         label.textAlignment = .center
         label.numberOfLines = 0
-        tableView.backgroundView = label
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -24),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 28),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -28),
+        ])
+        tableView.backgroundView = container
     }
 
     // MARK: - Pinning & Overrides
@@ -643,11 +662,11 @@ public final class SitePickerViewController: UIViewController,
         dismiss(animated: true)
     }
 
-    @objc private func handleOpenConfigCenter() {
+    @objc private func handleOpenSubscriptionImport() {
         let host = presentingViewController
         dismiss(animated: true) { [store] in
             if let host = host {
-                ConfigCenterViewController.presentSheet(from: host, store: store)
+                AddResourceLibraryViewController.presentSubscriptionImportSheet(from: host, store: store)
             }
         }
     }

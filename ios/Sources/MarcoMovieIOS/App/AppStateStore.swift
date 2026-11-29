@@ -170,6 +170,17 @@ public final class AppStateStore {
         // 7. Load merged CMS config (with site overrides applied) & active site.
         reloadConfig()
 
+        // 7b. Refresh cached netdisk count whenever state changes (avoids Keychain IPC on scroll).
+        NotificationCenter.default.addObserver(
+            forName: .marcoStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshCachedNetdiskCount()
+            }
+        }
+
         // 8. Trigger debounced startup WebDAV auto-sync when enabled.
         scheduleAutoSyncIfEnabled(delaySeconds: 1.5)
     }
@@ -190,12 +201,14 @@ public final class AppStateStore {
         }
     }
 
+    private var cachedLoggedInNetdiskCount: Int = 0
+
     // MARK: - Config, Sites & Subscriptions
 
     public func reloadConfig() {
         SpiderPluginRegistry.shared.setGatewayConfig(storage.spiderGatewayConfig())
-        let rawMerged = storage.mergedConfig()
-        config = storage.applySiteOverrides(to: rawMerged)
+        config = storage.mergedConfig()
+        refreshCachedNetdiskCount()
         let pool = visibleAvailableSites()
         let prefs = storage.preferences()
 
@@ -222,6 +235,22 @@ public final class AppStateStore {
         }
 
         NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+    }
+
+    public func refreshCachedNetdiskCount() {
+        cachedLoggedInNetdiskCount = storage.loggedInNetdiskDrives().count
+    }
+
+    public func headers(forSiteKey siteKey: String) -> [String: String] {
+        let trimmed = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return activeSite?.headers ?? [:] }
+        if let active = activeSite, active.key == trimmed || active.rawKey == trimmed {
+            return active.headers
+        }
+        if let resolved = storage.resolveSite(matching: trimmed, in: visibleAvailableSites()) {
+            return resolved.headers
+        }
+        return [:]
     }
 
     public func visibleAvailableSites() -> [CmsSite] {
@@ -268,7 +297,7 @@ public final class AppStateStore {
     }
 
     public var loggedInNetdiskCount: Int {
-        storage.loggedInNetdiskDrives().count
+        cachedLoggedInNetdiskCount
     }
 
     public func selectSite(_ site: CmsSite) {
@@ -812,10 +841,12 @@ public final class AppStateStore {
         }
         isPrivacySpaceUnlocked = false
         PosterImageLoader.shared.purgePrivateMemoryCache()
+        activeSiteHomeVideos = []
         if activeSite?.isEffectivelyPrivate == true {
             activeSite = nil
         }
         reloadConfig()
+        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
         NotificationCenter.default.post(name: .marcoPrivacyDidChange, object: self)
     }
 

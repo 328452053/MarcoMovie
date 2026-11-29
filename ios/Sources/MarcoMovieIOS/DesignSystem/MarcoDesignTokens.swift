@@ -247,7 +247,30 @@ public enum MarcoTypography {
 // MARK: - SF Symbols Helper
 
 public enum MarcoSymbols {
-    /// Creates an SF Symbol image with iOS 15+ hierarchical/palette rendering and clean iOS 14 fallback.
+    /// Fallback map ensuring any iOS 15+/16+/17+ or legacy symbol resolves cleanly on iOS 14–26+.
+    private static let fallbackSymbols: [String: String] = [
+        "arrow.triangle.2.circlepath.icloud.fill": "icloud.and.arrow.up",
+        "sparkles.tv.fill": "tv.fill",
+        "sparkles.tv": "tv",
+        "play.tv.fill": "tv.fill",
+        "play.tv": "tv",
+        "film.stack.fill": "film.fill",
+        "square.3.layers.3d": "square.3.stack.3d",
+        "gauge.medium": "speedometer",
+        "tv.badge.wifi": "tv.and.hifispeaker.fill",
+        "opticaldisc.fill": "opticaldisc",
+        "folder.badge.gearshape": "folder.badge.gear",
+        "line.3.horizontal.decrease": "line.horizontal.3.decrease",
+        "line.3.horizontal.decrease.circle": "line.horizontal.3.decrease.circle",
+        "person.wave.2": "waveform",
+        "play.square.stack.fill": "play.rectangle.fill",
+        "rectangle.portrait.and.arrow.right": "arrow.right.square",
+        "lock.badge.plus": "lock.shield.fill",
+        "opticid": "eye.fill",
+    ]
+
+    /// Creates an SF Symbol image with iOS 15+ hierarchical/palette rendering, iOS 14 fallback,
+    /// and automatic version-safe symbol fallback so icons never render blank.
     public static func image(
         _ name: String,
         pointSize: CGFloat,
@@ -257,24 +280,40 @@ public enum MarcoSymbols {
         paletteColors: [UIColor]? = nil
     ) -> UIImage? {
         var config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight, scale: scale)
+        let candidateNames: [String] = {
+            if let mapped = fallbackSymbols[name], mapped != name {
+                return [name, mapped, "circle.fill"]
+            }
+            return [name, "circle.fill"]
+        }()
+
         if #available(iOS 15.0, *) {
             if let palette = paletteColors, !palette.isEmpty {
                 config = config.applying(UIImage.SymbolConfiguration(paletteColors: palette))
-                return UIImage(systemName: name, withConfiguration: config)
-            }
-            if let hierarchical = hierarchicalColor {
+            } else if let hierarchical = hierarchicalColor {
                 config = config.applying(UIImage.SymbolConfiguration(hierarchicalColor: hierarchical))
-                return UIImage(systemName: name, withConfiguration: config)
             }
-            return UIImage(systemName: name, withConfiguration: config)
+            for candidate in candidateNames {
+                if let img = UIImage(systemName: candidate, withConfiguration: config) {
+                    return img
+                }
+            }
+            return nil
         } else {
-            guard let symbol = UIImage(systemName: name, withConfiguration: config) else {
+            var symbol: UIImage?
+            for candidate in candidateNames {
+                if let img = UIImage(systemName: candidate, withConfiguration: config) {
+                    symbol = img
+                    break
+                }
+            }
+            guard let resolved = symbol else {
                 return nil
             }
             if let fallbackTint = paletteColors?.first ?? hierarchicalColor {
-                return symbol.withTintColor(fallbackTint, renderingMode: .alwaysOriginal)
+                return resolved.withTintColor(fallbackTint, renderingMode: .alwaysOriginal)
             }
-            return symbol
+            return resolved
         }
     }
 

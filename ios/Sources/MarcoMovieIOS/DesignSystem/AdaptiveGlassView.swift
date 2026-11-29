@@ -230,6 +230,15 @@ public final class MarcoGlassContainerView: UIView {
         ])
     }
 
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        if hit === self || hit === fallbackContainerView || hit === effectContainerView || hit === effectContainerView?.contentView {
+            return nil
+        }
+        return hit
+    }
+
     private func updateContainerSpacing() {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *),

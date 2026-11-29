@@ -67,7 +67,7 @@ private struct HomeSectionDescriptor {
             id: "source_updates",
             title: "片源最新更新",
             subtitle: "当前已选片源的最新片库与分类筛选栏",
-            symbolName: "square.3.layers.3d",
+            symbolName: "square.3.stack.3d",
             badgeColor: UIColor(red: 0.84, green: 0.24, blue: 0.28, alpha: 1.0)
         ),
     ]
@@ -129,7 +129,7 @@ private final class HomeSectionOrderCell: UITableViewCell {
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
-        subtitleLabel.numberOfLines = 1
+        subtitleLabel.numberOfLines = 2
         contentView.addSubview(subtitleLabel)
 
         toggleSwitch.translatesAutoresizingMaskIntoConstraints = false
@@ -229,6 +229,8 @@ public final class HomeSectionsOrderViewController: UITableViewController {
         navigationItem.title = "首页板块排序"
         navigationItem.largeTitleDisplayMode = .never
         tableView.backgroundColor = MarcoColors.canvasBackground
+        tableView.contentInset.bottom = 24
+        tableView.verticalScrollIndicatorInsets.bottom = 24
         tableView.register(HomeSectionOrderCell.self, forCellReuseIdentifier: HomeSectionOrderCell.reuseIdentifier)
         tableView.isEditing = true
         tableView.allowsSelectionDuringEditing = true

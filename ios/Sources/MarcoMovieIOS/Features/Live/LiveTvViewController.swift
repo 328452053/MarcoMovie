@@ -12,6 +12,7 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
 
     private let card = UIView()
     private let stationBadge = LiveStationBadgeView(cornerRadius: 12)
+    private let topRowStack = UIStackView()
     private let nameLabel = UILabel()
     private let qualityPill = UILabel()
     private let healthPill = UILabel()
@@ -43,33 +44,48 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
         stationBadge.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stationBadge)
 
-        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        topRowStack.translatesAutoresizingMaskIntoConstraints = false
+        topRowStack.axis = .horizontal
+        topRowStack.spacing = 6
+        topRowStack.alignment = .center
+        card.addSubview(topRowStack)
+
         nameLabel.font = MarcoTypography.cardTitle
         nameLabel.textColor = MarcoColors.primaryText
         nameLabel.numberOfLines = 1
-        card.addSubview(nameLabel)
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        qualityPill.translatesAutoresizingMaskIntoConstraints = false
         qualityPill.font = UIFont.systemFont(ofSize: 9.5, weight: .bold)
         qualityPill.textColor = MarcoColors.ratingGold
         qualityPill.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.16)
         qualityPill.applyContinuousCorners(5)
+        qualityPill.setContentHuggingPriority(.required, for: .horizontal)
         qualityPill.setContentCompressionResistancePriority(.required, for: .horizontal)
         qualityPill.isHidden = true
-        card.addSubview(qualityPill)
 
-        healthPill.translatesAutoresizingMaskIntoConstraints = false
+        let rowSpacer = UIView()
+        rowSpacer.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        rowSpacer.setContentCompressionResistancePriority(.fittingSizeLevel, for: .horizontal)
+
         healthPill.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .semibold, textStyle: .caption2)
         healthPill.textAlignment = .center
         healthPill.applyContinuousCorners(6)
+        healthPill.setContentHuggingPriority(.required, for: .horizontal)
         healthPill.setContentCompressionResistancePriority(.required, for: .horizontal)
         healthPill.isHidden = true
-        card.addSubview(healthPill)
+
+        topRowStack.addArrangedSubview(nameLabel)
+        topRowStack.addArrangedSubview(qualityPill)
+        topRowStack.addArrangedSubview(rowSpacer)
+        topRowStack.addArrangedSubview(healthPill)
 
         epgLabel.translatesAutoresizingMaskIntoConstraints = false
         epgLabel.font = MarcoTypography.caption
         epgLabel.textColor = MarcoColors.secondaryText
         epgLabel.numberOfLines = 1
+        epgLabel.lineBreakMode = .byTruncatingTail
         card.addSubview(epgLabel)
 
         epgProgressTrack.translatesAutoresizingMaskIntoConstraints = false
@@ -91,6 +107,7 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
         metaLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .medium, textStyle: .caption2)
         metaLabel.textColor = MarcoColors.tertiaryText
         metaLabel.numberOfLines = 1
+        metaLabel.lineBreakMode = .byTruncatingTail
         card.addSubview(metaLabel)
 
         let epgFillW = epgProgressFill.widthAnchor.constraint(equalTo: epgProgressTrack.widthAnchor, multiplier: 0.05)
@@ -107,25 +124,21 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
             stationBadge.widthAnchor.constraint(equalToConstant: 48),
             stationBadge.heightAnchor.constraint(equalToConstant: 48),
 
-            healthPill.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            healthPill.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            topRowStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+            topRowStack.leadingAnchor.constraint(equalTo: stationBadge.trailingAnchor, constant: 12),
+            topRowStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            topRowStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+
+            qualityPill.heightAnchor.constraint(equalToConstant: 17),
             healthPill.heightAnchor.constraint(equalToConstant: 19),
 
-            qualityPill.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            qualityPill.trailingAnchor.constraint(lessThanOrEqualTo: healthPill.leadingAnchor, constant: -6),
-            qualityPill.heightAnchor.constraint(equalToConstant: 17),
-
-            nameLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            nameLabel.leadingAnchor.constraint(equalTo: stationBadge.trailingAnchor, constant: 12),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: qualityPill.leadingAnchor, constant: -6),
-
-            epgLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
-            epgLabel.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            epgLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            epgLabel.topAnchor.constraint(equalTo: topRowStack.bottomAnchor, constant: 4),
+            epgLabel.leadingAnchor.constraint(equalTo: topRowStack.leadingAnchor),
+            epgLabel.trailingAnchor.constraint(equalTo: topRowStack.trailingAnchor),
 
             epgProgressTrack.topAnchor.constraint(equalTo: epgLabel.bottomAnchor, constant: 5),
-            epgProgressTrack.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            epgProgressTrack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            epgProgressTrack.leadingAnchor.constraint(equalTo: topRowStack.leadingAnchor),
+            epgProgressTrack.trailingAnchor.constraint(equalTo: topRowStack.trailingAnchor),
             epgProgressTrack.heightAnchor.constraint(equalToConstant: 3),
 
             epgProgressFill.topAnchor.constraint(equalTo: epgProgressTrack.topAnchor),
@@ -133,14 +146,15 @@ private final class LiveChannelCardCell: UICollectionViewCell, UIPointerInteract
             epgProgressFill.bottomAnchor.constraint(equalTo: epgProgressTrack.bottomAnchor),
             epgFillW,
 
-            statusDot.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            statusDot.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            statusDot.leadingAnchor.constraint(equalTo: topRowStack.leadingAnchor),
+            statusDot.centerYAnchor.constraint(equalTo: metaLabel.centerYAnchor),
             statusDot.widthAnchor.constraint(equalToConstant: 7),
             statusDot.heightAnchor.constraint(equalToConstant: 7),
 
-            metaLabel.centerYAnchor.constraint(equalTo: statusDot.centerYAnchor),
+            metaLabel.topAnchor.constraint(greaterThanOrEqualTo: epgProgressTrack.bottomAnchor, constant: 6),
             metaLabel.leadingAnchor.constraint(equalTo: statusDot.trailingAnchor, constant: 6),
-            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
+            metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: topRowStack.trailingAnchor),
+            metaLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
         ])
     }
 
@@ -529,6 +543,7 @@ private final class StandaloneLiveManagerViewController: UITableViewController {
 public final class LiveTvViewController: UIViewController,
     UICollectionViewDelegate,
     UISearchBarDelegate,
+    UISearchResultsUpdating,
     MarcoAvPlayerEngineDelegate {
 
     private enum GroupSection: Int { case groups }
@@ -536,9 +551,14 @@ public final class LiveTvViewController: UIViewController,
 
     private let store: AppStateStore
 
-    /// Width-bounded (`<= 420pt`) search, live source & probe progress bar.
+    /// Native navigation bar search controller for filtering channels, groups, and EPG programmes.
+    private let searchController = UISearchController(searchResultsController: nil)
+
+    /// Live source selector & probe progress bar with deterministic `.required` horizontal bounds.
     private let topBarWrapper = UIView()
-    private let searchBar = UISearchBar()
+    private var topBarLeadingConstraint: NSLayoutConstraint?
+    private var topBarTrailingConstraint: NSLayoutConstraint?
+    private var lastTopBarLayoutWidth: CGFloat = 0
     private let sourceSegment = UISegmentedControl(items: ["默认直播源"])
     private let sourcePickerButton = UIButton(type: .system)
     private let probeProgressBanner = UIView()
@@ -645,6 +665,14 @@ public final class LiveTvViewController: UIViewController,
         navigationItem.title = "电视直播"
         view.backgroundColor = MarcoColors.canvasBackground
 
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.placeholder = "筛选频道名称、分组或节目名"
+        searchController.searchBar.delegate = self
+        navigationItem.searchController = searchController
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+
         miniAvEngine.delegate = self
         miniAvEngine.attach(to: miniPlayerLayerView)
         miniAvEngine.setAspectMode(.fill)
@@ -653,6 +681,9 @@ public final class LiveTvViewController: UIViewController,
         setupBoundedTopControls()
         setupGroupViews()
         setupChannelsGrid()
+        if #available(iOS 15.0, *) {
+            setContentScrollView(channelsCollectionView, for: .all)
+        }
         setupMiniPreviewBanner()
         applyAdaptiveLayout(for: traitCollection)
         applyCompactBottomInsets()
@@ -664,6 +695,11 @@ public final class LiveTvViewController: UIViewController,
             object: nil
         )
         reloadSourcesAndChannels()
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateTopBarHorizontalInsets()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -685,13 +721,21 @@ public final class LiveTvViewController: UIViewController,
         }
     }
 
+    private func updateTopBarHorizontalInsets() {
+        let availableWidth = view.safeAreaLayoutGuide.layoutFrame.width
+        guard availableWidth > 0, abs(availableWidth - lastTopBarLayoutWidth) > 0.5 else { return }
+        lastTopBarLayoutWidth = availableWidth
+        let inset: CGFloat = availableWidth > 600 ? max(16, floor((availableWidth - 520) / 2)) : 16
+        topBarLeadingConstraint?.constant = inset
+        topBarTrailingConstraint?.constant = -inset
+    }
+
     private func applyCompactBottomInsets() {
-        let isCompact = traitCollection.horizontalSizeClass == .compact
         let miniVisible = !miniPreviewGlass.isHidden
-        let bottomInset: CGFloat = isCompact ? (miniVisible ? 226 : 112) : (miniVisible ? 132 : 28)
+        let bottomInset: CGFloat = miniVisible ? 132 : 24
         channelsCollectionView.contentInset.bottom = bottomInset
         channelsCollectionView.verticalScrollIndicatorInsets.bottom = bottomInset
-        miniPreviewBottomConstraint?.constant = isCompact ? -112 : -14
+        miniPreviewBottomConstraint?.constant = -12
     }
 
     // MARK: - Navigation Bar Menu
@@ -760,14 +804,10 @@ public final class LiveTvViewController: UIViewController,
         topBarWrapper.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topBarWrapper)
 
-        searchBar.translatesAutoresizingMaskIntoConstraints = false
-        searchBar.searchBarStyle = .minimal
-        searchBar.placeholder = "筛选频道名称、分组或节目名"
-        searchBar.delegate = self
-        topBarWrapper.addSubview(searchBar)
-
         sourceSegment.translatesAutoresizingMaskIntoConstraints = false
         sourceSegment.selectedSegmentIndex = 0
+        sourceSegment.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        sourceSegment.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sourceSegment.addTarget(self, action: #selector(sourceSegmentChanged), for: .valueChanged)
         topBarWrapper.addSubview(sourceSegment)
 
@@ -801,34 +841,29 @@ public final class LiveTvViewController: UIViewController,
         probeBannerHeightConstraint = probeH
 
         let guide = view.safeAreaLayoutGuide
-        let prefWidth = topBarWrapper.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -32)
-        prefWidth.priority = .defaultHigh
+        let leadingC = topBarWrapper.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16)
+        let trailingC = topBarWrapper.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16)
+        topBarLeadingConstraint = leadingC
+        topBarTrailingConstraint = trailingC
 
         NSLayoutConstraint.activate([
             topBarWrapper.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
-            topBarWrapper.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
-            prefWidth,
-            topBarWrapper.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 16),
-            topBarWrapper.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
-            topBarWrapper.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            leadingC,
+            trailingC,
 
-            searchBar.topAnchor.constraint(equalTo: topBarWrapper.topAnchor),
-            searchBar.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor),
-            searchBar.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor),
-
-            sourceSegment.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
-            sourceSegment.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
-            sourceSegment.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
+            sourceSegment.topAnchor.constraint(equalTo: topBarWrapper.topAnchor),
+            sourceSegment.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor),
+            sourceSegment.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor),
             sourceSegment.heightAnchor.constraint(equalToConstant: 32),
 
-            sourcePickerButton.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
-            sourcePickerButton.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
-            sourcePickerButton.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
+            sourcePickerButton.topAnchor.constraint(equalTo: topBarWrapper.topAnchor),
+            sourcePickerButton.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor),
+            sourcePickerButton.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor),
             sourcePickerButton.heightAnchor.constraint(equalToConstant: 32),
 
             probeProgressBanner.topAnchor.constraint(equalTo: sourceSegment.bottomAnchor, constant: 6),
-            probeProgressBanner.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor, constant: 8),
-            probeProgressBanner.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor, constant: -8),
+            probeProgressBanner.leadingAnchor.constraint(equalTo: topBarWrapper.leadingAnchor),
+            probeProgressBanner.trailingAnchor.constraint(equalTo: topBarWrapper.trailingAnchor),
             probeH,
             probeProgressBanner.bottomAnchor.constraint(equalTo: topBarWrapper.bottomAnchor),
 
@@ -906,10 +941,10 @@ public final class LiveTvViewController: UIViewController,
             let spacing: CGFloat = 12
 
             let item = NSCollectionLayoutItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(92))
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(104))
             )
             let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(92)),
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(104)),
                 subitem: item,
                 count: cols
             )
@@ -1031,7 +1066,7 @@ public final class LiveTvViewController: UIViewController,
         let guide = view.safeAreaLayoutGuide
         let widthPref = miniPreviewGlass.widthAnchor.constraint(equalTo: guide.widthAnchor, constant: -24)
         widthPref.priority = .defaultHigh
-        let bottomC = miniPreviewGlass.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -14)
+        let bottomC = miniPreviewGlass.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -12)
         miniPreviewBottomConstraint = bottomC
 
         let topBelowInfoPref = controlsRow.topAnchor.constraint(equalTo: infoStack.bottomAnchor, constant: 8)
@@ -1462,13 +1497,23 @@ public final class LiveTvViewController: UIViewController,
         channelsDataSource.apply(cSnap, animatingDifferences: false)
 
         if baseChannels.isEmpty && groups.isEmpty {
+            let emptyContainer = UIView()
             let empty = UILabel()
+            empty.translatesAutoresizingMaskIntoConstraints = false
             empty.text = "暂无直播源。点击右上角「···」添加您自有的 M3U / TXT 直播源地址，或导入包含直播的订阅源。"
             empty.font = MarcoTypography.body
             empty.textColor = MarcoColors.secondaryText
             empty.textAlignment = .center
             empty.numberOfLines = 0
-            channelsCollectionView.backgroundView = empty
+            emptyContainer.addSubview(empty)
+            NSLayoutConstraint.activate([
+                empty.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
+                empty.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor, constant: -24),
+                empty.leadingAnchor.constraint(greaterThanOrEqualTo: emptyContainer.leadingAnchor, constant: 28),
+                empty.trailingAnchor.constraint(lessThanOrEqualTo: emptyContainer.trailingAnchor, constant: -28),
+                empty.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            ])
+            channelsCollectionView.backgroundView = emptyContainer
         } else {
             channelsCollectionView.backgroundView = nil
         }
@@ -1637,8 +1682,17 @@ public final class LiveTvViewController: UIViewController,
 
     // MARK: - Search, Context Menu & Selection
 
+    public func updateSearchResults(for searchController: UISearchController) {
+        let next = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard next != filterText else { return }
+        filterText = next
+        applyGroupsAndChannels()
+    }
+
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-        filterText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard next != filterText else { return }
+        filterText = next
         applyGroupsAndChannels()
     }
 

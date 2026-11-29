@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Immersive Full-Bleed Cinema Home (Floating Header, Rex Ambient Aura, Hero Carousel & 6-Archetype Curated Shelves)
+// Marco Movie iOS — Immersive Full-Bleed Cinema Home (Floating Header, Rex Ambient Aura, Orthogonal Hero & 6-Archetype Curated Shelves)
 
 import MarcoIOSCore
 import UIKit
@@ -12,6 +12,11 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
     private let iconView = UIImageView()
     private let label = UILabel()
     private let chevronView = UIImageView()
+
+    private var normalSymbolColor: UIColor = MarcoColors.primaryText
+    private var heroSymbolColor: UIColor = .white
+    private var currentSymbolName: String = ""
+    private var currentShowsChevron: Bool = false
 
     var onTap: (() -> Void)?
     var menuProvider: (() -> UIMenu?)?
@@ -44,6 +49,8 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         chevronView.translatesAutoresizingMaskIntoConstraints = false
         chevronView.contentMode = .scaleAspectFit
         chevronView.isHidden = true
+        chevronView.image = MarcoSymbols.image("chevron.down", pointSize: 9.5, weight: .bold)?
+            .withRenderingMode(.alwaysTemplate)
         chevronView.setContentHuggingPriority(.required, for: .horizontal)
         chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -84,18 +91,25 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
     func configure(
         symbol: String,
-        symbolColor: UIColor,
+        normalSymbolColor: UIColor,
+        heroSymbolColor: UIColor,
         title: String?,
-        textColor: UIColor,
+        overHero: Bool,
         showsChevron: Bool = false,
         accessibilityLabel: String
     ) {
-        iconView.image = MarcoSymbols.image(symbol, pointSize: 13.5, weight: .semibold, hierarchicalColor: symbolColor)
-        iconView.tintColor = symbolColor
+        self.normalSymbolColor = normalSymbolColor
+        self.heroSymbolColor = heroSymbolColor
+        self.currentShowsChevron = showsChevron
+
+        if currentSymbolName != symbol {
+            currentSymbolName = symbol
+            iconView.image = MarcoSymbols.image(symbol, pointSize: 13.5, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+        }
 
         if let t = title, !t.isEmpty {
             label.text = t
-            label.textColor = textColor
             label.isHidden = false
         } else {
             label.text = nil
@@ -103,11 +117,18 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         }
 
         chevronView.isHidden = !showsChevron
-        if showsChevron {
-            chevronView.image = MarcoSymbols.image("chevron.down", pointSize: 9.5, weight: .bold, hierarchicalColor: textColor.withAlphaComponent(0.75))
-            chevronView.tintColor = textColor.withAlphaComponent(0.75)
-        }
         self.accessibilityLabel = accessibilityLabel
+        applyInkPolarity(overHero: overHero)
+    }
+
+    /// Zero-allocation ink polarity flip used during 120Hz scroll transitions across the Hero threshold.
+    func applyInkPolarity(overHero: Bool) {
+        let inkColor: UIColor = overHero ? .white : MarcoColors.primaryText
+        iconView.tintColor = overHero ? heroSymbolColor : normalSymbolColor
+        label.textColor = inkColor
+        if currentShowsChevron {
+            chevronView.tintColor = inkColor.withAlphaComponent(0.75)
+        }
     }
 
     @objc private func handleTap() {
@@ -128,7 +149,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
     }
 }
 
-// MARK: - Hero Billboard Slide Cell (Full-Bleed y = 0)
+// MARK: - Hero Billboard Slide Cell (Full-Bleed y = 0, Native Orthogonal Section Item)
 
 private final class HomeHeroSlideCell: UICollectionViewCell {
     static let reuseIdentifier = "HomeHeroSlideCell"
@@ -151,6 +172,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private var imageToken: PosterImageLoadToken?
     private var currentVideoId: String?
+    private var hasLoadedRealImage: Bool = false
     private var overscrollAmount: CGFloat = 0
 
     var onPlayTapped: (() -> Void)?
@@ -260,7 +282,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             editorialStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             editorialStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20),
             editorialStack.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
-            editorialStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -36),
+            editorialStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -24),
         ])
     }
 
@@ -269,6 +291,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         imageToken?.cancel()
         imageToken = nil
         currentVideoId = nil
+        hasLoadedRealImage = false
         artworkView.image = nil
         overscrollAmount = 0
         onPlayTapped = nil
@@ -319,8 +342,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         CATransaction.commit()
     }
 
-    func configure(video: CmsVideo, isPrivate: Bool, dissolveEdgeColor: UIColor) {
+    func configure(
+        video: CmsVideo,
+        headers: [String: String],
+        isPrivate: Bool,
+        dissolveEdgeColor: UIColor
+    ) {
+        imageToken?.cancel()
+        imageToken = nil
         currentVideoId = video.id
+        hasLoadedRealImage = false
         updateDissolveEdgeColor(dissolveEdgeColor)
 
         let badge = video.remarks.isEmpty ? "影院推荐" : video.remarks
@@ -346,6 +377,45 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             ? (video.actor.isEmpty ? "点击立即播放或查看完整分集与线路。" : "主演：\(video.actor)")
             : desc
 
+        let expectedId = video.id
+
+        // Sync memory cache fast-path prevents placeholder flash & dominant color race
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: video.poster,
+            headers: headers,
+            isPrivate: isPrivate,
+            title: video.title,
+            year: video.year
+        ) {
+            hasLoadedRealImage = true
+            artworkView.image = cached
+            PosterImageLoader.shared.dominantColor(
+                for: cached,
+                urlString: video.poster,
+                headers: headers,
+                isPrivate: isPrivate
+            ) { [weak self] dom in
+                guard let self = self, self.currentVideoId == expectedId, let dom = dom else { return }
+                self.onDominantColorResolved?(expectedId, dom)
+            }
+            // Silently upgrade to high-res Hero poster if cache only held a standard thumbnail
+            imageToken = PosterImageLoader.shared.loadImage(
+                urlString: video.poster,
+                headers: headers,
+                isPrivate: isPrivate,
+                title: video.title,
+                year: video.year,
+                preferHighRes: true,
+                maxPixelDimension: 1280
+            ) { [weak self] loaded in
+                guard let self = self, self.currentVideoId == expectedId, let loaded = loaded else { return }
+                if loaded !== self.artworkView.image {
+                    self.artworkView.image = loaded
+                }
+            }
+            return
+        }
+
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: video.title,
             subtitle: video.remarks,
@@ -354,30 +424,50 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             includeText: false
         )
         artworkView.image = placeholder
-        let expectedId = video.id
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let dom = MarcoDominantColorExtractor.extractDominantColor(from: placeholder) {
                 DispatchQueue.main.async {
-                    guard let self = self, self.currentVideoId == expectedId else { return }
+                    guard let self = self,
+                          self.currentVideoId == expectedId,
+                          !self.hasLoadedRealImage
+                    else { return }
                     self.onDominantColorResolved?(expectedId, dom)
                 }
             }
         }
 
-        imageToken?.cancel()
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: video.poster,
-            isPrivate: isPrivate
+            headers: headers,
+            isPrivate: isPrivate,
+            title: video.title,
+            year: video.year,
+            preferHighRes: true,
+            maxPixelDimension: 1280
         ) { [weak self] loaded in
             guard let self = self, self.currentVideoId == expectedId, let loaded = loaded else { return }
-            self.artworkView.image = loaded
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                if let dom = MarcoDominantColorExtractor.extractDominantColor(from: loaded) {
-                    DispatchQueue.main.async {
-                        guard let self = self, self.currentVideoId == expectedId else { return }
-                        self.onDominantColorResolved?(expectedId, dom)
+            self.hasLoadedRealImage = true
+            if UIAccessibility.isReduceMotionEnabled {
+                self.artworkView.image = loaded
+            } else {
+                UIView.transition(
+                    with: self.artworkView,
+                    duration: 0.24,
+                    options: [.transitionCrossDissolve, .allowUserInteraction],
+                    animations: {
+                        self.artworkView.image = loaded
                     }
-                }
+                )
+            }
+            PosterImageLoader.shared.dominantColor(
+                for: loaded,
+                urlString: video.poster,
+                headers: headers,
+                isPrivate: isPrivate
+            ) { [weak self] dom in
+                guard let self = self, self.currentVideoId == expectedId, let dom = dom else { return }
+                self.onDominantColorResolved?(expectedId, dom)
             }
         }
     }
@@ -393,35 +483,27 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Full-Bleed Paging Hero Billboard Carousel Cell
+// MARK: - Hero Supplementary Page Indicator Footer
 
-private final class HomeHeroCarouselCell: UICollectionViewCell,
-    UICollectionViewDataSource,
-    UICollectionViewDelegateFlowLayout
-{
-    static let reuseIdentifier = "HomeHeroCarouselCell"
+private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
+    static let reuseIdentifier = "HomeHeroPageIndicatorFooterView"
+    static let elementKind = "HomeHeroPageIndicatorFooter"
 
-    private var pagerView: UICollectionView!
     private let pageControl = UIPageControl()
-
-    private var slides: [CmsVideo] = []
-    private var isPrivateSite: Bool = false
-    private var dissolveEdgeColor: UIColor = MarcoColors.canvasBackground
-    private var currentIndex: Int = 0
-    private var currentOverscroll: CGFloat = 0
-    private var autoScrollTimer: Timer?
-    private var isTouchPaused: Bool = false
-    private var isScreenVisible: Bool = true
-
-    var onPlayVideo: ((CmsVideo) -> Void)?
-    var onOpenDetail: ((CmsVideo, UIView?) -> Void)?
-    var onDominantColorResolved: ((String, UIColor) -> Void)?
-    var onHorizontalSwipeProgress: ((Int, Int, CGFloat) -> Void)?
-    var onActiveSlideChanged: ((Int) -> Void)?
+    var onPageSelected: ((Int) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        setup()
+        backgroundColor = .clear
+        pageControl.translatesAutoresizingMaskIntoConstraints = false
+        pageControl.hidesForSinglePage = true
+        pageControl.addTarget(self, action: #selector(handlePageChanged), for: .valueChanged)
+        addSubview(pageControl)
+
+        NSLayoutConstraint.activate([
+            pageControl.centerXAnchor.constraint(equalTo: centerXAnchor),
+            pageControl.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
     @available(*, unavailable)
@@ -429,213 +511,27 @@ private final class HomeHeroCarouselCell: UICollectionViewCell,
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        autoScrollTimer?.invalidate()
+    func configure(numberOfPages: Int, currentPage: Int, useLightInk: Bool) {
+        pageControl.numberOfPages = numberOfPages
+        pageControl.currentPage = min(max(currentPage, 0), max(0, numberOfPages - 1))
+        updateForegroundPolarity(useLightInk: useLightInk)
     }
 
-    private func setup() {
-        clipsToBounds = false
-        contentView.clipsToBounds = false
-        contentView.backgroundColor = .clear
-
-        let flow = UICollectionViewFlowLayout()
-        flow.scrollDirection = .horizontal
-        flow.minimumLineSpacing = 0
-        flow.minimumInteritemSpacing = 0
-
-        pagerView = UICollectionView(frame: .zero, collectionViewLayout: flow)
-        pagerView.translatesAutoresizingMaskIntoConstraints = false
-        pagerView.backgroundColor = .clear
-        pagerView.clipsToBounds = false
-        pagerView.isPagingEnabled = true
-        pagerView.showsHorizontalScrollIndicator = false
-        pagerView.bounces = true
-        pagerView.dataSource = self
-        pagerView.delegate = self
-        pagerView.register(HomeHeroSlideCell.self, forCellWithReuseIdentifier: HomeHeroSlideCell.reuseIdentifier)
-        contentView.addSubview(pagerView)
-
-        pageControl.translatesAutoresizingMaskIntoConstraints = false
-        pageControl.hidesForSinglePage = true
-        pageControl.currentPageIndicatorTintColor = .white
-        pageControl.pageIndicatorTintColor = UIColor.white.withAlphaComponent(0.38)
-        pageControl.addTarget(self, action: #selector(handlePageControlChanged), for: .valueChanged)
-        contentView.addSubview(pageControl)
-
-        NSLayoutConstraint.activate([
-            pagerView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            pagerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            pagerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            pagerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            pageControl.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            pageControl.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-        ])
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if let flow = pagerView.collectionViewLayout as? UICollectionViewFlowLayout,
-           flow.itemSize != contentView.bounds.size,
-           contentView.bounds.width > 0
-        {
-            flow.itemSize = contentView.bounds.size
-            flow.invalidateLayout()
-            let targetX = CGFloat(currentIndex) * contentView.bounds.width
-            if abs(pagerView.contentOffset.x - targetX) > 1 {
-                pagerView.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
-            }
+    func updateCurrentPage(_ page: Int) {
+        guard page >= 0 && page < pageControl.numberOfPages else { return }
+        if pageControl.currentPage != page {
+            pageControl.currentPage = page
         }
     }
 
-    func configure(slides: [CmsVideo], isPrivate: Bool, dissolveEdgeColor: UIColor) {
-        let idsChanged = slides.map(\.id) != self.slides.map(\.id)
-        self.slides = slides
-        self.isPrivateSite = isPrivate
-        self.dissolveEdgeColor = dissolveEdgeColor
-        pageControl.numberOfPages = slides.count
-        if currentIndex >= slides.count {
-            currentIndex = 0
-        }
-        pageControl.currentPage = currentIndex
-        if idsChanged {
-            pagerView.reloadData()
-            if !slides.isEmpty {
-                pagerView.setContentOffset(.zero, animated: false)
-                currentIndex = 0
-                pageControl.currentPage = 0
-            }
-        } else {
-            updateVisibleSlideDissolveColor(dissolveEdgeColor)
-        }
-        restartAutoScrollTimer()
+    func updateForegroundPolarity(useLightInk: Bool) {
+        let base: UIColor = useLightInk ? .white : MarcoColors.primaryText
+        pageControl.currentPageIndicatorTintColor = base
+        pageControl.pageIndicatorTintColor = base.withAlphaComponent(0.32)
     }
 
-    func updateDissolveEdgeColor(_ color: UIColor) {
-        dissolveEdgeColor = color
-        updateVisibleSlideDissolveColor(color)
-    }
-
-    private func updateVisibleSlideDissolveColor(_ color: UIColor) {
-        for cell in pagerView.visibleCells {
-            (cell as? HomeHeroSlideCell)?.updateDissolveEdgeColor(color)
-        }
-    }
-
-    func applyOverscroll(_ overscroll: CGFloat) {
-        currentOverscroll = max(0, overscroll)
-        for cell in pagerView.visibleCells {
-            (cell as? HomeHeroSlideCell)?.applyOverscroll(currentOverscroll)
-        }
-    }
-
-    func setScreenVisible(_ visible: Bool) {
-        isScreenVisible = visible
-        if visible {
-            restartAutoScrollTimer()
-        } else {
-            autoScrollTimer?.invalidate()
-            autoScrollTimer = nil
-        }
-    }
-
-    private func restartAutoScrollTimer() {
-        autoScrollTimer?.invalidate()
-        autoScrollTimer = nil
-        guard isScreenVisible, !isTouchPaused, slides.count > 1, !UIAccessibility.isReduceMotionEnabled else { return }
-        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.advanceToNextSlide()
-            }
-        }
-    }
-
-    private func advanceToNextSlide() {
-        guard slides.count > 1, pagerView.bounds.width > 0, !isTouchPaused else { return }
-        let next = (currentIndex + 1) % slides.count
-        currentIndex = next
-        pageControl.currentPage = next
-        let offsetX = CGFloat(next) * pagerView.bounds.width
-        pagerView.setContentOffset(CGPoint(x: offsetX, y: 0), animated: true)
-        onActiveSlideChanged?(next)
-    }
-
-    @objc private func handlePageControlChanged() {
-        guard pagerView.bounds.width > 0, pageControl.currentPage < slides.count else { return }
-        currentIndex = pageControl.currentPage
-        let offsetX = CGFloat(currentIndex) * pagerView.bounds.width
-        pagerView.setContentOffset(CGPoint(x: offsetX, y: 0), animated: true)
-        onActiveSlideChanged?(currentIndex)
-        restartAutoScrollTimer()
-    }
-
-    // MARK: UICollectionViewDataSource & Delegate
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        slides.count
-    }
-
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: HomeHeroSlideCell.reuseIdentifier,
-            for: indexPath
-        ) as! HomeHeroSlideCell
-        let video = slides[indexPath.item]
-        cell.configure(video: video, isPrivate: isPrivateSite, dissolveEdgeColor: dissolveEdgeColor)
-        cell.applyOverscroll(currentOverscroll)
-        cell.onPlayTapped = { [weak self] in self?.onPlayVideo?(video) }
-        cell.onDetailTapped = { [weak self, weak cell] in self?.onOpenDetail?(video, cell?.zoomSourceView) }
-        cell.onDominantColorResolved = { [weak self] vid, color in
-            self?.onDominantColorResolved?(vid, color)
-        }
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard indexPath.item < slides.count else { return }
-        let cell = collectionView.cellForItem(at: indexPath) as? HomeHeroSlideCell
-        onOpenDetail?(slides[indexPath.item], cell?.zoomSourceView)
-    }
-
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        isTouchPaused = true
-        autoScrollTimer?.invalidate()
-        autoScrollTimer = nil
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        let width = scrollView.bounds.width
-        guard width > 0, slides.count > 1 else { return }
-        let rawPage = scrollView.contentOffset.x / width
-        let clamped = min(max(rawPage, 0), CGFloat(slides.count - 1))
-        let lower = Int(floor(clamped))
-        let upper = min(lower + 1, slides.count - 1)
-        let frac = clamped - CGFloat(lower)
-        onHorizontalSwipeProgress?(lower, upper, frac)
-    }
-
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate {
-            finishPaging(scrollView)
-        }
-    }
-
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        finishPaging(scrollView)
-    }
-
-    private func finishPaging(_ scrollView: UIScrollView) {
-        isTouchPaused = false
-        let width = scrollView.bounds.width
-        if width > 0 && !slides.isEmpty {
-            let idx = min(max(Int(round(scrollView.contentOffset.x / width)), 0), slides.count - 1)
-            if idx != currentIndex {
-                currentIndex = idx
-                pageControl.currentPage = idx
-                onActiveSlideChanged?(idx)
-            }
-        }
-        restartAutoScrollTimer()
+    @objc private func handlePageChanged() {
+        onPageSelected?(pageControl.currentPage)
     }
 }
 
@@ -644,25 +540,20 @@ private final class HomeHeroCarouselCell: UICollectionViewCell,
 private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "CuratedEditorialCardCell"
 
-    private let card = UIView()
-    private let gradientLayer = CAGradientLayer()
+    private let card = MarcoGradientCardView(cornerRadius: MarcoRadii.card)
     private let posterBackView = UIImageView()
     private let posterFrontView = UIImageView()
     private let badgeLabel = UILabel()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private var tokens: [PosterImageLoadToken] = []
+    private var currentCardId: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.applyContinuousCorners(MarcoRadii.card)
         card.applyHairlineBorder()
         contentView.addSubview(card)
-
-        gradientLayer.startPoint = CGPoint(x: 0, y: 0)
-        gradientLayer.endPoint = CGPoint(x: 1, y: 1)
-        card.layer.insertSublayer(gradientLayer, at: 0)
 
         posterBackView.translatesAutoresizingMaskIntoConstraints = false
         posterBackView.contentMode = .scaleAspectFill
@@ -691,7 +582,7 @@ private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInt
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.caption
-        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.80)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.84)
         subtitleLabel.numberOfLines = 2
         card.addSubview(subtitleLabel)
 
@@ -735,36 +626,49 @@ private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInt
         super.prepareForReuse()
         tokens.forEach { $0.cancel() }
         tokens.removeAll()
+        currentCardId = nil
         posterFrontView.image = nil
         posterBackView.image = nil
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradientLayer.frame = card.bounds
-        CATransaction.commit()
-    }
+    func configure(cardId: String, title: String, subtitle: String, badge: String, tint: UIColor, videos: [CmsVideo]) {
+        tokens.forEach { $0.cancel() }
+        tokens.removeAll()
+        currentCardId = cardId
 
-    func configure(title: String, subtitle: String, badge: String, tint: UIColor, videos: [CmsVideo]) {
         badgeLabel.text = "  \(badge)  "
         titleLabel.text = title
         subtitleLabel.text = subtitle
-        gradientLayer.colors = [
-            tint.withAlphaComponent(0.92).cgColor,
-            tint.withAlphaComponent(0.55).cgColor,
-        ]
-        loadThumbnail(into: posterFrontView, video: videos.first)
-        loadThumbnail(into: posterBackView, video: videos.dropFirst().first ?? videos.first)
+        card.configure(tint: tint)
+        loadThumbnail(into: posterFrontView, video: videos.first, expectedCardId: cardId)
+        loadThumbnail(into: posterBackView, video: videos.dropFirst().first ?? videos.first, expectedCardId: cardId)
     }
 
-    private func loadThumbnail(into view: UIImageView, video: CmsVideo?) {
-        guard let v = video else { return }
+    private func loadThumbnail(into view: UIImageView, video: CmsVideo?, expectedCardId: String) {
+        guard let v = video else {
+            view.image = nil
+            return
+        }
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: v.poster,
+            isPrivate: false,
+            title: v.title,
+            year: v.year
+        ) {
+            view.image = cached
+            return
+        }
         view.image = PosterImageLoader.makeStudioPlaceholder(title: v.title, subtitle: v.remarks, seed: v.id, includeText: false)
-        if let token = PosterImageLoader.shared.loadImage(urlString: v.poster, isPrivate: false, completion: { [weak view] img in
-            if let img = img { view?.image = img }
-        }) {
+        if let token = PosterImageLoader.shared.loadImage(
+            urlString: v.poster,
+            isPrivate: false,
+            title: v.title,
+            year: v.year,
+            maxPixelDimension: 360
+        ) { [weak self, weak view] img in
+            guard let self = self, self.currentCardId == expectedCardId, let img = img else { return }
+            view?.image = img
+        } {
             tokens.append(token)
         }
     }
@@ -783,6 +687,7 @@ private final class CuratedMoodCapsuleCell: UICollectionViewCell, UIPointerInter
     private let countLabel = UILabel()
     private let textStack = UIStackView()
     private var token: PosterImageLoadToken?
+    private var currentCardId: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -840,17 +745,40 @@ private final class CuratedMoodCapsuleCell: UICollectionViewCell, UIPointerInter
         super.prepareForReuse()
         token?.cancel()
         token = nil
+        currentCardId = nil
         thumbView.image = nil
     }
 
-    func configure(title: String, subtitle: String, video: CmsVideo?) {
+    func configure(cardId: String, title: String, subtitle: String, video: CmsVideo?) {
+        token?.cancel()
+        token = nil
+        currentCardId = cardId
+
         titleLabel.text = title
         countLabel.text = subtitle
-        if let v = video {
-            thumbView.image = PosterImageLoader.makeStudioPlaceholder(title: v.title, subtitle: v.remarks, seed: v.id, includeText: false)
-            token = PosterImageLoader.shared.loadImage(urlString: v.poster, isPrivate: false) { [weak self] img in
-                if let img = img { self?.thumbView.image = img }
-            }
+        guard let v = video else {
+            thumbView.image = nil
+            return
+        }
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: v.poster,
+            isPrivate: false,
+            title: v.title,
+            year: v.year
+        ) {
+            thumbView.image = cached
+            return
+        }
+        thumbView.image = PosterImageLoader.makeStudioPlaceholder(title: v.title, subtitle: v.remarks, seed: v.id, includeText: false)
+        token = PosterImageLoader.shared.loadImage(
+            urlString: v.poster,
+            isPrivate: false,
+            title: v.title,
+            year: v.year,
+            maxPixelDimension: 240
+        ) { [weak self] img in
+            guard let self = self, self.currentCardId == cardId, let img = img else { return }
+            self.thumbView.image = img
         }
     }
 
@@ -868,6 +796,7 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private var tokens: [PosterImageLoadToken] = []
+    private var currentCardId: String?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -935,22 +864,44 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
         super.prepareForReuse()
         tokens.forEach { $0.cancel() }
         tokens.removeAll()
+        currentCardId = nil
         posterViews.forEach { $0.image = nil }
     }
 
-    func configure(title: String, subtitle: String, videos: [CmsVideo]) {
+    func configure(cardId: String, title: String, subtitle: String, videos: [CmsVideo]) {
+        tokens.forEach { $0.cancel() }
+        tokens.removeAll()
+        currentCardId = cardId
+
         titleLabel.text = title
         subtitleLabel.text = subtitle
         for (idx, iv) in posterViews.enumerated() {
             guard idx < videos.count else {
+                iv.image = nil
                 iv.backgroundColor = MarcoColors.posterPlaceholderBase
                 continue
             }
             let v = videos[idx]
+            if let cached = PosterImageLoader.shared.cachedImage(
+                urlString: v.poster,
+                isPrivate: false,
+                title: v.title,
+                year: v.year
+            ) {
+                iv.image = cached
+                continue
+            }
             iv.image = PosterImageLoader.makeStudioPlaceholder(title: v.title, subtitle: v.remarks, seed: v.id, includeText: false)
-            if let t = PosterImageLoader.shared.loadImage(urlString: v.poster, isPrivate: false, completion: { [weak iv] img in
-                if let img = img { iv?.image = img }
-            }) {
+            if let t = PosterImageLoader.shared.loadImage(
+                urlString: v.poster,
+                isPrivate: false,
+                title: v.title,
+                year: v.year,
+                maxPixelDimension: 320
+            ) { [weak self, weak iv] img in
+                guard let self = self, self.currentCardId == cardId, let img = img else { return }
+                iv?.image = img
+            } {
                 tokens.append(t)
             }
         }
@@ -970,10 +921,10 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
-    private let configButton = MarcoPrimaryButton(title: "导入片源 / 打开配置中心", symbolName: "plus.circle.fill")
+    private let importButton = MarcoPrimaryButton(title: "+ 导入片源订阅")
     private let qrButton = MarcoSecondaryGlassButton(title: "扫码配置", symbolName: "qrcode.viewfinder")
 
-    var onOpenConfigCenter: (() -> Void)?
+    var onImportSubscription: (() -> Void)?
     var onQrTapped: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -996,8 +947,8 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.contentMode = .scaleAspectFit
         iconView.image = MarcoSymbols.image(
-            "film.stack.fill",
-            pointSize: 28,
+            "film.fill",
+            pointSize: 26,
             weight: .semibold,
             hierarchicalColor: MarcoColors.accentTint
         )
@@ -1012,15 +963,15 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
 
         bodyLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyLabel.text = "本工具不内置、不提供、不托管任何影视内容或片源。请先导入您自有的合规订阅源、连接个人网盘或局域网媒体库（Emby / Jellyfin / Plex / WebDAV / SMB）。"
-        bodyLabel.font = MarcoTypography.body
+        bodyLabel.font = MarcoTypography.cardSubtitle
         bodyLabel.textColor = MarcoColors.secondaryText
         bodyLabel.numberOfLines = 0
         card.addSubview(bodyLabel)
 
-        configButton.addTarget(self, action: #selector(handleConfig), for: .touchUpInside)
+        importButton.addTarget(self, action: #selector(handleImport), for: .touchUpInside)
         qrButton.addTarget(self, action: #selector(handleQr), for: .touchUpInside)
 
-        let btnStack = UIStackView(arrangedSubviews: [configButton, qrButton])
+        let btnStack = UIStackView(arrangedSubviews: [importButton, qrButton])
         btnStack.translatesAutoresizingMaskIntoConstraints = false
         btnStack.axis = .horizontal
         btnStack.spacing = 10
@@ -1033,30 +984,30 @@ private final class HomeEmptySourceCardCell: UICollectionViewCell {
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
-            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            iconView.widthAnchor.constraint(equalToConstant: 32),
-            iconView.heightAnchor.constraint(equalToConstant: 32),
+            iconView.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            iconView.widthAnchor.constraint(equalToConstant: 28),
+            iconView.heightAnchor.constraint(equalToConstant: 28),
 
             titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
             titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
 
-            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: iconView.bottomAnchor, constant: 14),
-            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 12),
-            bodyLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            bodyLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -20),
+            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: iconView.bottomAnchor, constant: 10),
+            bodyLabel.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 10),
+            bodyLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            bodyLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -18),
 
-            btnStack.topAnchor.constraint(equalTo: bodyLabel.bottomAnchor, constant: 18),
-            btnStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 20),
-            btnStack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -20),
-            btnStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -20),
+            btnStack.topAnchor.constraint(equalTo: bodyLabel.bottomAnchor, constant: 14),
+            btnStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 18),
+            btnStack.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -18),
+            btnStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
         ])
     }
 
-    @objc private func handleConfig() {
+    @objc private func handleImport() {
         MarcoHaptics.medium()
-        onOpenConfigCenter?()
+        onImportSubscription?()
     }
 
     @objc private func handleQr() {
@@ -1152,7 +1103,10 @@ private final class HomeCategoryPillCell: UICollectionViewCell, UIPointerInterac
 
 // MARK: - Home View Controller
 
-public final class HomeViewController: UIViewController, UICollectionViewDelegate {
+public final class HomeViewController: UIViewController,
+    UICollectionViewDelegate,
+    UICollectionViewDataSourcePrefetching
+{
     private enum SectionKind: Hashable {
         case hero
         case emptySource
@@ -1174,10 +1128,11 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         let subtitle: String
         let badge: String
         let accentHex: UInt32
+        let contentFingerprint: Int
     }
 
     private enum HomeItem: Hashable {
-        case heroCarousel(version: Int)
+        case heroSlide(index: Int, version: Int, video: CmsVideo)
         case emptySource
         case history(WatchHistoryItem)
         case radarVideo(CmsVideo)
@@ -1223,21 +1178,34 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     // CollectionView & Diffable DataSource
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<SectionKind, HomeItem>!
+    private weak var heroPageIndicatorView: HomeHeroPageIndicatorFooterView?
 
     // Catalog & Filter State
     private var categories: [CmsCategory] = []
     private var filtersByCategory: [String: [CmsFilterGroup]] = [:]
     private var selectedCategoryId: String = ""
     private var activeFilters: [String: String] = [:]
+    private var siteHeroSlides: [CmsVideo] = []
     private var heroSlides: [CmsVideo] = []
+    private var heroSlidesAreCuratedFallback: Bool = false
     private var heroDataVersion: Int = 0
     private var catalogVideos: [CmsVideo] = []
     private var watchHistory: [WatchHistoryItem] = []
     private var curatedItemsByModule: [String: [CmsVideo]] = [:]
+    private var lastLoadedSiteKey: String?
 
-    // Hero Dominant Color Cache for live swipe interpolation
+    // Hero Dominant Color Cache, Orthogonal Paging & Auto-Scroll Timer
     private var dominantColorByVideoId: [String: UIColor] = [:]
     private var activeHeroSlideIndex: Int = 0
+    private var currentHeroOverscroll: CGFloat = 0
+    private var heroAutoScrollTimer: Timer?
+    private var isHomeScreenVisible: Bool = false
+    private var lastManualHeroSwipeAt: CFTimeInterval = 0
+
+    // Scroll & Layout Caches (Zero-Allocation 120Hz Path)
+    private var isOverHeroHeaderLightInk: Bool?
+    private var lastSafeAreaTop: CGFloat = 0
+    private var lastLayoutHeroHeight: CGFloat = 0
 
     // Paging & Refresh State
     private var currentPage = 1
@@ -1260,6 +1228,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     }
 
     deinit {
+        heroAutoScrollTimer?.invalidate()
         loadTask?.cancel()
         curatedTask?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -1278,32 +1247,53 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
+        isHomeScreenVisible = true
         updateFloatingHeaderControls()
         updateBrandTitleVisibility()
-        setVisibleHeroCarouselScreenState(true)
+        restartHeroAutoScrollTimer()
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        setVisibleHeroCarouselScreenState(false)
+        isHomeScreenVisible = false
+        stopHeroAutoScrollTimer()
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateCollectionInsets()
         updateBrandTitleVisibility()
-        updateAmbientAnchorForCurrentOffset()
+
+        let currentSafeTop = view.safeAreaInsets.top
+        let currentHeroH = heroHeightForCurrentTraits
+        if abs(currentSafeTop - lastSafeAreaTop) > 0.5 || abs(currentHeroH - lastLayoutHeroHeight) > 1.0 {
+            lastSafeAreaTop = currentSafeTop
+            lastLayoutHeroHeight = currentHeroH
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
+        syncRexAtmosphereConfiguration()
+    }
+
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        updateCollectionInsets()
+        if abs(view.safeAreaInsets.top - lastSafeAreaTop) > 0.5 {
+            lastSafeAreaTop = view.safeAreaInsets.top
+            collectionView?.collectionViewLayout.invalidateLayout()
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            lastLayoutHeroHeight = heroHeightForCurrentTraits
             collectionView.collectionViewLayout.invalidateLayout()
             updateCollectionInsets()
             updateFloatingHeaderControls()
             applySnapshot()
         }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            isOverHeroHeaderLightInk = nil
             updateFloatingHeaderInkForCurrentOffset()
             updateVisibleHeroDissolveEdgeColor()
         }
@@ -1351,12 +1341,53 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                 self?.loadInitialData()
             }
         } else {
-            ConfigCenterViewController.presentSheet(from: self, store: store)
+            AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: store) { [weak self] in
+                self?.loadInitialData()
+            }
         }
     }
 
     public func scrollToTop(animated: Bool = true) {
-        collectionView.setContentOffset(.zero, animated: animated)
+        collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: animated)
+    }
+
+    internal var collectionViewForTesting: UICollectionView { collectionView }
+
+    internal func injectCuratedModulesForTesting(_ updated: [String: [CmsVideo]]) {
+        for (moduleId, videos) in updated where !videos.isEmpty {
+            curatedItemsByModule[moduleId] = videos
+        }
+        applySnapshot()
+    }
+
+    internal func curatedSectionCountForTesting() -> Int {
+        guard dataSource != nil else { return 0 }
+        let curatedSections: Set<SectionKind> = [
+            .curatedWidescreenRadar,
+            .curatedEditorialPicks,
+            .curatedHotStream,
+            .curatedMoodCapsules,
+            .curatedStudioGalleries,
+            .curatedPosterMosaics,
+        ]
+        return dataSource.snapshot().sectionIdentifiers.filter { curatedSections.contains($0) }.count
+    }
+
+    internal func curatedCardFingerprintsForTesting() -> [String: Int] {
+        guard dataSource != nil else { return [:] }
+        var out: [String: Int] = [:]
+        for item in dataSource.snapshot().itemIdentifiers {
+            switch item {
+            case .editorialCard(let spec),
+                 .moodCapsule(let spec),
+                 .studioCard(let spec),
+                 .mosaicCard(let spec):
+                out[spec.id] = spec.contentFingerprint
+            default:
+                break
+            }
+        }
+        return out
     }
 
     // MARK: - Hierarchy Setup
@@ -1373,8 +1404,14 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.alwaysBounceVertical = true
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
 
-        collectionView.register(HomeHeroCarouselCell.self, forCellWithReuseIdentifier: HomeHeroCarouselCell.reuseIdentifier)
+        collectionView.register(HomeHeroSlideCell.self, forCellWithReuseIdentifier: HomeHeroSlideCell.reuseIdentifier)
+        collectionView.register(
+            HomeHeroPageIndicatorFooterView.self,
+            forSupplementaryViewOfKind: HomeHeroPageIndicatorFooterView.elementKind,
+            withReuseIdentifier: HomeHeroPageIndicatorFooterView.reuseIdentifier
+        )
         collectionView.register(HomeEmptySourceCardCell.self, forCellWithReuseIdentifier: HomeEmptySourceCardCell.reuseIdentifier)
         collectionView.register(LandscapeCardCell.self, forCellWithReuseIdentifier: LandscapeCardCell.reuseIdentifier)
         collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
@@ -1439,7 +1476,8 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         sidebarToggleGlass.addGestureRecognizer(sidebarTap)
 
         sidebarToggleIcon.translatesAutoresizingMaskIntoConstraints = false
-        sidebarToggleIcon.image = MarcoSymbols.image("sidebar.left", pointSize: 15, weight: .semibold, hierarchicalColor: .white)
+        sidebarToggleIcon.image = MarcoSymbols.image("sidebar.left", pointSize: 15, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
         sidebarToggleIcon.contentMode = .scaleAspectFit
         sidebarToggleIcon.isUserInteractionEnabled = false
         sidebarToggleGlass.contentView.addSubview(sidebarToggleIcon)
@@ -1542,41 +1580,54 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     }
 
     private func updateCollectionInsets() {
+        guard collectionView != nil else { return }
         let isCompact = traitCollection.horizontalSizeClass == .compact
+        let topInset: CGFloat = hasActiveHero ? 0 : (max(view.safeAreaInsets.top, 20) + 58)
         let bottomInset: CGFloat = isCompact
             ? (112 + view.safeAreaInsets.bottom)
             : (36 + view.safeAreaInsets.bottom)
-        if abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
-            collectionView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
+        let oldTop = collectionView.contentInset.top
+        if abs(oldTop - topInset) > 0.5 || abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
+            let wasAtTop = collectionView.contentOffset.y <= -oldTop + 4
+            collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
             collectionView.scrollIndicatorInsets = UIEdgeInsets(top: view.safeAreaInsets.top + 56, left: 0, bottom: bottomInset, right: 0)
+            if wasAtTop {
+                collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
+            }
         }
     }
 
+    /// True full-bleed cinema Hero height (`520...585pt` on iPhone, `480...600pt` on iPad).
     private var heroHeightForCurrentTraits: CGFloat {
-        traitCollection.horizontalSizeClass == .regular ? 500 : 440
+        let h = view.bounds.height > 0 ? view.bounds.height : UIScreen.main.bounds.height
+        if traitCollection.horizontalSizeClass == .regular {
+            return min(max(floor(h * 0.62), 480), 600)
+        }
+        return min(max(floor(h * 0.64), 520), 585)
     }
 
     private var hasActiveHero: Bool {
         let prefs = store.storage.preferences()
-        let hasSources = !store.visibleAvailableSites().isEmpty || store.isSimulatorDemoMode
-        return hasSources && prefs.showHeroBanner && !heroSlides.isEmpty
+        return prefs.showHeroBanner && !heroSlides.isEmpty
     }
 
+    /// Rebuilds header pill titles/visibility on state or trait changes (NEVER called per-frame during scroll!).
     private func updateFloatingHeaderControls() {
         let isCompact = traitCollection.horizontalSizeClass == .compact
         let narrow = view.bounds.width > 0 && view.bounds.width < 385
         let overHero = hasActiveHero && (collectionView?.contentOffset.y ?? 0) < (heroHeightForCurrentTraits - 110)
-        let inkColor: UIColor = overHero ? .white : MarcoColors.primaryText
+        let heroAccent = UIColor(red: 0.353, green: 0.784, blue: 0.980, alpha: 1.0)
 
         // 1. Multi-depot pill
         if let multiSub = store.activeMultiDepotSubscription() {
             depotPill.isHidden = false
             let label = multiSub.activeDepotName.isEmpty ? "多仓" : multiSub.activeDepotName
             depotPill.configure(
-                symbol: "folder.badge.gearshape",
-                symbolColor: overHero ? UIColor(red: 0.353, green: 0.784, blue: 0.980, alpha: 1.0) : MarcoColors.accentTint,
+                symbol: "folder.badge.gear",
+                normalSymbolColor: MarcoColors.accentTint,
+                heroSymbolColor: heroAccent,
                 title: (isCompact && narrow) ? nil : String(label.prefix(5)),
-                textColor: inkColor,
+                overHero: overHero,
                 showsChevron: false,
                 accessibilityLabel: "切换子仓库：\(label)"
             )
@@ -1585,50 +1636,69 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         }
 
         // 2. Site switcher pill
+        let isPrivateSite = store.activeSite?.isEffectivelyPrivate == true
         let siteName = store.activeSite?.name ?? (store.visibleAvailableSites().isEmpty ? "未配置" : "选择片源")
         sitePillMaxWidthConstraint?.constant = isCompact ? (depotPill.isHidden ? 124 : 96) : 164
         sitePill.configure(
-            symbol: store.activeSite?.isEffectivelyPrivate == true ? "lock.fill" : "globe",
-            symbolColor: store.activeSite?.isEffectivelyPrivate == true ? MarcoColors.ratingGold : inkColor,
+            symbol: isPrivateSite ? "lock.fill" : "globe",
+            normalSymbolColor: isPrivateSite ? MarcoColors.ratingGold : MarcoColors.primaryText,
+            heroSymbolColor: isPrivateSite ? MarcoColors.ratingGold : .white,
             title: siteName,
-            textColor: inkColor,
+            overHero: overHero,
             showsChevron: true,
             accessibilityLabel: "切换片源：\(siteName)"
         )
 
-        // 3. Config Center / Netdisk pill
+        // 3. Config Center / Netdisk pill (dedicated to netdisk accounts)
         let count = store.loggedInNetdiskCount
         let configText: String? = (isCompact && narrow && !depotPill.isHidden)
             ? nil
             : (count > 0 ? "配置·\(count)" : "配置中心")
         configPill.configure(
             symbol: count > 0 ? "cloud.fill" : "slider.horizontal.3",
-            symbolColor: count > 0
-                ? MarcoColors.success
-                : (overHero ? UIColor(red: 0.353, green: 0.784, blue: 0.980, alpha: 1.0) : MarcoColors.accentTint),
+            normalSymbolColor: count > 0 ? MarcoColors.success : MarcoColors.accentTint,
+            heroSymbolColor: count > 0 ? MarcoColors.success : heroAccent,
             title: configText,
-            textColor: inkColor,
+            overHero: overHero,
             showsChevron: false,
             accessibilityLabel: count > 0 ? "配置中心，已登录 \(count) 个网盘" : "配置中心"
         )
 
+        isOverHeroHeaderLightInk = overHero
+        applyFloatingHeaderInkPolarity(overHero: overHero)
+    }
+
+    /// Lightweight ink-only polarity switch executed ONLY when crossing the Hero threshold.
+    private func applyFloatingHeaderInkPolarity(overHero: Bool) {
+        let inkColor: UIColor = overHero ? .white : MarcoColors.primaryText
+        depotPill.applyInkPolarity(overHero: overHero)
+        sitePill.applyInkPolarity(overHero: overHero)
+        configPill.applyInkPolarity(overHero: overHero)
         sidebarToggleIcon.tintColor = inkColor
         brandHeaderView.forceLightInk = overHero
     }
 
+    /// 120Hz-safe scroll header update: adjusts blur/hairline alpha and flips ink polarity ONLY on threshold crossing.
     private func updateFloatingHeaderInkForCurrentOffset() {
-        let offsetY = collectionView.contentOffset.y
+        let effectiveOffsetY = collectionView.contentOffset.y + collectionView.contentInset.top
+        let overHero: Bool
         if hasActiveHero {
             let heroH = heroHeightForCurrentTraits
-            let progress = min(max((offsetY - (heroH - 130)) / 56.0, 0.0), 1.0)
+            let progress = min(max((effectiveOffsetY - (heroH - 130)) / 56.0, 0.0), 1.0)
             headerBlurView.alpha = progress
             headerHairline.alpha = progress
+            overHero = effectiveOffsetY < (heroH - 110)
         } else {
-            let progress = min(max(offsetY / 36.0, 0.0), 1.0)
+            let progress = min(max(effectiveOffsetY / 36.0, 0.0), 1.0)
             headerBlurView.alpha = progress
             headerHairline.alpha = progress
+            overHero = false
         }
-        updateFloatingHeaderControls()
+
+        if isOverHeroHeaderLightInk != overHero {
+            isOverHeroHeaderLightInk = overHero
+            applyFloatingHeaderInkPolarity(overHero: overHero)
+        }
     }
 
     // MARK: - Header Quick Menus
@@ -1686,13 +1756,16 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             guard let self = self else { return }
             ConfigCenterViewController.presentSheet(from: self, store: self.store)
         }
-        let openSources = UIAction(title: "片源与订阅管理", image: UIImage(systemName: "globe")) { [weak self] _ in
-            self?.marcoRootCoordinator?.selectSection(.settings)
+        let importSub = UIAction(title: "导入片源订阅", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
+            guard let self = self else { return }
+            AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: self.store) { [weak self] in
+                self?.loadInitialData()
+            }
         }
         let openScan = UIAction(title: "扫码导入 / 快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
             self?.presentQrBindScanner()
         }
-        return UIMenu(title: "配置中心", children: [openConfig, openSources, openScan])
+        return UIMenu(title: "配置中心", children: [openConfig, importSub, openScan])
     }
 
     @objc private func handleSidebarToggleTapped() {
@@ -1707,6 +1780,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             let sections = self.dataSource?.snapshot().sectionIdentifiers ?? []
             guard sectionIndex < sections.count else { return nil }
             let kind = sections[sectionIndex]
+            let isFirstSection = (sectionIndex == 0)
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
 
@@ -1721,20 +1795,33 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 18, trailing: 0)
+                sec.orthogonalScrollingBehavior = .groupPagingCentered
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0)
+                let footer = NSCollectionLayoutBoundarySupplementaryItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(24)),
+                    elementKind: HomeHeroPageIndicatorFooterView.elementKind,
+                    alignment: .bottom
+                )
+                sec.boundarySupplementaryItems = [footer]
+                sec.visibleItemsInvalidationHandler = { [weak self] _, contentOffset, layoutEnv in
+                    self?.handleHeroOrthogonalScroll(
+                        offsetX: contentOffset.x,
+                        pageWidth: layoutEnv.container.effectiveContentSize.width
+                    )
+                }
                 return sec
 
             case .emptySource:
-                let topPad = self.view.safeAreaInsets.top + 68
+                let topPad: CGFloat = isFirstSection ? 10 : 6
                 let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(210))
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(180))
                 )
                 let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(210)),
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(180)),
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: topPad, leading: margin, bottom: 24, trailing: margin)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: topPad, leading: margin, bottom: 20, trailing: margin)
                 return sec
 
             case .continueWatching, .curatedWidescreenRadar:
@@ -1884,28 +1971,38 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         ) { [weak self] collectionView, indexPath, item in
             guard let self = self else { return nil }
             let isPrivate = self.store.activeSite?.isEffectivelyPrivate ?? false
+            let activeHeaders = self.store.activeSite?.headers ?? [:]
 
             switch item {
-            case .heroCarousel:
+            case .heroSlide(_, _, let video):
                 let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: HomeHeroCarouselCell.reuseIdentifier,
+                    withReuseIdentifier: HomeHeroSlideCell.reuseIdentifier,
                     for: indexPath
-                ) as! HomeHeroCarouselCell
+                ) as! HomeHeroSlideCell
+                let slideIsCurated = self.heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
                 cell.configure(
-                    slides: self.heroSlides,
-                    isPrivate: isPrivate,
+                    video: video,
+                    headers: slideIsCurated ? [:] : activeHeaders,
+                    isPrivate: slideIsCurated ? false : isPrivate,
                     dissolveEdgeColor: self.ambientGlowView.currentAtmosphericEdgeColor
                 )
-                cell.onPlayVideo = { [weak self] video in self?.quickPlay(video: video) }
-                cell.onOpenDetail = { [weak self] video, srcView in self?.openDetail(for: video, site: nil, sourceView: srcView) }
+                cell.applyOverscroll(self.currentHeroOverscroll)
+                cell.onPlayTapped = { [weak self] in
+                    if slideIsCurated {
+                        self?.openCuratedVideo(video, sourceView: nil)
+                    } else {
+                        self?.quickPlay(video: video)
+                    }
+                }
+                cell.onDetailTapped = { [weak self, weak cell] in
+                    if slideIsCurated {
+                        self?.openCuratedVideo(video, sourceView: cell?.zoomSourceView)
+                    } else {
+                        self?.openDetail(for: video, site: nil, sourceView: cell?.zoomSourceView)
+                    }
+                }
                 cell.onDominantColorResolved = { [weak self] videoId, color in
                     self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
-                }
-                cell.onHorizontalSwipeProgress = { [weak self] fromIdx, toIdx, frac in
-                    self?.handleHeroHorizontalSwipe(fromIndex: fromIdx, toIndex: toIdx, progress: frac)
-                }
-                cell.onActiveSlideChanged = { [weak self] idx in
-                    self?.handleActiveHeroSlideChanged(index: idx)
                 }
                 return cell
 
@@ -1914,9 +2011,11 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     withReuseIdentifier: HomeEmptySourceCardCell.reuseIdentifier,
                     for: indexPath
                 ) as! HomeEmptySourceCardCell
-                cell.onOpenConfigCenter = { [weak self] in
+                cell.onImportSubscription = { [weak self] in
                     guard let self = self else { return }
-                    ConfigCenterViewController.presentSheet(from: self, store: self.store)
+                    AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: self.store) { [weak self] in
+                        self?.loadInitialData()
+                    }
                 }
                 cell.onQrTapped = { [weak self] in self?.presentQrBindScanner() }
                 return cell
@@ -1932,6 +2031,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     subtitle: hist.episode.isEmpty ? "继续观看" : "续播 · \(hist.episode)",
                     badge: hist.line.isEmpty ? nil : hist.line,
                     posterURL: hist.poster,
+                    headers: self.store.headers(forSiteKey: hist.site),
                     isPrivate: self.store.config.isPrivateSiteKey(hist.site),
                     progressFraction: hist.progressFraction > 0.01 ? hist.progressFraction : 0.08
                 )
@@ -1951,7 +2051,8 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     subtitle: sub.isEmpty ? video.remarks : sub,
                     badge: video.doubanScore.flatMap { $0 > 0 ? String(format: "★ %.1f", $0) : nil } ?? video.remarks,
                     posterURL: backdrop.isEmpty ? video.poster : backdrop,
-                    isPrivate: false
+                    isPrivate: false,
+                    year: video.year
                 ), showPlayGlyph: false)
                 return cell
 
@@ -1962,6 +2063,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                 ) as! CuratedEditorialCardCell
                 let items = self.curatedItems(for: spec.presetId)
                 cell.configure(
+                    cardId: "\(spec.id)|\(spec.contentFingerprint)",
                     title: spec.title,
                     subtitle: spec.subtitle,
                     badge: spec.badge,
@@ -1983,7 +2085,8 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     badge: "TOP \(rank)",
                     rating: rating,
                     posterURL: video.poster,
-                    isPrivate: false
+                    isPrivate: false,
+                    year: video.year
                 ))
                 return cell
 
@@ -1993,6 +2096,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     for: indexPath
                 ) as! CuratedMoodCapsuleCell
                 cell.configure(
+                    cardId: "\(spec.id)|\(spec.contentFingerprint)",
                     title: spec.title,
                     subtitle: spec.subtitle,
                     video: self.curatedItems(for: spec.presetId).first
@@ -2005,6 +2109,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     for: indexPath
                 ) as! CuratedMosaicCardCell
                 cell.configure(
+                    cardId: "\(spec.id)|\(spec.contentFingerprint)",
                     title: spec.title,
                     subtitle: spec.subtitle,
                     videos: self.curatedItems(for: spec.presetId)
@@ -2027,7 +2132,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                 cell.configure(
                     title: activeCount > 0 ? "筛选 · \(activeCount)" : "筛选",
                     selected: false,
-                    symbolName: "line.3.horizontal.decrease",
+                    symbolName: "line.horizontal.3.decrease",
                     accentActive: activeCount > 0
                 )
                 return cell
@@ -2046,15 +2151,37 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     badge: video.remarks.isEmpty ? nil : video.remarks,
                     rating: rating,
                     posterURL: video.poster,
-                    isPrivate: isPrivate
+                    headers: activeHeaders,
+                    isPrivate: isPrivate,
+                    year: video.year
                 ))
                 return cell
             }
         }
 
         dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
+            guard let self = self else { return nil }
+            if kind == HomeHeroPageIndicatorFooterView.elementKind {
+                guard let footer = collectionView.dequeueReusableSupplementaryView(
+                    ofKind: kind,
+                    withReuseIdentifier: HomeHeroPageIndicatorFooterView.reuseIdentifier,
+                    for: indexPath
+                ) as? HomeHeroPageIndicatorFooterView else { return nil }
+                let useLight = AmbientGlowView.shouldUseLightForeground(over: self.ambientGlowView.currentAtmosphericEdgeColor)
+                footer.configure(
+                    numberOfPages: self.heroSlides.count,
+                    currentPage: self.activeHeroSlideIndex,
+                    useLightInk: useLight
+                )
+                footer.onPageSelected = { [weak self] page in
+                    self?.lastManualHeroSwipeAt = CACurrentMediaTime()
+                    self?.scrollToHeroSlide(index: page, animated: true)
+                }
+                self.heroPageIndicatorView = footer
+                return footer
+            }
+
             guard kind == ShelfHeaderReusableView.elementKind,
-                  let self = self,
                   let header = collectionView.dequeueReusableSupplementaryView(
                       ofKind: kind,
                       withReuseIdentifier: ShelfHeaderReusableView.reuseIdentifier,
@@ -2103,7 +2230,153 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         }
     }
 
-    // MARK: - Hero Dominant Color & Rex Aura Sync
+    // MARK: - UICollectionViewDataSourcePrefetching
+
+    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        let activeHeaders = store.activeSite?.headers ?? [:]
+        let isPrivate = store.activeSite?.isEffectivelyPrivate ?? false
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath) else { continue }
+            switch item {
+            case .heroSlide(_, _, let video):
+                let isCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
+                PosterImageLoader.shared.prefetch(
+                    urlString: video.poster,
+                    headers: isCurated ? [:] : activeHeaders,
+                    isPrivate: isCurated ? false : isPrivate,
+                    title: video.title,
+                    year: video.year,
+                    maxPixelDimension: 1280
+                )
+            case .history(let hist):
+                PosterImageLoader.shared.prefetch(
+                    urlString: hist.poster,
+                    headers: store.headers(forSiteKey: hist.site),
+                    isPrivate: store.config.isPrivateSiteKey(hist.site),
+                    title: hist.title,
+                    maxPixelDimension: 960
+                )
+            case .radarVideo(let video):
+                let backdrop = CuratedDiscoveryService.backdropFor(video)
+                PosterImageLoader.shared.prefetch(
+                    urlString: backdrop.isEmpty ? video.poster : backdrop,
+                    isPrivate: false,
+                    title: video.title,
+                    year: video.year,
+                    maxPixelDimension: 960
+                )
+            case .hotStreamVideo(_, let video):
+                PosterImageLoader.shared.prefetch(
+                    urlString: video.poster,
+                    isPrivate: false,
+                    title: video.title,
+                    year: video.year,
+                    maxPixelDimension: 720
+                )
+            case .gridVideo(let video):
+                PosterImageLoader.shared.prefetch(
+                    urlString: video.poster,
+                    headers: activeHeaders,
+                    isPrivate: isPrivate,
+                    title: video.title,
+                    year: video.year,
+                    maxPixelDimension: 720
+                )
+            case .editorialCard(let spec), .studioCard(let spec):
+                for v in curatedItems(for: spec.presetId).prefix(2) {
+                    PosterImageLoader.shared.prefetch(
+                        urlString: v.poster,
+                        isPrivate: false,
+                        title: v.title,
+                        year: v.year,
+                        maxPixelDimension: 360
+                    )
+                }
+            case .moodCapsule(let spec):
+                if let v = curatedItems(for: spec.presetId).first {
+                    PosterImageLoader.shared.prefetch(
+                        urlString: v.poster,
+                        isPrivate: false,
+                        title: v.title,
+                        year: v.year,
+                        maxPixelDimension: 240
+                    )
+                }
+            case .mosaicCard(let spec):
+                for v in curatedItems(for: spec.presetId).prefix(3) {
+                    PosterImageLoader.shared.prefetch(
+                        urlString: v.poster,
+                        isPrivate: false,
+                        title: v.title,
+                        year: v.year,
+                        maxPixelDimension: 320
+                    )
+                }
+            case .emptySource, .categoryChip, .filterTriggerChip:
+                break
+            }
+        }
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        let activeHeaders = store.activeSite?.headers ?? [:]
+        let isPrivate = store.activeSite?.isEffectivelyPrivate ?? false
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath) else { continue }
+            switch item {
+            case .heroSlide(_, _, let video):
+                let isCurated = heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:")
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: video.poster,
+                    headers: isCurated ? [:] : activeHeaders,
+                    isPrivate: isCurated ? false : isPrivate
+                )
+            case .history(let hist):
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: hist.poster,
+                    headers: store.headers(forSiteKey: hist.site),
+                    isPrivate: store.config.isPrivateSiteKey(hist.site)
+                )
+            case .radarVideo(let video):
+                let backdrop = CuratedDiscoveryService.backdropFor(video)
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: backdrop.isEmpty ? video.poster : backdrop,
+                    isPrivate: false
+                )
+            case .hotStreamVideo(_, let video):
+                PosterImageLoader.shared.cancelPrefetch(urlString: video.poster, isPrivate: false)
+            case .gridVideo(let video):
+                PosterImageLoader.shared.cancelPrefetch(
+                    urlString: video.poster,
+                    headers: activeHeaders,
+                    isPrivate: isPrivate
+                )
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - Hero Orthogonal Paging, Dominant Color & Rex Aura Sync
+
+    private func handleHeroOrthogonalScroll(offsetX: CGFloat, pageWidth: CGFloat) {
+        guard pageWidth > 1, heroSlides.count > 1 else { return }
+        let rawPage = offsetX / pageWidth
+        let clamped = min(max(rawPage, 0), CGFloat(heroSlides.count - 1))
+        let lower = Int(floor(clamped))
+        let upper = min(lower + 1, heroSlides.count - 1)
+        let frac = clamped - CGFloat(lower)
+        let nearest = min(max(Int(round(clamped)), 0), heroSlides.count - 1)
+
+        heroPageIndicatorView?.updateCurrentPage(nearest)
+
+        if frac > 0.02 && frac < 0.98 {
+            lastManualHeroSwipeAt = CACurrentMediaTime()
+            handleHeroHorizontalSwipe(fromIndex: lower, toIndex: upper, progress: frac)
+        } else if nearest != activeHeroSlideIndex {
+            handleActiveHeroSlideChanged(index: nearest)
+        }
+    }
 
     private func handleHeroSlideDominantColor(videoId: String, color: UIColor) {
         dominantColorByVideoId[videoId] = color
@@ -2123,6 +2396,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
 
     private func handleActiveHeroSlideChanged(index: Int) {
         activeHeroSlideIndex = index
+        heroPageIndicatorView?.updateCurrentPage(index)
         guard index < heroSlides.count else { return }
         if let cached = dominantColorByVideoId[heroSlides[index].id] {
             ambientGlowView.setDominantColor(cached, animated: true)
@@ -2133,24 +2407,75 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     private func updateVisibleHeroDissolveEdgeColor() {
         let edge = ambientGlowView.currentAtmosphericEdgeColor
         for cell in collectionView.visibleCells {
-            (cell as? HomeHeroCarouselCell)?.updateDissolveEdgeColor(edge)
+            (cell as? HomeHeroSlideCell)?.updateDissolveEdgeColor(edge)
+        }
+        heroPageIndicatorView?.updateForegroundPolarity(
+            useLightInk: AmbientGlowView.shouldUseLightForeground(over: edge)
+        )
+    }
+
+    private func syncRexAtmosphereConfiguration() {
+        if hasActiveHero {
+            ambientGlowView.configureRexAtmosphere(heroHeight: heroHeightForCurrentTraits, animated: false)
+            ambientGlowView.updateRexScrollOffset(collectionView.contentOffset.y)
+        } else {
+            ambientGlowView.configureRexAtmosphere(heroHeight: 0, animated: false)
         }
     }
 
-    private func setVisibleHeroCarouselScreenState(_ visible: Bool) {
-        for cell in collectionView.visibleCells {
-            (cell as? HomeHeroCarouselCell)?.setScreenVisible(visible)
+    private func restartHeroAutoScrollTimer() {
+        stopHeroAutoScrollTimer()
+        guard isHomeScreenVisible,
+              hasActiveHero,
+              heroSlides.count > 1,
+              !UIAccessibility.isReduceMotionEnabled
+        else { return }
+
+        heroAutoScrollTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.advanceHeroSlideIfAppropriate()
+            }
         }
     }
 
-    private func updateAmbientAnchorForCurrentOffset() {
-        guard hasActiveHero else {
-            ambientGlowView.heroBottomAnchorY = 0
-            return
-        }
-        let offsetY = collectionView.contentOffset.y
-        let heroH = heroHeightForCurrentTraits
-        ambientGlowView.heroBottomAnchorY = max(0, heroH - offsetY)
+    private func stopHeroAutoScrollTimer() {
+        heroAutoScrollTimer?.invalidate()
+        heroAutoScrollTimer = nil
+    }
+
+    private func advanceHeroSlideIfAppropriate() {
+        guard isHomeScreenVisible,
+              hasActiveHero,
+              heroSlides.count > 1,
+              !UIAccessibility.isReduceMotionEnabled,
+              collectionView.contentOffset.y <= 8,
+              !collectionView.isDragging,
+              !collectionView.isTracking,
+              !collectionView.isDecelerating,
+              (CACurrentMediaTime() - lastManualHeroSwipeAt) > 4.5
+        else { return }
+
+        let sections = dataSource.snapshot().sectionIdentifiers
+        guard let heroSectionIdx = sections.firstIndex(of: .hero) else { return }
+        let count = collectionView.numberOfItems(inSection: heroSectionIdx)
+        guard count > 1 else { return }
+
+        let next = (activeHeroSlideIndex + 1) % count
+        scrollToHeroSlide(index: next, animated: true)
+    }
+
+    private func scrollToHeroSlide(index: Int, animated: Bool) {
+        let sections = dataSource.snapshot().sectionIdentifiers
+        guard let heroSectionIdx = sections.firstIndex(of: .hero) else { return }
+        let count = collectionView.numberOfItems(inSection: heroSectionIdx)
+        guard index >= 0 && index < count else { return }
+
+        collectionView.scrollToItem(
+            at: IndexPath(item: index, section: heroSectionIdx),
+            at: .centeredHorizontally,
+            animated: animated
+        )
+        handleActiveHeroSlideChanged(index: index)
     }
 
     // MARK: - Store Observation & Data Loading
@@ -2163,10 +2488,15 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
     }
 
     @objc private func handleStoreChanged() {
+        let currentSiteKey = store.activeSite?.key
+        let siteKeyChanged = (currentSiteKey != lastLoadedSiteKey)
         updateFloatingHeaderControls()
         brandHeaderView.refreshState()
         watchHistory = store.visibleWatchHistory()
-        if catalogVideos.isEmpty && store.activeSite != nil {
+
+        if siteKeyChanged || (catalogVideos.isEmpty && store.activeSite != nil) {
+            selectedCategoryId = ""
+            activeFilters.removeAll()
             loadInitialData()
         } else {
             applySnapshot()
@@ -2199,11 +2529,40 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
 
         curatedTask?.cancel()
         curatedTask = Task { [weak self] in
-            let fetched = await CuratedDiscoveryService.refreshAllModules(forceRefresh: forceRefresh)
+            let fetched = await CuratedDiscoveryService.refreshAllModules(
+                forceRefresh: forceRefresh,
+                onWaveCompleted: { [weak self] _, waveModules in
+                    Task { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        var changed = false
+                        var trendingChanged = false
+                        for mod in waveModules where !mod.items.isEmpty {
+                            self.curatedItemsByModule[mod.id] = mod.items
+                            changed = true
+                            if mod.id == "weekly_trending" {
+                                trendingChanged = true
+                            }
+                        }
+                        if trendingChanged && self.siteHeroSlides.isEmpty {
+                            self.heroDataVersion &+= 1
+                        }
+                        if changed {
+                            self.applySnapshot()
+                        }
+                    }
+                }
+            )
             await MainActor.run { [weak self] in
                 guard let self = self, !Task.isCancelled else { return }
+                var trendingChanged = false
                 for mod in fetched where !mod.items.isEmpty {
                     self.curatedItemsByModule[mod.id] = mod.items
+                    if mod.id == "weekly_trending" {
+                        trendingChanged = true
+                    }
+                }
+                if trendingChanged && self.siteHeroSlides.isEmpty {
+                    self.heroDataVersion &+= 1
                 }
                 self.applySnapshot()
             }
@@ -2217,9 +2576,21 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         return CuratedDiscoveryService.modules.first(where: { $0.id == moduleId })?.seedItems ?? []
     }
 
+    private func curatedContentFingerprint(for moduleId: String) -> Int {
+        let items = curatedItems(for: moduleId)
+        var hasher = Hasher()
+        hasher.combine(items.count)
+        for v in items.prefix(3) {
+            hasher.combine(v.id)
+            hasher.combine(v.poster)
+        }
+        return hasher.finalize()
+    }
+
     private func loadInitialData() {
         loadTask?.cancel()
         watchHistory = store.visibleWatchHistory()
+        lastLoadedSiteKey = store.activeSite?.key
 
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -2227,7 +2598,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             filtersByCategory = [:]
             if selectedCategoryId.isEmpty { selectedCategoryId = "all" }
             catalogVideos = SimulatorDemoFixtures.videos
-            heroSlides = Array(SimulatorDemoFixtures.videos.prefix(6))
+            siteHeroSlides = Array(SimulatorDemoFixtures.videos.prefix(6))
             heroDataVersion &+= 1
             store.activeSiteHomeVideos = SimulatorDemoFixtures.videos
             hydrateCuratedDiscovery(forceRefresh: false)
@@ -2241,7 +2612,8 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             categories = []
             filtersByCategory = [:]
             catalogVideos = []
-            heroSlides = []
+            siteHeroSlides = []
+            heroDataVersion &+= 1
             store.activeSiteHomeVideos = []
             ambientGlowView.resetToDefault(animated: true)
             endPullRefresh()
@@ -2249,22 +2621,23 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             return
         }
 
+        let expectedSiteKey = site.key
         loadTask = Task { [weak self] in
             guard let self = self else { return }
             do {
                 let payload = try await self.store.cmsClient.fetchHome(site: site, storage: self.store.storage)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.store.activeSite?.key == expectedSiteKey else { return }
                 self.categories = payload.categories
                 self.filtersByCategory = payload.filters
                 self.selectedCategoryId = ""
                 self.activeFilters.removeAll()
-                self.catalogVideos = payload.listing.videos
-                self.heroSlides = Array(payload.listing.videos.prefix(6))
+                self.catalogVideos = Self.deduplicateVideos(payload.listing.videos)
+                self.siteHeroSlides = Array(self.catalogVideos.prefix(6))
                 self.heroDataVersion &+= 1
                 self.currentPage = payload.listing.page
                 self.pageCount = payload.listing.pageCount
                 // Cache home videos so Search zero-state (`本源热播`) is always populated immediately.
-                self.store.activeSiteHomeVideos = payload.listing.videos
+                self.store.activeSiteHomeVideos = self.catalogVideos
                 self.endPullRefresh()
                 self.applySnapshot()
             } catch {
@@ -2323,10 +2696,10 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     self.filtersByCategory.merge(listing.filters) { _, new in new }
                 }
                 if page == 1 {
-                    self.catalogVideos = listing.videos
+                    self.catalogVideos = Self.deduplicateVideos(listing.videos)
                 } else {
                     let existing = Set(self.catalogVideos.map(\.id))
-                    let merged = listing.videos.filter { !existing.contains($0.id) }
+                    let merged = Self.deduplicateVideos(listing.videos).filter { !existing.contains($0.id) }
                     self.catalogVideos.append(contentsOf: merged)
                 }
                 self.applySnapshot()
@@ -2334,6 +2707,18 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                 // Preserve visible items on transient network error.
             }
         }
+    }
+
+    private static func deduplicateVideos(_ videos: [CmsVideo]) -> [CmsVideo] {
+        var seen = Set<String>()
+        var out: [CmsVideo] = []
+        out.reserveCapacity(videos.count)
+        for v in videos {
+            if seen.insert(v.id).inserted {
+                out.append(v)
+            }
+        }
+        return out
     }
 
     // MARK: - Dynamic Ordered Snapshot Builder
@@ -2344,12 +2729,37 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         var snapshot = NSDiffableDataSourceSnapshot<SectionKind, HomeItem>()
 
         let hasConfiguredSources = !store.visibleAvailableSites().isEmpty || store.isSimulatorDemoMode
-        if !hasConfiguredSources {
+
+        // Resolve Hero slides: active site slides first, falling back to curated `weekly_trending` when enabled
+        let resolvedSlides: [CmsVideo]
+        if !siteHeroSlides.isEmpty {
+            resolvedSlides = Self.deduplicateVideos(siteHeroSlides)
+            heroSlidesAreCuratedFallback = false
+        } else if prefs.showCuratedDiscovery {
+            resolvedSlides = Self.deduplicateVideos(Array(curatedItems(for: "weekly_trending").prefix(6)))
+            heroSlidesAreCuratedFallback = !resolvedSlides.isEmpty
+        } else {
+            resolvedSlides = []
+            heroSlidesAreCuratedFallback = false
+        }
+        heroSlides = resolvedSlides
+        if activeHeroSlideIndex >= heroSlides.count {
+            activeHeroSlideIndex = 0
+        }
+
+        if prefs.showHeroBanner && !heroSlides.isEmpty {
+            snapshot.appendSections([.hero])
+            snapshot.appendItems(
+                heroSlides.enumerated().map { .heroSlide(index: $0.offset, version: heroDataVersion, video: $0.element) },
+                toSection: .hero
+            )
+            if !hasConfiguredSources {
+                snapshot.appendSections([.emptySource])
+                snapshot.appendItems([.emptySource], toSection: .emptySource)
+            }
+        } else if !hasConfiguredSources {
             snapshot.appendSections([.emptySource])
             snapshot.appendItems([.emptySource], toSection: .emptySource)
-        } else if prefs.showHeroBanner && !heroSlides.isEmpty {
-            snapshot.appendSections([.hero])
-            snapshot.appendItems([.heroCarousel(version: heroDataVersion)], toSection: .hero)
         }
 
         // Dynamic ordered sections driven by prefs.homeSectionOrder & prefs.homeSectionHidden
@@ -2364,12 +2774,15 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             switch key {
             case "watch_history":
                 guard prefs.showContinueWatching && !watchHistory.isEmpty else { return }
+                var seenHist = Set<String>()
+                let dedupedHist = watchHistory.filter { seenHist.insert($0.key).inserted }
+                guard !dedupedHist.isEmpty else { return }
                 snapshot.appendSections([.continueWatching])
-                snapshot.appendItems(watchHistory.prefix(12).map { .history($0) }, toSection: .continueWatching)
+                snapshot.appendItems(dedupedHist.prefix(12).map { .history($0) }, toSection: .continueWatching)
 
             case "disc_widescreen_radar":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
-                let items = Array(curatedItems(for: "weekly_trending").prefix(10))
+                let items = Self.deduplicateVideos(Array(curatedItems(for: "weekly_trending").prefix(10)))
                 guard !items.isEmpty else { return }
                 snapshot.appendSections([.curatedWidescreenRadar])
                 snapshot.appendItems(items.map { .radarVideo($0) }, toSection: .curatedWidescreenRadar)
@@ -2377,17 +2790,17 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             case "disc_editorial_picks":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
                 let cards: [CuratedCardSpec] = [
-                    CuratedCardSpec(id: "ed_variety", presetId: "cn_variety", title: "当月欢笑 · 热门综艺", subtitle: "真人秀与下饭口碑综艺", badge: "月度特辑", accentHex: 0x6E56CF),
-                    CuratedCardSpec(id: "ed_drama", presetId: "cn_hot", title: "当月热追 · 精选剧集", subtitle: "华语口碑新作实时榜单", badge: "热播推荐", accentHex: 0x2B6F68),
-                    CuratedCardSpec(id: "ed_douban", presetId: "douban_top", title: "高分必刷 · 影迷片单", subtitle: "豆瓣影史高分必看佳片", badge: "经典殿堂", accentHex: 0x1E6A3A),
-                    CuratedCardSpec(id: "ed_rt", presetId: "rotten_tomatoes", title: "口碑风向 · 全球严选", subtitle: "海外影评新鲜认证佳作", badge: "国际严选", accentHex: 0x9F2E43),
+                    CuratedCardSpec(id: "ed_variety", presetId: "cn_variety", title: "当月欢笑 · 热门综艺", subtitle: "真人秀与下饭口碑综艺", badge: "月度特辑", accentHex: 0x6E56CF, contentFingerprint: curatedContentFingerprint(for: "cn_variety")),
+                    CuratedCardSpec(id: "ed_drama", presetId: "cn_hot", title: "当月热追 · 精选剧集", subtitle: "华语口碑新作实时榜单", badge: "热播推荐", accentHex: 0x2B6F68, contentFingerprint: curatedContentFingerprint(for: "cn_hot")),
+                    CuratedCardSpec(id: "ed_douban", presetId: "douban_top", title: "高分必刷 · 影迷片单", subtitle: "豆瓣影史高分必看佳片", badge: "经典殿堂", accentHex: 0x1E6A3A, contentFingerprint: curatedContentFingerprint(for: "douban_top")),
+                    CuratedCardSpec(id: "ed_rt", presetId: "rotten_tomatoes", title: "口碑风向 · 全球严选", subtitle: "海外影评新鲜认证佳作", badge: "国际严选", accentHex: 0x9F2E43, contentFingerprint: curatedContentFingerprint(for: "rotten_tomatoes")),
                 ]
                 snapshot.appendSections([.curatedEditorialPicks])
                 snapshot.appendItems(cards.map { .editorialCard($0) }, toSection: .curatedEditorialPicks)
 
             case "disc_hot_stream":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
-                let items = Array(curatedItems(for: "cn_hot").prefix(12))
+                let items = Self.deduplicateVideos(Array(curatedItems(for: "cn_hot").prefix(12)))
                 guard !items.isEmpty else { return }
                 snapshot.appendSections([.curatedHotStream])
                 snapshot.appendItems(
@@ -2398,12 +2811,12 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             case "disc_mood_capsules":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
                 let moods: [CuratedCardSpec] = [
-                    CuratedCardSpec(id: "mood_relax", presetId: "disney", title: "轻松解压", subtitle: "治愈合家欢", badge: "灵感", accentHex: 0x1D6BFF),
-                    CuratedCardSpec(id: "mood_drama", presetId: "cn_hot", title: "高能热剧", subtitle: "连载追更中", badge: "灵感", accentHex: 0xFF5E3A),
-                    CuratedCardSpec(id: "mood_var", presetId: "cn_variety", title: "下饭综艺", subtitle: "轻松一刻", badge: "灵感", accentHex: 0xBF5AF2),
-                    CuratedCardSpec(id: "mood_cine", presetId: "weekly_trending", title: "院线新片", subtitle: "近期高热", badge: "灵感", accentHex: 0xFF9F0A),
-                    CuratedCardSpec(id: "mood_hero", presetId: "marvel", title: "热血超英", subtitle: "动作视效", badge: "灵感", accentHex: 0xE62429),
-                    CuratedCardSpec(id: "mood_noir", presetId: "dc", title: "暗黑悬疑", subtitle: "硬核质感", badge: "灵感", accentHex: 0x0476F2),
+                    CuratedCardSpec(id: "mood_relax", presetId: "disney", title: "轻松解压", subtitle: "治愈合家欢", badge: "灵感", accentHex: 0x1D6BFF, contentFingerprint: curatedContentFingerprint(for: "disney")),
+                    CuratedCardSpec(id: "mood_drama", presetId: "cn_hot", title: "高能热剧", subtitle: "连载追更中", badge: "灵感", accentHex: 0xFF5E3A, contentFingerprint: curatedContentFingerprint(for: "cn_hot")),
+                    CuratedCardSpec(id: "mood_var", presetId: "cn_variety", title: "下饭综艺", subtitle: "轻松一刻", badge: "灵感", accentHex: 0xBF5AF2, contentFingerprint: curatedContentFingerprint(for: "cn_variety")),
+                    CuratedCardSpec(id: "mood_cine", presetId: "weekly_trending", title: "院线新片", subtitle: "近期高热", badge: "灵感", accentHex: 0xFF9F0A, contentFingerprint: curatedContentFingerprint(for: "weekly_trending")),
+                    CuratedCardSpec(id: "mood_hero", presetId: "marvel", title: "热血超英", subtitle: "动作视效", badge: "灵感", accentHex: 0xE62429, contentFingerprint: curatedContentFingerprint(for: "marvel")),
+                    CuratedCardSpec(id: "mood_noir", presetId: "dc", title: "暗黑悬疑", subtitle: "硬核质感", badge: "灵感", accentHex: 0x0476F2, contentFingerprint: curatedContentFingerprint(for: "dc")),
                 ]
                 snapshot.appendSections([.curatedMoodCapsules])
                 snapshot.appendItems(moods.map { .moodCapsule($0) }, toSection: .curatedMoodCapsules)
@@ -2411,9 +2824,9 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             case "disc_studio_galleries":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
                 let studios: [CuratedCardSpec] = [
-                    CuratedCardSpec(id: "studio_disney", presetId: "disney", title: "迪士尼 · 皮克斯", subtitle: "奇幻动画与合家欢经典", badge: "DISNEY", accentHex: 0x1D6BFF),
-                    CuratedCardSpec(id: "studio_marvel", presetId: "marvel", title: "漫威宇宙", subtitle: "超级英雄史诗与联动剧集", badge: "MARVEL", accentHex: 0xC62128),
-                    CuratedCardSpec(id: "studio_dc", presetId: "dc", title: "DC 宇宙", subtitle: "哥谭暗黑质感与正义联盟", badge: "DC", accentHex: 0x1756B8),
+                    CuratedCardSpec(id: "studio_disney", presetId: "disney", title: "迪士尼 · 皮克斯", subtitle: "奇幻动画与合家欢经典", badge: "DISNEY", accentHex: 0x1D6BFF, contentFingerprint: curatedContentFingerprint(for: "disney")),
+                    CuratedCardSpec(id: "studio_marvel", presetId: "marvel", title: "漫威宇宙", subtitle: "超级英雄史诗与联动剧集", badge: "MARVEL", accentHex: 0xC62128, contentFingerprint: curatedContentFingerprint(for: "marvel")),
+                    CuratedCardSpec(id: "studio_dc", presetId: "dc", title: "DC 宇宙", subtitle: "哥谭暗黑质感与正义联盟", badge: "DC", accentHex: 0x1756B8, contentFingerprint: curatedContentFingerprint(for: "dc")),
                 ]
                 snapshot.appendSections([.curatedStudioGalleries])
                 snapshot.appendItems(studios.map { .studioCard($0) }, toSection: .curatedStudioGalleries)
@@ -2421,9 +2834,9 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             case "disc_poster_mosaics":
                 guard prefs.showCuratedDiscovery && isViewingAllCategory else { return }
                 let mosaics: [CuratedCardSpec] = [
-                    CuratedCardSpec(id: "mos_douban", presetId: "douban_top", title: "高分殿堂", subtitle: "影迷严选年度口碑佳作", badge: "典藏", accentHex: 0x00B51D),
-                    CuratedCardSpec(id: "mos_rt", presetId: "rotten_tomatoes", title: "口碑新片", subtitle: "全球影评新鲜直击", badge: "典藏", accentHex: 0xFA320A),
-                    CuratedCardSpec(id: "mos_trend", presetId: "weekly_trending", title: "本周趋势", subtitle: "院线与流媒体热门飙升", badge: "典藏", accentHex: 0xFF9F0A),
+                    CuratedCardSpec(id: "mos_douban", presetId: "douban_top", title: "高分殿堂", subtitle: "影迷严选年度口碑佳作", badge: "典藏", accentHex: 0x00B51D, contentFingerprint: curatedContentFingerprint(for: "douban_top")),
+                    CuratedCardSpec(id: "mos_rt", presetId: "rotten_tomatoes", title: "口碑新片", subtitle: "全球影评新鲜直击", badge: "典藏", accentHex: 0xFA320A, contentFingerprint: curatedContentFingerprint(for: "rotten_tomatoes")),
+                    CuratedCardSpec(id: "mos_trend", presetId: "weekly_trending", title: "本周趋势", subtitle: "院线与流媒体热门飙升", badge: "典藏", accentHex: 0xFF9F0A, contentFingerprint: curatedContentFingerprint(for: "weekly_trending")),
                 ]
                 snapshot.appendSections([.curatedPosterMosaics])
                 snapshot.appendItems(mosaics.map { .mosaicCard($0) }, toSection: .curatedPosterMosaics)
@@ -2431,6 +2844,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
             case "source_updates":
                 if !categories.isEmpty || !activeFilters.isEmpty {
                     snapshot.appendSections([.categoryFilterBar])
+                    var seenCat = Set<String>([""])
                     var catItems: [HomeItem] = [
                         .filterTriggerChip(activeCount: activeFilterBadgeCount),
                         .categoryChip(
@@ -2439,7 +2853,7 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                             selected: selectedCategoryId.isEmpty || selectedCategoryId == "all"
                         ),
                     ]
-                    for cat in categories where cat.id != "all" {
+                    for cat in categories where cat.id != "all" && seenCat.insert(cat.id).inserted {
                         catItems.append(.categoryChip(
                             id: cat.id,
                             name: cat.name,
@@ -2448,9 +2862,10 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
                     }
                     snapshot.appendItems(catItems, toSection: .categoryFilterBar)
                 }
-                if !catalogVideos.isEmpty {
+                let dedupedCatalog = Self.deduplicateVideos(catalogVideos)
+                if !dedupedCatalog.isEmpty {
                     snapshot.appendSections([.sourceUpdatesGrid])
-                    snapshot.appendItems(catalogVideos.map { .gridVideo($0) }, toSection: .sourceUpdatesGrid)
+                    snapshot.appendItems(dedupedCatalog.map { .gridVideo($0) }, toSection: .sourceUpdatesGrid)
                 }
 
             default:
@@ -2466,8 +2881,15 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
 
         ambientGlowView.isHidden = !prefs.ambientGlowEnabled
         dataSource.apply(snapshot, animatingDifferences: false)
-        updateAmbientAnchorForCurrentOffset()
+        updateCollectionInsets()
+        syncRexAtmosphereConfiguration()
         updateFloatingHeaderInkForCurrentOffset()
+        heroPageIndicatorView?.configure(
+            numberOfPages: heroSlides.count,
+            currentPage: activeHeroSlideIndex,
+            useLightInk: AmbientGlowView.shouldUseLightForeground(over: ambientGlowView.currentAtmosphericEdgeColor)
+        )
+        restartHeroAutoScrollTimer()
     }
 
     private var activeFilterBadgeCount: Int {
@@ -2478,26 +2900,37 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         return count
     }
 
-    // MARK: - Scroll Handling (Hero Overscroll Stretch, Pull-to-Refresh & Dock Morph)
+    // MARK: - Scroll Handling (120Hz Zero-Allocation Path: Rex Translate, Header Alpha/Polarity, Overscroll & Dock Morph)
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offsetY = scrollView.contentOffset.y
-        updateAmbientAnchorForCurrentOffset()
+        let effectiveOffsetY = offsetY + scrollView.contentInset.top
+
+        // 1. Lightweight header alpha + threshold-crossing ink flip only
         updateFloatingHeaderInkForCurrentOffset()
 
-        // Forward scroll offset to compact floating dock scroll-shrink morph
+        // 2. GPU-only CATransform3D translation on pre-baked Rex atmosphere layer
+        if hasActiveHero {
+            ambientGlowView.updateRexScrollOffset(effectiveOffsetY)
+        }
+
+        // 3. Forward scroll offset to compact floating dock scroll-shrink morph
         marcoRootCoordinator?.updateHomeScrollOffset(
-            offsetY,
+            effectiveOffsetY,
             isDragging: scrollView.isDragging || scrollView.isTracking
         )
 
-        // Hero overscroll stretch-zoom + floating pull-to-refresh capsule
-        let overscroll = max(0, -offsetY)
-        for cell in collectionView.visibleCells {
-            (cell as? HomeHeroCarouselCell)?.applyOverscroll(overscroll)
+        // 4. Hero overscroll stretch-zoom (only touches cells while actively overscrolling or resetting to 0)
+        let overscroll = max(0, -effectiveOffsetY)
+        if overscroll > 0 || currentHeroOverscroll > 0 {
+            currentHeroOverscroll = overscroll
+            for cell in collectionView.visibleCells {
+                (cell as? HomeHeroSlideCell)?.applyOverscroll(overscroll)
+            }
         }
 
-        if !isRefreshing {
+        // 5. Floating pull-to-refresh capsule
+        if !isRefreshing && (overscroll > 0 || pullRefreshPill.alpha > 0.001) {
             let pullProgress = min(max((overscroll - 14.0) / 62.0, 0.0), 1.0)
             pullRefreshPill.alpha = pullProgress
             pullRefreshPill.transform = CGAffineTransform(scaleX: 0.88 + 0.12 * pullProgress, y: 0.88 + 0.12 * pullProgress)
@@ -2558,7 +2991,14 @@ public final class HomeViewController: UIViewController, UICollectionViewDelegat
         MarcoHaptics.selection()
 
         switch item {
-        case .heroCarousel, .emptySource:
+        case .heroSlide(_, _, let video):
+            let cell = collectionView.cellForItem(at: indexPath) as? HomeHeroSlideCell
+            if heroSlidesAreCuratedFallback || video.id.hasPrefix("curated:") {
+                openCuratedVideo(video, sourceView: cell?.zoomSourceView)
+            } else {
+                openDetail(for: video, site: nil, sourceView: cell?.zoomSourceView)
+            }
+        case .emptySource:
             break
         case .history(let hist):
             resumeHistory(hist, autoResume: true)

@@ -1246,7 +1246,7 @@ public final class WoggSource: @unchecked Sendable {
                 }
                 guard !title.isEmpty else { continue }
 
-                let rawImg = firstMatchGroup(in: block, pattern: #"<img\b[^>]*(?:data-src|data-original|src)=["']([^"']+)["']"#, group: 1) ?? ""
+                let rawImg = WoggNetdiskSource.extractLazyPosterRaw(from: block)
                 let poster = resolveWoggImage(rawImg, base: baseUrl)
 
                 let remarksPattern = isSearch
@@ -1275,7 +1275,7 @@ public final class WoggSource: @unchecked Sendable {
                 let title = cleanHtmlText(String(html[rTitle]))
                 guard !title.isEmpty, seen.insert(id).inserted else { continue }
                 let inner = String(html[rInner])
-                let rawImg = firstMatchGroup(in: inner, pattern: #"(?:data-src|data-original|src)=["']([^"']+)["']"#, group: 1) ?? ""
+                let rawImg = WoggNetdiskSource.extractLazyPosterRaw(from: inner)
                 videos.append(CmsVideo(id: id, title: title, poster: resolveWoggImage(rawImg, base: baseUrl)))
             }
         }
@@ -1293,7 +1293,7 @@ public final class WoggSource: @unchecked Sendable {
         let coverAlt = cleanHtmlText(firstMatchGroup(in: coverBlock, pattern: #"<img\b[^>]*alt=["']([^"']+)["']"#, group: 1) ?? "")
         let h1Title = cleanHtmlText(firstMatchGroup(in: html, pattern: #"<h1\b[^>]*>([\s\S]*?)</h1>"#, group: 1) ?? "")
         let title = !coverAlt.isEmpty ? coverAlt : h1Title
-        let rawPoster = firstMatchGroup(in: coverBlock, pattern: #"<img\b[^>]*(?:data-src|data-original|src)=["']([^"']+)["']"#, group: 1) ?? ""
+        let rawPoster = WoggNetdiskSource.extractLazyPosterRaw(from: coverBlock)
         let poster = resolveWoggImage(rawPoster, base: baseUrl)
 
         var remarks = ""
@@ -1496,11 +1496,7 @@ public final class WoggSource: @unchecked Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let cleaned = trimmed.hasPrefix("/db.php?url=") ? String(trimmed.dropFirst("/db.php?url=".count)) : trimmed
-        guard let url = URL(string: cleaned, relativeTo: base)?.absoluteURL,
-              let scheme = url.scheme?.lowercased(),
-              (scheme == "http" || scheme == "https")
-        else { return "" }
-        return url.absoluteString
+        return WoggNetdiskSource.resolvePosterUrl(cleaned, base: base)
     }
 
     private static func parsePageCount(html: String, currentPage: Int) -> Int {

@@ -90,7 +90,10 @@ private final class CuratedPresetChipCell: UICollectionViewCell, UIPointerIntera
 /// - Custom floating glass back button & search action (hidden `UINavigationBar`)
 /// - Interactive preset filter bar across all 8 `CuratedDiscoveryService` metadata collections
 /// - Declares `.curated` dock ownership on `viewWillAppear` and restores on `viewWillDisappear`
-public final class CuratedPosterWallViewController: UIViewController, UICollectionViewDelegate {
+public final class CuratedPosterWallViewController: UIViewController,
+    UICollectionViewDelegate,
+    UICollectionViewDataSourcePrefetching
+{
     private enum SectionKind: Int, Hashable {
         case presets
         case posterWall
@@ -128,6 +131,7 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
 
     private var activePresetId: String
     private var videosByPreset: [String: [CmsVideo]] = [:]
+    private var hasAppliedInitialTopOffset = false
     private var loadTask: Task<Void, Never>?
 
     public init(
@@ -190,12 +194,16 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
         super.viewDidLayoutSubviews()
         let topInset = view.safeAreaInsets.top + 62
         let isCompact = traitCollection.horizontalSizeClass == .compact
-        let bottomInset: CGFloat = (isCompact ? 96 : 36) + view.safeAreaInsets.bottom
+        let bottomInset: CGFloat = (isCompact ? 72 : 36) + view.safeAreaInsets.bottom
         if abs(collectionView.contentInset.top - topInset) > 0.5
             || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
         {
             collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
             collectionView.scrollIndicatorInsets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
+        }
+        if !hasAppliedInitialTopOffset && collectionView.bounds.height > 0 && topInset > 0 {
+            hasAppliedInitialTopOffset = true
+            collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
         }
     }
 
@@ -218,6 +226,7 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.alwaysBounceVertical = true
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
 
         refreshControl.addTarget(self, action: #selector(handlePullRefresh), for: .valueChanged)
         collectionView.refreshControl = refreshControl
@@ -417,10 +426,40 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
                     badge: video.remarks.isEmpty ? nil : video.remarks,
                     rating: rating,
                     posterURL: video.poster,
-                    isPrivate: self.store.activeSite?.isEffectivelyPrivate ?? false
+                    isPrivate: false,
+                    year: video.year
                 ))
                 return cell
             }
+        }
+    }
+
+    // MARK: - UICollectionViewDataSourcePrefetching
+
+    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath),
+                  case .video(_, let video) = item
+            else { continue }
+            PosterImageLoader.shared.prefetch(
+                urlString: video.poster,
+                isPrivate: false,
+                title: video.title,
+                year: video.year,
+                maxPixelDimension: 720
+            )
+        }
+    }
+
+    public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: indexPath),
+                  case .video(_, let video) = item
+            else { continue }
+            PosterImageLoader.shared.cancelPrefetch(
+                urlString: video.poster,
+                isPrivate: false
+            )
         }
     }
 
@@ -460,7 +499,22 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
 
         loadTask?.cancel()
         loadTask = Task { [weak self] in
-            let fetched = await CuratedDiscoveryService.refreshAllModules(forceRefresh: force)
+            let fetched = await CuratedDiscoveryService.refreshAllModules(
+                forceRefresh: force,
+                onWaveCompleted: { [weak self] _, waveModules in
+                    Task { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        var changed = false
+                        for mod in waveModules where !mod.items.isEmpty {
+                            self.videosByPreset[mod.id] = mod.items
+                            changed = true
+                        }
+                        if changed {
+                            self.applySnapshot()
+                        }
+                    }
+                }
+            )
             await MainActor.run { [weak self] in
                 guard let self = self, !Task.isCancelled else { return }
                 for mod in fetched where !mod.items.isEmpty {
@@ -473,22 +527,27 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
     }
 
     private func currentVideosForActivePreset() -> [CmsVideo] {
+        let raw: [CmsVideo]
         if activePresetId == Self.allPresetsId {
-            var seen = Set<String>()
+            var seenTitles = Set<String>()
+            var seenIds = Set<String>()
             var combined: [CmsVideo] = []
             for spec in CuratedDiscoveryService.modules {
                 for v in (videosByPreset[spec.id] ?? spec.seedItems) {
-                    if seen.insert(v.title).inserted {
+                    if seenIds.insert(v.id).inserted && seenTitles.insert(v.title).inserted {
                         combined.append(v)
                     }
                 }
             }
             return combined
+        } else if let hit = videosByPreset[activePresetId], !hit.isEmpty {
+            raw = hit
+        } else {
+            raw = CuratedDiscoveryService.modules.first(where: { $0.id == activePresetId })?.seedItems ?? []
         }
-        if let hit = videosByPreset[activePresetId], !hit.isEmpty {
-            return hit
-        }
-        return CuratedDiscoveryService.modules.first(where: { $0.id == activePresetId })?.seedItems ?? []
+
+        var seenIds = Set<String>()
+        return raw.filter { seenIds.insert($0.id).inserted }
     }
 
     private func applySnapshot() {
@@ -550,9 +609,8 @@ public final class CuratedPosterWallViewController: UIViewController, UICollecti
 
     @objc private func handleSearchTapped() {
         MarcoHaptics.selection()
-        let seed = currentVideosForActivePreset().first?.title
-        if let onRequestSearch = onRequestSearch, let seed = seed {
-            onRequestSearch(seed)
+        if let onRequestSearch = onRequestSearch {
+            onRequestSearch("")
         } else {
             marcoRootCoordinator?.openSearch(withQuery: nil)
         }

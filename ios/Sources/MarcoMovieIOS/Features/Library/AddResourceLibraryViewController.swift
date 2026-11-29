@@ -23,12 +23,7 @@ private enum ResourceWizardTileId: Hashable {
 private struct ResourceWizardTileSpec: Hashable {
     let id: ResourceWizardTileId
     let title: String
-    let symbolName: String
-    let colorStartHex: UInt32
-    let colorEndHex: UInt32
-
-    var colorStart: UIColor { LiveHealthVisual.color(argb: colorStartHex) }
-    var colorEnd: UIColor { LiveHealthVisual.color(argb: colorEndHex) }
+    let brand: MarcoResourceBrandIcon
 }
 
 private struct ResourceWizardSectionSpec {
@@ -41,38 +36,38 @@ private struct ResourceWizardSectionSpec {
             title: "媒体服务器",
             subtitle: "直连个人影音库与海报墙",
             tiles: [
-                ResourceWizardTileSpec(id: .emby, title: "Emby", symbolName: "play.square.stack.fill", colorStartHex: 0xFF52B54B, colorEndHex: 0xFF2B7A29),
-                ResourceWizardTileSpec(id: .jellyfin, title: "Jellyfin", symbolName: "sparkles.tv.fill", colorStartHex: 0xFF9155FD, colorEndHex: 0xFF5B35C6),
-                ResourceWizardTileSpec(id: .plex, title: "Plex", symbolName: "chevron.right.square.fill", colorStartHex: 0xFFE5A00D, colorEndHex: 0xFFB87400),
+                ResourceWizardTileSpec(id: .emby, title: "Emby", brand: .emby),
+                ResourceWizardTileSpec(id: .jellyfin, title: "Jellyfin", brand: .jellyfin),
+                ResourceWizardTileSpec(id: .plex, title: "Plex", brand: .plex),
             ]
         ),
         ResourceWizardSectionSpec(
             title: "网络存储",
             subtitle: "局域网 NAS 与聚合目录直播",
             tiles: [
-                ResourceWizardTileSpec(id: .webdav, title: "WebDAV", symbolName: "globe", colorStartHex: 0xFF0A84FF, colorEndHex: 0xFF0051C7),
-                ResourceWizardTileSpec(id: .smb, title: "SMB", symbolName: "externaldrive.connected.to.line.below.fill", colorStartHex: 0xFF2563EB, colorEndHex: 0xFF1D4ED8),
-                ResourceWizardTileSpec(id: .alist, title: "AList", symbolName: "folder.badge.gearshape", colorStartHex: 0xFF0EA5E9, colorEndHex: 0xFF0369A1),
+                ResourceWizardTileSpec(id: .webdav, title: "WebDAV", brand: .webdav),
+                ResourceWizardTileSpec(id: .smb, title: "SMB", brand: .smb),
+                ResourceWizardTileSpec(id: .alist, title: "AList", brand: .alist),
             ]
         ),
         ResourceWizardSectionSpec(
             title: "个人网盘（5大网盘）",
             subtitle: "一次扫码授权 · 支持原画直出与目录浏览",
             tiles: [
-                ResourceWizardTileSpec(id: .netdisk(.quark), title: "夸克网盘", symbolName: "bolt.circle.fill", colorStartHex: 0xFF3D6BF8, colorEndHex: 0xFF5A3CE0),
-                ResourceWizardTileSpec(id: .netdisk(.uc), title: "UC 网盘", symbolName: "flame.fill", colorStartHex: 0xFFFA8A24, colorEndHex: 0xFFE0521E),
-                ResourceWizardTileSpec(id: .netdisk(.ali), title: "阿里云盘", symbolName: "icloud.fill", colorStartHex: 0xFF6166F5, colorEndHex: 0xFF3D42C7),
-                ResourceWizardTileSpec(id: .netdisk(.baidu), title: "百度网盘", symbolName: "cloud.fill", colorStartHex: 0xFF0F8AF5, colorEndHex: 0xFF0A57D1),
-                ResourceWizardTileSpec(id: .netdisk(.drive115), title: "115 网盘", symbolName: "externaldrive.fill.badge.icloud", colorStartHex: 0xFF14A894, colorEndHex: 0xFF0D7075),
+                ResourceWizardTileSpec(id: .netdisk(.quark), title: "夸克网盘", brand: .quark),
+                ResourceWizardTileSpec(id: .netdisk(.uc), title: "UC 网盘", brand: .uc),
+                ResourceWizardTileSpec(id: .netdisk(.ali), title: "阿里云盘", brand: .ali),
+                ResourceWizardTileSpec(id: .netdisk(.baidu), title: "百度网盘", brand: .baidu),
+                ResourceWizardTileSpec(id: .netdisk(.drive115), title: "115 网盘", brand: .drive115),
             ]
         ),
         ResourceWizardSectionSpec(
             title: "订阅与本地",
             subtitle: "导入片源订阅、跨端快传或本地文件",
             tiles: [
-                ResourceWizardTileSpec(id: .addSubscription, title: "添加片源订阅", symbolName: "link.badge.plus", colorStartHex: 0xFFEC4899, colorEndHex: 0xFFBE185D),
-                ResourceWizardTileSpec(id: .lanQrTransfer, title: "局域网扫码快传", symbolName: "qrcode.viewfinder", colorStartHex: 0xFF10B981, colorEndHex: 0xFF047857),
-                ResourceWizardTileSpec(id: .importLocalFile, title: "导入本地文件", symbolName: "doc.badge.plus", colorStartHex: 0xFF64748B, colorEndHex: 0xFF334155),
+                ResourceWizardTileSpec(id: .addSubscription, title: "添加片源订阅", brand: .addSubscription),
+                ResourceWizardTileSpec(id: .lanQrTransfer, title: "局域网扫码快传", brand: .lanQrTransfer),
+                ResourceWizardTileSpec(id: .importLocalFile, title: "导入本地文件", brand: .localDevice),
             ]
         ),
     ]
@@ -83,10 +78,7 @@ private struct ResourceWizardSectionSpec {
 private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "ResourceSquircleTileCell"
 
-    private let squircleView = UIView()
-    private let gradientLayer = CAGradientLayer()
-    private let glossLayer = CAGradientLayer()
-    private let iconView = UIImageView()
+    private let squircleView = MarcoGradientSquircleView(cornerRadius: 16, iconSize: 38)
     private let statusBadge = UIImageView()
     private let titleLabel = UILabel()
 
@@ -103,23 +95,7 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
 
     private func setup() {
         squircleView.translatesAutoresizingMaskIntoConstraints = false
-        squircleView.applyContinuousCorners(16)
-        squircleView.layer.borderWidth = 0.55
-        squircleView.layer.borderColor = UIColor(white: 1.0, alpha: 0.24).cgColor
         contentView.addSubview(squircleView)
-
-        gradientLayer.startPoint = CGPoint(x: 0, y: 0)
-        gradientLayer.endPoint = CGPoint(x: 1, y: 1)
-        squircleView.layer.addSublayer(gradientLayer)
-
-        glossLayer.colors = [UIColor(white: 1, alpha: 0.24).cgColor, UIColor(white: 1, alpha: 0).cgColor]
-        glossLayer.startPoint = CGPoint(x: 0.5, y: 0)
-        glossLayer.endPoint = CGPoint(x: 0.5, y: 1)
-        squircleView.layer.addSublayer(glossLayer)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        squircleView.addSubview(iconView)
 
         statusBadge.translatesAutoresizingMaskIntoConstraints = false
         statusBadge.image = MarcoSymbols.image(
@@ -147,9 +123,6 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
             squircleView.widthAnchor.constraint(equalToConstant: 58),
             squircleView.heightAnchor.constraint(equalToConstant: 58),
 
-            iconView.centerXAnchor.constraint(equalTo: squircleView.centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: squircleView.centerYAnchor),
-
             statusBadge.topAnchor.constraint(equalTo: squircleView.topAnchor, constant: -4),
             statusBadge.trailingAnchor.constraint(equalTo: squircleView.trailingAnchor, constant: 4),
             statusBadge.widthAnchor.constraint(equalToConstant: 18),
@@ -160,15 +133,6 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
             titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor),
         ])
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradientLayer.frame = squircleView.bounds
-        glossLayer.frame = CGRect(x: 0, y: 0, width: squircleView.bounds.width, height: squircleView.bounds.height * 0.44)
-        CATransaction.commit()
     }
 
     override var isHighlighted: Bool {
@@ -183,13 +147,7 @@ private final class ResourceSquircleTileCell: UICollectionViewCell, UIPointerInt
     }
 
     func configure(spec: ResourceWizardTileSpec, showConnectedBadge: Bool) {
-        gradientLayer.colors = [spec.colorStart.cgColor, spec.colorEnd.cgColor]
-        iconView.image = MarcoSymbols.image(
-            spec.symbolName,
-            pointSize: 24,
-            weight: .semibold,
-            hierarchicalColor: .white
-        )
+        squircleView.configure(brand: spec.brand, iconSize: 38, cornerRadius: 16)
         titleLabel.text = spec.title
         statusBadge.isHidden = !showConnectedBadge
     }
@@ -693,6 +651,12 @@ private final class QuickSubscriptionImportViewController: UITableViewController
             target: self,
             action: #selector(importTapped)
         )
+        tableView.contentInset.bottom = 24
+        tableView.verticalScrollIndicatorInsets.bottom = 24
+    }
+
+    @objc func closeModalTapped() {
+        dismiss(animated: true)
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
@@ -760,6 +724,7 @@ private final class QuickSubscriptionImportViewController: UITableViewController
             cell.detailTextLabel?.text = "仅解锁隐私空间后可见，绝不随 WebDAV 公开同步"
             cell.detailTextLabel?.font = MarcoTypography.caption
             cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+            cell.detailTextLabel?.numberOfLines = 0
             let toggle = UISwitch()
             toggle.isOn = isPrivateSpaceTarget
             toggle.onTintColor = MarcoColors.accentTint
@@ -855,6 +820,33 @@ public final class AddResourceLibraryViewController: UIViewController,
         let options = MarcoModalOptions(
             detents: [.large],
             preferredFormSheetSize: CGSize(width: 560, height: 640),
+            prefersGrabberVisible: true,
+            wrapInNavigationController: true
+        )
+        MarcoModalPresenter.present(vc, from: presenter, options: options)
+    }
+
+    public static func presentSubscriptionImportSheet(
+        from presenter: UIViewController,
+        store: AppStateStore = .shared,
+        onImported: (() -> Void)? = nil
+    ) {
+        weak var weakVC: QuickSubscriptionImportViewController?
+        let vc = QuickSubscriptionImportViewController(store: store) {
+            weakVC?.dismiss(animated: true) {
+                onImported?()
+            }
+        }
+        weakVC = vc
+        vc.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "关闭",
+            style: .plain,
+            target: vc,
+            action: #selector(QuickSubscriptionImportViewController.closeModalTapped)
+        )
+        let options = MarcoModalOptions(
+            detents: [.medium, .large],
+            preferredFormSheetSize: CGSize(width: 540, height: 520),
             prefersGrabberVisible: true,
             wrapInNavigationController: true
         )

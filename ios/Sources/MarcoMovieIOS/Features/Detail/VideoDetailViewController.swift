@@ -210,6 +210,7 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
         meta: EpisodeRichMetadata?,
         fallbackStillUrl: String?,
         videoTitle: String,
+        headers: [String: String] = [:],
         isFocused: Bool,
         watchProgress: Double?,
         isPrivate: Bool
@@ -264,6 +265,22 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
             progressTrack.isHidden = true
         }
 
+        imageToken?.cancel()
+        imageToken = nil
+
+        let chosenUrl: String? = {
+            if let s = meta?.stillUrl.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
+            if let fb = fallbackStillUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !fb.isEmpty { return fb }
+            return nil
+        }()
+
+        if let urlStr = chosenUrl,
+           let cached = PosterImageLoader.shared.cachedImage(urlString: urlStr, headers: headers, isPrivate: isPrivate)
+        {
+            stillView.image = cached
+            return
+        }
+
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: episode.name,
             subtitle: videoTitle,
@@ -273,14 +290,12 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
         )
         stillView.image = placeholder
 
-        let chosenUrl: String? = {
-            if let s = meta?.stillUrl.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { return s }
-            if let fb = fallbackStillUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !fb.isEmpty { return fb }
-            return nil
-        }()
-
         if let urlStr = chosenUrl {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: urlStr, isPrivate: isPrivate) { [weak self] img in
+            imageToken = PosterImageLoader.shared.loadImage(
+                urlString: urlStr,
+                headers: headers,
+                isPrivate: isPrivate
+            ) { [weak self] img in
                 if let img = img { self?.stillView.image = img }
             }
         }
@@ -478,8 +493,12 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     // Hero Section
     private let heroContainer = UIView()
     private let heroBackdropView = UIImageView()
-    private let heroScrimLayer = CAGradientLayer()
+    private let heroScrimView = MarcoScrimOverlayView(
+        colors: [.clear, .clear, .clear],
+        locations: [0.0, 0.45, 1.0]
+    )
     private let heroPosterContainer = UIView()
+    private var lastPosterShadowBounds: CGRect = .zero
     private let heroPosterImageView = UIImageView()
     private let heroInfoStack = UIStackView()
     private let heroTitleLabel = UILabel()
@@ -492,10 +511,10 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     private let favoriteButton = MarcoSecondaryGlassButton(title: "收藏", symbolName: "heart")
     private let secondaryActionsScroll = UIScrollView()
     private let secondaryActionsStack = UIStackView()
-    private let downloadButton = MarcoSecondaryGlassButton(title: "缓存下载", symbolName: "arrow.down.circle")
-    private let drivePriorityButton = MarcoSecondaryGlassButton(title: "网盘优先级", symbolName: "externaldrive.badge.checkmark")
+    private let downloadButton = MarcoSecondaryGlassButton(title: "下载", symbolName: "arrow.down.circle")
     private let manualScrapeButton = MarcoSecondaryGlassButton(title: "手动刮削", symbolName: "sparkles")
     private let aiBriefButton = MarcoSecondaryGlassButton(title: "AI 导览", symbolName: "wand.and.stars")
+    private var isNavTitleVisible: Bool = false
 
     private var compactHeroConstraints: [NSLayoutConstraint] = []
     private var regularHeroConstraints: [NSLayoutConstraint] = []
@@ -611,9 +630,15 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.title = ""
+        navigationItem.backButtonTitle = "返回"
+        navigationItem.backButtonDisplayMode = .minimal
         isDescending = store.storage.preferences().episodesDescending
 
         setupScrollAndBackground()
+        if #available(iOS 15.0, *) {
+            setContentScrollView(scrollView, for: .all)
+        }
         setupHeroSection()
         setupStatusBanner()
         setupTier1SourceSwitcher()
@@ -629,12 +654,29 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         startHydrationPipeline()
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Ensure the parent VC's back button never defaults to English "< Back".
+        if let stack = navigationController?.viewControllers, stack.count >= 2 {
+            let previousVC = stack[stack.count - 2]
+            if previousVC.navigationItem.backButtonTitle == nil {
+                previousVC.navigationItem.backButtonTitle = "返回"
+            }
+            previousVC.navigationItem.backButtonDisplayMode = .minimal
+        }
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        heroScrimLayer.frame = heroBackdropView.bounds
-        CATransaction.commit()
+        let posterBounds = heroPosterContainer.bounds
+        if posterBounds != lastPosterShadowBounds && posterBounds.width > 0 && posterBounds.height > 0 {
+            lastPosterShadowBounds = posterBounds
+            heroPosterContainer.layer.shadowPath = UIBezierPath(
+                roundedRect: posterBounds,
+                cornerRadius: MarcoRadii.hero
+            ).cgPath
+        }
+        updateNavigationBarTitleVisibility()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -651,7 +693,7 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     private func updateScrollInsetsForCurrentTraits() {
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let margin = MarcoSpacing.horizontalMargin(for: traitCollection)
-        let bottomPad: CGFloat = isRegular ? 44 : 112
+        let bottomPad: CGFloat = isRegular ? 44 : 36
         scrollView.contentInset.bottom = bottomPad
         scrollView.verticalScrollIndicatorInsets.bottom = bottomPad
         castSectionView.updateHorizontalInset(margin)
@@ -668,6 +710,7 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = true
         scrollView.backgroundColor = .clear
+        scrollView.delegate = self
         view.addSubview(scrollView)
 
         mainStack.translatesAutoresizingMaskIntoConstraints = false
@@ -706,8 +749,8 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         heroBackdropView.alpha = 0.24
         heroContainer.addSubview(heroBackdropView)
 
-        heroScrimLayer.locations = [0.0, 0.45, 1.0]
-        heroBackdropView.layer.addSublayer(heroScrimLayer)
+        heroScrimView.translatesAutoresizingMaskIntoConstraints = false
+        heroBackdropView.addSubview(heroScrimView)
         updateHeroScrimColors()
 
         heroPosterContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -760,7 +803,6 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
         favoriteButton.addTarget(self, action: #selector(handleToggleFavorite), for: .touchUpInside)
         downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
-        drivePriorityButton.addTarget(self, action: #selector(handleOpenDrivePrioritySheet), for: .touchUpInside)
         manualScrapeButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
         aiBriefButton.addTarget(self, action: #selector(handleOpenAiWatchBrief), for: .touchUpInside)
 
@@ -771,6 +813,7 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
 
         secondaryActionsScroll.translatesAutoresizingMaskIntoConstraints = false
         secondaryActionsScroll.showsHorizontalScrollIndicator = false
+        secondaryActionsScroll.alwaysBounceHorizontal = false
         secondaryActionsScroll.heightAnchor.constraint(equalToConstant: 48).isActive = true
 
         secondaryActionsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -778,7 +821,6 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         secondaryActionsStack.spacing = 8
         secondaryActionsStack.alignment = .center
         secondaryActionsStack.addArrangedSubview(downloadButton)
-        secondaryActionsStack.addArrangedSubview(drivePriorityButton)
         secondaryActionsStack.addArrangedSubview(manualScrapeButton)
         secondaryActionsStack.addArrangedSubview(aiBriefButton)
         secondaryActionsScroll.addSubview(secondaryActionsStack)
@@ -805,6 +847,11 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
             heroBackdropView.leadingAnchor.constraint(equalTo: heroContainer.leadingAnchor),
             heroBackdropView.trailingAnchor.constraint(equalTo: heroContainer.trailingAnchor),
             heroBackdropView.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor),
+
+            heroScrimView.topAnchor.constraint(equalTo: heroBackdropView.topAnchor),
+            heroScrimView.leadingAnchor.constraint(equalTo: heroBackdropView.leadingAnchor),
+            heroScrimView.trailingAnchor.constraint(equalTo: heroBackdropView.trailingAnchor),
+            heroScrimView.bottomAnchor.constraint(equalTo: heroBackdropView.bottomAnchor),
 
             heroPosterImageView.topAnchor.constraint(equalTo: heroPosterContainer.topAnchor),
             heroPosterImageView.leadingAnchor.constraint(equalTo: heroPosterContainer.leadingAnchor),
@@ -853,11 +900,14 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
 
     private func updateHeroScrimColors() {
         let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
-        heroScrimLayer.colors = [
-            canvas.withAlphaComponent(0.18).cgColor,
-            canvas.withAlphaComponent(0.68).cgColor,
-            canvas.withAlphaComponent(1.0).cgColor,
-        ]
+        heroScrimView.update(
+            colors: [
+                canvas.withAlphaComponent(0.18),
+                canvas.withAlphaComponent(0.68),
+                canvas.withAlphaComponent(1.0),
+            ],
+            locations: [0.0, 0.45, 1.0]
+        )
     }
 
     private func setupStatusBanner() {
@@ -898,17 +948,17 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         searchBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
         searchBtn.addTarget(self, action: #selector(handleJumpToSearchForTitle), for: .touchUpInside)
 
-        let configBtn = UIButton(type: .system)
-        configBtn.setTitle("配置中心", for: .normal)
-        configBtn.titleLabel?.font = MarcoTypography.caption
-        configBtn.backgroundColor = MarcoColors.subtleFill
-        configBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
-        configBtn.applyContinuousCorners(10)
-        configBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-        configBtn.addTarget(self, action: #selector(handleOpenConfigCenter), for: .touchUpInside)
+        let importSubBtn = UIButton(type: .system)
+        importSubBtn.setTitle("导入订阅", for: .normal)
+        importSubBtn.titleLabel?.font = MarcoTypography.caption
+        importSubBtn.backgroundColor = MarcoColors.subtleFill
+        importSubBtn.setTitleColor(MarcoColors.primaryText, for: .normal)
+        importSubBtn.applyContinuousCorners(10)
+        importSubBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
+        importSubBtn.addTarget(self, action: #selector(handleOpenSubscriptionImport), for: .touchUpInside)
 
         statusActionStack.addArrangedSubview(searchBtn)
-        statusActionStack.addArrangedSubview(configBtn)
+        statusActionStack.addArrangedSubview(importSubBtn)
         statusActionStack.addArrangedSubview(UIView())
 
         vStack.addArrangedSubview(topRow)
@@ -1651,9 +1701,10 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
     private func renderHeroSection() {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        let siteHeaders = activeSite.headers
 
-        navigationItem.title = displayVideo.title
         heroTitleLabel.text = displayVideo.title
+        updateNavigationBarTitleVisibility(forceTitleRefresh: true)
 
         mediaBadgeRow.configure(
             video: displayVideo,
@@ -1694,21 +1745,44 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         synopsisToggleButton.isHidden = !needsToggle
         synopsisToggleButton.setTitle(isSynopsisExpanded ? "收起简介" : "展开全部", for: .normal)
 
-        // Poster & Full-Bleed Backdrop artwork
-        let placeholder = PosterImageLoader.makeStudioPlaceholder(
+        // Poster & Full-Bleed Backdrop artwork (sync cache fast-path first)
+        posterToken?.cancel()
+        posterToken = nil
+        if let cachedPoster = PosterImageLoader.shared.cachedImage(
+            urlString: displayVideo.poster,
+            headers: siteHeaders,
+            isPrivate: isPrivate,
             title: displayVideo.title,
-            subtitle: displayVideo.remarks,
-            seed: displayVideo.id,
-            aspectRatio: 2.0 / 3.0,
-            includeText: false
-        )
-        if currentPosterImage == nil {
+            year: displayVideo.year
+        ) {
+            currentPosterImage = cachedPoster
+            heroPosterImageView.image = cachedPoster
+            if activeSeriesOverride?.backdropUrl.isEmpty != false {
+                heroBackdropView.image = cachedPoster
+            }
+            if store.storage.preferences().ambientGlowEnabled {
+                ambientGlowView.updateFromImage(cachedPoster, animated: false)
+            }
+        } else if currentPosterImage == nil {
+            let placeholder = PosterImageLoader.makeStudioPlaceholder(
+                title: displayVideo.title,
+                subtitle: displayVideo.remarks,
+                seed: displayVideo.id,
+                aspectRatio: 2.0 / 3.0,
+                includeText: false
+            )
             heroPosterImageView.image = placeholder
             heroBackdropView.image = placeholder
         }
 
-        posterToken?.cancel()
-        posterToken = PosterImageLoader.shared.loadImage(urlString: displayVideo.poster, isPrivate: isPrivate) { [weak self] img in
+        posterToken = PosterImageLoader.shared.loadImage(
+            urlString: displayVideo.poster,
+            headers: siteHeaders,
+            isPrivate: isPrivate,
+            title: displayVideo.title,
+            year: displayVideo.year,
+            preferHighRes: true
+        ) { [weak self] img in
             guard let self = self, let img = img else { return }
             self.currentPosterImage = img
             self.heroPosterImageView.image = img
@@ -1722,7 +1796,11 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
 
         if let backdropUrl = activeSeriesOverride?.backdropUrl, !backdropUrl.isEmpty {
             backdropToken?.cancel()
-            backdropToken = PosterImageLoader.shared.loadImage(urlString: backdropUrl, isPrivate: isPrivate) { [weak self] img in
+            backdropToken = PosterImageLoader.shared.loadImage(
+                urlString: backdropUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate
+            ) { [weak self] img in
                 if let img = img {
                     self?.heroBackdropView.image = img
                 }
@@ -2260,6 +2338,18 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         ConfigCenterViewController.presentSheet(from: self, store: store)
     }
 
+    @objc private func handleOpenSubscriptionImport() {
+        MarcoHaptics.selection()
+        AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: store) { [weak self] in
+            guard let self = self else { return }
+            if self.curatedResolutionFailed {
+                self.resolveCuratedOrDoubanAcrossSites()
+            } else {
+                self.discoverAdditionalCrossSiteSourcesInBackground()
+            }
+        }
+    }
+
     private func handleActorSelected(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -2331,6 +2421,7 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
             meta: meta,
             fallbackStillUrl: fallbackStill,
             videoTitle: effectiveDisplayTitle,
+            headers: activeSite.headers,
             isFocused: isFocused,
             watchProgress: progress,
             isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
@@ -2390,6 +2481,27 @@ public final class VideoDetailViewController: UIViewController, UICollectionView
         focusedVisibleIndex = indexPath.item
         pillsCollectionView.reloadData()
         launchPlayer(lineIndex: selectedLineIndex, episodeIndex: origIdx, startPositionMs: 0)
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        updateNavigationBarTitleVisibility()
+    }
+
+    private func updateNavigationBarTitleVisibility(forceTitleRefresh: Bool = false) {
+        let shouldShow: Bool
+        if heroTitleLabel.bounds.height > 0, heroTitleLabel.superview != nil {
+            let titleFrameInView = heroTitleLabel.convert(heroTitleLabel.bounds, to: view)
+            shouldShow = titleFrameInView.maxY < view.safeAreaInsets.top + 8
+        } else {
+            shouldShow = false
+        }
+        if shouldShow != isNavTitleVisible || (forceTitleRefresh && shouldShow) {
+            isNavTitleVisible = shouldShow
+            navigationItem.title = shouldShow ? effectiveVideoForDisplay.title : ""
+        } else if !shouldShow && navigationItem.title != "" {
+            navigationItem.title = ""
+        }
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {

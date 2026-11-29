@@ -12,16 +12,16 @@ import UIKit
 // MARK: - Orientation & Trait Override Host Container
 
 private final class SimHostContainerViewController: UIViewController {
-    let coordinator: RootNavigationCoordinator
+    let embeddedController: UIViewController
     let targetOrientations: UIInterfaceOrientationMask
     let overrideTraits: UITraitCollection
 
     init(
-        coordinator: RootNavigationCoordinator,
+        embeddedController: UIViewController,
         targetOrientations: UIInterfaceOrientationMask,
         overrideTraits: UITraitCollection
     ) {
-        self.coordinator = coordinator
+        self.embeddedController = embeddedController
         self.targetOrientations = targetOrientations
         self.overrideTraits = overrideTraits
         super.init(nibName: nil, bundle: nil)
@@ -43,17 +43,17 @@ private final class SimHostContainerViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
-        addChild(coordinator)
-        setOverrideTraitCollection(overrideTraits, forChild: coordinator)
-        coordinator.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(coordinator.view)
+        addChild(embeddedController)
+        setOverrideTraitCollection(overrideTraits, forChild: embeddedController)
+        embeddedController.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(embeddedController.view)
         NSLayoutConstraint.activate([
-            coordinator.view.topAnchor.constraint(equalTo: view.topAnchor),
-            coordinator.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            coordinator.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            coordinator.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            embeddedController.view.topAnchor.constraint(equalTo: view.topAnchor),
+            embeddedController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            embeddedController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            embeddedController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        coordinator.didMove(toParent: self)
+        embeddedController.didMove(toParent: self)
     }
 }
 
@@ -95,6 +95,73 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return created
     }
 
+    private func simEnvironment() -> (prefix: String, isPad: Bool, wantLandscape: Bool) {
+        let env = ProcessInfo.processInfo.environment
+        let rawPrefix = (env["MARCO_SIM_CAPTURE_PREFIX"] ?? "sim").trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = rawPrefix.isEmpty ? "sim" : rawPrefix
+        let orientationRaw = (env["MARCO_SIM_ORIENTATION"] ?? "portrait")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let wantLandscape = isPad && orientationRaw == "landscape"
+        return (prefix, isPad, wantLandscape)
+    }
+
+    private func mountInWindow(
+        _ controller: UIViewController,
+        window: UIWindow,
+        scene: UIWindowScene,
+        isPad: Bool,
+        wantLandscape: Bool
+    ) async -> SimHostContainerViewController {
+        let screenBounds = window.screen.bounds
+        let shortSide = min(screenBounds.width, screenBounds.height)
+        let longSide = max(screenBounds.width, screenBounds.height)
+        let targetSize: CGSize = wantLandscape
+            ? CGSize(width: longSide, height: shortSide)
+            : CGSize(width: shortSide, height: longSide)
+
+        let targetMask: UIInterfaceOrientationMask = wantLandscape ? .landscapeRight : .portrait
+        let overrideTraits: UITraitCollection = isPad
+            ? UITraitCollection(traitsFrom: [
+                UITraitCollection(horizontalSizeClass: .regular),
+                UITraitCollection(verticalSizeClass: .regular),
+                UITraitCollection(userInterfaceIdiom: .pad),
+            ])
+            : UITraitCollection(traitsFrom: [
+                UITraitCollection(horizontalSizeClass: .compact),
+                UITraitCollection(verticalSizeClass: .regular),
+                UITraitCollection(userInterfaceIdiom: .phone),
+            ])
+
+        let host = SimHostContainerViewController(
+            embeddedController: controller,
+            targetOrientations: targetMask,
+            overrideTraits: overrideTraits
+        )
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        if #available(iOS 16.0, *) {
+            host.setNeedsUpdateOfSupportedInterfaceOrientations()
+            let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
+            scene.requestGeometryUpdate(prefs) { _ in }
+            await settle(seconds: 0.35)
+        }
+
+        if (wantLandscape && window.bounds.width < window.bounds.height)
+            || (!wantLandscape && window.bounds.width > window.bounds.height)
+        {
+            window.frame = CGRect(origin: .zero, size: targetSize)
+            window.bounds = CGRect(origin: .zero, size: targetSize)
+        }
+        host.view.frame = window.bounds
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.25)
+        return host
+    }
+
     private func findDescendant<T: UIViewController>(
         ofType type: T.Type,
         in root: UIViewController
@@ -125,6 +192,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             }
         }
         return nil
+    }
+
+    private func findAllSubviews<T: UIView>(ofType type: T.Type, in root: UIView) -> [T] {
+        var result: [T] = []
+        if let matched = root as? T {
+            result.append(matched)
+        }
+        for subview in root.subviews {
+            result.append(contentsOf: findAllSubviews(ofType: type, in: subview))
+        }
+        return result
     }
 
     private func findView(accessibilityIdentifier id: String, in root: UIView) -> UIView? {
@@ -201,11 +279,37 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return count
     }
 
+    private func countOpaquePixels(_ image: UIImage) -> Int {
+        guard let cg = image.cgImage else { return 0 }
+        let width = 64
+        let height = 64
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return 0
+        }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var count = 0
+        for idx in stride(from: 3, to: pixels.count, by: 4) {
+            if pixels[idx] > 10 {
+                count += 1
+            }
+        }
+        return count
+    }
+
     @discardableResult
     private func captureWindow(
         _ window: UIWindow,
         filename: String,
-        settleSeconds: Double = 0.75
+        settleSeconds: Double = 0.65
     ) async throws -> (image: UIImage, pngData: Data) {
         window.setNeedsLayout()
         window.layoutIfNeeded()
@@ -257,6 +361,102 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         for child in root.children {
             popAllNavigationStacks(under: child)
         }
+    }
+
+    private func assertPadSettingsTwoColumnFormSheet(
+        settingsVC: SettingsSplitViewController,
+        coordinator: RootNavigationCoordinator,
+        window: UIWindow
+    ) throws {
+        let modalNav = try XCTUnwrap(
+            settingsVC.navigationController,
+            "iPad SettingsSplitViewController must be wrapped in a modal UINavigationController"
+        )
+        XCTAssertEqual(
+            modalNav.modalPresentationStyle,
+            .formSheet,
+            "iPad Settings must present as centered .formSheet instead of nesting inside root split view"
+        )
+        XCTAssertNotNil(
+            modalNav.presentingViewController,
+            "iPad Settings .formSheet must be modally presented"
+        )
+        // Verify root UISplitViewController secondary column was NOT replaced by SettingsSplitViewController
+        if let split = findDescendant(ofType: UISplitViewController.self, in: coordinator),
+           let secondary = split.viewController(for: .secondary)
+        {
+            XCTAssertNil(
+                findDescendant(ofType: SettingsSplitViewController.self, in: secondary),
+                "iPad Settings must NEVER be nested inside root UISplitViewController's secondary column (no 3-column squeeze)"
+            )
+        }
+
+        window.layoutIfNeeded()
+        settingsVC.view.layoutIfNeeded()
+
+        let masterTable = try XCTUnwrap(
+            settingsVC.view.subviews.compactMap { $0 as? UITableView }.first,
+            "Master category UITableView missing in SettingsSplitViewController"
+        )
+        let detailNav = try XCTUnwrap(
+            settingsVC.children.compactMap { $0 as? UINavigationController }.first,
+            "Right detail UINavigationController missing in SettingsSplitViewController"
+        )
+        let detailContainer = try XCTUnwrap(
+            detailNav.view.superview,
+            "Right detail container missing in SettingsSplitViewController"
+        )
+
+        let masterFrame = masterTable.convert(masterTable.bounds, to: settingsVC.view)
+        let detailFrame = detailContainer.convert(detailContainer.bounds, to: settingsVC.view)
+
+        XCTAssertFalse(masterTable.isHidden, "iPad Settings left category column must be visible")
+        XCTAssertFalse(detailContainer.isHidden, "iPad Settings right detail column must be visible")
+        XCTAssertFalse(detailNav.view.isHidden, "iPad Settings right detail nav must be visible")
+        XCTAssertGreaterThanOrEqual(masterFrame.width, 240, "Left category column width too small: \(masterFrame)")
+        XCTAssertGreaterThanOrEqual(detailFrame.width, 400, "Right detail column width too small: \(detailFrame)")
+        XCTAssertGreaterThanOrEqual(
+            detailFrame.minX,
+            masterFrame.maxX - 2.0,
+            "Settings master (\(masterFrame)) and detail (\(detailFrame)) must render side-by-side simultaneously"
+        )
+    }
+
+    private func assertSettingsLastRowUnobstructedAboveDock(
+        settingsVC: SettingsSplitViewController,
+        dock: MarcoFloatingDockView,
+        window: UIWindow
+    ) async throws {
+        let tableView = try XCTUnwrap(
+            settingsVC.view.subviews.compactMap { $0 as? UITableView }.first,
+            "SettingsSplitViewController UITableView missing on iPhone"
+        )
+        window.layoutIfNeeded()
+        tableView.layoutIfNeeded()
+        let lastSection = max(0, tableView.numberOfSections - 1)
+        let lastRow = max(0, tableView.numberOfRows(inSection: lastSection) - 1)
+        let lastIndexPath = IndexPath(row: lastRow, section: lastSection)
+
+        let maxOffsetY = max(
+            -tableView.adjustedContentInset.top,
+            tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height
+        )
+        tableView.setContentOffset(CGPoint(x: 0, y: maxOffsetY), animated: false)
+        tableView.layoutIfNeeded()
+        await settle(seconds: 0.2)
+
+        let lastRowRect = tableView.rectForRow(at: lastIndexPath)
+        let lastRowInWindow = tableView.convert(lastRowRect, to: window)
+        let dockFrameInWindow = dock.convert(dock.bounds, to: window)
+        XCTAssertLessThanOrEqual(
+            lastRowInWindow.maxY,
+            dockFrameInWindow.minY + 2.0,
+            "Settings last row (\(lastRowInWindow)) must sit completely above floating Dock (\(dockFrameInWindow))"
+        )
+
+        // Restore top scroll position cleanly
+        tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
+        tableView.layoutIfNeeded()
     }
 
     // MARK: - Sim Test 1: Real iOS App Bundle, Assets.car, QuickJS-NG & Keychain
@@ -346,15 +546,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     // MARK: - Sim Test 2: Full Walkthrough & HD Screenshot Capture (iPhone + iPad Portrait + iPad Landscape)
 
     func testSim02_WalkthroughAndCaptureAllKeyScreens() async throws {
-        let env = ProcessInfo.processInfo.environment
-        let rawPrefix = (env["MARCO_SIM_CAPTURE_PREFIX"] ?? "sim").trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = rawPrefix.isEmpty ? "sim" : rawPrefix
-        let orientationRaw = (env["MARCO_SIM_ORIENTATION"] ?? "portrait")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let wantLandscape = isPad && orientationRaw == "landscape"
-
+        let (prefix, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()
         let window = activeSimulatorWindow(in: scene)
 
@@ -370,58 +562,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             window.frame = prevFrame
         }
 
-        // Enable deterministic offline studio demo fixtures without mutating persisted theme preferences
         AppStateStore.shared.isSimulatorDemoMode = true
         MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
         AppStateStore.shared.reloadConfig()
 
-        let screenBounds = window.screen.bounds
-        let shortSide = min(screenBounds.width, screenBounds.height)
-        let longSide = max(screenBounds.width, screenBounds.height)
-        let targetSize: CGSize = wantLandscape
-            ? CGSize(width: longSide, height: shortSide)
-            : CGSize(width: shortSide, height: longSide)
-
-        let targetMask: UIInterfaceOrientationMask = wantLandscape ? .landscapeRight : .portrait
-        let overrideTraits: UITraitCollection = isPad
-            ? UITraitCollection(traitsFrom: [
-                UITraitCollection(horizontalSizeClass: .regular),
-                UITraitCollection(verticalSizeClass: .regular),
-                UITraitCollection(userInterfaceIdiom: .pad),
-            ])
-            : UITraitCollection(traitsFrom: [
-                UITraitCollection(horizontalSizeClass: .compact),
-                UITraitCollection(verticalSizeClass: .regular),
-                UITraitCollection(userInterfaceIdiom: .phone),
-            ])
-
         let coordinator = RootNavigationCoordinator()
-        let host = SimHostContainerViewController(
-            coordinator: coordinator,
-            targetOrientations: targetMask,
-            overrideTraits: overrideTraits
+        let host = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
         )
-        window.rootViewController = host
-        window.makeKeyAndVisible()
-
-        if #available(iOS 16.0, *) {
-            host.setNeedsUpdateOfSupportedInterfaceOrientations()
-            let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
-            scene.requestGeometryUpdate(prefs) { _ in }
-            await settle(seconds: 0.45)
-        }
-
-        // Guarantee exact requested orientation bounds even on headless simulators
-        if (wantLandscape && window.bounds.width < window.bounds.height)
-            || (!wantLandscape && window.bounds.width > window.bounds.height)
-        {
-            window.frame = CGRect(origin: .zero, size: targetSize)
-            window.bounds = CGRect(origin: .zero, size: targetSize)
-        }
-        host.view.frame = window.bounds
-        window.setNeedsLayout()
-        window.layoutIfNeeded()
-        await settle(seconds: 0.35)
 
         if wantLandscape {
             XCTAssertGreaterThan(
@@ -431,7 +583,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
-        // 1. 01_home.png — Home hero + shelves, static non-button BrandHeader & shell verification
+        // 1. 01_home.png — Home hero + shelves, static non-button BrandHeader & native shell verification
         coordinator.presentDemoScreen("home")
         await settle(seconds: 0.85)
         XCTAssertEqual(
@@ -471,13 +623,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 }
             }
         } else {
+            let tabBarController = try XCTUnwrap(
+                findDescendant(ofType: UITabBarController.self, in: coordinator),
+                "iPhone must mount a real UITabBarController root shell (no manual addChild wrapper)"
+            )
+            XCTAssertTrue(tabBarController.tabBar.isHidden, "Default system UITabBar must stay hidden under floating glass Dock")
             let dock = try XCTUnwrap(
                 findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
                 "iPhone must mount floating Liquid Glass MarcoFloatingDockView"
-            )
-            XCTAssertNil(
-                findDescendant(ofType: UITabBarController.self, in: coordinator),
-                "iPhone must use floating MarcoFloatingDockView instead of legacy UITabBarController"
             )
             XCTAssertNil(
                 findDescendant(ofType: UISplitViewController.self, in: coordinator),
@@ -533,7 +686,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "02_sidebar_or_discover.png must strictly differ from 01_home.png (no duplicate/ghost screenshots)"
         )
 
-        // 3. 03_search.png — Search screen (assert iPad width-bounded <= 480pt and left-axis aligned)
+        // 3. 03_search.png — Search screen (iPhone hides root Dock; iPad bounds search bar <= 480pt)
         coordinator.presentDemoScreen("search")
         await settle(seconds: 0.75)
         let searchVC = try XCTUnwrap(
@@ -558,13 +711,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 64,
                 "iPad search bar must align to the leading axis (got minX=\(searchBarFrame.minX)pt)"
             )
+        } else if let dock = findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view) {
+            XCTAssertTrue(
+                dock.alpha < 0.1 || !dock.isUserInteractionEnabled,
+                "iPhone SearchViewController must hide the floating root Dock (alpha=\(dock.alpha))"
+            )
         }
         try await captureWindow(window, filename: "\(prefix)_03_search.png", settleSeconds: 0.4)
         if !isPad {
             popAllNavigationStacks(under: coordinator)
         }
 
-        // 4. 04_detail.png — Video Detail with 16:9 episode stills & plots
+        // 4. 04_detail.png — Video Detail with 16:9 episode stills & localized back button
         coordinator.presentDemoScreen("detail")
         await settle(seconds: 0.85)
         XCTAssertNotNil(
@@ -583,55 +741,24 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         try await captureWindow(window, filename: "\(prefix)_05_live.png", settleSeconds: 0.45)
 
-        // 6. 06_settings.png — Settings (iPad asserts master + detail side-by-side simultaneously)
+        // 6. 06_settings.png — Settings (iPhone unobstructed above Dock; iPad centered .formSheet two-column modal)
         coordinator.presentDemoScreen("settings")
-        await settle(seconds: 0.65)
+        await settle(seconds: 0.75)
         let settingsVC = try XCTUnwrap(
             findDescendant(ofType: SettingsSplitViewController.self, in: coordinator),
             "SettingsSplitViewController missing after navigating to settings"
         )
         if isPad {
-            if let split = findDescendant(ofType: UISplitViewController.self, in: coordinator),
-               settingsVC.traitCollection.horizontalSizeClass != .regular
-            {
-                // On iPad Portrait when outer sidebar tiles beside secondary, collapse outer sidebar
-                // so SettingsSplitViewController receives full regular width for its two-column split.
-                split.hide(.primary)
-                await settle(seconds: 0.55)
-            }
-            window.layoutIfNeeded()
-            settingsVC.view.layoutIfNeeded()
-            XCTAssertEqual(
-                settingsVC.traitCollection.horizontalSizeClass,
-                .regular,
-                "SettingsSplitViewController must resolve regular horizontal size class on iPad"
+            try assertPadSettingsTwoColumnFormSheet(
+                settingsVC: settingsVC,
+                coordinator: coordinator,
+                window: window
             )
-
-            let masterTable = try XCTUnwrap(
-                settingsVC.view.subviews.compactMap { $0 as? UITableView }.first,
-                "Master category UITableView missing in SettingsSplitViewController"
-            )
-            let detailNav = try XCTUnwrap(
-                settingsVC.children.compactMap { $0 as? UINavigationController }.first,
-                "Right detail UINavigationController missing in SettingsSplitViewController"
-            )
-            let detailContainer = try XCTUnwrap(
-                detailNav.view.superview,
-                "Right detail container missing in SettingsSplitViewController"
-            )
-
-            let masterFrame = masterTable.convert(masterTable.bounds, to: settingsVC.view)
-            let detailFrame = detailContainer.convert(detailContainer.bounds, to: settingsVC.view)
-
-            XCTAssertFalse(masterTable.isHidden, "iPad Settings left category column must be visible")
-            XCTAssertFalse(detailContainer.isHidden, "iPad Settings right detail column must be visible")
-            XCTAssertFalse(detailNav.view.isHidden, "iPad Settings right detail nav must be visible")
-            XCTAssertGreaterThanOrEqual(masterFrame.width, 260, "Left category column width too small: \(masterFrame)")
-            XCTAssertGreaterThanOrEqual(detailFrame.width, 260, "Right detail column width too small: \(detailFrame)")
-            XCTAssertGreaterThanOrEqual(
-                detailFrame.minX,
-                masterFrame.maxX - 2.0,
-                "Settings master (\(masterFrame)) and detail (\(detailFrame)) must render side-by-side simultaneously"
+        } else if let dock = findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view) {
+            try await assertSettingsLastRowUnobstructedAboveDock(
+                settingsVC: settingsVC,
+                dock: dock,
+                window: window
             )
         }
         try await captureWindow(window, filename: "\(prefix)_06_settings.png", settleSeconds: 0.45)
@@ -646,9 +773,440 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNotNil(playerVC.view.window, "CinemaPlayerViewController must be attached to active window")
         try await captureWindow(window, filename: "\(prefix)_07_player.png", settleSeconds: 0.55)
 
-        // Cleanly dismiss player so demo timer & CADisplayLink tear down before test ends
         playerVC.dismiss(animated: false)
         await settle(seconds: 0.3)
+    }
+
+    // MARK: - Sim Test 3: Native Dock 3-Sibling Structure, 3-Section Logo Bubble Menu & Settings Clearance
+
+    func testSim03_NativeDockStructureThreeSectionLogoMenuAndSettingsClearance() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        AppStateStore.shared.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.5)
+
+        if isPad {
+            // Verify tapping Settings on iPad presents .formSheet without disturbing underlying Home content
+            coordinator.selectSection(.settings)
+            await settle(seconds: 0.55)
+            let settingsVC = try XCTUnwrap(
+                findDescendant(ofType: SettingsSplitViewController.self, in: coordinator),
+                "iPad selectSection(.settings) must present SettingsSplitViewController"
+            )
+            try assertPadSettingsTwoColumnFormSheet(
+                settingsVC: settingsVC,
+                coordinator: coordinator,
+                window: window
+            )
+            let split = try XCTUnwrap(findDescendant(ofType: UISplitViewController.self, in: coordinator))
+            let secondary = try XCTUnwrap(split.viewController(for: .secondary))
+            XCTAssertNotNil(
+                findDescendant(ofType: HomeViewController.self, in: secondary),
+                "Underlying iPad HomeViewController must stay intact behind .formSheet Settings modal"
+            )
+            settingsVC.navigationController?.dismiss(animated: false)
+            await settle(seconds: 0.25)
+            return
+        }
+
+        // iPhone: verify 3 direct siblings inside UIGlassContainerEffect (no intermediate UIView wrapper) & zero dark shadows
+        let dock = try XCTUnwrap(
+            findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view),
+            "MarcoFloatingDockView missing on iPhone"
+        )
+        let directSiblings = dock.dockGlassContentSubviews
+        XCTAssertEqual(
+            directSiblings.count,
+            3,
+            "Glass container contentView must directly contain 3 siblings (tabCapsule, searchButton, logoButton), got \(directSiblings.count)"
+        )
+        XCTAssertTrue(
+            directSiblings.contains(where: { $0 === dock.searchActionButton }),
+            "searchActionButton must be a direct sibling inside glassContainer.contentView"
+        )
+        XCTAssertTrue(
+            directSiblings.contains(where: { $0 === dock.collapsedLogoButton }),
+            "collapsedLogoButton must be a direct sibling inside glassContainer.contentView"
+        )
+        for sibling in directSiblings {
+            XCTAssertEqual(
+                sibling.layer.shadowOpacity,
+                0,
+                accuracy: 0.001,
+                "Dock glass sibling \(sibling) must have zero dark drop shadow (shadowOpacity == 0)"
+            )
+        }
+
+        // Collapse Dock and verify native 3-section inline bubble UIMenu on collapsed logo button
+        dock.updateScrollCollapseProgress(1.0)
+        dock.settleCollapseProgress(1.0, animated: false)
+        await settle(seconds: 0.2)
+
+        let logoBtn = dock.collapsedLogoButton
+        XCTAssertTrue(
+            logoBtn.showsMenuAsPrimaryAction,
+            "Collapsed logo button MUST set showsMenuAsPrimaryAction = true"
+        )
+        let directTouchActions = logoBtn.actions(forTarget: dock, forControlEvent: .touchUpInside) ?? []
+        XCTAssertTrue(
+            directTouchActions.isEmpty,
+            "Collapsed logo button must open native bubble UIMenu instead of calling scrollToTop on tap"
+        )
+
+        let menu = try XCTUnwrap(logoBtn.menu, "Collapsed logo button must attach a native UIMenu")
+        XCTAssertEqual(
+            menu.children.count,
+            3,
+            "Collapsed logo bubble menu must have 3 inline sections (Search / 4 Tabs / Back to Top)"
+        )
+        let sec0 = try XCTUnwrap(menu.children[0] as? UIMenu)
+        let sec1 = try XCTUnwrap(menu.children[1] as? UIMenu)
+        let sec2 = try XCTUnwrap(menu.children[2] as? UIMenu)
+        XCTAssertTrue(sec0.options.contains(.displayInline))
+        XCTAssertTrue(sec1.options.contains(.displayInline))
+        XCTAssertTrue(sec2.options.contains(.displayInline))
+        XCTAssertEqual((sec0.children.first as? UIAction)?.title, "搜索影片")
+        let tabActions = sec1.children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(tabActions.map(\.title), ["主页", "直播", "片库", "设置"])
+        XCTAssertEqual(tabActions.filter { $0.state == .on }.map(\.title), ["主页"])
+        XCTAssertEqual((sec2.children.first as? UIAction)?.title, "回到顶部")
+
+        // Verify Settings root bottom row clears Dock and pushed subpages hide Dock cleanly
+        coordinator.selectSection(.settings)
+        await settle(seconds: 0.45)
+        let settingsVC = try XCTUnwrap(
+            findDescendant(ofType: SettingsSplitViewController.self, in: coordinator)
+        )
+        try await assertSettingsLastRowUnobstructedAboveDock(
+            settingsVC: settingsVC,
+            dock: dock,
+            window: window
+        )
+
+        if let settingsNav = settingsVC.navigationController {
+            let orderVC = HomeSectionsOrderViewController(store: AppStateStore.shared)
+            settingsNav.pushViewController(orderVC, animated: false)
+            await settle(seconds: 0.35)
+            XCTAssertTrue(
+                dock.alpha < 0.1 || !dock.isUserInteractionEnabled,
+                "Pushed HomeSectionsOrderViewController must hide floating Dock so bottom rows stay unobstructed"
+            )
+            settingsNav.popViewController(animated: false)
+            await settle(seconds: 0.2)
+
+            let toolbarVC = PlayerToolbarCustomizerViewController(store: AppStateStore.shared)
+            settingsNav.pushViewController(toolbarVC, animated: false)
+            await settle(seconds: 0.35)
+            XCTAssertTrue(
+                dock.alpha < 0.1 || !dock.isUserInteractionEnabled,
+                "Pushed PlayerToolbarCustomizerViewController must hide floating Dock"
+            )
+            settingsNav.popToRootViewController(animated: false)
+            await settle(seconds: 0.2)
+        }
+    }
+
+    // MARK: - Sim Test 4: Non-Zero Icons & Gradients, Full-Width ConfigCenter & Light Mode Screenshots
+
+    func testSim04_IconsGradientsFullWidthConfigCenterAndDualThemeSnapshots() async throws {
+        let (prefix, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        AppStateStore.shared.reloadConfig()
+
+        // A. Verify all 14 custom vector brand icons render non-nil with real drawn pixels
+        XCTAssertEqual(MarcoResourceBrandIcon.allCases.count, 14)
+        for brand in MarcoResourceBrandIcon.allCases {
+            let img = try XCTUnwrap(
+                MarcoResourceBrandIcons.glyphImage(for: brand, size: 38),
+                "MarcoResourceBrandIcons.glyphImage returned nil for \(brand.rawValue)"
+            )
+            XCTAssertGreaterThanOrEqual(img.size.width, 30, "Tiny glyph width for \(brand.rawValue)")
+            XCTAssertGreaterThanOrEqual(img.size.height, 30, "Tiny glyph height for \(brand.rawValue)")
+            XCTAssertGreaterThan(
+                countOpaquePixels(img),
+                40,
+                "Brand vector glyph \(brand.rawValue) appears blank/transparent"
+            )
+        }
+
+        // Verify all critical app SF Symbols resolve non-nil
+        for sym in [
+            "house.fill", "tv.fill", "square.grid.2x2.fill", "gearshape.fill",
+            "icloud.and.arrow.up", "square.3.stack.3d", "opticaldisc",
+            "line.horizontal.3.decrease.circle", "arrow.right.square",
+            "lock.shield.fill", "play.rectangle.fill", "wand.and.stars",
+            "sparkles", "magnifyingglass", "folder.badge.gear",
+        ] {
+            XCTAssertNotNil(
+                MarcoSymbols.image(sym, pointSize: 18, weight: .semibold),
+                "SF Symbol '\(sym)' resolved to nil via MarcoSymbols.image"
+            )
+        }
+
+        // B. AddResourceLibraryViewController — verify icons & gradients non-zero in BOTH Dark & Light
+        for theme in [MarcoThemeMode.dark, MarcoThemeMode.light] {
+            MarcoThemeManager.shared.apply(theme, animated: false, persist: false)
+            let addVC = AddResourceLibraryViewController(store: AppStateStore.shared)
+            let addNav = UINavigationController(rootViewController: addVC)
+            _ = await mountInWindow(
+                addNav,
+                window: window,
+                scene: scene,
+                isPad: isPad,
+                wantLandscape: wantLandscape
+            )
+            await settle(seconds: 0.45)
+
+            let squircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: addVC.view)
+            XCTAssertGreaterThanOrEqual(
+                squircles.count,
+                12,
+                "AddResourceLibraryViewController (\(theme)) expected >= 12 visible MarcoGradientSquircleView tiles, got \(squircles.count)"
+            )
+            for sq in squircles {
+                XCTAssertNotNil(sq.iconImageView.image, "AddResource tile icon missing in \(theme) mode")
+                XCTAssertGreaterThanOrEqual(sq.bounds.width, 36, "AddResource squircle width collapsed: \(sq.bounds)")
+                XCTAssertGreaterThanOrEqual(sq.bounds.height, 36, "AddResource squircle height collapsed: \(sq.bounds)")
+                XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.width, 36, "AddResource gradientLayer width collapsed (0x0 bug!): \(sq.gradientLayerFrame)")
+                XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.height, 36, "AddResource gradientLayer height collapsed (0x0 bug!): \(sq.gradientLayerFrame)")
+            }
+            if theme == .light {
+                try await captureWindow(window, filename: "\(prefix)_09_add_resource_light.png", settleSeconds: 0.35)
+            }
+        }
+
+        // C. ConfigCenterViewController — verify full-width contentStack & non-zero brand badges in BOTH Dark & Light
+        for theme in [MarcoThemeMode.dark, MarcoThemeMode.light] {
+            MarcoThemeManager.shared.apply(theme, animated: false, persist: false)
+            let cfgVC = ConfigCenterViewController(store: AppStateStore.shared)
+            let cfgNav = UINavigationController(rootViewController: cfgVC)
+            _ = await mountInWindow(
+                cfgNav,
+                window: window,
+                scene: scene,
+                isPad: isPad,
+                wantLandscape: wantLandscape
+            )
+            await settle(seconds: 0.45)
+            cfgVC.view.layoutIfNeeded()
+
+            let stackWidth = cfgVC.mainContentStackForTesting.frame.width
+            let expectedMinWidth: CGFloat = isPad
+                ? min(cfgVC.view.bounds.width - 48.0, 680.0)
+                : (cfgVC.view.bounds.width - 48.0)
+            XCTAssertGreaterThanOrEqual(
+                stackWidth,
+                expectedMinWidth,
+                "ConfigCenterViewController (\(theme)) contentStack shrunk too narrow: \(stackWidth)pt vs expected >= \(expectedMinWidth)pt (view=\(cfgVC.view.bounds.width)pt)"
+            )
+
+            let cfgSquircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: cfgVC.view)
+            XCTAssertGreaterThanOrEqual(cfgSquircles.count, 5, "ConfigCenter should display 5 netdisk brand squircles")
+            for sq in cfgSquircles {
+                XCTAssertNotNil(sq.iconImageView.image, "ConfigCenter badge icon missing in \(theme)")
+                XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.width, 36, "ConfigCenter gradientLayer collapsed: \(sq.gradientLayerFrame)")
+                XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.height, 36, "ConfigCenter gradientLayer collapsed: \(sq.gradientLayerFrame)")
+            }
+            if theme == .light {
+                try await captureWindow(window, filename: "\(prefix)_10_config_center_light.png", settleSeconds: 0.35)
+            }
+        }
+
+        // D. Light-Mode Full App Walkthrough: Library (Personal Resources Hub), Home (+ Curated gradient cards), Settings
+        MarcoThemeManager.shared.apply(.light, animated: false, persist: false)
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        // D1. Library segment 3 (Personal Resources Hub) in Light mode
+        coordinator.presentDemoScreen("library")
+        await settle(seconds: 0.55)
+        let libraryVC = try XCTUnwrap(findDescendant(ofType: LibraryViewController.self, in: coordinator))
+        libraryVC.selectSegment(3)
+        await settle(seconds: 0.55)
+        let libSquircles = findAllSubviews(ofType: MarcoGradientSquircleView.self, in: libraryVC.view)
+        XCTAssertGreaterThanOrEqual(libSquircles.count, 5, "Library Personal Resources Hub must render netdisk/resource squircles")
+        for sq in libSquircles {
+            XCTAssertNotNil(sq.iconImageView.image, "Library resource tile icon missing in Light mode")
+            XCTAssertGreaterThanOrEqual(sq.bounds.width, 36, "Library resource squircle collapsed: \(sq.bounds)")
+            XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.width, 36, "Library resource gradientLayer collapsed: \(sq.gradientLayerFrame)")
+            XCTAssertGreaterThanOrEqual(sq.gradientLayerFrame.height, 36, "Library resource gradientLayer collapsed: \(sq.gradientLayerFrame)")
+        }
+        try await captureWindow(window, filename: "\(prefix)_08_library_light.png", settleSeconds: 0.35)
+
+        // D2. Home in Light mode + verify CuratedEditorialCardCell MarcoGradientCardView non-zero
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.75)
+        try await captureWindow(window, filename: "\(prefix)_11_home_light.png", settleSeconds: 0.35)
+
+        if let homeVC = findDescendant(ofType: HomeViewController.self, in: coordinator) {
+            let cv = homeVC.collectionViewForTesting
+            var gradientCards: [MarcoGradientCardView] = []
+            for probeY in [CGFloat(480), 780, 1080, 1400, 1750] {
+                let targetY = min(max(0, cv.contentSize.height - cv.bounds.height), probeY)
+                cv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                cv.layoutIfNeeded()
+                await settle(seconds: 0.25)
+                gradientCards = findAllSubviews(ofType: MarcoGradientCardView.self, in: cv)
+                if !gradientCards.isEmpty { break }
+            }
+            XCTAssertFalse(gradientCards.isEmpty, "Expected visible MarcoGradientCardView curated cards after scrolling Home")
+            for card in gradientCards {
+                XCTAssertGreaterThanOrEqual(card.bounds.width, 100, "Curated card width collapsed: \(card.bounds)")
+                XCTAssertGreaterThanOrEqual(card.bounds.height, 80, "Curated card height collapsed: \(card.bounds)")
+                XCTAssertGreaterThanOrEqual(card.gradientLayerFrame.width, 100, "Curated card gradientLayer width collapsed: \(card.gradientLayerFrame)")
+                XCTAssertGreaterThanOrEqual(card.gradientLayerFrame.height, 80, "Curated card gradientLayer height collapsed: \(card.gradientLayerFrame)")
+            }
+            homeVC.scrollToTop(animated: false)
+        }
+
+        // D3. Settings in Light mode
+        coordinator.presentDemoScreen("settings")
+        await settle(seconds: 0.65)
+        try await captureWindow(window, filename: "\(prefix)_12_settings_light.png", settleSeconds: 0.35)
+        if let presented = coordinator.presentedViewController {
+            presented.dismiss(animated: false)
+            await settle(seconds: 0.2)
+        }
+    }
+
+    // MARK: - Sim Test 5: Poster Anti-Hotlink Engine & Home 6 Curated Shelves Live Refresh
+
+    func testSim05_PosterAntiHotlinkAndHomeCuratedSixShelfRefresh() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+        }
+
+        // 1. Douban CDN anti-hotlink Referer & HD upgrade
+        let doubanAttempts = PosterImageLoader.buildFetchAttempts(
+            rawUrlString: "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p2886.jpg"
+        )
+        XCTAssertGreaterThanOrEqual(doubanAttempts.count, 2)
+        XCTAssertEqual(doubanAttempts.first?.headers["Referer"], "https://movie.douban.com/")
+        XCTAssertTrue(
+            doubanAttempts.first?.url.absoluteString.contains("/m_ratio_poster/") == true,
+            "Douban poster should upgrade s_ratio_poster -> m_ratio_poster"
+        )
+
+        // 2. Inline @Referer & @User-Agent directive extraction
+        let inlineAttempts = PosterImageLoader.buildFetchAttempts(
+            rawUrlString: "https://cdn.marco.test/posters/film.jpg@Referer=https://source.marco.test/@User-Agent=CustomAgent/2.0"
+        )
+        let firstInline = try XCTUnwrap(inlineAttempts.first)
+        XCTAssertEqual(firstInline.url.absoluteString, "https://cdn.marco.test/posters/film.jpg")
+        XCTAssertEqual(firstInline.headers["Referer"], "https://source.marco.test/")
+        XCTAssertEqual(firstInline.headers["User-Agent"], "CustomAgent/2.0")
+
+        // 3. HomeViewController mounts all 6 curated shelves & refreshes every curated card fingerprint on module update
+        AppStateStore.shared.isSimulatorDemoMode = true
+        AppStateStore.shared.reloadConfig()
+
+        let homeVC = HomeViewController(store: AppStateStore.shared)
+        _ = await mountInWindow(
+            homeVC,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.6)
+
+        XCTAssertEqual(
+            homeVC.curatedSectionCountForTesting(),
+            6,
+            "HomeViewController must render all 6 curated discovery shelves"
+        )
+        let beforeFingerprints = homeVC.curatedCardFingerprintsForTesting()
+        XCTAssertGreaterThanOrEqual(
+            beforeFingerprints.count,
+            12,
+            "Expected curated editorial/mood/studio/mosaic cards in Home snapshot"
+        )
+
+        var freshModules: [String: [CmsVideo]] = [:]
+        for spec in CuratedDiscoveryService.modules {
+            freshModules[spec.id] = [
+                CmsVideo(
+                    id: "fresh_\(spec.id)_1",
+                    title: "新上架·\(spec.title)",
+                    poster: "https://cdn.marco.test/fresh_\(spec.id)_1.jpg",
+                    year: "2026"
+                ),
+                CmsVideo(
+                    id: "fresh_\(spec.id)_2",
+                    title: "口碑推荐·\(spec.title)",
+                    poster: "https://cdn.marco.test/fresh_\(spec.id)_2.jpg",
+                    year: "2026"
+                ),
+            ]
+        }
+        homeVC.injectCuratedModulesForTesting(freshModules)
+        await settle(seconds: 0.25)
+
+        let afterFingerprints = homeVC.curatedCardFingerprintsForTesting()
+        XCTAssertEqual(afterFingerprints.count, beforeFingerprints.count)
+        for (cardId, oldFp) in beforeFingerprints {
+            let newFp = try XCTUnwrap(afterFingerprints[cardId], "Curated card \(cardId) missing after refresh")
+            XCTAssertNotEqual(
+                newFp,
+                oldFp,
+                "Curated card '\(cardId)' contentFingerprint failed to refresh after CuratedDiscoveryService update"
+            )
+        }
     }
 }
 #endif

@@ -107,7 +107,7 @@ public final class MarcoBrandHeaderView: UIView {
 
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
         logoImageView.image = UIImage(named: "BrandLogoMark")
-            ?? MarcoSymbols.image("film.stack.fill", pointSize: 24, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+            ?? MarcoSymbols.image("film.fill", pointSize: 24, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
         logoImageView.contentMode = .scaleAspectFit
         logoImageView.clipsToBounds = false
         logoImageView.isUserInteractionEnabled = false

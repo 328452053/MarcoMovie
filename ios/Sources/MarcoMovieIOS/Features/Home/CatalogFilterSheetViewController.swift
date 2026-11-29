@@ -138,6 +138,28 @@ private final class FilterDimensionTabButton: UIControl {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var lastShadowBounds: CGRect = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateShadowPathIfNeeded()
+    }
+
+    private func updateShadowPathIfNeeded() {
+        guard bgView.layer.shadowOpacity > 0 else {
+            if bgView.layer.shadowPath != nil {
+                bgView.layer.shadowPath = nil
+                lastShadowBounds = .zero
+            }
+            return
+        }
+        guard bgView.bounds.width > 0 && bgView.bounds.height > 0 && bgView.bounds != lastShadowBounds else {
+            return
+        }
+        lastShadowBounds = bgView.bounds
+        bgView.layer.shadowPath = UIBezierPath(roundedRect: bgView.bounds, cornerRadius: 9.5).cgPath
+    }
+
     func configure(title: String, isActive: Bool, hasSelection: Bool) {
         label.text = title
         dotView.isHidden = !hasSelection
@@ -158,6 +180,7 @@ private final class FilterDimensionTabButton: UIControl {
             label.font = UIFont.systemFont(ofSize: 13.5, weight: .medium)
             label.textColor = MarcoColors.secondaryText
         }
+        updateShadowPathIfNeeded()
         isAccessibilityElement = true
         accessibilityTraits = isActive ? [.button, .selected] : .button
         accessibilityLabel = hasSelection ? "\(title)，已筛选" : title

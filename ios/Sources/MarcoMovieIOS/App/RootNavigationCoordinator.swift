@@ -1,5 +1,5 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Adaptive iPadOS Double-Column Sidebar & iPhone Floating Liquid Glass Dock Coordinator
+// Marco Movie iOS — Adaptive iPadOS Double-Column Sidebar (.formSheet Settings) & iPhone UITabBarController + Liquid Glass Dock Coordinator
 
 import MarcoIOSCore
 import UIKit
@@ -39,7 +39,7 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
     public var symbolName: String {
         switch self {
         case .home: return "house"
-        case .discover: return "sparkles.tv"
+        case .discover: return "sparkles"
         case .search: return "magnifyingglass"
         case .live: return "play.tv"
         case .library: return "rectangle.stack"
@@ -50,7 +50,7 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
     public var selectedSymbolName: String {
         switch self {
         case .home: return "house.fill"
-        case .discover: return "sparkles.tv.fill"
+        case .discover: return "sparkles"
         case .search: return "magnifyingglass"
         case .live: return "play.tv.fill"
         case .library: return "rectangle.stack.fill"
@@ -206,7 +206,7 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
                 content.textProperties.font = MarcoTypography.cardTitle
                 content.textProperties.color = MarcoColors.accentTint
                 content.image = MarcoSymbols.image(
-                    "folder.badge.gearshape",
+                    "folder.badge.gear",
                     pointSize: 15,
                     weight: .medium,
                     hierarchicalColor: MarcoColors.accentTint
@@ -301,7 +301,9 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
         MarcoHaptics.selection()
         switch item {
         case .nav(let section):
-            selectedSection = section
+            if section != .settings {
+                selectedSection = section
+            }
             onSelectSection?(section)
         case .multiDepot(let subId, _, _):
             collectionView.deselectItem(at: indexPath, animated: true)
@@ -318,19 +320,23 @@ private final class SidebarNavigationViewController: UIViewController, UICollect
     }
 }
 
-// MARK: - Root Navigation Coordinator (iPhone Floating Liquid Glass Dock <-> iPadOS SplitView)
+// MARK: - Root Navigation Coordinator (iPhone UITabBarController + Liquid Glass Dock <-> iPadOS SplitView)
 
-/// Adaptive application shell:
-/// - **iPhone / Compact Width**: Custom container hosting per-tab `UINavigationController`s (`.home`, `.live`,
-///   `.library`, `.settings`) + `.search` root + floating `MarcoFloatingDockView` with scroll-shrink morph,
-///   per-tab long-press menus, and automatic `MarcoDockOwner` visibility tracking.
+/// Pure Apple native adaptive application shell:
+/// - **iPhone / Compact Width**: Genuine `UITabBarController` hosting 4 native `UINavigationController`
+///   stacks (`.home`, `.live`, `.library`, `.settings`) with its default `tabBar` hidden and a single-layer
+///   native `MarcoFloatingDockView` mounted directly on top. Synchronizes `additionalSafeAreaInsets.bottom`
+///   (`78pt` when Dock is visible, `0pt` when hidden; Home manages full-bleed insets independently).
+///   Tapping Search pushes `SearchViewController` and hides the bottom Dock cleanly.
 /// - **iPad / Regular Width**: `UISplitViewController(style: .doubleColumn)` with pinned `MarcoBrandHeaderView`
 ///   inside the left sidebar, strictly 5 main navigation rows (`主页 / 搜索 / 电视直播 / 我的片库 / 设置`),
-///   and quick multi-depot / pinned site switcher.
+///   and centered `.formSheet` (`780x660`) two-column Settings modal (eliminating 3-column nesting).
 public final class RootNavigationCoordinator: UIViewController,
     UISplitViewControllerDelegate,
     UINavigationControllerDelegate
 {
+    public static let compactDockSafeAreaInset: CGFloat = 78
+
     private enum ShellMode {
         case regularSplit
         case compactDock
@@ -347,11 +353,12 @@ public final class RootNavigationCoordinator: UIViewController,
     private var sidebarController: SidebarNavigationViewController?
     private var secondaryNavController: UINavigationController?
     private var lastAutoSplitLayoutKey: String?
+    private weak var presentedSettingsNav: UINavigationController?
+    private weak var presentedSettingsController: SettingsSplitViewController?
 
-    // Compact iPhone Floating Dock state
-    private var compactContainerVC: UIViewController?
+    // Compact iPhone UITabBarController + Floating Liquid Glass Dock state
+    private var compactTabBarController: UITabBarController?
     private var compactNavControllers: [AppSection: UINavigationController] = [:]
-    private var activeCompactNav: UINavigationController?
     private var floatingDockView: MarcoFloatingDockView?
     private var dockHideReasons = Set<String>()
     private var homeDockCollapseProgress: CGFloat = 0
@@ -443,11 +450,19 @@ public final class RootNavigationCoordinator: UIViewController,
             return
         }
 
-        let previousSection = activeSection
-        activeSection = section
-
         switch currentShellMode {
         case .regularSplit:
+            if section == .settings {
+                // iPad: present centered .formSheet two-column Settings modal while keeping underlying content intact!
+                sidebarController?.selectSectionVisually(activeSection)
+                presentPadSettingsFormSheet(initialCategory: nil, animated: true)
+                return
+            }
+            if let settingsNav = presentedSettingsNav, settingsNav.presentingViewController != nil {
+                settingsNav.dismiss(animated: true)
+            }
+
+            activeSection = section
             let rootPage = rootPageForSection(section)
             if let nav = secondaryNavController {
                 nav.navigationBar.prefersLargeTitles = (section == .library)
@@ -458,6 +473,7 @@ public final class RootNavigationCoordinator: UIViewController,
                     root: rootPage,
                     prefersLargeTitles: (section == .library)
                 )
+                nav.delegate = self
                 nav.setNavigationBarHidden(section == .home, animated: false)
                 secondaryNavController = nav
                 splitController?.setViewController(nav, for: .secondary)
@@ -473,20 +489,32 @@ public final class RootNavigationCoordinator: UIViewController,
             notifyHomeBrandTitleVisibility()
 
         case .compactDock:
-            switchCompactNav(to: section, popIfSameTab: previousSection == section)
+            if section == .search {
+                pushCompactSearch(query: nil, animated: true)
+                return
+            }
+            let previousSection = activeSection
+            activeSection = section
+            switchCompactTab(to: section, popIfSameTab: previousSection == section)
 
         case .none:
-            break
+            activeSection = (section == .settings) ? .home : section
         }
     }
 
     public func openSearch(withQuery query: String? = nil) {
-        selectSection(.search)
-        if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty,
-           let searchVC = cachedControllers[.search] as? SearchViewController
-        {
-            searchVC.loadViewIfNeeded()
-            searchVC.applySearchQuery(q)
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch currentShellMode {
+        case .compactDock:
+            pushCompactSearch(query: (trimmed?.isEmpty == false) ? trimmed : nil, animated: true)
+        case .regularSplit, .none:
+            selectSection(.search)
+            if let q = trimmed, !q.isEmpty,
+               let searchVC = cachedControllers[.search] as? SearchViewController
+            {
+                searchVC.loadViewIfNeeded()
+                searchVC.applySearchQuery(q)
+            }
         }
     }
 
@@ -509,6 +537,7 @@ public final class RootNavigationCoordinator: UIViewController,
         applyDockPresentation(animated: animated)
     }
 
+    /// 120Hz zero-allocation scroll update: NEVER spawns spring animations during dragging or inertia!
     public func updateHomeScrollOffset(_ offsetY: CGFloat, isDragging: Bool) {
         lastHomeScrollOffsetY = offsetY
         guard currentShellMode == .compactDock, dockOwner == .home else { return }
@@ -522,14 +551,15 @@ public final class RootNavigationCoordinator: UIViewController,
             targetProgress = (offsetY - 24) / (172 - 24)
         }
         homeDockCollapseProgress = targetProgress
-        floatingDockView?.setCollapseProgress(targetProgress, animated: !isDragging)
+        floatingDockView?.updateScrollCollapseProgress(targetProgress)
     }
 
+    /// Executes a single `UIViewPropertyAnimator` settle snap once dragging/deceleration ends.
     public func settleHomeDockAfterDrag() {
         guard currentShellMode == .compactDock, dockOwner == .home else { return }
         let snapped: CGFloat = (homeDockCollapseProgress >= 0.45 && lastHomeScrollOffsetY > 64) ? 1.0 : 0.0
         homeDockCollapseProgress = snapped
-        floatingDockView?.setCollapseProgress(snapped, animated: true)
+        floatingDockView?.settleCollapseProgress(snapped, animated: true)
     }
 
     public func togglePadSidebar() {
@@ -589,6 +619,16 @@ public final class RootNavigationCoordinator: UIViewController,
     /// Deterministic routing hook for `SimulatorVerificationHook` and hosted UI tests.
     public func presentDemoScreen(_ rawScreen: String) {
         let screen = rawScreen.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if screen != "settings", let presented = presentedViewController {
+            presented.dismiss(animated: false) { [weak self] in
+                self?.executeDemoScreen(screen)
+            }
+            return
+        }
+        executeDemoScreen(screen)
+    }
+
+    private func executeDemoScreen(_ screen: String) {
         switch screen {
         case "home":
             selectSection(.home)
@@ -598,13 +638,22 @@ public final class RootNavigationCoordinator: UIViewController,
             homeNavigationController()?.popToRootViewController(animated: false)
             pushCuratedPosterWall(initialPresetId: nil, animated: false)
         case "search":
-            selectSection(.search)
+            if currentShellMode == .compactDock {
+                pushCompactSearch(query: nil, animated: false)
+            } else {
+                selectSection(.search)
+            }
         case "live":
             selectSection(.live)
         case "library":
             selectSection(.library)
         case "settings":
-            selectSection(.settings)
+            if currentShellMode == .regularSplit {
+                sidebarController?.selectSectionVisually(activeSection)
+                presentPadSettingsFormSheet(initialCategory: nil, animated: false)
+            } else {
+                selectSection(.settings)
+            }
         case "detail":
             selectSection(.home)
             homeNavigationController()?.popToRootViewController(animated: false)
@@ -648,6 +697,51 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
+    // MARK: - iPad Centered .formSheet Two-Column Settings Modal
+
+    private func presentPadSettingsFormSheet(initialCategory: SettingsCategory?, animated: Bool) {
+        if let existingNav = presentedSettingsNav, existingNav.presentingViewController != nil {
+            if let category = initialCategory {
+                presentedSettingsController?.openCategory(category)
+            }
+            return
+        }
+
+        let settingsVC = SettingsSplitViewController(store: AppStateStore.shared)
+        settingsVC.prefersTwoColumnModalLayout = true
+        settingsVC.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(dismissPresentedSettingsModal)
+        )
+        if let category = initialCategory {
+            settingsVC.openCategory(category)
+        }
+
+        let modalNav = makeStyledNavigationController(root: settingsVC, prefersLargeTitles: false)
+        modalNav.modalPresentationStyle = .formSheet
+        modalNav.preferredContentSize = CGSize(width: 780, height: 660)
+        settingsVC.preferredContentSize = CGSize(width: 780, height: 660)
+
+        presentedSettingsNav = modalNav
+        presentedSettingsController = settingsVC
+
+        // Present from the topmost presenter cleanly without altering the underlying split view content.
+        if let existing = presentedViewController {
+            existing.dismiss(animated: false) { [weak self] in
+                self?.present(modalNav, animated: animated)
+            }
+        } else {
+            present(modalNav, animated: animated)
+        }
+    }
+
+    @objc private func dismissPresentedSettingsModal() {
+        MarcoHaptics.light()
+        presentedSettingsNav?.dismiss(animated: true)
+    }
+
     // MARK: - Shell Construction
 
     private func installShellIfNeeded(for traits: UITraitCollection) {
@@ -662,9 +756,8 @@ public final class RootNavigationCoordinator: UIViewController,
         splitController = nil
         sidebarController = nil
         secondaryNavController = nil
-        compactContainerVC = nil
+        compactTabBarController = nil
         compactNavControllers.removeAll()
-        activeCompactNav = nil
         floatingDockView = nil
         lastAutoSplitLayoutKey = nil
         cachedControllers.removeAll()
@@ -675,7 +768,7 @@ public final class RootNavigationCoordinator: UIViewController,
         case .regularSplit:
             nextShell = buildRegularSplitShell()
         case .compactDock:
-            nextShell = buildCompactDockShell()
+            nextShell = buildCompactTabBarDockShell()
         }
 
         addChild(nextShell)
@@ -707,7 +800,9 @@ public final class RootNavigationCoordinator: UIViewController,
         split.maximumPrimaryColumnWidth = 296
 
         let sidebar = SidebarNavigationViewController()
-        sidebar.selectedSection = (activeSection == .discover) ? .home : activeSection
+        let safeStart: AppSection = (activeSection == .discover || activeSection == .settings) ? .home : activeSection
+        activeSection = safeStart
+        sidebar.selectedSection = safeStart
         sidebar.onSelectSection = { [weak self] section in
             self?.selectSection(section)
         }
@@ -726,14 +821,13 @@ public final class RootNavigationCoordinator: UIViewController,
         sidebarNav.setNavigationBarHidden(true, animated: false)
         split.setViewController(sidebarNav, for: .primary)
 
-        let startSection: AppSection = (activeSection == .discover) ? .home : activeSection
-        let initialPage = rootPageForSection(startSection)
+        let initialPage = rootPageForSection(safeStart)
         let secondaryNav = makeStyledNavigationController(
             root: initialPage,
-            prefersLargeTitles: (startSection == .library)
+            prefersLargeTitles: (safeStart == .library)
         )
         secondaryNav.delegate = self
-        secondaryNav.setNavigationBarHidden(startSection == .home, animated: false)
+        secondaryNav.setNavigationBarHidden(safeStart == .home, animated: false)
         split.setViewController(secondaryNav, for: .secondary)
 
         self.splitController = split
@@ -793,11 +887,29 @@ public final class RootNavigationCoordinator: UIViewController,
         home.updateBrandTitleVisibility(sidebarVisibleBesideSecondary: resolved)
     }
 
-    // MARK: - iPhone Compact Floating Liquid Glass Dock Shell
+    // MARK: - iPhone Compact Native UITabBarController + Liquid Glass Dock Shell
 
-    private func buildCompactDockShell() -> UIViewController {
-        let container = UIViewController()
-        container.view.backgroundColor = MarcoColors.canvasBackground
+    private func buildCompactTabBarDockShell() -> UIViewController {
+        let tabController = UITabBarController()
+        tabController.view.backgroundColor = MarcoColors.canvasBackground
+        // Hide default UITabBar chrome; our single-layer native Liquid Glass Dock serves as the visual tab bar
+        // while UITabBarController provides authentic Apple tab lifecycle, state restoration & memory semantics.
+        tabController.tabBar.isHidden = true
+        tabController.tabBar.alpha = 0
+        tabController.tabBar.isUserInteractionEnabled = false
+
+        var tabNavs: [UINavigationController] = []
+        for section in AppSection.compactTabs {
+            let nav = makeCompactTabNavigationController(for: section)
+            nav.tabBarItem = UITabBarItem(
+                title: section.title,
+                image: MarcoSymbols.image(section.symbolName, pointSize: 18),
+                selectedImage: MarcoSymbols.image(section.selectedSymbolName, pointSize: 18)
+            )
+            compactNavControllers[section] = nav
+            tabNavs.append(nav)
+        }
+        tabController.setViewControllers(tabNavs, animated: false)
 
         let dock = MarcoFloatingDockView()
         dock.translatesAutoresizingMaskIntoConstraints = false
@@ -807,41 +919,39 @@ public final class RootNavigationCoordinator: UIViewController,
         dock.onSelectSearch = { [weak self] in
             self?.openSearch(withQuery: nil)
         }
-        dock.onCollapsedLogoTapped = { [weak self] in
-            self?.handleCollapsedDockLogoTapped()
+        dock.onScrollToTop = { [weak self] in
+            self?.handleLogoMenuScrollToTop()
         }
         dock.onMenuAction = { [weak self] action in
             self?.handleDockMenuAction(action)
         }
 
-        container.view.addSubview(dock)
+        tabController.view.addSubview(dock)
 
         let preferredWidth = dock.widthAnchor.constraint(lessThanOrEqualToConstant: 430)
         preferredWidth.priority = .required
-        let fillWidth = dock.widthAnchor.constraint(equalTo: container.view.widthAnchor, constant: -32)
+        let fillWidth = dock.widthAnchor.constraint(equalTo: tabController.view.widthAnchor, constant: -32)
         fillWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            dock.centerXAnchor.constraint(equalTo: container.view.centerXAnchor),
-            dock.leadingAnchor.constraint(greaterThanOrEqualTo: container.view.leadingAnchor, constant: 16),
-            dock.trailingAnchor.constraint(lessThanOrEqualTo: container.view.trailingAnchor, constant: -16),
+            dock.centerXAnchor.constraint(equalTo: tabController.view.centerXAnchor),
+            dock.leadingAnchor.constraint(greaterThanOrEqualTo: tabController.view.leadingAnchor, constant: 16),
+            dock.trailingAnchor.constraint(lessThanOrEqualTo: tabController.view.trailingAnchor, constant: -16),
             preferredWidth,
             fillWidth,
-            dock.bottomAnchor.constraint(equalTo: container.view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            dock.bottomAnchor.constraint(equalTo: tabController.view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
         ])
 
-        self.compactContainerVC = container
+        self.compactTabBarController = tabController
         self.floatingDockView = dock
 
-        let initialSection: AppSection = (activeSection == .discover) ? .home : activeSection
-        switchCompactNav(to: initialSection, popIfSameTab: false)
-        return container
+        let initialTab: AppSection = AppSection.compactTabs.contains(activeSection) ? activeSection : .home
+        activeSection = initialTab
+        switchCompactTab(to: initialTab, popIfSameTab: false)
+        return tabController
     }
 
-    private func compactNavigationController(for section: AppSection) -> UINavigationController {
-        if let existing = compactNavControllers[section] {
-            return existing
-        }
+    private func makeCompactTabNavigationController(for section: AppSection) -> UINavigationController {
         let page = rootPageForSection(section)
         let nav = makeStyledNavigationController(
             root: page,
@@ -851,56 +961,62 @@ public final class RootNavigationCoordinator: UIViewController,
         if section == .home {
             nav.setNavigationBarHidden(true, animated: false)
         }
-        compactNavControllers[section] = nav
         return nav
     }
 
-    private func switchCompactNav(to section: AppSection, popIfSameTab: Bool) {
-        guard let container = compactContainerVC, let dock = floatingDockView else { return }
-        let targetSection: AppSection = (section == .discover) ? .home : section
-        let targetNav = compactNavigationController(for: targetSection)
+    private func activeCompactNavigationController() -> UINavigationController? {
+        if let selected = compactTabBarController?.selectedViewController as? UINavigationController {
+            return selected
+        }
+        return compactNavControllers[activeSection] ?? compactNavControllers[.home]
+    }
 
-        if activeCompactNav === targetNav {
+    private func switchCompactTab(to section: AppSection, popIfSameTab: Bool) {
+        guard let tabController = compactTabBarController,
+              let dock = floatingDockView,
+              let idx = AppSection.compactTabs.firstIndex(of: section),
+              let targetNav = compactNavControllers[section]
+        else { return }
+
+        let wasSameTab = (tabController.selectedIndex == idx)
+        if wasSameTab {
             if popIfSameTab {
                 if targetNav.viewControllers.count > 1 {
                     targetNav.popToRootViewController(animated: true)
-                } else if targetSection == .home {
+                } else if section == .home {
                     (cachedControllers[.home] as? HomeViewController)?.scrollToTop(animated: true)
                 }
             }
         } else {
-            if let oldNav = activeCompactNav {
-                oldNav.willMove(toParent: nil)
-                oldNav.view.removeFromSuperview()
-                oldNav.removeFromParent()
-            }
-            container.addChild(targetNav)
-            targetNav.view.translatesAutoresizingMaskIntoConstraints = false
-            container.view.insertSubview(targetNav.view, belowSubview: dock)
-            NSLayoutConstraint.activate([
-                targetNav.view.topAnchor.constraint(equalTo: container.view.topAnchor),
-                targetNav.view.leadingAnchor.constraint(equalTo: container.view.leadingAnchor),
-                targetNav.view.trailingAnchor.constraint(equalTo: container.view.trailingAnchor),
-                targetNav.view.bottomAnchor.constraint(equalTo: container.view.bottomAnchor),
-            ])
-            targetNav.didMove(toParent: container)
-            activeCompactNav = targetNav
+            tabController.selectedIndex = idx
         }
 
-        if targetSection == .search {
-            dock.isSearchSelected = true
-        } else {
-            dock.setSelectedTab(targetSection, animated: true)
-        }
-
+        // Keep floating dock above active tab content.
+        tabController.view.bringSubviewToFront(dock)
+        dock.setSelectedTab(section, animated: true)
         reconcileDockOwner(for: targetNav, animated: true)
+    }
+
+    private func pushCompactSearch(query: String?, animated: Bool) {
+        guard let nav = activeCompactNavigationController() else { return }
+        if let existing = nav.topViewController as? SearchViewController {
+            if let q = query, !q.isEmpty {
+                existing.applySearchQuery(q)
+            }
+            reconcileDockOwner(for: nav, animated: animated)
+            return
+        }
+        let searchVC = SearchViewController(store: AppStateStore.shared, initialQuery: query)
+        nav.setNavigationBarHidden(false, animated: animated)
+        nav.pushViewController(searchVC, animated: animated)
+        reconcileDockOwner(for: nav, animated: animated)
     }
 
     private func reconcileDockOwner(for nav: UINavigationController, animated: Bool) {
         guard currentShellMode == .compactDock else { return }
         if nav.topViewController is CuratedPosterWallViewController {
             dockOwner = .curated
-        } else if nav.viewControllers.count > 1 {
+        } else if nav.viewControllers.count > 1 || nav.topViewController is SearchViewController {
             dockOwner = .hidden
         } else if nav === compactNavControllers[.home] {
             dockOwner = .home
@@ -910,9 +1026,28 @@ public final class RootNavigationCoordinator: UIViewController,
         applyDockPresentation(animated: animated)
     }
 
+    private func syncCompactAdditionalSafeAreaInsets(isDockHidden: Bool) {
+        guard currentShellMode == .compactDock else { return }
+        for (section, nav) in compactNavControllers {
+            // Home manages full-bleed hero & bottom insets independently.
+            let targetBottom: CGFloat
+            if section == .home {
+                targetBottom = 0
+            } else if isDockHidden || nav.viewControllers.count > 1 {
+                targetBottom = 0
+            } else {
+                targetBottom = Self.compactDockSafeAreaInset
+            }
+            if abs(nav.additionalSafeAreaInsets.bottom - targetBottom) > 0.5 {
+                nav.additionalSafeAreaInsets.bottom = targetBottom
+            }
+        }
+    }
+
     private func applyDockPresentation(animated: Bool) {
         guard let dock = floatingDockView else { return }
         let isHiddenNow = !dockHideReasons.isEmpty || dockOwner == .hidden
+        syncCompactAdditionalSafeAreaInsets(isDockHidden: isHiddenNow)
 
         let targetCollapse: CGFloat
         switch dockOwner {
@@ -924,7 +1059,7 @@ public final class RootNavigationCoordinator: UIViewController,
             targetCollapse = 0.0
         }
 
-        dock.setCollapseProgress(targetCollapse, animated: animated)
+        dock.settleCollapseProgress(targetCollapse, animated: animated)
 
         let applyVisibility = {
             dock.alpha = isHiddenNow ? 0.0 : 1.0
@@ -934,10 +1069,10 @@ public final class RootNavigationCoordinator: UIViewController,
 
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: 0.28,
+                withDuration: 0.26,
                 delay: 0,
-                usingSpringWithDamping: 0.86,
-                initialSpringVelocity: 0.2,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.15,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: applyVisibility
             )
@@ -946,12 +1081,27 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
-    private func handleCollapsedDockLogoTapped() {
+    /// Invoked explicitly from the collapsed Logo bubble menu's "回到顶部" item (never on bare tap).
+    private func handleLogoMenuScrollToTop() {
         homeDockCollapseProgress = 0
-        floatingDockView?.setCollapseProgress(0, animated: true)
-        if dockOwner == .home && lastHomeScrollOffsetY > 140 {
-            (cachedControllers[.home] as? HomeViewController)?.scrollToTop(animated: true)
+        floatingDockView?.settleCollapseProgress(0, animated: true)
+        if let nav = activeCompactNavigationController() {
+            if let home = nav.topViewController as? HomeViewController {
+                home.scrollToTop(animated: true)
+            } else if let scrollView = findPrimaryScrollView(in: nav.topViewController?.view) {
+                let topY = -scrollView.adjustedContentInset.top
+                scrollView.setContentOffset(CGPoint(x: 0, y: topY), animated: true)
+            }
         }
+    }
+
+    private func findPrimaryScrollView(in view: UIView?) -> UIScrollView? {
+        guard let root = view else { return nil }
+        if let sv = root as? UIScrollView { return sv }
+        for sub in root.subviews {
+            if let found = findPrimaryScrollView(in: sub) { return found }
+        }
+        return nil
     }
 
     // MARK: - Dock Long-Press Menu Action Router
@@ -1048,32 +1198,16 @@ public final class RootNavigationCoordinator: UIViewController,
             ConfigCenterViewController.presentSheet(from: self, store: store)
 
         case .settingsSources:
-            selectSection(.settings)
-            if let settingsVC = cachedControllers[.settings] as? SettingsSplitViewController {
-                settingsVC.loadViewIfNeeded()
-                settingsVC.openCategory(.sources)
-            }
+            openSettingsCategory(.sources)
 
         case .settingsNetdisk:
-            selectSection(.settings)
-            if let settingsVC = cachedControllers[.settings] as? SettingsSplitViewController {
-                settingsVC.loadViewIfNeeded()
-                settingsVC.openCategory(.netdisk)
-            }
+            openSettingsCategory(.netdisk)
 
         case .settingsCloudSync:
-            selectSection(.settings)
-            if let settingsVC = cachedControllers[.settings] as? SettingsSplitViewController {
-                settingsVC.loadViewIfNeeded()
-                settingsVC.openCategory(.cloudSync)
-            }
+            openSettingsCategory(.cloudSync)
 
         case .settingsAiLab:
-            selectSection(.settings)
-            if let settingsVC = cachedControllers[.settings] as? SettingsSplitViewController {
-                settingsVC.loadViewIfNeeded()
-                settingsVC.openCategory(.aiLab)
-            }
+            openSettingsCategory(.aiLab)
 
         case .searchAggregate:
             openSearch(withQuery: nil)
@@ -1091,6 +1225,18 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
+    private func openSettingsCategory(_ category: SettingsCategory) {
+        if currentShellMode == .regularSplit {
+            presentPadSettingsFormSheet(initialCategory: category, animated: true)
+            return
+        }
+        selectSection(.settings)
+        if let settingsVC = cachedControllers[.settings] as? SettingsSplitViewController {
+            settingsVC.loadViewIfNeeded()
+            settingsVC.openCategory(category)
+        }
+    }
+
     // MARK: - UINavigationControllerDelegate
 
     public func navigationController(
@@ -1098,14 +1244,18 @@ public final class RootNavigationCoordinator: UIViewController,
         willShow viewController: UIViewController,
         animated: Bool
     ) {
+        // Localize system back button across all pushed screens (never show English "< Back").
+        viewController.navigationItem.backButtonTitle = "返回"
+        viewController.navigationItem.backButtonDisplayMode = .minimal
+
         let shouldHideNavBar = (viewController is HomeViewController)
             || (viewController is CuratedPosterWallViewController)
         navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated)
 
-        if currentShellMode == .compactDock && navigationController === activeCompactNav {
+        if currentShellMode == .compactDock && navigationController === activeCompactNavigationController() {
             if viewController is CuratedPosterWallViewController {
                 dockOwner = .curated
-            } else if navigationController.viewControllers.count > 1 {
+            } else if navigationController.viewControllers.count > 1 || viewController is SearchViewController {
                 dockOwner = .hidden
             } else if navigationController === compactNavControllers[.home] {
                 dockOwner = .home
@@ -1121,7 +1271,7 @@ public final class RootNavigationCoordinator: UIViewController,
         didShow viewController: UIViewController,
         animated: Bool
     ) {
-        if currentShellMode == .compactDock && navigationController === activeCompactNav {
+        if currentShellMode == .compactDock && navigationController === activeCompactNavigationController() {
             reconcileDockOwner(for: navigationController, animated: animated)
         }
         if viewController is HomeViewController {
@@ -1137,6 +1287,9 @@ public final class RootNavigationCoordinator: UIViewController,
         root: UIViewController,
         prefersLargeTitles: Bool
     ) -> UINavigationController {
+        root.navigationItem.backButtonTitle = "返回"
+        root.navigationItem.backButtonDisplayMode = .minimal
+
         let nav = UINavigationController(rootViewController: root)
         nav.navigationBar.prefersLargeTitles = prefersLargeTitles
         nav.navigationBar.tintColor = MarcoColors.accentTint
@@ -1194,7 +1347,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private func homeNavigationController() -> UINavigationController? {
         switch currentShellMode {
         case .compactDock:
-            return compactNavigationController(for: .home)
+            return compactNavControllers[.home]
         case .regularSplit:
             return secondaryNavController
         case .none:
@@ -1205,7 +1358,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private func currentActiveNavigationController() -> UINavigationController? {
         switch currentShellMode {
         case .compactDock:
-            return activeCompactNav
+            return activeCompactNavigationController()
         case .regularSplit:
             return secondaryNavController
         case .none:

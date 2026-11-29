@@ -28,6 +28,7 @@ public enum ExternalMediaLibraryDispatcher {
     public static let alistPrefix = "alist://account/"
     public static let smbPrefix = "smbnas://account/"
     public static let localPrefix = "localfile://account/"
+    public static let cloudPrefix = "cloudlib://account/"
     public static let folderTag = "media-folder"
 
     public static let videoExtensions: Set<String> = [
@@ -152,6 +153,24 @@ public enum ExternalMediaLibraryDispatcher {
             let listing = localList(rootPath: acc.path, subPath: "")
             return SiteHomePayload(categories: [CmsCategory(id: "", name: acc.label)], listing: listing)
         }
+        if site.api.hasPrefix(cloudPrefix) {
+            let key = String(site.api.dropFirst(cloudPrefix.count))
+            guard let acc = resolveCloudAccount(key: key, storage: storage) else {
+                throw MarcoError.unsupportedSite("未找到对应的个人网盘配置")
+            }
+            let lib = PersonalNetdiskLibrary(storage: storage, session: session)
+            let pageResult = try await lib.listFolder(
+                provider: acc.provider,
+                folderId: acc.rootFolderId,
+                page: 1,
+                driveId: acc.driveId
+            )
+            let listing = cloudPageToListing(pageResult, query: "")
+            return SiteHomePayload(
+                categories: [CmsCategory(id: acc.rootFolderId, name: acc.displayName)],
+                listing: listing
+            )
+        }
         throw MarcoError.unsupportedSite("不支持的外部媒体库协议")
     }
 
@@ -237,6 +256,21 @@ public enum ExternalMediaLibraryDispatcher {
             guard let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .local && $0.key == key }) else { return CmsListing() }
             return localList(rootPath: acc.path, subPath: categoryId)
         }
+        if site.api.hasPrefix(cloudPrefix) {
+            let key = String(site.api.dropFirst(cloudPrefix.count))
+            guard let acc = resolveCloudAccount(key: key, storage: storage) else { return CmsListing() }
+            let targetFolder = categoryId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? acc.rootFolderId
+                : categoryId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lib = PersonalNetdiskLibrary(storage: storage, session: session)
+            let pageResult = try await lib.listFolder(
+                provider: acc.provider,
+                folderId: targetFolder,
+                page: max(1, page),
+                driveId: acc.driveId
+            )
+            return cloudPageToListing(pageResult, query: query)
+        }
         return CmsListing()
     }
 
@@ -284,6 +318,42 @@ public enum ExternalMediaLibraryDispatcher {
                 token: token,
                 fallback: fallback,
                 session: effectiveSession
+            )
+        }
+        if site.api.hasPrefix(cloudPrefix) {
+            if !fallback.lines.isEmpty && fallback.lines.contains(where: { !$0.episodes.isEmpty }) {
+                return fallback
+            }
+            let key = String(site.api.dropFirst(cloudPrefix.count))
+            guard let acc = resolveCloudAccount(key: key, storage: storage), !fallback.id.isEmpty else {
+                return fallback
+            }
+            let playUrl = buildCloudEpisodeUrl(
+                provider: acc.provider,
+                fileId: fallback.id,
+                name: fallback.title,
+                driveId: acc.driveId
+            )
+            let epTitle = fallback.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let line = CmsLine(
+                name: "\(acc.provider.displayName)原画",
+                episodes: [CmsEpisode(name: epTitle.isEmpty ? "正片" : epTitle, url: playUrl)]
+            )
+            return CmsVideo(
+                id: fallback.id,
+                title: fallback.title,
+                poster: fallback.poster,
+                remarks: fallback.remarks,
+                year: fallback.year,
+                area: fallback.area,
+                actor: fallback.actor,
+                director: fallback.director,
+                description: fallback.description,
+                tag: fallback.tag,
+                doubanScore: fallback.doubanScore,
+                rtScore: fallback.rtScore,
+                lines: [line],
+                sourceWarnings: fallback.sourceWarnings
             )
         }
         return fallback
@@ -365,6 +435,18 @@ public enum ExternalMediaLibraryDispatcher {
             {
                 return CmsEpisode(name: episode.name, url: URL(fileURLWithPath: path).absoluteString)
             }
+        }
+        if lower.hasPrefix("mmcloudlib://") {
+            guard let parsed = parseCloudEpisodeUrl(episode.url, fallbackName: episode.name) else {
+                throw MarcoError.invalidFormat("无效的个人网盘播放地址")
+            }
+            let lib = PersonalNetdiskLibrary(storage: storage, session: session)
+            let resolved = try await lib.resolveFile(parsed)
+            return CmsEpisode(
+                name: episode.name,
+                url: resolved.playableUrl.absoluteString,
+                headers: resolved.headers
+            )
         }
         return episode
     }
@@ -965,6 +1047,180 @@ public enum ExternalMediaLibraryDispatcher {
             }
         }
         return CmsListing(page: 1, pageCount: 1, videos: videos)
+    }
+
+    // MARK: - Personal Cloud Netdisk Library
+
+    private static func resolveCloudAccount(
+        key rawKey: String,
+        storage: IOSStorageManager
+    ) -> (provider: NetdiskProvider, rootFolderId: String, displayName: String, driveId: String)? {
+        let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        if let acc = storage.personalCloudAccounts().first(where: { $0.id == key }) {
+            let root = acc.rootFolderId.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (
+                provider: acc.provider,
+                rootFolderId: root.isEmpty ? acc.provider.rootFolderId : root,
+                displayName: acc.label.isEmpty ? acc.provider.displayName : acc.label,
+                driveId: acc.driveId
+            )
+        }
+        if let provider = NetdiskProvider.fromKey(key) {
+            return (
+                provider: provider,
+                rootFolderId: provider.rootFolderId,
+                displayName: provider.displayName,
+                driveId: ""
+            )
+        }
+        if let acc = storage.mediaLibraryAccounts().first(where: { $0.kind == .personalCloud && $0.key == key }) {
+            let providerRaw = acc.extra["provider"] ?? acc.key
+            if let provider = NetdiskProvider.fromKey(providerRaw) {
+                let root = acc.path.trimmingCharacters(in: .whitespacesAndNewlines)
+                return (
+                    provider: provider,
+                    rootFolderId: root.isEmpty ? provider.rootFolderId : root,
+                    displayName: acc.label.isEmpty ? provider.displayName : acc.label,
+                    driveId: acc.extra["driveId"] ?? ""
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func cloudPageToListing(_ pageResult: PersonalCloudPageResult, query: String) -> CmsListing {
+        var folders: [CmsVideo] = []
+        var videos: [CmsVideo] = []
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        for file in pageResult.items {
+            if file.isDir {
+                if !trimmedQuery.isEmpty && !file.name.lowercased().contains(trimmedQuery) {
+                    continue
+                }
+                let folderId = (file.provider == .baidu && !file.path.isEmpty) ? file.path : file.id
+                folders.append(
+                    CmsVideo(
+                        id: folderId,
+                        title: file.name,
+                        poster: CmsParser.cleanPosterUrl(file.thumbnail),
+                        remarks: "\(file.provider.displayName)文件夹",
+                        tag: folderTag
+                    )
+                )
+            } else if isVideoFileName(file.name) {
+                let displayTitle = cleanMediaTitle(file.name)
+                if !trimmedQuery.isEmpty
+                    && !displayTitle.lowercased().contains(trimmedQuery)
+                    && !file.name.lowercased().contains(trimmedQuery)
+                {
+                    continue
+                }
+                let ext = (file.name as NSString).pathExtension.uppercased()
+                let sizeLabel = formatByteSize(file.size)
+                let remarks = [ext, sizeLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                let effectiveDriveId = file.driveId.isEmpty ? pageResult.driveId : file.driveId
+                let playUrl = buildCloudEpisodeUrl(
+                    provider: file.provider,
+                    fileId: file.id,
+                    name: file.name,
+                    driveId: effectiveDriveId,
+                    path: file.path,
+                    pickCode: file.pickCode
+                )
+                videos.append(
+                    CmsVideo(
+                        id: file.id,
+                        title: displayTitle,
+                        poster: CmsParser.cleanPosterUrl(file.thumbnail),
+                        remarks: remarks,
+                        lines: [
+                            CmsLine(
+                                name: "\(file.provider.displayName)原画",
+                                episodes: [CmsEpisode(name: file.name, url: playUrl)]
+                            ),
+                        ]
+                    )
+                )
+            }
+        }
+
+        let currentPage = max(1, pageResult.page)
+        let pageCount = pageResult.hasMore ? max(currentPage + 1, 2) : currentPage
+        return CmsListing(page: currentPage, pageCount: pageCount, videos: folders + videos)
+    }
+
+    internal static func buildCloudEpisodeUrl(
+        provider: NetdiskProvider,
+        fileId: String,
+        name: String,
+        driveId: String = "",
+        path: String = "",
+        pickCode: String = ""
+    ) -> String {
+        var queryParts: [String] = []
+        if !name.isEmpty { queryParts.append("name=\(qEnc(name))") }
+        if !driveId.isEmpty { queryParts.append("driveId=\(qEnc(driveId))") }
+        if !path.isEmpty { queryParts.append("path=\(qEnc(path))") }
+        if !pickCode.isEmpty { queryParts.append("pickCode=\(qEnc(pickCode))") }
+        let base = "mmcloudlib://\(provider.rawValue)/\(qEnc(fileId))"
+        return queryParts.isEmpty ? base : "\(base)?\(queryParts.joined(separator: "&"))"
+    }
+
+    internal static func parseCloudEpisodeUrl(_ rawUrl: String, fallbackName: String) -> PersonalCloudFile? {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("mmcloudlib://") else { return nil }
+        let rest = String(trimmed.dropFirst("mmcloudlib://".count))
+        let querySplit = rest.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let pathPart = String(querySplit[0])
+        let queryPart = querySplit.count > 1 ? String(querySplit[1]) : ""
+
+        var queryMap: [String: String] = [:]
+        for pair in queryPart.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+            let v = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+            if !k.isEmpty { queryMap[k] = v }
+        }
+
+        let slashParts = pathPart.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawHost = slashParts.first.map(String.init) ?? ""
+        let rawPathId = slashParts.count > 1
+            ? (String(slashParts[1]).removingPercentEncoding ?? String(slashParts[1]))
+            : ""
+
+        let providerKey = rawHost.lowercased() == "play" ? (queryMap["provider"] ?? "") : rawHost
+        guard let provider = NetdiskProvider.fromKey(providerKey) else { return nil }
+
+        let fileId = !rawPathId.isEmpty ? rawPathId : (queryMap["id"] ?? "")
+        let pickCode = queryMap["pickCode"] ?? ""
+        let path = queryMap["path"] ?? ""
+        let driveId = queryMap["driveId"] ?? ""
+        guard !fileId.isEmpty || !pickCode.isEmpty || !path.isEmpty else { return nil }
+
+        let fileName = (queryMap["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return PersonalCloudFile(
+            id: fileId.isEmpty ? pickCode : fileId,
+            provider: provider,
+            name: fileName.isEmpty ? fallbackName : fileName,
+            isDir: false,
+            driveId: driveId,
+            path: path,
+            pickCode: pickCode
+        )
+    }
+
+    private static func formatByteSize(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "" }
+        let kb: Double = 1024
+        let mb = kb * 1024
+        let gb = mb * 1024
+        let val = Double(bytes)
+        if val >= gb { return String(format: "%.2f GB", val / gb) }
+        if val >= mb { return String(format: "%.1f MB", val / mb) }
+        if val >= kb { return String(format: "%.0f KB", val / kb) }
+        return "\(bytes) B"
     }
 
     // MARK: - HTTP Helpers

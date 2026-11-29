@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Floating Liquid Glass Dock (4-Tab Pill + Detached Search Circle + Scroll-Shrink Morph)
+// Marco Movie iOS — Authentic Apple Native Liquid Glass Dock
+// Direct 3-Sibling UIGlassContainerEffect Layout, Refractive Lens, Non-Lifting Anchored Menus & 3-Section Logo Popover
 
 import MarcoIOSCore
 import UIKit
@@ -35,161 +36,838 @@ public enum MarcoDockMenuAction: String, Sendable {
     case searchClearHistory
 }
 
-// MARK: - Internal Tab Slot View
+// MARK: - Ephemeral Non-Lifting Menu Anchor Button (iOS 17.4+)
 
-private final class MarcoDockTabSlotView: UIView, UIContextMenuInteractionDelegate {
-    let section: AppSection
-    let iconView = UIImageView()
-    let titleLabel = UILabel()
-    private let stack = UIStackView()
+/// Invisible 2pt anchor button placed strictly above the pressed Dock tab so UIKit presents
+/// the native `UIMenu` cleanly upward without lifting or detaching the Dock glass surface.
+private final class MarcoEphemeralMenuAnchorButton: UIButton {
+    var onMenuEnded: (() -> Void)?
 
-    var menuProvider: (() -> UIMenu?)?
-
-    init(section: AppSection, identifier: String) {
-        self.section = section
-        super.init(frame: .zero)
-        accessibilityIdentifier = identifier
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        accessibilityLabel = section.title
-        backgroundColor = .clear
-        isOpaque = false
-
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.spacing = 2
-        stack.alignment = .center
-        stack.isUserInteractionEnabled = false
-        addSubview(stack)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        iconView.isUserInteractionEnabled = false
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = section.title
-        titleLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-        titleLabel.textAlignment = .center
-        titleLabel.numberOfLines = 1
-        titleLabel.isUserInteractionEnabled = false
-
-        stack.addArrangedSubview(iconView)
-        stack.addArrangedSubview(titleLabel)
-
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
-            iconView.widthAnchor.constraint(equalToConstant: 21),
-            iconView.heightAnchor.constraint(equalToConstant: 21),
-        ])
-
-        addInteraction(UIContextMenuInteraction(delegate: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func updateSelected(_ selected: Bool, tint: UIColor, inactive: UIColor) {
-        let color = selected ? tint : inactive
-        let symbol = selected ? section.selectedSymbolName : section.symbolName
-        iconView.image = MarcoSymbols.image(
-            symbol,
-            pointSize: 18,
-            weight: selected ? .semibold : .medium,
-            hierarchicalColor: color
-        )
-        iconView.tintColor = color
-        titleLabel.textColor = color
-        if selected {
-            accessibilityTraits = [.button, .selected]
-        } else {
-            accessibilityTraits = .button
-        }
-    }
-
-    func contextMenuInteraction(
+    override func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
-        configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard let menu = menuProvider?() else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            menu
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        if let animator = animator {
+            animator.addCompletion { [weak self] in
+                self?.onMenuEnded?()
+            }
+        } else {
+            onMenuEnded?()
         }
     }
 }
 
-// MARK: - Floating Liquid Glass Dock
+// MARK: - Native Material Circle Backdrop (iOS 14–25 Fallback Only)
 
-/// iPhone floating Liquid Glass navigation dock featuring:
-/// - Left 62pt capsule hosting strictly 4 tabs (`主页 / 直播 / 片库 / 设置`) with interactive spring lens
-///   and continuous horizontal pan-slide scrubbing across tab boundaries.
-/// - 10pt optical spacing inside `MarcoGlassContainerView(spacing: 10)`.
-/// - Right detached 62x62pt circular Search glass button (`搜索`).
-/// - Smooth scroll-shrink morph (`collapseProgress: 0...1`) into a compact 56x56pt bottom-right
-///   circular glass Brand Logo button.
-/// - Per-tab & Search `UIContextMenuInteraction` long-press menus compatible with iOS 14–26+.
-public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
-    public static let expandedHeight: CGFloat = 62
-    public static let collapsedDiameter: CGFloat = 56
-    public static let pillSpacing: CGFloat = 10
+private final class MarcoCircleMaterialBackdropView: UIView {
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
 
-    public var onSelectTab: ((AppSection) -> Void)?
-    public var onSelectSearch: (() -> Void)?
-    public var onCollapsedLogoTapped: (() -> Void)?
-    public var onMenuAction: ((MarcoDockMenuAction) -> Void)?
-
-    public private(set) var selectedTab: AppSection = .home
-    public var isSearchSelected: Bool = false {
-        didSet {
-            if oldValue != isSearchSelected {
-                updateSelectionVisuals(animated: true)
-            }
-        }
-    }
-
-    /// Scroll-shrink morph progress (`0.0` = fully expanded dock, `1.0` = compact 56x56 bottom-right logo circle).
-    public var collapseProgress: CGFloat = 0 {
-        didSet {
-            let clamped = min(max(collapseProgress, 0), 1)
-            if clamped != collapseProgress {
-                collapseProgress = clamped
-                return
-            }
-            applyCollapseTransform()
-        }
-    }
-
-    private let glassContainer = MarcoGlassContainerView(spacing: MarcoFloatingDockView.pillSpacing)
-    private let expandedGroupView = UIView()
-    private let tabCapsuleSurface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let selectionLensView = UIView()
-    private let tabStackView = UIStackView()
-    private var tabSlots: [MarcoDockTabSlotView] = []
-
-    private let searchCircleSurface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let searchIconView = UIImageView()
-
-    private let collapsedCircleSurface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let collapsedLogoView = UIImageView()
-
-    private var isPanScrubbing = false
-    private var scrubContinuousIndex: CGFloat = 0
-    private var lastScrubIndex: Int = 0
-
-    public override init(frame: CGRect) {
+    override init(frame: CGRect) {
         super.init(frame: frame)
-        setupHierarchy()
-        updateSelectionVisuals(animated: false)
-        applyCollapseTransform()
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        blurView.isUserInteractionEnabled = false
+        blurView.layer.cornerCurve = .continuous
+        blurView.clipsToBounds = true
+        addSubview(blurView)
+        updateBorder()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        blurView.frame = bounds
+        blurView.layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateBorder()
+        }
+    }
+
+    private func updateBorder() {
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        blurView.layer.borderWidth = 1.0 / max(scale, 1.0)
+        blurView.layer.borderColor = (isDark ? UIColor.white : UIColor.black)
+            .withAlphaComponent(isDark ? 0.16 : 0.10)
+            .cgColor
+    }
+}
+
+// MARK: - Native Liquid Glass 4-Tab Capsule
+
+private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionDelegate {
+    private final class SlotView: UIView {
+        let section: AppSection
+        let iconView = UIImageView()
+        let titleLabel = UILabel()
+        private let stack = UIStackView()
+
+        init(section: AppSection, identifier: String) {
+            self.section = section
+            super.init(frame: .zero)
+            accessibilityIdentifier = identifier
+            isAccessibilityElement = true
+            accessibilityTraits = .button
+            accessibilityLabel = section.title
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            isOpaque = false
+
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            stack.axis = .vertical
+            stack.spacing = 2
+            stack.alignment = .center
+            stack.isUserInteractionEnabled = false
+            addSubview(stack)
+
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            iconView.contentMode = .scaleAspectFit
+            iconView.isUserInteractionEnabled = false
+
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+            titleLabel.text = section.title
+            titleLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+            titleLabel.textAlignment = .center
+            titleLabel.numberOfLines = 1
+            titleLabel.lineBreakMode = .byTruncatingTail
+            titleLabel.isUserInteractionEnabled = false
+
+            stack.addArrangedSubview(iconView)
+            stack.addArrangedSubview(titleLabel)
+
+            NSLayoutConstraint.activate([
+                stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 2),
+                stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
+                iconView.widthAnchor.constraint(equalToConstant: 22),
+                iconView.heightAnchor.constraint(equalToConstant: 22),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func updateSelected(_ selected: Bool, activeTint: UIColor, inactiveTint: UIColor) {
+            let color = selected ? activeTint : inactiveTint
+            let symbol = selected ? section.selectedSymbolName : section.symbolName
+            iconView.image = MarcoSymbols.image(
+                symbol,
+                pointSize: 18.5,
+                weight: selected ? .semibold : .medium,
+                hierarchicalColor: color
+            )
+            iconView.tintColor = color
+            titleLabel.textColor = color
+            accessibilityTraits = selected ? [.button, .selected] : .button
+        }
+
+        func playSelectMotion() {
+            MarcoSymbols.bounce(iconView)
+            guard !UIAccessibility.isReduceMotionEnabled else { return }
+            titleLabel.transform = CGAffineTransform(translationX: 0, y: 1.4).scaledBy(x: 0.94, y: 0.94)
+            UIView.animate(
+                withDuration: 0.30,
+                delay: 0,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.6,
+                options: [.beginFromCurrentState, .allowUserInteraction],
+                animations: {
+                    self.titleLabel.transform = .identity
+                }
+            )
+        }
+    }
+
+    private static var usesNativeGlass26: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return !UIAccessibility.isReduceTransparencyEnabled
+        }
+        #endif
+        return false
+    }
+
+    private let effectView: UIVisualEffectView
+    private let refractiveLensEffectView: UIVisualEffectView
+    private let slotsStack = UIStackView()
+    private var slotViews: [SlotView] = []
+
+    private(set) var selectedIndex: Int = 0
+    private var highlightedIndex: Int = 0
+    private var isScrubbing: Bool = false
+    private var scrubCancelledByExit: Bool = false
+    private var scrubContinuousSlot: CGFloat?
+    private var lastScrubX: CGFloat?
+    private var lastScrubTimestamp: TimeInterval = 0
+    private var scrubVelocityX: CGFloat = 0
+    private var scrollCollapseProgress: CGFloat = 0
+
+    // Non-lifting long-press menu anchor (iOS 17.4+ ephemeral anchor button; iOS 14-17.3 invisible 2pt dot)
+    private var tabMenuLongPress: UILongPressGestureRecognizer?
+    private weak var tabMenuAnchorButton: MarcoEphemeralMenuAnchorButton?
+    private let legacyMenuAnchorDotView = UIView()
+    private var contextMenuActive: Bool = false
+
+    private let selectionFeedback = UISelectionFeedbackGenerator()
+
+    var onSelectSection: ((AppSection) -> Void)?
+    var menuProvider: ((AppSection) -> UIMenu?)?
+
+    override init(frame: CGRect) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            let capsuleGlass = UIGlassEffect(style: .regular)
+            capsuleGlass.isInteractive = true
+            self.effectView = UIVisualEffectView(effect: capsuleGlass)
+
+            let lensGlass = UIGlassEffect(style: .clear)
+            lensGlass.isInteractive = true
+            self.refractiveLensEffectView = UIVisualEffectView(effect: lensGlass)
+        } else {
+            self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+            self.refractiveLensEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        }
+        #else
+        self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+        self.refractiveLensEffectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+        #endif
+
+        super.init(frame: frame)
+        setupHierarchy()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func setupHierarchy() {
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = false
+        isMultipleTouchEnabled = false
+        isExclusiveTouch = true
+
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.backgroundColor = .clear
+        effectView.isUserInteractionEnabled = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            effectView.cornerConfiguration = .capsule()
+        } else {
+            effectView.layer.cornerCurve = .continuous
+            effectView.clipsToBounds = true
+        }
+        #else
+        effectView.layer.cornerCurve = .continuous
+        effectView.clipsToBounds = true
+        #endif
+        addSubview(effectView)
+
+        // True refractive optical lens (UIGlassEffect(.clear) on iOS 26+, systemThinMaterial on iOS 14-25)
+        refractiveLensEffectView.backgroundColor = .clear
+        refractiveLensEffectView.isUserInteractionEnabled = false
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            refractiveLensEffectView.cornerConfiguration = .capsule()
+        } else {
+            refractiveLensEffectView.layer.cornerCurve = .continuous
+            refractiveLensEffectView.clipsToBounds = true
+        }
+        #else
+        refractiveLensEffectView.layer.cornerCurve = .continuous
+        refractiveLensEffectView.clipsToBounds = true
+        #endif
+        effectView.contentView.addSubview(refractiveLensEffectView)
+
+        slotsStack.translatesAutoresizingMaskIntoConstraints = false
+        slotsStack.axis = .horizontal
+        slotsStack.alignment = .fill
+        slotsStack.distribution = .fillEqually
+        slotsStack.spacing = 0
+        slotsStack.isUserInteractionEnabled = false
+        effectView.contentView.addSubview(slotsStack)
+
+        let specs: [(AppSection, String)] = [
+            (.home, "marco.dock.tab.home"),
+            (.live, "marco.dock.tab.live"),
+            (.library, "marco.dock.tab.library"),
+            (.settings, "marco.dock.tab.settings"),
+        ]
+        for (section, identifier) in specs {
+            let slot = SlotView(section: section, identifier: identifier)
+            slotViews.append(slot)
+            slotsStack.addArrangedSubview(slot)
+        }
+
+        NSLayoutConstraint.activate([
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            slotsStack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor, constant: 4),
+            slotsStack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor, constant: -4),
+            slotsStack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor, constant: 5),
+            slotsStack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor, constant: -5),
+        ])
+
+        if #available(iOS 17.4, *) {
+            let longPress = UILongPressGestureRecognizer(
+                target: self,
+                action: #selector(handleTabMenuLongPress(_:))
+            )
+            longPress.minimumPressDuration = 0.4
+            longPress.allowableMovement = 12.0
+            longPress.cancelsTouchesInView = true
+            longPress.delaysTouchesBegan = false
+            longPress.delaysTouchesEnded = false
+            addGestureRecognizer(longPress)
+            tabMenuLongPress = longPress
+        } else {
+            legacyMenuAnchorDotView.backgroundColor = .clear
+            legacyMenuAnchorDotView.isOpaque = false
+            legacyMenuAnchorDotView.isUserInteractionEnabled = false
+            legacyMenuAnchorDotView.isAccessibilityElement = false
+            legacyMenuAnchorDotView.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
+            addSubview(legacyMenuAnchorDotView)
+            addInteraction(UIContextMenuInteraction(delegate: self))
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleReduceTransparencyChanged),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil
+        )
+
+        refreshAppearance()
+    }
+
+    @objc private func handleReduceTransparencyChanged() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            let capsuleGlass = UIGlassEffect(style: .regular)
+            capsuleGlass.isInteractive = true
+            effectView.effect = capsuleGlass
+            effectView.cornerConfiguration = .capsule()
+
+            let lensGlass = UIGlassEffect(style: .clear)
+            lensGlass.isInteractive = true
+            refractiveLensEffectView.effect = lensGlass
+            refractiveLensEffectView.cornerConfiguration = .capsule()
+        } else {
+            effectView.effect = UIBlurEffect(style: .systemChromeMaterial)
+            effectView.layer.cornerCurve = .continuous
+            effectView.clipsToBounds = true
+
+            refractiveLensEffectView.effect = UIBlurEffect(style: .systemThinMaterial)
+            refractiveLensEffectView.layer.cornerCurve = .continuous
+            refractiveLensEffectView.clipsToBounds = true
+        }
+        #endif
+        refreshAppearance()
+        setNeedsLayout()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            tearDownTabMenuAnchor()
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if let hit = hit, hit is MarcoEphemeralMenuAnchorButton {
+            return self
+        }
+        return hit
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !Self.usesNativeGlass26 {
+            effectView.layer.cornerRadius = bounds.height * 0.5
+        }
+        let targetSlot = scrubContinuousSlot ?? CGFloat(selectedIndex)
+        positionLens(slotPosition: targetSlot, animated: false, lifted: isScrubbing)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            refreshAppearance()
+        }
+    }
+
+    func refreshAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let pixel = 1.0 / max(scale, 1.0)
+
+        if Self.usesNativeGlass26 {
+            effectView.layer.borderWidth = 0
+            effectView.layer.borderColor = nil
+            refractiveLensEffectView.layer.borderWidth = 0
+            refractiveLensEffectView.layer.borderColor = nil
+            refractiveLensEffectView.contentView.backgroundColor = .clear
+        } else {
+            effectView.layer.borderWidth = pixel
+            effectView.layer.borderColor = (isDark ? UIColor.white : UIColor.black)
+                .withAlphaComponent(isDark ? 0.16 : 0.10)
+                .cgColor
+            refractiveLensEffectView.layer.borderWidth = 0.5
+            refractiveLensEffectView.layer.borderColor = (isDark ? UIColor.white : UIColor.black)
+                .withAlphaComponent(isDark ? 0.18 : 0.08)
+                .cgColor
+            refractiveLensEffectView.contentView.backgroundColor = isDark
+                ? UIColor.white.withAlphaComponent(0.06)
+                : UIColor.white.withAlphaComponent(0.45)
+        }
+        applySlotAppearances(activeIndex: isScrubbing ? highlightedIndex : selectedIndex)
+    }
+
+    func setSelectedSection(_ section: AppSection, animated: Bool) {
+        guard let idx = slotViews.firstIndex(where: { $0.section == section }) else { return }
+        selectedIndex = idx
+        highlightedIndex = idx
+        if !isScrubbing {
+            applySlotAppearances(activeIndex: idx)
+            positionLens(slotPosition: CGFloat(idx), animated: animated, lifted: false)
+        }
+    }
+
+    func setScrollCollapseProgress(_ rawProgress: CGFloat) {
+        let p = max(0.0, min(rawProgress, 1.0))
+        scrollCollapseProgress = p
+        let count = slotViews.count
+        guard count > 0 else { return }
+        let spanW = max(bounds.width, 1.0)
+        for (idx, slot) in slotViews.enumerated() {
+            let frac = count > 1 ? CGFloat(idx) / CGFloat(count - 1) : 0.0
+            let slotP = max(0.0, min(1.0, (p - frac * 0.18) / 0.82))
+            let pullX = (1.0 - frac * 0.45) * spanW * 0.22 * slotP
+            let scale = max(0.32, 1.0 - 0.62 * slotP)
+            slot.alpha = max(0.0, 1.0 - slotP * 1.15)
+            slot.transform = slotP <= 0.001
+                ? .identity
+                : CGAffineTransform(translationX: pullX, y: 0.0).scaledBy(x: scale, y: scale)
+        }
+        refractiveLensEffectView.alpha = isScrubbing ? 1.0 : max(0.0, 1.0 - p * 1.35)
+    }
+
+    private func applySlotAppearances(activeIndex: Int) {
+        let activeTint = MarcoColors.accentTint
+        let inactiveTint = MarcoColors.secondaryText
+        for (idx, slot) in slotViews.enumerated() {
+            slot.updateSelected(idx == activeIndex, activeTint: activeTint, inactiveTint: inactiveTint)
+        }
+    }
+
+    private func slotMetrics(for slotPosition: CGFloat) -> (center: CGPoint, bounds: CGRect)? {
+        guard !slotViews.isEmpty, slotsStack.bounds.width > 1.0 else { return nil }
+        let stackFrame = slotsStack.frame
+        let slotW = stackFrame.width / CGFloat(slotViews.count)
+        let clamped = max(0.0, min(slotPosition, CGFloat(slotViews.count - 1)))
+        let insetX: CGFloat = 2.0
+        let width = max(slotW - insetX * 2.0, 36.0)
+        let height = max(stackFrame.height, 44.0)
+        let centerX = stackFrame.minX + (clamped + 0.5) * slotW
+        let centerY = stackFrame.midY
+        return (CGPoint(x: centerX, y: centerY), CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    private func positionLens(slotPosition: CGFloat, animated: Bool, lifted: Bool) {
+        guard let metrics = slotMetrics(for: slotPosition) else { return }
+
+        let targetBounds: CGRect
+        let targetTransform: CGAffineTransform
+        if lifted {
+            let speedNorm = min(abs(scrubVelocityX) / 1400.0, 1.0)
+            let stretchX: CGFloat = 1.06 + speedNorm * 0.08
+            let stretchY: CGFloat = 1.08 - speedNorm * 0.03
+            targetBounds = CGRect(
+                x: 0,
+                y: 0,
+                width: metrics.bounds.width + 6.0,
+                height: metrics.bounds.height + 4.0
+            )
+            targetTransform = CGAffineTransform(scaleX: stretchX, y: stretchY)
+        } else {
+            targetBounds = metrics.bounds
+            targetTransform = .identity
+        }
+
+        let apply = {
+            self.refractiveLensEffectView.bounds = targetBounds
+            self.refractiveLensEffectView.center = metrics.center
+            if !Self.usesNativeGlass26 {
+                self.refractiveLensEffectView.layer.cornerRadius = targetBounds.height * 0.5
+            }
+            self.refractiveLensEffectView.transform = targetTransform
+            self.refractiveLensEffectView.alpha = lifted ? 1.0 : max(0.0, 1.0 - self.scrollCollapseProgress * 1.35)
+        }
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: lifted ? 0.22 : 0.34,
+                delay: 0,
+                usingSpringWithDamping: lifted ? 0.76 : 0.80,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: apply
+            )
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            apply()
+            CATransaction.commit()
+        }
+    }
+
+    private func indexForX(_ x: CGFloat) -> (index: Int, continuous: CGFloat) {
+        guard !slotViews.isEmpty, slotsStack.bounds.width > 1.0 else { return (0, 0) }
+        let localX = x - slotsStack.frame.minX
+        let slotW = slotsStack.frame.width / CGFloat(slotViews.count)
+        let raw = (localX / slotW) - 0.5
+        let clamped = max(0.0, min(raw, CGFloat(slotViews.count - 1)))
+        let nearest = max(0, min(Int(round(clamped)), slotViews.count - 1))
+        return (nearest, clamped)
+    }
+
+    // MARK: - Direct Touch & Refractive Scrubbing
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        tearDownTabMenuAnchor()
+        guard let touch = touches.first, !slotViews.isEmpty else { return }
+        let pt = touch.location(in: self)
+        let (idx, continuous) = indexForX(pt.x)
+        isScrubbing = true
+        scrubCancelledByExit = false
+        scrubContinuousSlot = continuous
+        lastScrubX = pt.x
+        lastScrubTimestamp = touch.timestamp
+        scrubVelocityX = 0
+        highlightedIndex = idx
+        selectionFeedback.prepare()
+        applySlotAppearances(activeIndex: idx)
+        positionLens(slotPosition: continuous, animated: true, lifted: true)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isScrubbing, !contextMenuActive, let touch = touches.first else { return }
+        let pt = touch.location(in: self)
+        let commitZone = bounds.insetBy(dx: -24.0, dy: -28.0)
+        if !commitZone.contains(pt) {
+            scrubCancelledByExit = true
+            applySlotAppearances(activeIndex: selectedIndex)
+            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+            return
+        }
+        scrubCancelledByExit = false
+        let dt = max(0.004, touch.timestamp - lastScrubTimestamp)
+        if let prevX = lastScrubX {
+            let instantV = (pt.x - prevX) / CGFloat(dt)
+            scrubVelocityX = scrubVelocityX * 0.6 + instantV * 0.4
+        }
+        lastScrubX = pt.x
+        lastScrubTimestamp = touch.timestamp
+
+        let (idx, continuous) = indexForX(pt.x)
+        scrubContinuousSlot = continuous
+        if idx != highlightedIndex {
+            highlightedIndex = idx
+            selectionFeedback.selectionChanged()
+            applySlotAppearances(activeIndex: idx)
+        }
+        positionLens(slotPosition: continuous, animated: false, lifted: true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isScrubbing else { return }
+        let shouldCommit = !scrubCancelledByExit && !contextMenuActive
+        let chosenIndex = highlightedIndex
+        resetScrubbingState(animated: false)
+        guard shouldCommit, chosenIndex >= 0, chosenIndex < slotViews.count else {
+            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+            return
+        }
+        let chosenSlot = slotViews[chosenIndex]
+        if chosenIndex == selectedIndex {
+            chosenSlot.playSelectMotion()
+            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+            onSelectSection?(chosenSlot.section)
+        } else {
+            selectedIndex = chosenIndex
+            highlightedIndex = chosenIndex
+            applySlotAppearances(activeIndex: chosenIndex)
+            chosenSlot.playSelectMotion()
+            selectionFeedback.selectionChanged()
+            positionLens(slotPosition: CGFloat(chosenIndex), animated: true, lifted: false)
+            onSelectSection?(chosenSlot.section)
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        resetScrubbingState(animated: true)
+    }
+
+    private func resetScrubbingState(animated: Bool) {
+        isScrubbing = false
+        scrubCancelledByExit = false
+        scrubContinuousSlot = nil
+        lastScrubX = nil
+        scrubVelocityX = 0
+        highlightedIndex = selectedIndex
+        applySlotAppearances(activeIndex: selectedIndex)
+        if animated {
+            positionLens(slotPosition: CGFloat(selectedIndex), animated: true, lifted: false)
+        }
+    }
+
+    // MARK: - Non-Lifting Long-Press Menu (MarcoEphemeralMenuAnchorButton)
+
+    private func tearDownTabMenuAnchor() {
+        tabMenuAnchorButton?.removeFromSuperview()
+        tabMenuAnchorButton = nil
+        contextMenuActive = false
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let longPress = tabMenuLongPress, gestureRecognizer === longPress else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+        guard !slotViews.isEmpty, !isHidden, alpha > 0.5, window != nil else { return false }
+        let (idx, _) = indexForX(longPress.location(in: self).x)
+        guard idx >= 0, idx < slotViews.count else { return false }
+        return menuProvider?(slotViews[idx].section) != nil
+    }
+
+    @objc private func handleTabMenuLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        let (idx, _) = indexForX(gesture.location(in: self).x)
+        if #available(iOS 17.4, *) {
+            presentTabMenuAnchored(at: idx)
+        }
+    }
+
+    @available(iOS 17.4, *)
+    private func presentTabMenuAnchored(at idx: Int) {
+        guard idx >= 0, idx < slotViews.count, window != nil else { return }
+        let section = slotViews[idx].section
+        guard let menu = menuProvider?(section),
+              let metrics = slotMetrics(for: CGFloat(idx))
+        else { return }
+
+        tearDownTabMenuAnchor()
+        resetScrubbingState(animated: true)
+
+        let anchorBtn = MarcoEphemeralMenuAnchorButton(type: .system)
+        let anchorW = min(max(metrics.bounds.width * 0.36, 16.0), 28.0)
+        // Strictly above top rim of the bottom Dock so UIMenu pops upward without covering or lifting the Dock.
+        anchorBtn.frame = CGRect(
+            x: metrics.center.x - anchorW * 0.5,
+            y: -10.0,
+            width: anchorW,
+            height: 2.0
+        )
+        anchorBtn.backgroundColor = .clear
+        anchorBtn.tintColor = .clear
+        anchorBtn.alpha = 0.02
+        anchorBtn.isAccessibilityElement = false
+        if #available(iOS 16.0, *) {
+            anchorBtn.preferredMenuElementOrder = .fixed
+        }
+        anchorBtn.menu = menu
+        anchorBtn.showsMenuAsPrimaryAction = true
+        anchorBtn.onMenuEnded = { [weak self, weak anchorBtn] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak anchorBtn] in
+                guard let self = self else {
+                    anchorBtn?.removeFromSuperview()
+                    return
+                }
+                if let btn = anchorBtn, self.tabMenuAnchorButton === btn {
+                    self.tearDownTabMenuAnchor()
+                } else {
+                    anchorBtn?.removeFromSuperview()
+                }
+            }
+        }
+        addSubview(anchorBtn)
+        tabMenuAnchorButton = anchorBtn
+        contextMenuActive = true
+        MarcoHaptics.medium()
+        anchorBtn.performPrimaryAction()
+    }
+
+    // iOS 14–17.3 fallback: invisible 2pt preview anchor so nothing lifts
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard !slotViews.isEmpty, !isHidden, alpha > 0.5 else { return nil }
+        let (idx, _) = indexForX(location.x)
+        guard idx >= 0, idx < slotViews.count else { return nil }
+        let section = slotViews[idx].section
+        guard let menu = menuProvider?(section) else { return nil }
+        contextMenuActive = true
+        resetScrubbingState(animated: true)
+        return UIContextMenuConfiguration(identifier: NSNumber(value: idx), previewProvider: nil) { _ in
+            menu
+        }
+    }
+
+    private func invisiblePreview(for configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        guard let num = configuration.identifier as? NSNumber,
+              window != nil,
+              let metrics = slotMetrics(for: CGFloat(num.intValue))
+        else { return nil }
+        if legacyMenuAnchorDotView.superview !== self {
+            addSubview(legacyMenuAnchorDotView)
+        }
+        legacyMenuAnchorDotView.frame = CGRect(x: metrics.center.x - 1.0, y: -10.0, width: 2.0, height: 2.0)
+        let params = UIPreviewParameters()
+        params.backgroundColor = .clear
+        params.visiblePath = UIBezierPath(rect: legacyMenuAnchorDotView.bounds)
+        params.shadowPath = UIBezierPath()
+        return UITargetedPreview(view: legacyMenuAnchorDotView, parameters: params)
+    }
+
+    @available(iOS 16.0, *)
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configuration: UIContextMenuConfiguration,
+        highlightPreviewForItemWithIdentifier identifier: any NSCopying
+    ) -> UITargetedPreview? {
+        invisiblePreview(for: configuration)
+    }
+
+    @available(iOS 16.0, *)
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configuration: UIContextMenuConfiguration,
+        dismissalPreviewForItemWithIdentifier identifier: any NSCopying
+    ) -> UITargetedPreview? {
+        invisiblePreview(for: configuration)
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
+    ) -> UITargetedPreview? {
+        invisiblePreview(for: configuration)
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
+    ) -> UITargetedPreview? {
+        invisiblePreview(for: configuration)
+    }
+
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: UIContextMenuInteractionAnimating?
+    ) {
+        contextMenuActive = false
+    }
+}
+
+// MARK: - Authentic Native Liquid Glass Floating Dock
+
+/// Pure native Apple Liquid Glass Dock:
+/// - **Zero intermediate `UIView` wrapper**: places the 3 sibling controls (`tabCapsule`, `searchButton`,
+///   `logoButton`) directly inside `MarcoGlassContainerView` (`UIGlassContainerEffect(spacing: 10.0)`)
+///   so iOS 26 renders genuine hardware optical glass merging as `spacing` animates `10pt -> 0pt`.
+/// - **Zero dark drop shadows & zero flat gray `selectionLensView`**.
+/// - **Collapsed Logo Popover Menu**: `logoButton.showsMenuAsPrimaryAction = true` presents a native
+///   3-section inline `UIMenu` (`搜索影片` / 4 primary tabs with active checkmark / `回到顶部`).
+/// - **120Hz ProMotion Zero-Allocation Scroll Morph**: `updateScrollCollapseProgress(_:)` mutates pure
+///   GPU `transform` + `alpha` with `CATransaction.setDisableActions(true)`; `settleCollapseProgress(_:animated:)`
+///   runs a single `UIViewPropertyAnimator(duration: 0.26, dampingRatio: 0.88)` only when scrolling settles.
+public final class MarcoFloatingDockView: UIView {
+    public static let expandedHeight: CGFloat = 62
+    public static let collapsedDiameter: CGFloat = 62
+    public static let pillSpacing: CGFloat = 10
+
+    public var onSelectTab: ((AppSection) -> Void)?
+    public var onSelectSearch: (() -> Void)?
+    public var onScrollToTop: (() -> Void)?
+    public var onMenuAction: ((MarcoDockMenuAction) -> Void)?
+
+    public private(set) var selectedTab: AppSection = .home
+    public var isSearchSelected: Bool = false
+
+    /// Scroll-shrink morph progress (`0.0` = expanded 4-tab capsule + search circle, `1.0` = collapsed brand logo button).
+    public private(set) var collapseProgress: CGFloat = 0
+
+    private let glassContainer = MarcoGlassContainerView(spacing: MarcoFloatingDockView.pillSpacing)
+    private let tabCapsule = MarcoLiquidTabCapsuleView(frame: .zero)
+    private let searchButton = UIButton(type: .system)
+    private let logoButton = UIButton(type: .system)
+
+    private var searchMaterialBackdrop: MarcoCircleMaterialBackdropView?
+    private var logoMaterialBackdrop: MarcoCircleMaterialBackdropView?
+    private var settleAnimator: UIViewPropertyAnimator?
+    private var hasAppliedInitialMorph = false
+
+    /// Direct children inside the `UIGlassContainerEffect` contentView (exposed for structural QA assertions).
+    public var dockGlassContentSubviews: [UIView] {
+        glassContainer.contentView.subviews
+    }
+
+    /// Collapsed brand logo button (exposed for menu QA assertions).
+    public var collapsedLogoButton: UIButton {
+        logoButton
+    }
+
+    /// Detached circular Search glass button.
+    public var searchActionButton: UIButton {
+        searchButton
+    }
+
+    private static var usesNativeGlass26: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return !UIAccessibility.isReduceTransparencyEnabled
+        }
+        #endif
+        return false
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupHierarchy()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        settleAnimator?.stopAnimation(true)
+        NotificationCenter.default.removeObserver(self)
     }
 
     public override var intrinsicContentSize: CGSize {
@@ -204,168 +882,198 @@ public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, U
 
         glassContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glassContainer)
-
-        expandedGroupView.translatesAutoresizingMaskIntoConstraints = false
-        expandedGroupView.backgroundColor = .clear
-        expandedGroupView.clipsToBounds = false
-        glassContainer.contentView.addSubview(expandedGroupView)
-
-        // Left 4-tab capsule
-        tabCapsuleSurface.translatesAutoresizingMaskIntoConstraints = false
-        tabCapsuleSurface.layer.shadowColor = UIColor.black.cgColor
-        tabCapsuleSurface.layer.shadowOffset = CGSize(width: 0, height: 8)
-        tabCapsuleSurface.layer.shadowRadius = 20
-        expandedGroupView.addSubview(tabCapsuleSurface)
-
-        selectionLensView.isUserInteractionEnabled = false
-        selectionLensView.layer.cornerCurve = .continuous
-        tabCapsuleSurface.contentView.addSubview(selectionLensView)
-
-        tabStackView.translatesAutoresizingMaskIntoConstraints = false
-        tabStackView.axis = .horizontal
-        tabStackView.distribution = .fillEqually
-        tabStackView.alignment = .fill
-        tabCapsuleSurface.contentView.addSubview(tabStackView)
-
-        let tabSpecs: [(AppSection, String)] = [
-            (.home, "marco.dock.tab.home"),
-            (.live, "marco.dock.tab.live"),
-            (.library, "marco.dock.tab.library"),
-            (.settings, "marco.dock.tab.settings"),
-        ]
-        for (section, identifier) in tabSpecs {
-            let slot = MarcoDockTabSlotView(section: section, identifier: identifier)
-            slot.menuProvider = { [weak self] in
-                self?.makeMenu(for: section)
-            }
-            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTabTapped(_:)))
-            slot.addGestureRecognizer(tap)
-            tabSlots.append(slot)
-            tabStackView.addArrangedSubview(slot)
-        }
-
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTabPan(_:)))
-        pan.delegate = self
-        tabCapsuleSurface.contentView.addGestureRecognizer(pan)
-
-        // Right detached circular Search glass button (62x62)
-        searchCircleSurface.translatesAutoresizingMaskIntoConstraints = false
-        searchCircleSurface.layer.shadowColor = UIColor.black.cgColor
-        searchCircleSurface.layer.shadowOffset = CGSize(width: 0, height: 8)
-        searchCircleSurface.layer.shadowRadius = 20
-        searchCircleSurface.isAccessibilityElement = true
-        searchCircleSurface.accessibilityTraits = .button
-        searchCircleSurface.accessibilityLabel = "搜索"
-        searchCircleSurface.accessibilityIdentifier = "marco.dock.search"
-        expandedGroupView.addSubview(searchCircleSurface)
-
-        searchIconView.translatesAutoresizingMaskIntoConstraints = false
-        searchIconView.contentMode = .scaleAspectFit
-        searchIconView.isUserInteractionEnabled = false
-        searchCircleSurface.contentView.addSubview(searchIconView)
-
-        let searchTap = UITapGestureRecognizer(target: self, action: #selector(handleSearchTapped))
-        searchCircleSurface.addGestureRecognizer(searchTap)
-        searchCircleSurface.addInteraction(UIContextMenuInteraction(delegate: self))
-
-        // Collapsed bottom-right 56x56 circular Brand Logo glass button
-        collapsedCircleSurface.translatesAutoresizingMaskIntoConstraints = false
-        collapsedCircleSurface.layer.shadowColor = UIColor.black.cgColor
-        collapsedCircleSurface.layer.shadowOffset = CGSize(width: 0, height: 8)
-        collapsedCircleSurface.layer.shadowRadius = 18
-        collapsedCircleSurface.isAccessibilityElement = true
-        collapsedCircleSurface.accessibilityTraits = .button
-        collapsedCircleSurface.accessibilityLabel = "展开导航栏"
-        collapsedCircleSurface.accessibilityIdentifier = "marco.dock.collapsed_logo"
-        glassContainer.contentView.addSubview(collapsedCircleSurface)
-
-        collapsedLogoView.translatesAutoresizingMaskIntoConstraints = false
-        collapsedLogoView.image = UIImage(named: "BrandLogoMark")
-            ?? MarcoSymbols.image("film.stack.fill", pointSize: 22, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
-        collapsedLogoView.contentMode = .scaleAspectFit
-        collapsedLogoView.isUserInteractionEnabled = false
-        collapsedCircleSurface.contentView.addSubview(collapsedLogoView)
-
-        let collapsedTap = UITapGestureRecognizer(target: self, action: #selector(handleCollapsedLogoTap))
-        collapsedCircleSurface.addGestureRecognizer(collapsedTap)
-
         NSLayoutConstraint.activate([
             glassContainer.topAnchor.constraint(equalTo: topAnchor),
             glassContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
             glassContainer.heightAnchor.constraint(equalToConstant: Self.expandedHeight),
-
-            expandedGroupView.topAnchor.constraint(equalTo: glassContainer.contentView.topAnchor),
-            expandedGroupView.leadingAnchor.constraint(equalTo: glassContainer.contentView.leadingAnchor),
-            expandedGroupView.trailingAnchor.constraint(equalTo: glassContainer.contentView.trailingAnchor),
-            expandedGroupView.bottomAnchor.constraint(equalTo: glassContainer.contentView.bottomAnchor),
-
-            tabCapsuleSurface.topAnchor.constraint(equalTo: expandedGroupView.topAnchor),
-            tabCapsuleSurface.leadingAnchor.constraint(equalTo: expandedGroupView.leadingAnchor),
-            tabCapsuleSurface.bottomAnchor.constraint(equalTo: expandedGroupView.bottomAnchor),
-            tabCapsuleSurface.heightAnchor.constraint(equalToConstant: Self.expandedHeight),
-
-            tabStackView.topAnchor.constraint(equalTo: tabCapsuleSurface.contentView.topAnchor, constant: 4),
-            tabStackView.bottomAnchor.constraint(equalTo: tabCapsuleSurface.contentView.bottomAnchor, constant: -4),
-            tabStackView.leadingAnchor.constraint(equalTo: tabCapsuleSurface.contentView.leadingAnchor, constant: 6),
-            tabStackView.trailingAnchor.constraint(equalTo: tabCapsuleSurface.contentView.trailingAnchor, constant: -6),
-
-            searchCircleSurface.leadingAnchor.constraint(equalTo: tabCapsuleSurface.trailingAnchor, constant: Self.pillSpacing),
-            searchCircleSurface.trailingAnchor.constraint(equalTo: expandedGroupView.trailingAnchor),
-            searchCircleSurface.centerYAnchor.constraint(equalTo: expandedGroupView.centerYAnchor),
-            searchCircleSurface.widthAnchor.constraint(equalToConstant: Self.expandedHeight),
-            searchCircleSurface.heightAnchor.constraint(equalToConstant: Self.expandedHeight),
-
-            searchIconView.centerXAnchor.constraint(equalTo: searchCircleSurface.contentView.centerXAnchor),
-            searchIconView.centerYAnchor.constraint(equalTo: searchCircleSurface.contentView.centerYAnchor),
-            searchIconView.widthAnchor.constraint(equalToConstant: 23),
-            searchIconView.heightAnchor.constraint(equalToConstant: 23),
-
-            collapsedCircleSurface.trailingAnchor.constraint(equalTo: glassContainer.contentView.trailingAnchor),
-            collapsedCircleSurface.centerYAnchor.constraint(equalTo: glassContainer.contentView.centerYAnchor),
-            collapsedCircleSurface.widthAnchor.constraint(equalToConstant: Self.collapsedDiameter),
-            collapsedCircleSurface.heightAnchor.constraint(equalToConstant: Self.collapsedDiameter),
-
-            collapsedLogoView.centerXAnchor.constraint(equalTo: collapsedCircleSurface.contentView.centerXAnchor),
-            collapsedLogoView.centerYAnchor.constraint(equalTo: collapsedCircleSurface.contentView.centerYAnchor),
-            collapsedLogoView.widthAnchor.constraint(equalToConstant: 32),
-            collapsedLogoView.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        applyShadowsAndPalette()
+        // Mount strictly 3 direct sibling controls inside UIGlassContainerEffect.contentView
+        // (ZERO intermediate UIView wrapper so iOS 26 optical glass merging remains intact).
+        let contentParent = glassContainer.contentView
+
+        tabCapsule.onSelectSection = { [weak self] section in
+            guard let self = self else { return }
+            self.selectedTab = section
+            self.isSearchSelected = false
+            self.rebuildLogoMenu()
+            self.onSelectTab?(section)
+        }
+        tabCapsule.menuProvider = { [weak self] section in
+            self?.makeMenu(for: section)
+        }
+        contentParent.addSubview(tabCapsule)
+
+        searchButton.accessibilityIdentifier = "marco.dock.search"
+        searchButton.accessibilityLabel = "搜索"
+        searchButton.isExclusiveTouch = true
+        searchButton.addTarget(self, action: #selector(handleSearchTapped), for: .touchUpInside)
+        contentParent.addSubview(searchButton)
+
+        logoButton.accessibilityIdentifier = "marco.dock.collapsed_logo"
+        logoButton.accessibilityLabel = "快捷导航"
+        logoButton.isExclusiveTouch = true
+        logoButton.showsMenuAsPrimaryAction = true
+        if #available(iOS 16.0, *) {
+            logoButton.preferredMenuElementOrder = .fixed
+        }
+        contentParent.addSubview(logoButton)
+
+        configureGlassCircleButtons()
+        rebuildLogoMenu()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleReduceTransparencyChanged),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleReduceTransparencyChanged() {
+        configureGlassCircleButtons()
+        setNeedsLayout()
+    }
+
+    private static func scaledBrandLogoImage() -> UIImage? {
+        let base = UIImage(named: "BrandLogoMark")
+            ?? MarcoSymbols.image("film.fill", pointSize: 22, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+        guard let source = base else { return nil }
+        let target = CGSize(width: 30, height: 30)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(UIScreen.main.scale, 2.0)
+        format.opaque = false
+        let rendered = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            let scale = min(target.width / max(source.size.width, 1), target.height / max(source.size.height, 1))
+            let drawSize = CGSize(width: source.size.width * scale, height: source.size.height * scale)
+            let rect = CGRect(
+                x: (target.width - drawSize.width) * 0.5,
+                y: (target.height - drawSize.height) * 0.5,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+            source.draw(in: rect)
+        }
+        return rendered.withRenderingMode(.alwaysOriginal)
+    }
+
+    private func configureGlassCircleButtons() {
+        let fg = MarcoColors.primaryText
+        let searchImg = MarcoSymbols.image("magnifyingglass", pointSize: 20, weight: .semibold, hierarchicalColor: fg)
+        let logoImg = Self.scaledBrandLogoImage()
+
+        configureCircleButton(searchButton, image: searchImg, fg: fg, backdrop: &searchMaterialBackdrop)
+        configureCircleButton(logoButton, image: logoImg, fg: fg, backdrop: &logoMaterialBackdrop)
+        logoButton.showsMenuAsPrimaryAction = true
+    }
+
+    private func configureCircleButton(
+        _ button: UIButton,
+        image: UIImage?,
+        fg: UIColor,
+        backdrop: inout MarcoCircleMaterialBackdropView?
+    ) {
+        if #available(iOS 17.0, *) {
+            button.isSymbolAnimationEnabled = true
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            backdrop?.removeFromSuperview()
+            backdrop = nil
+            var cfg = UIButton.Configuration.glass()
+            cfg.image = image
+            cfg.baseForegroundColor = fg
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = .zero
+            button.configuration = cfg
+            button.cornerConfiguration = .capsule()
+            return
+        }
+        #endif
+
+        if backdrop == nil {
+            let mat = MarcoCircleMaterialBackdropView()
+            mat.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            mat.frame = button.bounds
+            button.insertSubview(mat, at: 0)
+            backdrop = mat
+        }
+        if #available(iOS 15.0, *) {
+            var cfg = UIButton.Configuration.plain()
+            cfg.image = image
+            cfg.baseForegroundColor = fg
+            cfg.contentInsets = .zero
+            button.configuration = cfg
+        } else {
+            button.setImage(image, for: .normal)
+            button.tintColor = fg
+            button.backgroundColor = .clear
+        }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        layoutSelectionLens(animated: false)
+        let cw = bounds.width
+        let ch = bounds.height
+        guard cw > 1.0, ch > 1.0 else { return }
+
+        let circleSize = min(Self.expandedHeight, ch)
+        let gap = Self.pillSpacing
+        let centerY = ch * 0.5
+        let rightCenterX = cw - circleSize * 0.5
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        let tabW = max(cw - circleSize - gap, 132.0)
+        tabCapsule.bounds = CGRect(x: 0, y: 0, width: tabW, height: circleSize)
+        tabCapsule.center = CGPoint(x: tabW * 0.5, y: centerY)
+
+        searchButton.bounds = CGRect(x: 0, y: 0, width: circleSize, height: circleSize)
+        searchButton.center = CGPoint(x: rightCenterX, y: centerY)
+        searchMaterialBackdrop?.frame = searchButton.bounds
+
+        logoButton.bounds = CGRect(x: 0, y: 0, width: circleSize, height: circleSize)
+        logoButton.center = CGPoint(x: rightCenterX, y: centerY)
+        logoMaterialBackdrop?.frame = logoButton.bounds
+
+        let contentParent = glassContainer.contentView
+        contentParent.bringSubviewToFront(searchButton)
+        contentParent.bringSubviewToFront(logoButton)
+
+        applyScrollMorph(progress: collapseProgress)
+        hasAppliedInitialMorph = true
+        CATransaction.commit()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            applyShadowsAndPalette()
-            updateSelectionVisuals(animated: false)
+            configureGlassCircleButtons()
+            tabCapsule.refreshAppearance()
+            rebuildLogoMenu()
         }
     }
 
-    /// Pass touches in transparent gaps cleanly through to the scroll view underneath.
+    /// Pass touches in transparent gaps cleanly through to content underneath.
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, alpha > 0.01 else { return nil }
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled else { return nil }
         if collapseProgress >= 0.5 {
-            let local = convert(point, to: collapsedCircleSurface)
-            if collapsedCircleSurface.bounds.contains(local) {
-                return collapsedCircleSurface.hitTest(local, with: event)
+            let local = convert(point, to: logoButton)
+            if !logoButton.isHidden, logoButton.isUserInteractionEnabled, logoButton.bounds.contains(local) {
+                return logoButton.hitTest(local, with: event)
             }
             return nil
         }
-        let tabPoint = convert(point, to: tabCapsuleSurface)
-        if tabCapsuleSurface.bounds.contains(tabPoint) {
-            return tabCapsuleSurface.hitTest(tabPoint, with: event)
+        let tabPt = convert(point, to: tabCapsule)
+        if !tabCapsule.isHidden, tabCapsule.isUserInteractionEnabled, tabCapsule.bounds.contains(tabPt) {
+            return tabCapsule.hitTest(tabPt, with: event)
         }
-        let searchPoint = convert(point, to: searchCircleSurface)
-        if searchCircleSurface.bounds.contains(searchPoint) {
-            return searchCircleSurface.hitTest(searchPoint, with: event)
+        let searchPt = convert(point, to: searchButton)
+        if !searchButton.isHidden, searchButton.isUserInteractionEnabled, searchButton.bounds.contains(searchPt) {
+            return searchButton.hitTest(searchPt, with: event)
         }
         return nil
     }
@@ -376,206 +1084,187 @@ public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, U
         let resolved: AppSection = AppSection.compactTabs.contains(section) ? section : .home
         selectedTab = resolved
         isSearchSelected = (section == .search)
-        if let idx = AppSection.compactTabs.firstIndex(of: resolved) {
-            scrubContinuousIndex = CGFloat(idx)
-            lastScrubIndex = idx
-        }
-        updateSelectionVisuals(animated: animated)
+        tabCapsule.setSelectedSection(resolved, animated: animated)
+        rebuildLogoMenu()
     }
 
-    public func setCollapseProgress(_ progress: CGFloat, animated: Bool) {
-        let clamped = min(max(progress, 0), 1)
-        if !animated || UIAccessibility.isReduceMotionEnabled {
-            collapseProgress = clamped
+    /// 120Hz zero-allocation scroll update called continuously inside `scrollViewDidScroll`
+    /// (both during active drag and momentum deceleration). Never spawns spring animations.
+    public func updateScrollCollapseProgress(_ rawProgress: CGFloat) {
+        let p = max(0.0, min(rawProgress, 1.0))
+        if hasAppliedInitialMorph && abs(p - collapseProgress) < 0.002 {
             return
         }
-        UIView.animate(
-            withDuration: 0.34,
-            delay: 0,
-            usingSpringWithDamping: 0.84,
-            initialSpringVelocity: 0.2,
-            options: [.allowUserInteraction, .beginFromCurrentState]
-        ) {
-            self.collapseProgress = clamped
+        if let anim = settleAnimator {
+            anim.stopAnimation(true)
+            settleAnimator = nil
         }
+        collapseProgress = p
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyScrollMorph(progress: p)
+        CATransaction.commit()
     }
 
-    // MARK: - Selection Lens & Collapse Transforms
-
-    private func applyShadowsAndPalette() {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        let shadowOpacity: Float = isDark ? 0.42 : 0.14
-        tabCapsuleSurface.layer.shadowOpacity = shadowOpacity
-        searchCircleSurface.layer.shadowOpacity = shadowOpacity
-        collapsedCircleSurface.layer.shadowOpacity = shadowOpacity
-
-        selectionLensView.backgroundColor = isDark
-            ? UIColor.white.withAlphaComponent(0.14)
-            : UIColor.black.withAlphaComponent(0.08)
-    }
-
-    private func updateSelectionVisuals(animated: Bool) {
-        let activeTint = MarcoColors.accentTint
-        let inactiveTint = MarcoColors.secondaryText
-        let activeIndex = isPanScrubbing
-            ? lastScrubIndex
-            : (AppSection.compactTabs.firstIndex(of: selectedTab) ?? 0)
-
-        for (idx, slot) in tabSlots.enumerated() {
-            let isSelected = !isSearchSelected && idx == activeIndex
-            slot.updateSelected(isSelected, tint: activeTint, inactive: inactiveTint)
+    /// Single smooth settle animation invoked ONLY when scrolling/decelerating ends or on explicit state snap.
+    public func settleCollapseProgress(_ rawTarget: CGFloat, animated: Bool) {
+        let target = max(0.0, min(rawTarget, 1.0))
+        if let anim = settleAnimator {
+            anim.stopAnimation(true)
+            settleAnimator = nil
         }
-
-        let searchColor = isSearchSelected ? activeTint : MarcoColors.primaryText
-        searchIconView.image = MarcoSymbols.image(
-            "magnifyingglass",
-            pointSize: 20,
-            weight: isSearchSelected ? .bold : .semibold,
-            hierarchicalColor: searchColor
-        )
-        searchIconView.tintColor = searchColor
-        searchCircleSurface.accessibilityTraits = isSearchSelected ? [.button, .selected] : .button
-
-        selectionLensView.alpha = isSearchSelected ? 0.0 : 1.0
-        layoutSelectionLens(animated: animated)
-    }
-
-    private func layoutSelectionLens(animated: Bool) {
-        let containerBounds = tabStackView.frame
-        guard containerBounds.width > 0, !tabSlots.isEmpty else { return }
-        let slotWidth = containerBounds.width / CGFloat(tabSlots.count)
-        let targetIndex: CGFloat
-        if isPanScrubbing {
-            targetIndex = min(max(scrubContinuousIndex, 0), CGFloat(tabSlots.count - 1))
+        if !animated || UIAccessibility.isReduceMotionEnabled || abs(target - collapseProgress) < 0.004 || window == nil {
+            collapseProgress = target
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            applyScrollMorph(progress: target)
+            CATransaction.commit()
+            return
+        }
+        collapseProgress = target
+        // Ensure target controls are unhidden before animator interpolates alpha/transform.
+        if target < 0.5 {
+            tabCapsule.isHidden = false
+            searchButton.isHidden = false
         } else {
-            targetIndex = CGFloat(AppSection.compactTabs.firstIndex(of: selectedTab) ?? 0)
+            logoButton.isHidden = false
         }
-
-        let insetX: CGFloat = 2
-        let targetFrame = CGRect(
-            x: containerBounds.minX + targetIndex * slotWidth + insetX,
-            y: containerBounds.minY,
-            width: max(slotWidth - insetX * 2, 32),
-            height: containerBounds.height
-        )
-
-        let applyFrame = {
-            self.selectionLensView.frame = targetFrame
-            self.selectionLensView.layer.cornerRadius = targetFrame.height * 0.5
-            self.selectionLensView.transform = self.isPanScrubbing
-                ? CGAffineTransform(scaleX: 1.04, y: 1.04)
-                : .identity
+        let animator = UIViewPropertyAnimator(duration: 0.26, dampingRatio: 0.88) { [weak self] in
+            guard let self = self else { return }
+            self.applyScrollMorph(progress: target, allowHiding: false)
         }
+        animator.isUserInteractionEnabled = true
+        animator.addCompletion { [weak self] position in
+            guard let self = self, position == .end else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.applyScrollMorph(progress: self.collapseProgress, allowHiding: true)
+            CATransaction.commit()
+            self.settleAnimator = nil
+        }
+        settleAnimator = animator
+        animator.startAnimation()
+    }
 
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.34,
-                delay: 0,
-                usingSpringWithDamping: 0.78,
-                initialSpringVelocity: 0.35,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: applyFrame
-            )
+    /// Backwards-compatible wrapper forwarding to `settleCollapseProgress` or `updateScrollCollapseProgress`.
+    public func setCollapseProgress(_ progress: CGFloat, animated: Bool) {
+        if animated {
+            settleCollapseProgress(progress, animated: true)
         } else {
-            applyFrame()
+            updateScrollCollapseProgress(progress)
         }
     }
 
-    private func applyCollapseTransform() {
-        let p = collapseProgress
-        let expandedAlpha = max(0, min(1, 1.0 - p * 1.45))
-        let expandedScale = 1.0 - 0.14 * p
-        let shiftX = 24.0 * p
+    // MARK: - Optical Morph Geometry
 
-        expandedGroupView.alpha = expandedAlpha
-        expandedGroupView.transform = CGAffineTransform(translationX: shiftX, y: 0)
-            .scaledBy(x: expandedScale, y: expandedScale)
-        expandedGroupView.isUserInteractionEnabled = (p < 0.5)
+    private func applyScrollMorph(progress rawProgress: CGFloat, allowHiding: Bool = true) {
+        let p = max(0.0, min(rawProgress, 1.0))
+        guard bounds.width > 1.0, logoButton.bounds.width > 1.0 else { return }
 
-        let collapsedAlpha = max(0, min(1, (p - 0.25) / 0.75))
-        let collapsedScale = 0.72 + 0.28 * p
-        collapsedCircleSurface.alpha = collapsedAlpha
-        collapsedCircleSurface.transform = CGAffineTransform(scaleX: collapsedScale, y: collapsedScale)
-        collapsedCircleSurface.isUserInteractionEnabled = (p >= 0.5)
+        let settledCollapsed = p >= 0.995
+        let settledExpanded = p <= 0.005
+        let dx = logoButton.center.x - tabCapsule.center.x
+        let tabTx = dx * p
+        let tabScaleX = max(0.08, 1.0 - 0.90 * p)
+        let tabScaleY = max(0.28, 1.0 - 0.62 * p)
+        let spinScale: CGFloat = (settledCollapsed || settledExpanded) ? 1.0 : (1.0 - 0.08 * sin(p * .pi))
+        let searchAngle: CGFloat = settledExpanded ? 0.0 : p * .pi
+        let logoAngle: CGFloat = settledCollapsed ? 0.0 : (p - 1.0) * .pi
+        let searchAlpha: CGFloat = settledCollapsed ? 0.0 : max(0.0, min(1.0, (0.62 - p) / 0.28))
+        let logoAlpha: CGFloat = settledCollapsed ? 1.0 : max(0.0, min(1.0, (p - 0.34) / 0.28))
+
+        // Animate UIGlassContainerEffect.spacing 10pt -> 0pt for genuine iOS 26 optical liquid merge.
+        glassContainer.spacing = max(0.0, Self.pillSpacing * (1.0 - p))
+
+        tabCapsule.setScrollCollapseProgress(p)
+        if allowHiding {
+            tabCapsule.isHidden = settledCollapsed
+        }
+        tabCapsule.alpha = settledCollapsed ? 0.0 : max(0.0, 1.0 - p * 1.15)
+        tabCapsule.transform = settledExpanded
+            ? .identity
+            : CGAffineTransform(translationX: tabTx, y: 0.0).scaledBy(x: tabScaleX, y: tabScaleY)
+
+        if allowHiding {
+            searchButton.isHidden = settledCollapsed
+        }
+        searchButton.alpha = searchAlpha
+        searchButton.transform = settledExpanded
+            ? .identity
+            : CGAffineTransform(rotationAngle: searchAngle).scaledBy(x: spinScale, y: spinScale)
+
+        if allowHiding {
+            logoButton.isHidden = settledExpanded
+        }
+        logoButton.alpha = logoAlpha
+        logoButton.transform = settledCollapsed
+            ? .identity
+            : CGAffineTransform(rotationAngle: logoAngle).scaledBy(x: spinScale, y: spinScale)
+
+        tabCapsule.isUserInteractionEnabled = !settledCollapsed && p < 0.35
+        searchButton.isUserInteractionEnabled = !settledCollapsed && p < 0.5
+        logoButton.isUserInteractionEnabled = settledCollapsed || p >= 0.5
     }
 
-    // MARK: - Gestures (Tap & Continuous Pan-Slide Scrubbing)
+    // MARK: - Collapsed Logo 3-Section Inline UIMenu (Aligned with MarcoLiquidGlass.swift:5216-5260)
 
-    @objc private func handleTabTapped(_ gesture: UITapGestureRecognizer) {
-        guard let slot = gesture.view as? MarcoDockTabSlotView else { return }
-        MarcoHaptics.selection()
-        MarcoSymbols.bounce(slot.iconView)
-        setSelectedTab(slot.section, animated: true)
-        onSelectTab?(slot.section)
-    }
+    public func rebuildLogoMenu() {
+        // Section 1 (.displayInline): Search
+        let searchAction = UIAction(
+            title: "搜索影片",
+            image: MarcoSymbols.image("magnifyingglass", pointSize: 15, weight: .medium)
+        ) { [weak self] _ in
+            MarcoHaptics.selection()
+            self?.onSelectSearch?()
+        }
+        let searchGroup = UIMenu(title: "", options: .displayInline, children: [searchAction])
 
-    @objc private func handleTabPan(_ gesture: UIPanGestureRecognizer) {
-        let trackBounds = tabStackView.bounds
-        guard trackBounds.width > 0, !tabSlots.isEmpty else { return }
-        let slotWidth = trackBounds.width / CGFloat(tabSlots.count)
-        let loc = gesture.location(in: tabStackView)
-        let rawContinuous = (loc.x / slotWidth) - 0.5
-        let clampedContinuous = min(max(rawContinuous, 0), CGFloat(tabSlots.count - 1))
-        let nearestIdx = min(max(Int(round(clampedContinuous)), 0), tabSlots.count - 1)
-
-        switch gesture.state {
-        case .began:
-            isPanScrubbing = true
-            isSearchSelected = false
-            scrubContinuousIndex = clampedContinuous
-            lastScrubIndex = nearestIdx
-            MarcoHaptics.light()
-            updateSelectionVisuals(animated: true)
-        case .changed:
-            scrubContinuousIndex = clampedContinuous
-            if nearestIdx != lastScrubIndex {
-                lastScrubIndex = nearestIdx
+        // Section 2 (.displayInline): 4 Primary Tabs with active checkmark state
+        let navActions: [UIAction] = AppSection.compactTabs.map { section in
+            let isSelected = (section == selectedTab)
+            let symbol = isSelected ? section.selectedSymbolName : section.symbolName
+            return UIAction(
+                title: section.title,
+                image: MarcoSymbols.image(symbol, pointSize: 15, weight: .medium),
+                state: isSelected ? .on : .off
+            ) { [weak self] _ in
+                guard let self = self else { return }
                 MarcoHaptics.selection()
+                self.setSelectedTab(section, animated: true)
+                self.settleCollapseProgress(0.0, animated: true)
+                self.onSelectTab?(section)
             }
-            updateSelectionVisuals(animated: false)
-        case .ended, .cancelled, .failed:
-            isPanScrubbing = false
-            let finalSection = tabSlots[nearestIdx].section
-            setSelectedTab(finalSection, animated: true)
-            onSelectTab?(finalSection)
-        default:
-            break
         }
+        let navGroup = UIMenu(title: "", options: .displayInline, children: navActions)
+
+        // Section 3 (.displayInline): Scroll to Top
+        let topAction = UIAction(
+            title: "回到顶部",
+            image: MarcoSymbols.image("arrow.up.to.line", pointSize: 15, weight: .medium)
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.light()
+            self.settleCollapseProgress(0.0, animated: true)
+            self.onScrollToTop?()
+        }
+        let topGroup = UIMenu(title: "", options: .displayInline, children: [topAction])
+
+        logoButton.menu = UIMenu(title: "", children: [searchGroup, navGroup, topGroup])
+        logoButton.showsMenuAsPrimaryAction = true
     }
+
+    // MARK: - Actions
 
     @objc private func handleSearchTapped() {
-        MarcoHaptics.selection()
-        MarcoSymbols.bounce(searchIconView)
+        if #available(iOS 17.0, *) {
+            searchButton.imageView?.addSymbolEffect(.bounce, options: .nonRepeating, animated: true)
+        }
+        MarcoHaptics.light()
         isSearchSelected = true
         onSelectSearch?()
     }
 
-    @objc private func handleCollapsedLogoTap() {
-        MarcoHaptics.light()
-        onCollapsedLogoTapped?()
-    }
-
-    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
-            let velocity = pan.velocity(in: tabCapsuleSurface)
-            return abs(velocity.x) > abs(velocity.y)
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-
-    // MARK: - Search Long-Press Menu (`UIContextMenuInteractionDelegate`)
-
-    public func contextMenuInteraction(
-        _ interaction: UIContextMenuInteraction,
-        configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-        guard interaction.view === searchCircleSurface else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            self?.makeSearchMenu()
-        }
-    }
-
-    // MARK: - Exact Per-Tab Long-Press Menus
+    // MARK: - Per-Tab Long-Press Shortcut Menus
 
     private func makeMenu(for section: AppSection) -> UIMenu? {
         let store = AppStateStore.shared
@@ -583,19 +1272,19 @@ public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, U
         case .home:
             let refresh = UIAction(
                 title: "刷新首页",
-                image: UIImage(systemName: "arrow.clockwise")
+                image: MarcoSymbols.image("arrow.clockwise", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.refreshHome) }
             let switchSource = UIAction(
                 title: "切换片源",
-                image: UIImage(systemName: "arrow.triangle.2.circlepath")
+                image: MarcoSymbols.image("arrow.triangle.2.circlepath", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.switchSource) }
             let switchDepot = UIAction(
                 title: "切换子仓库",
-                image: UIImage(systemName: "folder.badge.gearshape")
+                image: MarcoSymbols.image("folder.badge.gear", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.switchDepot) }
             let top = UIAction(
                 title: "回到顶部",
-                image: UIImage(systemName: "arrow.up.to.line")
+                image: MarcoSymbols.image("arrow.up.to.line", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.scrollToTop) }
             return UIMenu(title: "主页", children: [refresh, switchSource, switchDepot, top])
 
@@ -603,19 +1292,19 @@ public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, U
             let hideUnreachable = store.storage.preferences().liveHideUnreachable
             let importLive = UIAction(
                 title: "导入直播源",
-                image: UIImage(systemName: "plus.circle")
+                image: MarcoSymbols.image("plus.circle", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.importLive) }
             let manageLive = UIAction(
                 title: "管理直播源",
-                image: UIImage(systemName: "antenna.radiowaves.left.and.right")
+                image: MarcoSymbols.image("antenna.radiowaves.left.and.right", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.manageLive) }
             let refreshLive = UIAction(
                 title: "刷新频道",
-                image: UIImage(systemName: "arrow.clockwise")
+                image: MarcoSymbols.image("arrow.clockwise", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.refreshLive) }
             let toggleUnreachable = UIAction(
                 title: hideUnreachable ? "显示失效频道" : "隐藏失效频道",
-                image: UIImage(systemName: hideUnreachable ? "eye.fill" : "eye.slash"),
+                image: MarcoSymbols.image(hideUnreachable ? "eye.fill" : "eye.slash", pointSize: 15),
                 state: hideUnreachable ? .on : .off
             ) { [weak self] _ in self?.onMenuAction?(.toggleHideUnreachable) }
             return UIMenu(title: "电视直播", children: [importLive, manageLive, refreshLive, toggleUnreachable])
@@ -623,69 +1312,52 @@ public final class MarcoFloatingDockView: UIView, UIGestureRecognizerDelegate, U
         case .library:
             let fav = UIAction(
                 title: "收藏片单",
-                image: UIImage(systemName: "heart.fill")
+                image: MarcoSymbols.image("heart.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryFavorites) }
             let hist = UIAction(
                 title: "观看历史",
-                image: UIImage(systemName: "clock.fill")
+                image: MarcoSymbols.image("clock.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryHistory) }
             let dl = UIAction(
                 title: "离线下载",
-                image: UIImage(systemName: "arrow.down.circle.fill")
+                image: MarcoSymbols.image("arrow.down.circle.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryDownloads) }
             let personal = UIAction(
                 title: "个人资源库",
-                image: UIImage(systemName: "folder.fill")
+                image: MarcoSymbols.image("folder.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryPersonal) }
             let addLib = UIAction(
                 title: "+ 添加资源库",
-                image: UIImage(systemName: "plus.circle")
+                image: MarcoSymbols.image("plus.circle", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryAdd) }
             let primaryGroup = UIMenu(title: "", options: .displayInline, children: [fav, hist, dl, personal])
             return UIMenu(title: "我的片库", children: [primaryGroup, addLib])
 
         case .settings:
             let configCenter = UIAction(
-                title: "配置中心",
-                image: UIImage(systemName: "slider.horizontal.3")
+                title: "网盘配置中心",
+                image: MarcoSymbols.image("cloud.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.openConfigCenter) }
             let sources = UIAction(
                 title: "片源与订阅管理",
-                image: UIImage(systemName: "globe")
+                image: MarcoSymbols.image("globe", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.settingsSources) }
             let netdisk = UIAction(
                 title: "网盘账号",
-                image: UIImage(systemName: "cloud.fill")
+                image: MarcoSymbols.image("externaldrive.fill.badge.icloud", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.settingsNetdisk) }
             let cloudSync = UIAction(
                 title: "云同步与快传",
-                image: UIImage(systemName: "icloud.and.arrow.up")
+                image: MarcoSymbols.image("icloud.and.arrow.up", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.settingsCloudSync) }
             let aiLab = UIAction(
                 title: "AI 观影实验室",
-                image: UIImage(systemName: "sparkles")
+                image: MarcoSymbols.image("sparkles", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.settingsAiLab) }
             return UIMenu(title: "设置", children: [configCenter, sources, netdisk, cloudSync, aiLab])
 
         case .search, .discover:
             return nil
         }
-    }
-
-    private func makeSearchMenu() -> UIMenu {
-        let aggregate = UIAction(
-            title: "聚合搜索",
-            image: UIImage(systemName: "magnifyingglass")
-        ) { [weak self] _ in self?.onMenuAction?(.searchAggregate) }
-        let switchSource = UIAction(
-            title: "切换片源",
-            image: UIImage(systemName: "arrow.triangle.2.circlepath")
-        ) { [weak self] _ in self?.onMenuAction?(.searchSwitchSource) }
-        let clearHistory = UIAction(
-            title: "清空搜索历史",
-            image: UIImage(systemName: "trash"),
-            attributes: .destructive
-        ) { [weak self] _ in self?.onMenuAction?(.searchClearHistory) }
-        return UIMenu(title: "搜索", children: [aggregate, switchSource, clearHistory])
     }
 }

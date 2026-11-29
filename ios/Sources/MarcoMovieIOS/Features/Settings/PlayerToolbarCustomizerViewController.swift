@@ -25,7 +25,7 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
             id: "lines",
             title: "线路",
             subtitle: "切换不同站点或网盘播放线路",
-            symbolName: "square.3.layers.3d",
+            symbolName: "square.3.stack.3d",
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
@@ -298,6 +298,8 @@ public final class PlayerToolbarCustomizerViewController: UITableViewController 
         navigationItem.title = "自定义播放器工具栏"
         navigationItem.largeTitleDisplayMode = .never
         tableView.backgroundColor = MarcoColors.canvasBackground
+        tableView.contentInset.bottom = 24
+        tableView.verticalScrollIndicatorInsets.bottom = 24
         tableView.register(PlayerToolbarPreviewCell.self, forCellReuseIdentifier: PlayerToolbarPreviewCell.reuseIdentifier)
         tableView.isEditing = true
         tableView.allowsSelectionDuringEditing = true
@@ -413,6 +415,7 @@ public final class PlayerToolbarCustomizerViewController: UITableViewController 
             cell.detailTextLabel?.text = meta.subtitle
             cell.detailTextLabel?.font = MarcoTypography.caption
             cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+            cell.detailTextLabel?.numberOfLines = 0
             cell.imageView?.image = MarcoSymbols.image(
                 meta.symbolName,
                 pointSize: 17,
@@ -441,6 +444,7 @@ public final class PlayerToolbarCustomizerViewController: UITableViewController 
             cell.detailTextLabel?.text = meta.subtitle
             cell.detailTextLabel?.font = MarcoTypography.caption
             cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+            cell.detailTextLabel?.numberOfLines = 0
             cell.imageView?.image = MarcoSymbols.image(
                 meta.symbolName,
                 pointSize: 17,

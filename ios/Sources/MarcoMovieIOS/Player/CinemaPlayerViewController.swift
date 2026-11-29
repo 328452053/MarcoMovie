@@ -208,14 +208,14 @@ public final class CinemaPlayerViewController: UIViewController,
     private let subtitleMetaLabel = UILabel()
     private let topRightControlsStack = UIStackView()
     private let clockLabel = UILabel()
-    private let engineSwitchButton = CinemaHudPillButton(title: "AVPlayer", symbolName: "play.tv")
+    private let engineSwitchButton = CinemaHudPillButton(title: "AVPlayer", symbolName: "tv")
     private let pipButton = CinemaHudButton(symbolName: "pip.enter", pointSize: 14, diameter: 34)
     private let airplayContainer = UIView()
     private lazy var airPlayPickerView: AVRoutePickerView = avEngine.makeAirPlayRoutePickerView(
         tintColor: .white,
         activeTintColor: MarcoColors.accentTint
     )
-    private let castButton = CinemaHudButton(symbolName: "tv.badge.wifi", pointSize: 14, diameter: 34)
+    private let castButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 14, diameter: 34)
     private let moreMenuButton = CinemaHudButton(symbolName: "ellipsis.circle", pointSize: 15, diameter: 34)
     private var lastCompactHudLayout: Bool?
 
@@ -242,7 +242,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let bottomActionsScroll = UIScrollView()
     private let bottomActionsStack = UIStackView()
     private let nextEpisodeButton = CinemaHudPillButton(title: "下一集", symbolName: "forward.end.fill")
-    private let speedButton = CinemaHudPillButton(title: "1.0x", symbolName: "gauge.medium")
+    private let speedButton = CinemaHudPillButton(title: "1.0x", symbolName: "speedometer")
     private let episodesButton = CinemaHudPillButton(title: "选集", symbolName: "list.bullet.rectangle")
     private let linesButton = CinemaHudPillButton(title: "线路", symbolName: "arrow.triangle.branch")
     private let danmakuToggleButton = CinemaHudPillButton(title: "弹幕", symbolName: "captions.bubble")
@@ -1950,7 +1950,7 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             title = (activeEngineMode == .mpv) ? "libmpv" : "AVPlayer"
         }
-        let symbol = (activeEngineMode == .mpv) ? "cpu" : "play.tv"
+        let symbol = (activeEngineMode == .mpv) ? "cpu" : "tv"
         engineSwitchButton.setContent(title: title, symbolName: symbol)
         if animated, let iconView = engineSwitchButton.iconView {
             MarcoSymbols.bounce(iconView)
@@ -2072,7 +2072,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func applyPlaybackRate(_ rate: Float, persist: Bool) {
         let clamped = max(0.5, min(rate, 3.0))
         currentRate = clamped
-        speedButton.setContent(title: Self.formatRate(clamped), symbolName: "gauge.medium")
+        speedButton.setContent(title: Self.formatRate(clamped), symbolName: "speedometer")
         if !context.demoPreviewMode {
             if activeEngineMode == .avplayer {
                 avEngine.setRate(clamped)
@@ -2460,6 +2460,7 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !context.video.poster.isEmpty else { return }
         posterImageToken = PosterImageLoader.shared.loadImage(
             urlString: context.video.poster,
+            headers: context.site?.headers ?? [:],
             isPrivate: context.isPrivate
         ) { [weak self] image in
             guard let self = self, let img = image else { return }
@@ -2487,7 +2488,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         speedButton.menu = UIMenu(title: "播放倍速", children: speedActions)
-        speedButton.setContent(title: Self.formatRate(currentRate), symbolName: "gauge.medium")
+        speedButton.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
 
         // 2. Lines switcher menu
         if lines.count > 1 {
@@ -2516,7 +2517,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             trackSubmenus.append(UIMenu(title: "音轨", options: .displayInline, children: audioActions))
         }
-        var subActions: [UIAction] = [
+        var subActions: [UIMenuElement] = [
             UIAction(
                 title: "关闭字幕",
                 state: subtitleTracks.allSatisfy({ !$0.isSelected }) ? .on : .off
@@ -2551,7 +2552,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let vocalMenu = UIMenu(
             title: "影院人声增强",
-            image: MarcoSymbols.image("person.wave.2", pointSize: 14),
+            image: MarcoSymbols.image("waveform", pointSize: 14),
             children: VocalLoudnessPreset.allCases.map { preset in
                 UIAction(title: preset.labelZh, state: vocalLoudness == preset ? .on : .off) { [weak self] _ in
                     self?.applyVocalLoudness(preset)
@@ -2561,7 +2562,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let hdrMenu = UIMenu(
             title: "HDR 色调映射",
-            image: MarcoSymbols.image("sparkles.tv", pointSize: 14),
+            image: MarcoSymbols.image("tv", pointSize: 14),
             children: IosHdrToneMappingMode.allCases.map { mode in
                 UIAction(title: mode.labelZh, state: hdrToneMapping == mode ? .on : .off) { [weak self] _ in
                     self?.applyHdrToneMapping(mode)

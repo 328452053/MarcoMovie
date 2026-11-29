@@ -121,12 +121,18 @@ private final class CastAvatarItemCell: UICollectionViewCell {
         updateSurfaceStyle()
     }
 
+    private var lastShadowBounds: CGRect = .zero
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         monogramGradientLayer.frame = avatarRingView.bounds
-        avatarShadowView.layer.shadowPath = UIBezierPath(ovalIn: avatarShadowView.bounds).cgPath
+        let sBounds = avatarShadowView.bounds
+        if sBounds != lastShadowBounds && sBounds.width > 0 && sBounds.height > 0 {
+            lastShadowBounds = sBounds
+            avatarShadowView.layer.shadowPath = UIBezierPath(ovalIn: sBounds).cgPath
+        }
         CATransaction.commit()
     }
 

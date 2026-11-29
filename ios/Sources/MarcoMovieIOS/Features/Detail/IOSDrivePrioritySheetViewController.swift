@@ -34,7 +34,7 @@ public final class IOSDrivePrioritySheetViewController: UIViewController, UITabl
 
         var symbolName: String {
             switch self {
-            case .original: return "sparkles.tv.fill"
+            case .original: return "tv.fill"
             case .auto: return "wand.and.stars"
             case .smooth: return "bolt.horizontal.circle.fill"
             }

@@ -782,7 +782,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             let folderFlag = vid.tag == ExternalMediaLibraryDispatcher.folderTag
             title = vid.title
             subtitle = folderFlag ? "目录" : (vid.remarks.isEmpty ? vid.year : vid.remarks)
-            symbol = folderFlag ? "folder.fill" : (vid.title.lowercased().hasSuffix(".iso") ? "opticaldisc.fill" : "play.rectangle.fill")
+            symbol = folderFlag ? "folder.fill" : (vid.title.lowercased().hasSuffix(".iso") ? "opticaldisc" : "play.rectangle.fill")
             isFolder = folderFlag
             thumbUrl = vid.poster
         }

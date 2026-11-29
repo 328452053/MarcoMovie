@@ -950,107 +950,156 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil
     ) async throws -> SiteHomePayload {
         let site = materializeEffectiveSite(rawSite)
+        var payload: SiteHomePayload
+        var isClassicMacCms = false
+
         if site.isExternalMediaLibrary, let storage = storage {
-            return try await ExternalMediaLibraryDispatcher.home(site: site, storage: storage, session: session)
-        }
-        if site.isM3uVodApi {
+            payload = try await ExternalMediaLibraryDispatcher.home(site: site, storage: storage, session: session)
+        } else if site.isM3uVodApi {
             let raw = try await loadM3uVodPayload(site: site)
             let (cats, listing) = try CmsParser.parseM3uVodHome(raw, origin: m3uOrigin(for: site))
-            return SiteHomePayload(categories: cats, listing: listing)
-        }
-        if site.isCatPaw {
+            payload = SiteHomePayload(categories: cats, listing: listing)
+        } else if site.isCatPaw {
             let raw = try await catpawHost.callEndpoint(
                 path: "/home",
                 body: ["site": sitePayloadDict(site)],
                 storage: storage
             )
-            let listing = try CmsParser.parseListing(raw)
-            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: listing, filters: CmsParser.parseFilters(raw))
-        }
-        if site.isPythonSource {
+            let categories = CmsParser.parseCategories(raw)
+            let parsedFilters = CmsParser.parseFilters(raw)
+            var listing = try CmsParser.parseListing(raw)
+            if listing.videos.isEmpty,
+               let vodRaw = try? await catpawHost.callEndpoint(
+                   path: "/homeVod",
+                   body: ["site": sitePayloadDict(site)],
+                   storage: storage
+               ),
+               let vodListing = try? CmsParser.parseListing(vodRaw),
+               !vodListing.videos.isEmpty
+            {
+                listing = vodListing
+            }
+            payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
+        } else if site.isPythonSource {
             let src = try await loadPythonSource(for: site)
-            return try await pythonHost.homeContent(site: site, scriptSource: src)
-        }
-        if site.isCspRuleEngine {
-            return try await CspRuleEngines.homeContent(site: site, fetchText: makeTextFetcher())
-        }
-        if site.isWoggSource {
-            return try await woggSource.homeContent(
+            payload = try await pythonHost.homeContent(site: site, scriptSource: src)
+        } else if site.isCspRuleEngine {
+            payload = try await CspRuleEngines.homeContent(site: site, fetchText: makeTextFetcher())
+        } else if site.isWoggSource {
+            payload = try await woggSource.homeContent(
                 site: site,
                 fetchText: makeTextFetcher(),
                 fetchBytes: makeBytesFetcher()
             )
-        }
-        if site.isWoggNetdiskSource {
-            return try await woggNetdiskSource.homeContent(site: site)
-        }
-        if site.isCspBridgeBuiltin {
+        } else if site.isWoggNetdiskSource {
+            payload = try await woggNetdiskSource.homeContent(site: site)
+        } else if site.isCspBridgeBuiltin {
             let result = try await cspBridge.homeContent(site: site)
             let listing = CmsListing(page: 1, pageCount: 1, videos: result.videos, filters: result.filters)
-            return SiteHomePayload(categories: result.categories, listing: listing, filters: result.filters)
-        }
-        if site.hasQuickJsAdapter {
+            payload = SiteHomePayload(categories: result.categories, listing: listing, filters: result.filters)
+        } else if site.hasQuickJsAdapter {
             switch try await getOrCreateScriptHost(for: site) {
-            case .js(let host): return try await host.homeContent(filter: true)
-            case .drpy(let host): return try await host.homeContent(filter: true)
+            case .js(let host): payload = try await host.homeContent(filter: true)
+            case .drpy(let host): payload = try await host.homeContent(filter: true)
             }
-        }
-        if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+        } else if let storage = storage, SpiderPluginRegistry.shared.canGatewayHandle(site) || (!site.supported && storage.spiderGatewayConfig().isActive) {
+            let gwConfig = storage.spiderGatewayConfig()
             let raw = try await gatewayClient.invoke(
-                config: storage.spiderGatewayConfig(),
+                config: gwConfig,
                 site: site,
                 action: "home",
                 params: ["filter": true]
             )
-            let listing = try CmsParser.parseListing(raw)
-            return SiteHomePayload(categories: CmsParser.parseCategories(raw), listing: listing, filters: CmsParser.parseFilters(raw))
-        }
-
-        guard site.supported else {
-            throw MarcoError.unsupportedSite(site.unsupportedReason)
-        }
-
-        if site.type == 4 {
-            let body = try await fetchT4Text(site: site, params: [:])
-            var categories = CmsParser.parseCategories(body)
-            let parsedFilters = CmsParser.parseFilters(body)
-            var listing = try CmsParser.parseListing(body)
-            if listing.videos.isEmpty, let firstCat = categories.first {
-                let firstListing = try await fetchCategory(site: site, categoryId: firstCat.id, page: 1, storage: storage)
-                listing = firstListing
-            }
-            if categories.isEmpty && !listing.videos.isEmpty {
-                categories = [CmsCategory(id: "all", name: "精选")]
-            }
-            return SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
-        }
-
-        let catUrl = appendQuery(site.api, params: ["ac": "list"])
-        let catBody = try await fetchText(from: catUrl, headers: site.headers)
-        var categories = CmsParser.parseCategories(catBody)
-
-        let primaryAc = (site.type == 0) ? "videolist" : "detail"
-        let secondaryAc = (site.type == 0) ? "detail" : "videolist"
-        var listing = CmsListing()
-        for ac in [primaryAc, secondaryAc] {
-            let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
-            if let body = try? await fetchText(from: u, headers: site.headers),
-               let parsed = try? CmsParser.parseListing(body),
-               !parsed.videos.isEmpty
+            let categories = CmsParser.parseCategories(raw)
+            let parsedFilters = CmsParser.parseFilters(raw)
+            var listing = try CmsParser.parseListing(raw)
+            if listing.videos.isEmpty,
+               let vodRaw = try? await gatewayClient.invoke(
+                   config: gwConfig,
+                   site: site,
+                   action: "homeVod",
+                   params: [:]
+               ),
+               let vodListing = try? CmsParser.parseListing(vodRaw),
+               !vodListing.videos.isEmpty
             {
-                listing = parsed
-                break
+                listing = vodListing
+            }
+            payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
+        } else {
+            guard site.supported else {
+                throw MarcoError.unsupportedSite(site.unsupportedReason)
+            }
+
+            if site.type == 4 {
+                let body = try await fetchT4Text(site: site, params: [:])
+                let categories = CmsParser.parseCategories(body)
+                let parsedFilters = CmsParser.parseFilters(body)
+                let listing = try CmsParser.parseListing(body)
+                payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
+            } else {
+                isClassicMacCms = true
+                let catUrl = appendQuery(site.api, params: ["ac": "list"])
+                let catBody = try await fetchText(from: catUrl, headers: site.headers)
+                let categories = CmsParser.parseCategories(catBody)
+
+                let primaryAc = (site.type == 0) ? "videolist" : "detail"
+                let secondaryAc = (site.type == 0) ? "detail" : "videolist"
+                var listing = CmsListing()
+                for ac in [primaryAc, secondaryAc] {
+                    let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
+                    if let body = try? await fetchText(from: u, headers: site.headers),
+                       let parsed = try? CmsParser.parseListing(body),
+                       !parsed.videos.isEmpty
+                    {
+                        listing = parsed
+                        break
+                    }
+                }
+                if listing.videos.isEmpty {
+                    try CmsParser.validateCmsJsonEnvelope(catBody)
+                    listing = try CmsParser.parseListing(catBody)
+                }
+                payload = SiteHomePayload(categories: categories, listing: listing, filters: listing.filters)
             }
         }
-        if listing.videos.isEmpty {
-            try CmsParser.validateCmsJsonEnvelope(catBody)
-            listing = try CmsParser.parseListing(catBody)
+
+        // Unified post-fetch fallback: if home returned categories but empty videos,
+        // probe the first category (and second category for spider/script/T4/external adapters)
+        // without throwing if the fallback itself fails.
+        if !site.isM3uVodApi && payload.listing.videos.isEmpty && !payload.categories.isEmpty {
+            let maxCategoryProbes = isClassicMacCms ? 1 : min(2, payload.categories.count)
+            for idx in 0..<maxCategoryProbes {
+                let catId = payload.categories[idx].id.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !catId.isEmpty else { continue }
+                if var catListing = try? await fetchCategory(
+                    site: site,
+                    categoryId: catId,
+                    page: 1,
+                    filters: [:],
+                    storage: storage
+                ), !catListing.videos.isEmpty {
+                    if catListing.filters.isEmpty && !payload.filters.isEmpty {
+                        catListing.filters = payload.filters
+                    }
+                    payload = SiteHomePayload(
+                        categories: payload.categories,
+                        listing: catListing,
+                        filters: payload.filters.isEmpty ? catListing.filters : payload.filters
+                    )
+                    break
+                }
+            }
         }
 
-        if categories.isEmpty && !listing.videos.isEmpty {
-            categories = [CmsCategory(id: "all", name: "精选")]
+        if payload.categories.isEmpty && !payload.listing.videos.isEmpty {
+            payload = SiteHomePayload(
+                categories: [CmsCategory(id: "all", name: "精选")],
+                listing: payload.listing,
+                filters: payload.filters
+            )
         }
-        return SiteHomePayload(categories: categories, listing: listing, filters: listing.filters)
+        return payload
     }
 
     public func fetchCategory(
@@ -1579,6 +1628,25 @@ public final class CmsClient: @unchecked Sendable {
         return video
     }
 
+    private static let trailerOrClipRegex = try! NSRegularExpression(
+        pattern: #"(?:预告|先导片|花絮|特辑|片花|剪辑|解说|速看|陪看|纯享|彩蛋|\b(?:trailer|teaser|clip|preview|pv)\b)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func looksLikeTrailerOrClip(title: String, remarks: String) -> Bool {
+        let combined = "\(title) \(remarks)"
+        return trailerOrClipRegex.firstMatch(in: combined, range: NSRange(combined.startIndex..., in: combined)) != nil
+    }
+
+    private struct RankedProbeCandidate: Sendable {
+        let site: CmsSite
+        let siteOrder: Int
+        let hitIndex: Int
+        let video: CmsVideo
+        let titleMatchScore: Int
+        let exactYearMatch: Bool
+    }
+
     /// Resolves a Douban (`msearch:`) or virtual curated video across the user's enabled playable sites.
     public func fetchPlayableDetailAcrossSites(
         video: CmsVideo,
@@ -1588,6 +1656,7 @@ public final class CmsClient: @unchecked Sendable {
         let query = CspBridge.searchTitleForVideo(video)
         guard !query.isEmpty else { return nil }
         let targetIdentity = WorkAggregationService.extractIdentity(from: video)
+        let targetIsTrailerOrClip = Self.looksLikeTrailerOrClip(title: video.title, remarks: video.remarks)
         let searchableSites = sites.filter {
             $0.supported
                 && $0.searchable
@@ -1598,12 +1667,13 @@ public final class CmsClient: @unchecked Sendable {
         }
         guard !searchableSites.isEmpty else { return nil }
 
-        let candidates = await withTaskGroup(of: [(CmsSite, CmsVideo)].self) { group -> [(CmsSite, CmsVideo)] in
+        let candidates = await withTaskGroup(of: [RankedProbeCandidate].self) { group -> [RankedProbeCandidate] in
             var idx = 0
             let maxConcurrency = 4
             let cappedSites = Array(searchableSites.prefix(12))
             func enqueue() {
                 guard idx < cappedSites.count else { return }
+                let siteOrder = idx
                 let site = cappedSites[idx]
                 idx += 1
                 group.addTask { [weak self] in
@@ -1611,15 +1681,57 @@ public final class CmsClient: @unchecked Sendable {
                     guard let hits = try? await self.search(site: site, keyword: query, page: 1, storage: storage) else {
                         return []
                     }
-                    return hits.compactMap { hit -> (CmsSite, CmsVideo)? in
+                    var matched: [RankedProbeCandidate] = []
+                    var seenIds = Set<String>()
+                    for (hitIdx, hit) in hits.enumerated() {
+                        guard !Self.isGenericPlaceholderVodId(hit.id),
+                              seenIds.insert(hit.id).inserted
+                        else { continue }
+
                         let candId = WorkAggregationService.extractIdentity(from: hit)
-                        guard WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) else { return nil }
-                        return (site, hit)
+                        guard targetIdentity.workForm == candId.workForm else { continue }
+                        if !targetIsTrailerOrClip && Self.looksLikeTrailerOrClip(title: hit.title, remarks: hit.remarks) {
+                            continue
+                        }
+
+                        var exactYearMatch = false
+                        if let y1 = targetIdentity.year, let y2 = candId.year {
+                            guard abs(y1 - y2) <= 1 else { continue }
+                            exactYearMatch = (y1 == y2)
+                        }
+
+                        let sameIdentity = WorkAggregationService.isSameWorkIdentity(targetIdentity, candId)
+                        let rawTitleScore = CuratedDiscoveryService.titleMatchScore(
+                            targetTitle: query,
+                            candidateTitle: hit.title
+                        )
+                        if !sameIdentity {
+                            guard rawTitleScore >= 80 else { continue }
+                            if let s1 = targetIdentity.seasonNumber,
+                               let s2 = candId.seasonNumber,
+                               s1 != s2
+                            {
+                                continue
+                            }
+                        }
+
+                        let effectiveScore = sameIdentity ? max(rawTitleScore, 95) : rawTitleScore
+                        matched.append(
+                            RankedProbeCandidate(
+                                site: site,
+                                siteOrder: siteOrder,
+                                hitIndex: hitIdx,
+                                video: hit,
+                                titleMatchScore: effectiveScore,
+                                exactYearMatch: exactYearMatch
+                            )
+                        )
                     }
+                    return matched
                 }
             }
             for _ in 0..<min(maxConcurrency, cappedSites.count) { enqueue() }
-            var collected: [(CmsSite, CmsVideo)] = []
+            var collected: [RankedProbeCandidate] = []
             for await batch in group {
                 collected.append(contentsOf: batch)
                 enqueue()
@@ -1627,12 +1739,51 @@ public final class CmsClient: @unchecked Sendable {
             return collected
         }
 
-        for (site, hit) in candidates.prefix(6) {
-            if let detail = try? await fetchDetail(site: site, video: hit, storage: storage),
+        func compareCandidates(_ lhs: RankedProbeCandidate, _ rhs: RankedProbeCandidate) -> Bool {
+            if lhs.titleMatchScore != rhs.titleMatchScore {
+                return lhs.titleMatchScore > rhs.titleMatchScore
+            }
+            if lhs.exactYearMatch != rhs.exactYearMatch {
+                return lhs.exactYearMatch && !rhs.exactYearMatch
+            }
+            if lhs.siteOrder != rhs.siteOrder {
+                return lhs.siteOrder < rhs.siteOrder
+            }
+            return lhs.hitIndex < rhs.hitIndex
+        }
+
+        var bucketsBySite: [Int: [RankedProbeCandidate]] = [:]
+        for cand in candidates {
+            bucketsBySite[cand.siteOrder, default: []].append(cand)
+        }
+        for key in bucketsBySite.keys {
+            bucketsBySite[key]?.sort(by: compareCandidates)
+        }
+
+        // Round-robin interleave across sites so a single site returning multiple dead entries
+        // never starves other sites within the detail probe budget.
+        let orderedSiteKeys = bucketsBySite.keys.sorted()
+        let maxDepth = bucketsBySite.values.map(\.count).max() ?? 0
+        var diversified: [RankedProbeCandidate] = []
+        diversified.reserveCapacity(min(candidates.count, 8))
+        for round in 0..<maxDepth {
+            var roundSlice: [RankedProbeCandidate] = []
+            for siteKey in orderedSiteKeys {
+                if let bucket = bucketsBySite[siteKey], round < bucket.count {
+                    roundSlice.append(bucket[round])
+                }
+            }
+            roundSlice.sort(by: compareCandidates)
+            diversified.append(contentsOf: roundSlice)
+            if diversified.count >= 8 { break }
+        }
+
+        for cand in diversified.prefix(8) {
+            if let detail = try? await fetchDetail(site: cand.site, video: cand.video, storage: storage),
                detail.lines.contains(where: { !$0.episodes.isEmpty })
             {
                 let merged = mergeVideoFallback(primary: detail, fallback: video)
-                return (site, merged)
+                return (cand.site, merged)
             }
         }
         return nil

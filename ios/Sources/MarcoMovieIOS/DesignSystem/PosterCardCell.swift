@@ -15,6 +15,7 @@ public struct PosterCardModel: Hashable, Sendable {
     public let headers: [String: String]
     public let isPrivate: Bool
     public let progressFraction: Double?
+    public let year: String?
 
     public init(
         id: String,
@@ -25,7 +26,8 @@ public struct PosterCardModel: Hashable, Sendable {
         posterURL: String? = nil,
         headers: [String: String] = [:],
         isPrivate: Bool = false,
-        progressFraction: Double? = nil
+        progressFraction: Double? = nil,
+        year: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -36,13 +38,15 @@ public struct PosterCardModel: Hashable, Sendable {
         self.headers = headers
         self.isPrivate = isPrivate
         self.progressFraction = progressFraction
+        self.year = year
     }
 }
 
 // MARK: - Vertical 2:3 Poster Card Cell
 
 /// Clean 2:3 vertical cinema poster cell with full-bleed continuous-corner artwork,
-/// understated translucent badge pill, optional bottom playback progress bar,
+/// zero-blur lightweight capsule badges, self-sizing `MarcoScrimOverlayView`,
+/// sync memory cache fast-path (no flash on scroll), optional bottom playback progress bar,
 /// crisp 2-line title + 1-line subtitle, highlight spring animation, and iPad pointer lift.
 public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     public static let reuseIdentifier = "PosterCardCell"
@@ -50,24 +54,30 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
     private let shadowContainerView = UIView()
     private let posterContainerView = UIView()
     private let posterImageView = UIImageView()
-    private let bottomScrimLayer = CAGradientLayer()
+    private let bottomScrimView = MarcoScrimOverlayView(
+        colors: [.clear, UIColor.black.withAlphaComponent(0.62)],
+        locations: [0.45, 1.0]
+    )
 
-    private let badgeContainerView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let badgeContainerView = UIView()
     private let badgeLabel = UILabel()
 
-    private let ratingContainerView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let ratingContainerView = UIView()
     private let ratingStarView = UIImageView()
     private let ratingLabel = UILabel()
 
     private let progressTrackView = UIView()
     private let progressFillView = UIView()
     private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var ratingBottomWithProgressConstraint: NSLayoutConstraint?
+    private var ratingBottomNoProgressConstraint: NSLayoutConstraint?
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
 
     private var imageToken: PosterImageLoadToken?
     private var currentModelID: String?
+    private var lastShadowBounds: CGRect = .zero
 
     /// Source view used by `MarcoZoomTransitionHelper` on iOS 18+ to zoom smoothly out of the poster.
     public var zoomSourceView: UIView {
@@ -107,17 +117,16 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         posterImageView.clipsToBounds = true
         posterContainerView.addSubview(posterImageView)
 
-        bottomScrimLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.62).cgColor,
-        ]
-        bottomScrimLayer.locations = [0.45, 1.0]
-        bottomScrimLayer.isHidden = true
-        posterContainerView.layer.addSublayer(bottomScrimLayer)
+        bottomScrimView.translatesAutoresizingMaskIntoConstraints = false
+        bottomScrimView.isHidden = true
+        posterContainerView.addSubview(bottomScrimView)
 
-        // Subtle top-right badge pill
+        // Lightweight translucent top-right badge capsule (zero offscreen Gaussian blur)
         badgeContainerView.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainerView.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
         badgeContainerView.applyContinuousCorners(7)
+        badgeContainerView.layer.borderWidth = 0.5
+        badgeContainerView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         badgeContainerView.isHidden = true
         posterContainerView.addSubview(badgeContainerView)
 
@@ -125,11 +134,14 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         badgeLabel.font = MarcoTypography.badge
         badgeLabel.textColor = .white
         badgeLabel.lineBreakMode = .byTruncatingTail
-        badgeContainerView.contentView.addSubview(badgeLabel)
+        badgeContainerView.addSubview(badgeLabel)
 
-        // Subtle bottom-left rating pill
+        // Lightweight translucent bottom-left rating capsule (zero offscreen Gaussian blur)
         ratingContainerView.translatesAutoresizingMaskIntoConstraints = false
+        ratingContainerView.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
         ratingContainerView.applyContinuousCorners(7)
+        ratingContainerView.layer.borderWidth = 0.5
+        ratingContainerView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         ratingContainerView.isHidden = true
         posterContainerView.addSubview(ratingContainerView)
 
@@ -141,12 +153,12 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             hierarchicalColor: MarcoColors.ratingGold
         )
         ratingStarView.contentMode = .scaleAspectFit
-        ratingContainerView.contentView.addSubview(ratingStarView)
+        ratingContainerView.addSubview(ratingStarView)
 
         ratingLabel.translatesAutoresizingMaskIntoConstraints = false
         ratingLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .semibold, textStyle: .caption2)
         ratingLabel.textColor = .white
-        ratingContainerView.contentView.addSubview(ratingLabel)
+        ratingContainerView.addSubview(ratingLabel)
 
         // Optional bottom playback progress bar
         progressTrackView.translatesAutoresizingMaskIntoConstraints = false
@@ -184,6 +196,11 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
         progressFillWidthConstraint = widthConstraint
 
+        let ratingWithProgress = ratingContainerView.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -6)
+        let ratingNoProgress = ratingContainerView.bottomAnchor.constraint(equalTo: posterContainerView.bottomAnchor, constant: -8)
+        ratingBottomWithProgressConstraint = ratingWithProgress
+        ratingBottomNoProgressConstraint = ratingNoProgress
+
         NSLayoutConstraint.activate([
             shadowContainerView.topAnchor.constraint(equalTo: contentView.topAnchor),
             shadowContainerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -200,27 +217,32 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             posterImageView.trailingAnchor.constraint(equalTo: posterContainerView.trailingAnchor),
             posterImageView.bottomAnchor.constraint(equalTo: posterContainerView.bottomAnchor),
 
+            bottomScrimView.topAnchor.constraint(equalTo: posterContainerView.topAnchor),
+            bottomScrimView.leadingAnchor.constraint(equalTo: posterContainerView.leadingAnchor),
+            bottomScrimView.trailingAnchor.constraint(equalTo: posterContainerView.trailingAnchor),
+            bottomScrimView.bottomAnchor.constraint(equalTo: posterContainerView.bottomAnchor),
+
             badgeContainerView.topAnchor.constraint(equalTo: posterContainerView.topAnchor, constant: 8),
             badgeContainerView.trailingAnchor.constraint(equalTo: posterContainerView.trailingAnchor, constant: -8),
             badgeContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: posterContainerView.leadingAnchor, constant: 8),
 
-            badgeLabel.topAnchor.constraint(equalTo: badgeContainerView.contentView.topAnchor, constant: 3),
-            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainerView.contentView.bottomAnchor, constant: -3),
-            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainerView.contentView.leadingAnchor, constant: 6.5),
-            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainerView.contentView.trailingAnchor, constant: -6.5),
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainerView.topAnchor, constant: 3),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainerView.bottomAnchor, constant: -3),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainerView.leadingAnchor, constant: 6.5),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainerView.trailingAnchor, constant: -6.5),
 
             ratingContainerView.leadingAnchor.constraint(equalTo: posterContainerView.leadingAnchor, constant: 8),
-            ratingContainerView.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -6),
+            ratingNoProgress,
 
-            ratingStarView.leadingAnchor.constraint(equalTo: ratingContainerView.contentView.leadingAnchor, constant: 5.5),
-            ratingStarView.centerYAnchor.constraint(equalTo: ratingContainerView.contentView.centerYAnchor),
+            ratingStarView.leadingAnchor.constraint(equalTo: ratingContainerView.leadingAnchor, constant: 5.5),
+            ratingStarView.centerYAnchor.constraint(equalTo: ratingContainerView.centerYAnchor),
             ratingStarView.widthAnchor.constraint(equalToConstant: 10),
             ratingStarView.heightAnchor.constraint(equalToConstant: 10),
 
             ratingLabel.leadingAnchor.constraint(equalTo: ratingStarView.trailingAnchor, constant: 3),
-            ratingLabel.trailingAnchor.constraint(equalTo: ratingContainerView.contentView.trailingAnchor, constant: -6),
-            ratingLabel.topAnchor.constraint(equalTo: ratingContainerView.contentView.topAnchor, constant: 3),
-            ratingLabel.bottomAnchor.constraint(equalTo: ratingContainerView.contentView.bottomAnchor, constant: -3),
+            ratingLabel.trailingAnchor.constraint(equalTo: ratingContainerView.trailingAnchor, constant: -6),
+            ratingLabel.topAnchor.constraint(equalTo: ratingContainerView.topAnchor, constant: 3),
+            ratingLabel.bottomAnchor.constraint(equalTo: ratingContainerView.bottomAnchor, constant: -3),
 
             progressTrackView.leadingAnchor.constraint(equalTo: posterContainerView.leadingAnchor, constant: 8),
             progressTrackView.trailingAnchor.constraint(equalTo: posterContainerView.trailingAnchor, constant: -8),
@@ -247,14 +269,14 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bottomScrimLayer.frame = posterContainerView.bounds
-        shadowContainerView.layer.shadowPath = UIBezierPath(
-            roundedRect: shadowContainerView.bounds,
-            cornerRadius: MarcoRadii.poster
-        ).cgPath
-        CATransaction.commit()
+        let shadowBounds = shadowContainerView.bounds
+        if shadowBounds != lastShadowBounds && shadowBounds.width > 0 && shadowBounds.height > 0 {
+            lastShadowBounds = shadowBounds
+            shadowContainerView.layer.shadowPath = UIBezierPath(
+                roundedRect: shadowBounds,
+                cornerRadius: MarcoRadii.poster
+            ).cgPath
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -277,11 +299,14 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         imageToken?.cancel()
         imageToken = nil
         currentModelID = nil
+        shadowContainerView.transform = .identity
         posterImageView.image = nil
         badgeContainerView.isHidden = true
         ratingContainerView.isHidden = true
         progressTrackView.isHidden = true
-        bottomScrimLayer.isHidden = true
+        ratingBottomWithProgressConstraint?.isActive = false
+        ratingBottomNoProgressConstraint?.isActive = true
+        bottomScrimView.isHidden = true
         titleLabel.text = nil
         subtitleLabel.text = nil
     }
@@ -290,6 +315,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         imageToken?.cancel()
         imageToken = nil
         currentModelID = model.id
+        shadowContainerView.transform = .identity
 
         titleLabel.text = model.title
         if let subtitle = model.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
@@ -334,7 +360,21 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             hasProgress = false
         }
 
-        bottomScrimLayer.isHidden = !(hasProgress || hasRating)
+        ratingBottomWithProgressConstraint?.isActive = hasProgress
+        ratingBottomNoProgressConstraint?.isActive = !hasProgress
+        bottomScrimView.isHidden = !(hasProgress || hasRating)
+
+        // Synchronous memory cache fast-path: skip placeholder & cross-dissolve flash on instant hits.
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year
+        ) {
+            posterImageView.image = cached
+            return
+        }
 
         // Instant editorial studio placeholder prevents gray boxes during load or missing artwork.
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
@@ -350,7 +390,10 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: model.posterURL,
             headers: model.headers,
-            isPrivate: model.isPrivate
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            maxPixelDimension: 720
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID, let image = image else { return }
             if UIAccessibility.isReduceMotionEnabled {
@@ -411,23 +454,29 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
     private let shadowContainerView = UIView()
     private let artworkContainerView = UIView()
     private let artworkImageView = UIImageView()
-    private let bottomScrimLayer = CAGradientLayer()
+    private let bottomScrimView = MarcoScrimOverlayView(
+        colors: [.clear, UIColor.black.withAlphaComponent(0.64)],
+        locations: [0.42, 1.0]
+    )
 
-    private let badgeContainerView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let badgeContainerView = UIView()
     private let badgeLabel = UILabel()
 
-    private let playGlyphContainer = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let playGlyphContainer = UIView()
     private let playGlyphView = UIImageView()
 
     private let progressTrackView = UIView()
     private let progressFillView = UIView()
     private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var playGlyphBottomWithProgressConstraint: NSLayoutConstraint?
+    private var playGlyphBottomNoProgressConstraint: NSLayoutConstraint?
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
 
     private var imageToken: PosterImageLoadToken?
     private var currentModelID: String?
+    private var lastShadowBounds: CGRect = .zero
 
     public var zoomSourceView: UIView {
         artworkContainerView
@@ -473,16 +522,16 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         artworkImageView.clipsToBounds = true
         artworkContainerView.addSubview(artworkImageView)
 
-        bottomScrimLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.64).cgColor,
-        ]
-        bottomScrimLayer.locations = [0.42, 1.0]
-        bottomScrimLayer.isHidden = true
-        artworkContainerView.layer.addSublayer(bottomScrimLayer)
+        bottomScrimView.translatesAutoresizingMaskIntoConstraints = false
+        bottomScrimView.isHidden = true
+        artworkContainerView.addSubview(bottomScrimView)
 
+        // Lightweight translucent badge capsule (zero offscreen Gaussian blur)
         badgeContainerView.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainerView.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
         badgeContainerView.applyContinuousCorners(8)
+        badgeContainerView.layer.borderWidth = 0.5
+        badgeContainerView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         badgeContainerView.isHidden = true
         artworkContainerView.addSubview(badgeContainerView)
 
@@ -490,17 +539,21 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         badgeLabel.font = MarcoTypography.badge
         badgeLabel.textColor = .white
         badgeLabel.lineBreakMode = .byTruncatingTail
-        badgeContainerView.contentView.addSubview(badgeLabel)
+        badgeContainerView.addSubview(badgeLabel)
 
+        // Lightweight translucent play chip (zero offscreen Gaussian blur)
         playGlyphContainer.translatesAutoresizingMaskIntoConstraints = false
+        playGlyphContainer.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
         playGlyphContainer.applyContinuousCorners(16)
+        playGlyphContainer.layer.borderWidth = 0.5
+        playGlyphContainer.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
         playGlyphContainer.isHidden = true
         artworkContainerView.addSubview(playGlyphContainer)
 
         playGlyphView.translatesAutoresizingMaskIntoConstraints = false
         playGlyphView.image = MarcoSymbols.image("play.fill", pointSize: 12, weight: .semibold, hierarchicalColor: .white)
         playGlyphView.contentMode = .scaleAspectFit
-        playGlyphContainer.contentView.addSubview(playGlyphView)
+        playGlyphContainer.addSubview(playGlyphView)
 
         progressTrackView.translatesAutoresizingMaskIntoConstraints = false
         progressTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.28)
@@ -536,6 +589,11 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
         progressFillWidthConstraint = widthConstraint
 
+        let playWithProgress = playGlyphContainer.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -8)
+        let playNoProgress = playGlyphContainer.bottomAnchor.constraint(equalTo: artworkContainerView.bottomAnchor, constant: -10)
+        playGlyphBottomWithProgressConstraint = playWithProgress
+        playGlyphBottomNoProgressConstraint = playNoProgress
+
         NSLayoutConstraint.activate([
             shadowContainerView.topAnchor.constraint(equalTo: contentView.topAnchor),
             shadowContainerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -552,22 +610,27 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             artworkImageView.trailingAnchor.constraint(equalTo: artworkContainerView.trailingAnchor),
             artworkImageView.bottomAnchor.constraint(equalTo: artworkContainerView.bottomAnchor),
 
+            bottomScrimView.topAnchor.constraint(equalTo: artworkContainerView.topAnchor),
+            bottomScrimView.leadingAnchor.constraint(equalTo: artworkContainerView.leadingAnchor),
+            bottomScrimView.trailingAnchor.constraint(equalTo: artworkContainerView.trailingAnchor),
+            bottomScrimView.bottomAnchor.constraint(equalTo: artworkContainerView.bottomAnchor),
+
             badgeContainerView.topAnchor.constraint(equalTo: artworkContainerView.topAnchor, constant: 10),
             badgeContainerView.trailingAnchor.constraint(equalTo: artworkContainerView.trailingAnchor, constant: -10),
             badgeContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: artworkContainerView.leadingAnchor, constant: 10),
 
-            badgeLabel.topAnchor.constraint(equalTo: badgeContainerView.contentView.topAnchor, constant: 3.5),
-            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainerView.contentView.bottomAnchor, constant: -3.5),
-            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainerView.contentView.leadingAnchor, constant: 7.5),
-            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainerView.contentView.trailingAnchor, constant: -7.5),
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainerView.topAnchor, constant: 3.5),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainerView.bottomAnchor, constant: -3.5),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainerView.leadingAnchor, constant: 7.5),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainerView.trailingAnchor, constant: -7.5),
 
             playGlyphContainer.trailingAnchor.constraint(equalTo: artworkContainerView.trailingAnchor, constant: -10),
-            playGlyphContainer.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -8),
+            playNoProgress,
             playGlyphContainer.widthAnchor.constraint(equalToConstant: 32),
             playGlyphContainer.heightAnchor.constraint(equalToConstant: 32),
 
-            playGlyphView.centerXAnchor.constraint(equalTo: playGlyphContainer.contentView.centerXAnchor, constant: 1),
-            playGlyphView.centerYAnchor.constraint(equalTo: playGlyphContainer.contentView.centerYAnchor),
+            playGlyphView.centerXAnchor.constraint(equalTo: playGlyphContainer.centerXAnchor, constant: 1),
+            playGlyphView.centerYAnchor.constraint(equalTo: playGlyphContainer.centerYAnchor),
 
             progressTrackView.leadingAnchor.constraint(equalTo: artworkContainerView.leadingAnchor, constant: 10),
             progressTrackView.trailingAnchor.constraint(equalTo: artworkContainerView.trailingAnchor, constant: -10),
@@ -594,14 +657,14 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bottomScrimLayer.frame = artworkContainerView.bounds
-        shadowContainerView.layer.shadowPath = UIBezierPath(
-            roundedRect: shadowContainerView.bounds,
-            cornerRadius: MarcoRadii.card
-        ).cgPath
-        CATransaction.commit()
+        let shadowBounds = shadowContainerView.bounds
+        if shadowBounds != lastShadowBounds && shadowBounds.width > 0 && shadowBounds.height > 0 {
+            lastShadowBounds = shadowBounds
+            shadowContainerView.layer.shadowPath = UIBezierPath(
+                roundedRect: shadowBounds,
+                cornerRadius: MarcoRadii.card
+            ).cgPath
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -624,10 +687,13 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         imageToken?.cancel()
         imageToken = nil
         currentModelID = nil
+        shadowContainerView.transform = .identity
         artworkImageView.image = nil
         badgeContainerView.isHidden = true
         progressTrackView.isHidden = true
-        bottomScrimLayer.isHidden = true
+        playGlyphBottomWithProgressConstraint?.isActive = false
+        playGlyphBottomNoProgressConstraint?.isActive = true
+        bottomScrimView.isHidden = true
         showsPlayGlyph = false
         titleLabel.text = nil
         subtitleLabel.text = nil
@@ -637,6 +703,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         imageToken?.cancel()
         imageToken = nil
         currentModelID = model.id
+        shadowContainerView.transform = .identity
         showsPlayGlyph = showPlayGlyph
 
         titleLabel.text = model.title
@@ -672,7 +739,21 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             hasProgress = false
         }
 
-        bottomScrimLayer.isHidden = !(hasProgress || showPlayGlyph)
+        playGlyphBottomWithProgressConstraint?.isActive = hasProgress
+        playGlyphBottomNoProgressConstraint?.isActive = !hasProgress
+        bottomScrimView.isHidden = !(hasProgress || showPlayGlyph)
+
+        // Synchronous memory cache fast-path: skip placeholder & cross-dissolve flash on instant hits.
+        if let cached = PosterImageLoader.shared.cachedImage(
+            urlString: model.posterURL,
+            headers: model.headers,
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year
+        ) {
+            artworkImageView.image = cached
+            return
+        }
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: model.title,
@@ -687,7 +768,10 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: model.posterURL,
             headers: model.headers,
-            isPrivate: model.isPrivate
+            isPrivate: model.isPrivate,
+            title: model.title,
+            year: model.year,
+            maxPixelDimension: 960
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID, let image = image else { return }
             if UIAccessibility.isReduceMotionEnabled {
@@ -808,6 +892,7 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         subtitleLabel.text = nil
         subtitleLabel.isHidden = true
         actionHandler = nil
+        clearActionButtonContent()
         actionButton.isHidden = true
     }
 
@@ -830,7 +915,17 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         actionButton.isHidden = (onAction == nil)
         if onAction != nil {
             configureActionButton(title: actionTitle)
+        } else {
+            clearActionButtonContent()
         }
+    }
+
+    private func clearActionButtonContent() {
+        if #available(iOS 15.0, *) {
+            actionButton.configuration = nil
+        }
+        actionButton.setTitle(nil, for: .normal)
+        actionButton.setImage(nil, for: .normal)
     }
 
     private func configureActionButton(title: String) {

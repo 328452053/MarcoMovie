@@ -444,7 +444,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
 
         headerIconView.translatesAutoresizingMaskIntoConstraints = false
         headerIconView.image = MarcoSymbols.image(
-            mode == .setup ? "lock.badge.plus" : "lock.shield.fill",
+            "lock.shield.fill",
             pointSize: 24,
             weight: .semibold,
             hierarchicalColor: MarcoColors.accentTint

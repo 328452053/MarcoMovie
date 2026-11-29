@@ -318,6 +318,7 @@ public final class WoggNetdiskSource: @unchecked Sendable {
     private final class SessionState: @unchecked Sendable {
         var credentialOrigin: URL?
         var prefetched: [URL: String] = [:]
+        var resolvedConfig: (domains: [URL], configured: Bool, credentialOrigin: URL?)?
     }
 
     private func home(site: CmsSite, fetchText: CspTextFetcher) async throws -> SiteHomePayload {
@@ -331,14 +332,15 @@ public final class WoggNetdiskSource: @unchecked Sendable {
             let parsedCats = Self.parseCategories(raw: raw, baseUrl: uri)
             let categories = parsedCats.isEmpty ? Self.defaultCategories : parsedCats
             var listing = Self.parseListing(raw: raw, baseUrl: uri, page: 1)
-            if listing.videos.isEmpty, let firstCat = parsedCats.first {
+            if listing.videos.isEmpty, let firstCat = categories.first {
                 if let firstListing = try? await self.category(
                     site: site,
                     categoryId: firstCat.id,
                     page: 1,
                     filters: [:],
-                    fetchText: fetchText
-                ) {
+                    fetchText: fetchText,
+                    state: state
+                ), !firstListing.videos.isEmpty {
                     listing = firstListing
                 }
             }
@@ -351,9 +353,9 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         categoryId: String,
         page: Int,
         filters: [String: String],
-        fetchText: CspTextFetcher
+        fetchText: CspTextFetcher,
+        state: SessionState = SessionState()
     ) async throws -> CmsListing {
-        let state = SessionState()
         let hasSubFilter = Self.hasActiveSubFilter(filters)
         let yearRaw = (filters["year"] ?? filters["11"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let hasNonNumericYear = hasSubFilter && !yearRaw.isEmpty && yearRaw != "全部" && !Self.isFourDigitYear(yearRaw)
@@ -557,7 +559,13 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         acceptResult: ((T) -> Bool)? = nil,
         parse: (String, URL) async throws -> T
     ) async throws -> T {
-        var config = try await resolveConfiguration(site: site, state: state, fetchText: fetchText)
+        var config: (domains: [URL], configured: Bool, credentialOrigin: URL?)
+        if let existing = state.resolvedConfig, !existing.domains.isEmpty {
+            config = existing
+        } else {
+            config = try await resolveConfiguration(site: site, state: state, fetchText: fetchText)
+            state.resolvedConfig = config
+        }
         let options = Self.decodeOptions(site.ext)
         let isPostSearch = Self.isPostSearchMode(options)
         let startTime = Date()
@@ -618,7 +626,10 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                             config.domains.append(d)
                             added = true
                         }
-                        if added { continue }
+                        if added {
+                            state.resolvedConfig = config
+                            continue
+                        }
                     }
 
                     let parsed = try await parse(raw, target)
@@ -897,8 +908,8 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                 let title = cleanEpisodeName(rawTitle, fallback: "")
                 guard !title.isEmpty else { continue }
 
-                let rawPoster = firstMatchGroup(in: card, pattern: #"(?:data-original|data-src|src)=["']([^"']+)["']"#, group: 1) ?? ""
-                let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseUrl)?.absoluteURL.absoluteString ?? "")
+                let rawPoster = extractLazyPosterRaw(from: card)
+                let poster = resolvePosterUrl(rawPoster, base: baseUrl)
                 let remarks = CmsParser.cleanHtml(
                     firstMatchGroup(in: card, pattern: #"class=["'][^"']*(?:module-item-note|module-item-text|video-serial|pic-text|remarks|hl-lc-1)[^"']*["'][^>]*>([\s\S]*?)</"#, group: 1) ?? ""
                 )
@@ -932,8 +943,8 @@ public final class WoggNetdiskSource: @unchecked Sendable {
                 let title = cleanEpisodeName(rawTitle, fallback: "")
                 guard !title.isEmpty else { continue }
 
-                let rawPoster = firstMatchGroup(in: fullTag, pattern: #"(?:data-original|data-src|src)=["']([^"']+)["']"#, group: 1) ?? ""
-                let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseUrl)?.absoluteURL.absoluteString ?? "")
+                let rawPoster = extractLazyPosterRaw(from: fullTag)
+                let poster = resolvePosterUrl(rawPoster, base: baseUrl)
                 videos.append(CmsVideo(id: targetUrl.absoluteString, title: title, poster: poster))
             }
         }
@@ -1048,8 +1059,33 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         let title = CmsParser.cleanHtml(
             firstMatchGroup(in: raw, pattern: #"<h1\b[^>]*>([\s\S]*?)</h1>"#, group: 1) ?? ""
         )
-        let rawPoster = firstMatchGroup(in: raw, pattern: #"<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']"#, group: 1) ?? ""
-        let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseUrl)?.absoluteURL.absoluteString ?? "")
+        let ogPoster = firstMatchGroup(in: raw, pattern: #"<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']"#, group: 1)
+            ?? firstMatchGroup(in: raw, pattern: #"<meta\b[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']"#, group: 1)
+            ?? ""
+        var rawPoster = CmsParser.cleanHtml(ogPoster).trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawPoster.isEmpty || CmsParser.isBrokenPosterUrl(rawPoster) {
+            for containerClass in ["module-item-pic", "video-cover"] {
+                if let containerRe = try? NSRegularExpression(
+                    pattern: "<(?:div|a)\\b[^>]*class=[\"'][^\"']*\(containerClass)[^\"']*[\"'][^>]*>([\\s\\S]{0,1600}?)</(?:div|a)>",
+                    options: [.caseInsensitive]
+                ) {
+                    var foundUsable = false
+                    for match in containerRe.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) {
+                        guard let blockRange = Range(match.range(at: 1), in: raw) else { continue }
+                        let candidate = extractLazyPosterRaw(from: String(raw[blockRange]))
+                        if !candidate.isEmpty && (!CmsParser.isBrokenPosterUrl(candidate) || rawPoster.isEmpty) {
+                            rawPoster = candidate
+                            if !CmsParser.isBrokenPosterUrl(candidate) {
+                                foundUsable = true
+                                break
+                            }
+                        }
+                    }
+                    if foundUsable { break }
+                }
+            }
+        }
+        let poster = resolvePosterUrl(rawPoster, base: baseUrl)
         let desc = CmsParser.cleanHtml(
             firstMatchGroup(in: raw, pattern: #"class=["'][^"']*(?:module-info-introduction|stui-content__desc|hl-content-wrap)[^"']*["'][^>]*>([\s\S]*?)</div>"#, group: 1)
                 ?? firstMatchGroup(in: raw, pattern: #"<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']+)["']"#, group: 1)
@@ -1266,8 +1302,8 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         }
         walk(item, label: title, depth: 0)
 
-        let rawPoster = str(item["vod_pic"] ?? item["pic"] ?? item["cover"])
-        let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseUrl)?.absoluteURL.absoluteString ?? "")
+        let rawPoster = str(item["vod_pic"] ?? item["pic"] ?? item["cover"] ?? item["vod_pic_thumb"])
+        let poster = resolvePosterUrl(rawPoster, base: baseUrl)
         let idStr = str(item["vod_id"] ?? item["id"] ?? item["url"])
         return CmsVideo(
             id: idStr.isEmpty ? (shares.first?.url ?? title) : idStr,
@@ -1509,6 +1545,86 @@ public final class WoggNetdiskSource: @unchecked Sendable {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
         return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    internal static func extractLazyPosterRaw(from html: String) -> String {
+        let imgTags: [String] = {
+            guard let re = try? NSRegularExpression(pattern: #"<img\b([^>]*)>"#, options: [.caseInsensitive]) else {
+                return []
+            }
+            return re.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { m in
+                Range(m.range(at: 1), in: html).map { String(html[$0]) }
+            }
+        }()
+
+        func attrValues(named attr: String, in scope: String) -> [String] {
+            guard let re = try? NSRegularExpression(
+                pattern: "(?:^|[\\s\"'/])\(attr)\\s*=\\s*[\"']([^\"']+)[\"']",
+                options: [.caseInsensitive]
+            ) else { return [] }
+            return re.matches(in: scope, range: NSRange(scope.startIndex..., in: scope)).compactMap { m in
+                guard let r = Range(m.range(at: 1), in: scope) else { return nil }
+                let val = CmsParser.cleanHtml(String(scope[r])).trimmingCharacters(in: .whitespacesAndNewlines)
+                return val.isEmpty ? nil : val
+            }
+        }
+
+        var fallbackCandidate = ""
+        let priorityAttrs = ["data-original", "data-src", "data-lazy-src", "src"]
+
+        if !imgTags.isEmpty {
+            for attr in priorityAttrs {
+                for attrs in imgTags {
+                    for val in attrValues(named: attr, in: attrs) {
+                        if fallbackCandidate.isEmpty { fallbackCandidate = val }
+                        if !CmsParser.isBrokenPosterUrl(val) {
+                            return val
+                        }
+                    }
+                }
+            }
+        }
+
+        for attr in ["data-original", "data-src", "data-lazy-src"] {
+            for val in attrValues(named: attr, in: html) {
+                if fallbackCandidate.isEmpty { fallbackCandidate = val }
+                if !CmsParser.isBrokenPosterUrl(val) {
+                    return val
+                }
+            }
+        }
+
+        return fallbackCandidate
+    }
+
+    internal static func resolvePosterUrl(_ raw: String, base: URL) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("data:image/")
+            || lower.hasPrefix("file://")
+            || lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || trimmed.hasPrefix("//")
+        {
+            return CmsParser.cleanPosterUrl(trimmed)
+        }
+        let resolved: String
+        if let re = try? NSRegularExpression(
+            pattern: #"[@|](?:Referer|User-Agent|Cookie|Origin|Authorization)\s*="#,
+            options: [.caseInsensitive]
+        ),
+           let match = re.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let range = Range(match.range, in: trimmed),
+           range.lowerBound > trimmed.startIndex
+        {
+            let relPart = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let hdrSuffix = String(trimmed[range.lowerBound...])
+            resolved = CmsParser.resolveUrl(base: base.absoluteString, relative: relPart) + hdrSuffix
+        } else {
+            resolved = CmsParser.resolveUrl(base: base.absoluteString, relative: trimmed)
+        }
+        return CmsParser.cleanPosterUrl(resolved)
     }
 
     private static func matchesRegex(_ text: String, pattern: String) -> Bool {

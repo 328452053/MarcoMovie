@@ -1213,6 +1213,19 @@ public final class IOSStorageManager: @unchecked Sendable {
         )
     }
 
+    private static func externalLibraryPrefix(for kind: MediaLibraryKind) -> String {
+        switch kind {
+        case .emby: return ExternalMediaLibraryDispatcher.embyPrefix
+        case .jellyfin: return ExternalMediaLibraryDispatcher.jellyfinPrefix
+        case .plex: return ExternalMediaLibraryDispatcher.plexPrefix
+        case .webdav: return ExternalMediaLibraryDispatcher.webdavPrefix
+        case .alist: return ExternalMediaLibraryDispatcher.alistPrefix
+        case .smb2: return ExternalMediaLibraryDispatcher.smbPrefix
+        case .local: return ExternalMediaLibraryDispatcher.localPrefix
+        case .personalCloud: return ExternalMediaLibraryDispatcher.cloudPrefix
+        }
+    }
+
     public func mergedConfig() -> CmsConfig {
         lock.lock()
         syncMetadataTrackersLocked()
@@ -1222,9 +1235,13 @@ public final class IOSStorageManager: @unchecked Sendable {
         let privSubs = knownPrivateSubscriptionIdsCache
         let privKeys = knownPrivateSiteKeysCache
         let ambigRaw = ambiguousLegacyRawKeysCache
+        let embySnap = embyAccountsCache
+        let mediaLibSnap = mediaLibraryAccountsCache
         lock.unlock()
 
-        let rawConfig = Self.buildOwnershipConfig(
+        let loggedInDrives = loggedInNetdiskDrives()
+
+        var rawConfig = Self.buildOwnershipConfig(
             from: allSubsSnapshot,
             standaloneLives: livesSnap,
             siteOverrides: overridesSnap,
@@ -1232,6 +1249,80 @@ public final class IOSStorageManager: @unchecked Sendable {
             knownPrivateSiteKeys: privKeys,
             ambiguousLegacyRawKeys: ambigRaw
         )
+
+        var seenSiteKeys = Set(rawConfig.sites.map(\.key))
+        var seenOwnerKeys = Set(rawConfig.siteOwners.map(\.canonicalKey))
+        func appendVirtualSite(_ site: CmsSite, ownerLabel: String) {
+            guard !site.key.isEmpty, seenSiteKeys.insert(site.key).inserted else { return }
+            rawConfig.sites.append(site)
+            if seenOwnerKeys.insert(site.key).inserted {
+                rawConfig.siteOwners.append(
+                    SiteOwnershipRecord(
+                        canonicalKey: site.key,
+                        rawKey: site.rawKey,
+                        subscriptionId: "",
+                        subscriptionName: ownerLabel,
+                        siteName: site.name,
+                        isEnabled: true,
+                        isPrivate: false,
+                        isSupported: site.supported,
+                        unsupportedReason: site.unsupportedReason
+                    )
+                )
+            }
+        }
+
+        for acc in embySnap {
+            let trimmedKey = acc.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else { continue }
+            let siteKey = "emby_\(trimmedKey)"
+            let site = CmsSite(
+                key: siteKey,
+                rawKey: siteKey,
+                name: acc.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Emby" : acc.label,
+                type: 3,
+                api: "\(ExternalMediaLibraryDispatcher.embyPrefix)\(trimmedKey)",
+                searchable: true,
+                group: "媒体库",
+                isPrivate: false
+            )
+            appendVirtualSite(site, ownerLabel: "媒体库")
+        }
+
+        for acc in mediaLibSnap {
+            let trimmedKey = acc.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedKey.isEmpty else { continue }
+            let siteKey = "\(acc.kind.rawValue)_\(trimmedKey)"
+            let prefix = Self.externalLibraryPrefix(for: acc.kind)
+            let site = CmsSite(
+                key: siteKey,
+                rawKey: siteKey,
+                name: acc.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? acc.kind.displayName : acc.label,
+                type: 3,
+                api: "\(prefix)\(trimmedKey)",
+                searchable: true,
+                group: "媒体库",
+                isPrivate: false
+            )
+            appendVirtualSite(site, ownerLabel: "媒体库")
+        }
+
+        for driveKey in loggedInDrives {
+            guard let provider = NetdiskProvider.fromKey(driveKey) else { continue }
+            let siteKey = "cloudlib_\(provider.rawValue)"
+            let site = CmsSite(
+                key: siteKey,
+                rawKey: siteKey,
+                name: provider.displayName,
+                type: 3,
+                api: "\(ExternalMediaLibraryDispatcher.cloudPrefix)\(provider.rawValue)",
+                searchable: false,
+                group: "个人网盘",
+                isPrivate: false
+            )
+            appendVirtualSite(site, ownerLabel: "个人网盘")
+        }
+
         return applySiteOverrides(to: rawConfig)
     }
 
@@ -2692,42 +2783,50 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func setNetdiskCredential(_ credential: String, for driveKey: String) throws {
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard NetdiskProvider.fromKey(key) != nil else {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let provider = NetdiskProvider.fromKey(rawKey) else {
             throw MarcoError.invalidFormat("不支持的网盘类型：\(driveKey)")
         }
-        guard NetdiskSessionValidator.isUsable(driveKey: key, credential: credential) else {
+        let canonicalKey = provider.rawValue
+        guard NetdiskSessionValidator.isUsable(driveKey: canonicalKey, credential: credential) else {
             throw MarcoError.invalidFormat("网盘凭据格式无效或缺少核心会话字段")
         }
-        let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: key, rawCredential: credential)
-        try keychain.setData(Data(normalized.utf8), forAccount: Self.netdiskAccountKey(for: key))
+        let normalized = NetdiskSessionValidator.normalizeCredential(driveKey: canonicalKey, rawCredential: credential)
+        try keychain.setData(Data(normalized.utf8), forAccount: provider.keychainKey)
     }
 
     public func netdiskCredential(for driveKey: String) -> String {
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard NetdiskProvider.fromKey(key) != nil else { return "" }
-        let primaryAccount = Self.netdiskAccountKey(for: key)
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let provider = NetdiskProvider.fromKey(rawKey) else { return "" }
+        let canonicalKey = provider.rawValue
+        let primaryAccount = provider.keychainKey
         if let data = try? keychain.data(forAccount: primaryAccount),
            let raw = String(data: data, encoding: .utf8),
-           NetdiskSessionValidator.isUsable(driveKey: key, credential: raw)
+           NetdiskSessionValidator.isUsable(driveKey: canonicalKey, credential: raw)
         {
             return raw
         }
-        let legacyAccount = "netdisk.\(key)"
-        if legacyAccount != primaryAccount,
-           let data = try? keychain.data(forAccount: legacyAccount),
-           let raw = String(data: data, encoding: .utf8),
-           NetdiskSessionValidator.isUsable(driveKey: key, credential: raw)
-        {
-            return raw
+        let legacyAccounts = ["netdisk.\(canonicalKey)", "netdisk.\(rawKey)"]
+        var checked = Set<String>([primaryAccount])
+        for legacyAccount in legacyAccounts where checked.insert(legacyAccount).inserted {
+            if let data = try? keychain.data(forAccount: legacyAccount),
+               let raw = String(data: data, encoding: .utf8),
+               NetdiskSessionValidator.isUsable(driveKey: canonicalKey, credential: raw)
+            {
+                return raw
+            }
         }
         return ""
     }
 
     public func removeNetdiskCredential(for driveKey: String) throws {
-        let key = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        try keychain.removeData(forAccount: Self.netdiskAccountKey(for: key))
-        try? keychain.removeData(forAccount: "netdisk.\(key)")
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let canonicalKey = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        try keychain.removeData(forAccount: Self.netdiskAccountKey(for: canonicalKey))
+        try? keychain.removeData(forAccount: "netdisk.\(canonicalKey)")
+        if rawKey != canonicalKey {
+            try? keychain.removeData(forAccount: "netdisk.\(rawKey)")
+        }
     }
 
     public func isNetdiskLoggedIn(_ driveKey: String) -> Bool {

@@ -166,21 +166,35 @@ public final class AmbientGlowView: UIView {
 
     private var currentPrimaryColor: UIColor = AmbientGlowView.defaultCinemaTint
     private var extractionGeneration: UInt64 = 0
+    private var rexBaseHeroHeight: CGFloat = 0
+    private var rexScrollOffsetY: CGFloat = 0
+    private var lastRexBoundsSize: CGSize = .zero
 
     /// Optional multiplier (`0.0...1.5`) for pages wanting an even subtler wash.
     public var intensityMultiplier: CGFloat = 1.0 {
         didSet {
-            applyGradientColors(animated: false)
+            if abs(oldValue - intensityMultiplier) > 0.001 {
+                applyGradientColors(animated: false)
+            }
         }
     }
 
-    /// Layer-0 Rex Hero bottom anchor in this view's coordinate space (`0` disables Rex mode and uses radial wash).
-    /// When `> 0`, extends dominant tint `42pt` past `heroBottomAnchorY` into a 7-stop vertical dissolve down
-    /// to `MarcoColors.canvasBackground`.
-    public var heroBottomAnchorY: CGFloat = 0 {
-        didSet {
-            if abs(oldValue - heroBottomAnchorY) > 0.25 {
-                applyGradientColors(animated: false)
+    /// Backwards-compatible Layer-0 Rex Hero bottom anchor in this view's coordinate space (`0` disables Rex mode).
+    /// Prefer `configureRexAtmosphere(heroHeight:animated:)` + `updateRexScrollOffset(_:)` for zero-allocation 120Hz scrolling.
+    public var heroBottomAnchorY: CGFloat {
+        get {
+            guard rexBaseHeroHeight > 0 else { return 0 }
+            return max(0, rexBaseHeroHeight - rexScrollOffsetY)
+        }
+        set {
+            if newValue <= 0 {
+                if rexBaseHeroHeight > 0 {
+                    configureRexAtmosphere(heroHeight: 0, animated: false)
+                }
+            } else if rexBaseHeroHeight > 0 {
+                updateRexScrollOffset(max(0, rexBaseHeroHeight - newValue))
+            } else {
+                configureRexAtmosphere(heroHeight: newValue, animated: false)
             }
         }
     }
@@ -201,6 +215,8 @@ public final class AmbientGlowView: UIView {
         clipsToBounds = true
 
         rexWashLayer.type = .axial
+        rexWashLayer.anchorPoint = .zero
+        rexWashLayer.position = .zero
         rexWashLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         rexWashLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         rexWashLayer.isHidden = true
@@ -232,12 +248,11 @@ public final class AmbientGlowView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        rexWashLayer.frame = bounds
         primaryBlobLayer.frame = bounds
         secondaryBlobLayer.frame = bounds
         canvasFadeLayer.frame = bounds
         CATransaction.commit()
-        if heroBottomAnchorY > 0 {
+        if rexBaseHeroHeight > 0 && bounds.size != lastRexBoundsSize {
             updateRexGeometryAndColors(animated: false)
         }
     }
@@ -247,6 +262,49 @@ public final class AmbientGlowView: UIView {
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             applyGradientColors(animated: false)
         }
+    }
+
+    /// Configures Layer-0 continuous Rex full-bleed atmosphere for a given Hero height (`<= 0` restores radial mesh).
+    /// Colors and stop locations are baked once here and only regenerated when dominant color, hero height,
+    /// intensity multiplier, bounds, or light/dark appearance changes.
+    public func configureRexAtmosphere(heroHeight: CGFloat, animated: Bool = false) {
+        let clamped = max(0, heroHeight)
+        if clamped <= 0 {
+            let wasRex = rexBaseHeroHeight > 0 || !rexWashLayer.isHidden
+            rexBaseHeroHeight = 0
+            rexScrollOffsetY = 0
+            lastRexBoundsSize = .zero
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rexWashLayer.transform = CATransform3DIdentity
+            CATransaction.commit()
+            if wasRex {
+                applyGradientColors(animated: animated)
+            }
+            return
+        }
+
+        let needsBake = abs(rexBaseHeroHeight - clamped) > 0.5
+            || rexWashLayer.isHidden
+            || bounds.size != lastRexBoundsSize
+            || animated
+        rexBaseHeroHeight = clamped
+        if needsBake {
+            updateRexGeometryAndColors(animated: animated)
+        }
+    }
+
+    /// Translates the pre-baked Rex wash layer on the GPU during 120Hz vertical scrolling with zero allocations.
+    /// Overscroll (`offsetY < 0`) pins the top of the wash at `y = 0`; scrolling past Hero glides it smoothly off-screen.
+    public func updateRexScrollOffset(_ offsetY: CGFloat) {
+        guard rexBaseHeroHeight > 0 else { return }
+        let clamped = max(0, offsetY)
+        guard abs(clamped - rexScrollOffsetY) > 0.25 else { return }
+        rexScrollOffsetY = clamped
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rexWashLayer.transform = CATransform3DMakeTranslation(0, -clamped, 0)
+        CATransaction.commit()
     }
 
     /// Sets the dominant color directly and cross-fades the ambient mesh smoothly.
@@ -290,11 +348,12 @@ public final class AmbientGlowView: UIView {
         setDominantColor(nil, animated: animated)
     }
 
-    /// Returns the currently active atmospheric edge color (useful for Hero bottom dissolve scrim matching).
+    /// Returns the currently active atmospheric edge color (matching `updateRexGeometryAndColors` identically).
     public var currentAtmosphericEdgeColor: UIColor {
         let isDark = traitCollection.userInterfaceStyle == .dark
+        let multiplier = min(max(intensityMultiplier, 0.0), 1.5)
         let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
-        let blendWeight: CGFloat = isDark ? 0.56 : 0.34
+        let blendWeight = min(max((isDark ? 0.56 : 0.34) * multiplier, 0.0), 0.85)
         return Self.interpolateColor(from: canvas, to: currentPrimaryColor, progress: blendWeight)
     }
 
@@ -340,7 +399,7 @@ public final class AmbientGlowView: UIView {
     }
 
     private func applyGradientColors(animated: Bool) {
-        if heroBottomAnchorY > 0 {
+        if rexBaseHeroHeight > 0 {
             updateRexGeometryAndColors(animated: animated)
             return
         }
@@ -395,24 +454,20 @@ public final class AmbientGlowView: UIView {
 
     private func updateRexGeometryAndColors(animated: Bool) {
         let isDark = traitCollection.userInterfaceStyle == .dark
-        let multiplier = min(max(intensityMultiplier, 0.0), 1.5)
         let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
-        let edgeTone = Self.interpolateColor(
-            from: canvas,
-            to: currentPrimaryColor,
-            progress: min(max((isDark ? 0.56 : 0.34) * multiplier, 0.0), 0.85)
-        )
+        let edgeTone = currentAtmosphericEdgeColor
 
-        let totalHeight = max(bounds.height, heroBottomAnchorY + Self.rexSolidPastHero + 260)
-        let solidEndY = max(0, heroBottomAnchorY + Self.rexSolidPastHero)
+        let layerWidth = bounds.width
+        let layerHeight = max(bounds.height, rexBaseHeroHeight + 360.0)
+        let solidEndY = max(0, rexBaseHeroHeight + Self.rexSolidPastHero)
         let dissolveSpan: CGFloat = isDark ? 250.0 : 196.0
 
         func norm(_ y: CGFloat) -> NSNumber {
-            NSNumber(value: Double(min(max(y / max(totalHeight, 1.0), 0.0), 1.0)))
+            NSNumber(value: Double(min(max(y / max(layerHeight, 1.0), 0.0), 1.0)))
         }
 
         // 7-stop continuous Rex vertical dissolve:
-        // 0 -> solidEndY (heroBottomAnchorY + 42pt), then smooth eased dissolve to canvasBackground.
+        // 0 -> solidEndY (rexBaseHeroHeight + 42pt), then smooth eased dissolve to canvasBackground.
         let locations: [NSNumber] = [
             0.0,
             norm(solidEndY),
@@ -428,19 +483,26 @@ public final class AmbientGlowView: UIView {
             Self.interpolateColor(from: canvas, to: edgeTone, progress: alpha).cgColor
         }
 
+        lastRexBoundsSize = bounds.size
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rexWashLayer.bounds = CGRect(x: 0, y: 0, width: layerWidth, height: layerHeight)
+        rexWashLayer.position = .zero
+        rexWashLayer.transform = CATransform3DMakeTranslation(0, -rexScrollOffsetY, 0)
         rexWashLayer.isHidden = false
         primaryBlobLayer.isHidden = true
         secondaryBlobLayer.isHidden = true
         canvasFadeLayer.isHidden = true
+        rexWashLayer.locations = locations
+        CATransaction.commit()
 
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
         if shouldAnimate {
-            rexWashLayer.locations = locations
             animateColors(on: rexWashLayer, to: newRexColors, duration: 0.42)
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            rexWashLayer.locations = locations
             rexWashLayer.colors = newRexColors
             CATransaction.commit()
         }

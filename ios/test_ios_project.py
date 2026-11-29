@@ -775,6 +775,58 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                 if host not in allowed_hosts and not host.endswith((".test", ".example", ".invalid")):
                     self.fail(f"{rel_posix}: unlisted network host {host!r} in {match.group(0)!r}")
 
+    def test_native_refactor_guardrails(self) -> None:
+        dock_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFloatingDockView.swift").read_text(encoding="utf-8")
+        self.assertNotIn("expandedGroupView", dock_src, "Intermediate expandedGroupView wrapper breaks iOS 26 UIGlassContainerEffect optical merging")
+        self.assertNotIn("private let selectionLensView", dock_src, "Flat gray selectionLensView must not return to MarcoFloatingDockView")
+        self.assertNotIn("shadowOpacity = 0.42", dock_src, "Dark drop shadows must not return to Liquid Glass Dock")
+        self.assertIn("showsMenuAsPrimaryAction = true", dock_src, "Collapsed logo button must open native bubble UIMenu")
+
+        root_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift").read_text(encoding="utf-8")
+        self.assertIn("UITabBarController", root_src, "iPhone shell must use real UITabBarController")
+        self.assertIn(".formSheet", root_src, "iPad Settings must present as centered .formSheet modal")
+
+        card_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterCardCell.swift").read_text(encoding="utf-8")
+        self.assertNotIn("UIVisualEffectView", card_src, "PosterCardCell/LandscapeCardCell must not allocate per-cell UIVisualEffectView blurs")
+
+        # Verify custom gradient & 14-brand vector icon sources exist
+        self.assertTrue((IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoGradientViews.swift").is_file())
+        self.assertTrue((IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoResourceBrandIcons.swift").is_file())
+
+        # Verify Info.plist generator keeps 120Hz ProMotion enabled
+        prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
+        self.assertIn("CADisableMinimumFrameDurationOnPhone", prep_src)
+
+        # Reject invalid / iOS 15-only SF Symbols across UI layer (outside MarcoDesignTokens fallback map)
+        banned_symbols = (
+            '"sparkles.tv.fill"',
+            '"arrow.triangle.2.circlepath.icloud.fill"',
+            '"film.stack.fill"',
+            '"square.3.layers.3d"',
+            '"gauge.medium"',
+            '"tv.badge.wifi"',
+            '"opticaldisc.fill"',
+            '"folder.badge.gearshape"',
+            '"line.3.horizontal.decrease"',
+            '"line.3.horizontal.decrease.circle"',
+            '"person.wave.2"',
+            '"play.square.stack.fill"',
+            '"rectangle.portrait.and.arrow.right"',
+            '"lock.badge.plus"',
+        )
+        ui_root = IOS_DIR / "Sources" / "MarcoMovieIOS"
+        for sf in sorted(ui_root.rglob("*.swift")):
+            if sf.name == "MarcoDesignTokens.swift":
+                continue
+            for idx, raw_line in enumerate(sf.read_text(encoding="utf-8").splitlines(), start=1):
+                code_line = re.sub(r"//.*$", "", raw_line)
+                for sym in banned_symbols:
+                    self.assertNotIn(
+                        sym,
+                        code_line,
+                        f"{sf.relative_to(IOS_DIR)}:{idx}: banned iOS 15+ / invalid SF Symbol {sym}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

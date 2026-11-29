@@ -253,9 +253,22 @@ private final class CollectiblePostcardView: UIView {
         }
     }
 
+    private var lastShadowBounds: CGRect = .zero
+
     override func layoutSubviews() {
         super.layoutSubviews()
         applyCustomCutoutMaskIfNeeded()
+        if bounds != lastShadowBounds && bounds.width > 0 && bounds.height > 0 {
+            lastShadowBounds = bounds
+            let radius: CGFloat
+            switch style {
+            case .wavyPostageStamp: radius = 6
+            case .cinemaTicketStub: radius = 14
+            case .vintageAirMail: radius = 13
+            case .filmFrameCard: radius = 11
+            }
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+        }
     }
 
     private func applyCustomCutoutMaskIfNeeded() {
@@ -973,13 +986,30 @@ public final class FavoritePostcardFlightOverlay {
         }
     }
 
+    private final class IslandSettleCapsuleView: UIView {
+        private var lastShadowBounds: CGRect = .zero
+        private var lastShadowRadius: CGFloat = -1
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let r = layer.cornerRadius
+            if layer.shadowOpacity > 0 && bounds.width > 0 && bounds.height > 0
+                && (bounds != lastShadowBounds || abs(r - lastShadowRadius) > 0.1)
+            {
+                lastShadowBounds = bounds
+                lastShadowRadius = r
+                layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: r).cgPath
+            }
+        }
+    }
+
     private static func makeIslandSettleCapsule(
         title: String,
         subtitle: String,
         posterImage: UIImage?,
         isFavorite: Bool
     ) -> UIView {
-        let pill = UIView()
+        let pill = IslandSettleCapsuleView()
         pill.backgroundColor = UIColor(red: 0.055, green: 0.059, blue: 0.075, alpha: 0.96)
         pill.layer.cornerCurve = .continuous
         pill.layer.borderWidth = 0.75

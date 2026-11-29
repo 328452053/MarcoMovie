@@ -65,52 +65,6 @@ internal struct NetdiskBrandStyle {
     }
 }
 
-// MARK: - Gradient Squircle Icon Badge
-
-private final class BrandSquircleBadgeView: UIView {
-    private let gradient = CAGradientLayer()
-    private let gloss = CAGradientLayer()
-    private let iconView = UIImageView()
-
-    init(colorStart: UIColor, colorEnd: UIColor, symbolName: String, cornerRadius: CGFloat = 12, iconSize: CGFloat = 20) {
-        super.init(frame: .zero)
-        applyContinuousCorners(cornerRadius)
-        gradient.colors = [colorStart.cgColor, colorEnd.cgColor]
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        layer.addSublayer(gradient)
-
-        gloss.colors = [UIColor(white: 1, alpha: 0.22).cgColor, UIColor(white: 1, alpha: 0).cgColor]
-        gloss.startPoint = CGPoint(x: 0.5, y: 0)
-        gloss.endPoint = CGPoint(x: 0.5, y: 1)
-        layer.addSublayer(gloss)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        iconView.image = MarcoSymbols.image(symbolName, pointSize: iconSize, weight: .semibold, hierarchicalColor: .white)
-        addSubview(iconView)
-
-        NSLayoutConstraint.activate([
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        gradient.frame = bounds
-        gloss.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height * 0.42)
-        CATransaction.commit()
-    }
-}
-
 // MARK: - Expandable Brand Netdisk Card
 
 private final class ExpandableNetdiskCardView: UIView {
@@ -119,7 +73,7 @@ private final class ExpandableNetdiskCardView: UIView {
 
     private let mainStack = UIStackView()
     private let headerControl = UIControl()
-    private let badgeView: BrandSquircleBadgeView
+    private let badgeView = MarcoGradientSquircleView(cornerRadius: 12, iconSize: 28)
     private let titleLabel = UILabel()
     private let lineTagLabel = UILabel()
     private let subtitleLabel = UILabel()
@@ -171,14 +125,8 @@ private final class ExpandableNetdiskCardView: UIView {
     init(provider: NetdiskProvider) {
         self.provider = provider
         self.brand = NetdiskBrandStyle.style(for: provider)
-        self.badgeView = BrandSquircleBadgeView(
-            colorStart: brand.colorStart,
-            colorEnd: brand.colorEnd,
-            symbolName: brand.symbolName,
-            cornerRadius: 12,
-            iconSize: 19
-        )
         super.init(frame: .zero)
+        badgeView.configure(brand: MarcoResourceBrandIcon.from(provider: provider), iconSize: 28, cornerRadius: 12)
         setup()
     }
 
@@ -221,6 +169,9 @@ private final class ExpandableNetdiskCardView: UIView {
         titleLabel.text = provider.displayName
         titleLabel.font = MarcoTypography.bodySemibold
         titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         lineTagLabel.translatesAutoresizingMaskIntoConstraints = false
         lineTagLabel.text = "  \(brand.shortTag)  "
@@ -228,16 +179,21 @@ private final class ExpandableNetdiskCardView: UIView {
         lineTagLabel.textColor = brand.colorStart
         lineTagLabel.backgroundColor = brand.colorStart.withAlphaComponent(0.14)
         lineTagLabel.applyContinuousCorners(6)
+        lineTagLabel.lineBreakMode = .byTruncatingTail
+        lineTagLabel.setContentHuggingPriority(.required, for: .horizontal)
+        lineTagLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
 
         statusPill.translatesAutoresizingMaskIntoConstraints = false
         statusPill.font = MarcoTypography.badge
         statusPill.textAlignment = .center
         statusPill.applyContinuousCorners(9)
+        statusPill.setContentHuggingPriority(.required, for: .horizontal)
         statusPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         chevronView.translatesAutoresizingMaskIntoConstraints = false
@@ -268,7 +224,7 @@ private final class ExpandableNetdiskCardView: UIView {
 
             lineTagLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             lineTagLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 6),
-            lineTagLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -8),
+            lineTagLabel.trailingAnchor.constraint(lessThanOrEqualTo: statusPill.leadingAnchor, constant: -6),
             lineTagLabel.heightAnchor.constraint(equalToConstant: 18),
 
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
@@ -339,7 +295,7 @@ private final class ExpandableNetdiskCardView: UIView {
         styleActionPill(
             logoutButton,
             title: "退出登录",
-            symbol: "rectangle.portrait.and.arrow.right",
+            symbol: "arrow.right.square",
             fillColor: MarcoColors.destructive.withAlphaComponent(0.12),
             foreground: MarcoColors.destructive
         )
@@ -406,13 +362,21 @@ private final class ExpandableNetdiskCardView: UIView {
         styleCompactPill(qrCancelButton, title: "关闭", symbol: "xmark")
         qrCancelButton.addTarget(self, action: #selector(handleCancelQr), for: .touchUpInside)
 
-        qrActionsStack.axis = .horizontal
-        qrActionsStack.spacing = 6
-        qrActionsStack.distribution = .fillProportionally
-        qrActionsStack.addArrangedSubview(qrOpenAppButton)
-        qrActionsStack.addArrangedSubview(qrShareButton)
-        qrActionsStack.addArrangedSubview(qrRefreshButton)
-        qrActionsStack.addArrangedSubview(qrCancelButton)
+        let qrRowTop = UIStackView(arrangedSubviews: [qrOpenAppButton, qrShareButton])
+        qrRowTop.axis = .horizontal
+        qrRowTop.spacing = 8
+        qrRowTop.distribution = .fillEqually
+
+        let qrRowBottom = UIStackView(arrangedSubviews: [qrRefreshButton, qrCancelButton])
+        qrRowBottom.axis = .horizontal
+        qrRowBottom.spacing = 8
+        qrRowBottom.distribution = .fillEqually
+
+        qrActionsStack.axis = .vertical
+        qrActionsStack.spacing = 8
+        qrActionsStack.alignment = .fill
+        qrActionsStack.addArrangedSubview(qrRowTop)
+        qrActionsStack.addArrangedSubview(qrRowBottom)
 
         qrVStack.addArrangedSubview(qrImageWrap)
         qrVStack.addArrangedSubview(qrStatusLabel)
@@ -423,6 +387,7 @@ private final class ExpandableNetdiskCardView: UIView {
             qrVStack.leadingAnchor.constraint(equalTo: qrContainer.leadingAnchor, constant: 12),
             qrVStack.trailingAnchor.constraint(equalTo: qrContainer.trailingAnchor, constant: -12),
             qrVStack.bottomAnchor.constraint(equalTo: qrContainer.bottomAnchor, constant: -14),
+            qrActionsStack.widthAnchor.constraint(equalTo: qrVStack.widthAnchor),
         ])
         detailStack.addArrangedSubview(qrContainer)
 
@@ -472,6 +437,7 @@ private final class ExpandableNetdiskCardView: UIView {
 
         manualButtonsStack.axis = .horizontal
         manualButtonsStack.spacing = 8
+        manualButtonsStack.distribution = .fillEqually
         manualButtonsStack.addArrangedSubview(pasteButton)
         manualButtonsStack.addArrangedSubview(verifySaveButton)
 
@@ -503,10 +469,12 @@ private final class ExpandableNetdiskCardView: UIView {
         button.tintColor = foreground
         button.titleLabel?.font = MarcoTypography.caption
         button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.85
         button.setImage(MarcoSymbols.image(symbol, pointSize: 13, weight: .semibold, hierarchicalColor: foreground), for: .normal)
         button.backgroundColor = fillColor
         button.applyContinuousCorners(10)
-        button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         button.heightAnchor.constraint(equalToConstant: height).isActive = true
     }
 
@@ -516,6 +484,9 @@ private final class ExpandableNetdiskCardView: UIView {
         button.setTitleColor(MarcoColors.primaryText, for: .normal)
         button.tintColor = MarcoColors.accentTint
         button.titleLabel?.font = MarcoTypography.badge
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.85
         button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .medium, hierarchicalColor: MarcoColors.accentTint), for: .normal)
         button.backgroundColor = MarcoColors.subtleFill
         button.applyContinuousCorners(9)
@@ -659,6 +630,11 @@ public final class ConfigCenterViewController: UIViewController {
 
     private let scrollView = UIScrollView()
     private let contentStack = UIStackView()
+    private var contentLeadingConstraint: NSLayoutConstraint?
+    private var contentTrailingConstraint: NSLayoutConstraint?
+
+    /// Exposed for layout verification tests to assert full-width non-shrunk card stacking.
+    public var mainContentStackForTesting: UIStackView { contentStack }
 
     // Top Summary Card
     private let summaryGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
@@ -739,12 +715,37 @@ public final class ConfigCenterViewController: UIViewController {
         buildFilterAndDriveCards()
         refreshAllUI()
 
-        NotificationCenter.default.addObserver(
+        let nc = NotificationCenter.default
+        nc.addObserver(
             self,
             selector: #selector(handleStateChanged),
             name: .marcoStateDidChange,
             object: nil
         )
+        nc.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillChangeFrame(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillHide(_:)),
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil
+        )
+    }
+
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateContentHorizontalMargins()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            updateContentHorizontalMargins()
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -766,22 +767,63 @@ public final class ConfigCenterViewController: UIViewController {
         refreshAllUI()
     }
 
+    @objc private func handleKeyboardWillChangeFrame(_ note: Notification) {
+        guard let endFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let localFrame = view.convert(endFrame, from: nil)
+        let overlap = max(0, view.bounds.maxY - localFrame.minY - view.safeAreaInsets.bottom)
+        let bottomInset = max(24, overlap + 16)
+        scrollView.contentInset.bottom = bottomInset
+        scrollView.verticalScrollIndicatorInsets.bottom = bottomInset
+    }
+
+    @objc private func handleKeyboardWillHide(_ note: Notification) {
+        scrollView.contentInset.bottom = 24
+        scrollView.verticalScrollIndicatorInsets.bottom = 24
+    }
+
+    private func updateContentHorizontalMargins() {
+        let width = view.bounds.width
+        guard width > 0 else { return }
+        let sideMargin: CGFloat
+        if width > 860 {
+            sideMargin = max(24, floor((width - 720) * 0.5))
+        } else {
+            sideMargin = traitCollection.horizontalSizeClass == .regular ? 24 : 16
+        }
+        if contentLeadingConstraint?.constant != sideMargin {
+            contentLeadingConstraint?.constant = sideMargin
+            contentTrailingConstraint?.constant = -sideMargin
+        }
+    }
+
     // MARK: - View Construction
 
     private func setupLayout() {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.alwaysBounceVertical = true
         scrollView.keyboardDismissMode = .interactive
+        scrollView.contentInset.bottom = 24
+        scrollView.verticalScrollIndicatorInsets.bottom = 24
         view.addSubview(scrollView)
 
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.axis = .vertical
         contentStack.spacing = 14
+        contentStack.alignment = .fill
         scrollView.addSubview(contentStack)
 
         let guide = view.safeAreaLayoutGuide
-        let prefWidth = contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32)
-        prefWidth.priority = .defaultHigh
+        let initialMargin: CGFloat = traitCollection.horizontalSizeClass == .regular ? 24 : 16
+        let leadingC = contentStack.leadingAnchor.constraint(
+            equalTo: scrollView.contentLayoutGuide.leadingAnchor,
+            constant: initialMargin
+        )
+        let trailingC = contentStack.trailingAnchor.constraint(
+            equalTo: scrollView.contentLayoutGuide.trailingAnchor,
+            constant: -initialMargin
+        )
+        contentLeadingConstraint = leadingC
+        contentTrailingConstraint = trailingC
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: guide.topAnchor),
@@ -789,13 +831,12 @@ public final class ConfigCenterViewController: UIViewController {
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
+            scrollView.contentLayoutGuide.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+
             contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 14),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -36),
-            contentStack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
-            prefWidth,
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
-            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 660),
+            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -28),
+            leadingC,
+            trailingC,
         ])
     }
 
@@ -825,6 +866,8 @@ public final class ConfigCenterViewController: UIViewController {
 
         summaryTitleLabel.font = MarcoTypography.sectionHeader
         summaryTitleLabel.textColor = MarcoColors.primaryText
+        summaryTitleLabel.adjustsFontSizeToFitWidth = true
+        summaryTitleLabel.minimumScaleFactor = 0.85
 
         headerRow.addArrangedSubview(icon)
         headerRow.addArrangedSubview(summaryTitleLabel)
@@ -837,10 +880,10 @@ public final class ConfigCenterViewController: UIViewController {
         prioritySummaryLabel.textColor = MarcoColors.accentTint
         prioritySummaryLabel.numberOfLines = 2
 
-        configureSummaryPill(priorityButton, title: "网盘线路排序", symbol: "arrow.up.arrow.down", primary: true)
+        configureSummaryPill(priorityButton, title: "线路排序", symbol: "arrow.up.arrow.down", primary: true)
         priorityButton.addTarget(self, action: #selector(openDrivePriorityTapped), for: .touchUpInside)
 
-        configureSummaryPill(lanTransferButton, title: "局域网快传", symbol: "qrcode.viewfinder", primary: false)
+        configureSummaryPill(lanTransferButton, title: "扫码快传", symbol: "qrcode.viewfinder", primary: false)
         lanTransferButton.addTarget(self, action: #selector(openLanTransferTapped), for: .touchUpInside)
 
         configureSummaryPill(validateAllButton, title: "校验会话", symbol: "checkmark.seal", primary: false)
@@ -849,7 +892,7 @@ public final class ConfigCenterViewController: UIViewController {
         let btnRow = UIStackView(arrangedSubviews: [priorityButton, lanTransferButton, validateAllButton])
         btnRow.axis = .horizontal
         btnRow.spacing = 8
-        btnRow.distribution = .fillProportionally
+        btnRow.distribution = .fillEqually
 
         vStack.addArrangedSubview(headerRow)
         vStack.addArrangedSubview(summaryStatsLabel)
@@ -871,15 +914,21 @@ public final class ConfigCenterViewController: UIViewController {
         button.setTitleColor(fg, for: .normal)
         button.tintColor = fg
         button.titleLabel?.font = MarcoTypography.badge
+        button.titleLabel?.numberOfLines = 1
+        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.82
         button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: fg), for: .normal)
         button.backgroundColor = bg
         button.applyContinuousCorners(10)
-        button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+        button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 6, bottom: 7, right: 6)
         button.heightAnchor.constraint(equalToConstant: 34).isActive = true
     }
 
     private func buildFilterAndDriveCards() {
         filterSegment.selectedSegmentIndex = 0
+        filterSegment.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        filterSegment.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         filterSegment.addTarget(self, action: #selector(filterSegmentChanged), for: .valueChanged)
         contentStack.addArrangedSubview(filterSegment)
 

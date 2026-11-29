@@ -59,9 +59,9 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .sources: return "globe"
         case .netdisk: return "externaldrive.fill.badge.icloud"
         case .mediaLibrary: return "server.rack"
-        case .playback: return "play.tv.fill"
+        case .playback: return "play.rectangle.fill"
         case .danmu: return "captions.bubble.fill"
-        case .cloudSync: return "arrow.triangle.2.circlepath.icloud.fill"
+        case .cloudSync: return "icloud.and.arrow.up"
         case .aiLab: return "sparkles"
         case .appearance: return "paintbrush.fill"
         case .privacy: return "lock.shield.fill"
@@ -168,15 +168,17 @@ private struct SettingsSearchEntry {
     ]
 }
 
-// MARK: - Apple Settings Category Row Cell
+// MARK: - Apple System Settings Single-Line Category Row Cell
 
 private final class SettingsCategoryCell: UITableViewCell {
     static let reuseIdentifier = "SettingsCategoryCell"
 
     private let iconBadge = UIView()
     private let iconView = UIImageView()
+    private let textStack = UIStackView()
     private let titleLabel = UILabel()
-    private let subtitleLabel = UILabel()
+    private let searchSubtitleLabel = UILabel()
+    private let statusLabel = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -199,18 +201,43 @@ private final class SettingsCategoryCell: UITableViewCell {
         iconView.contentMode = .scaleAspectFit
         iconBadge.addSubview(iconView)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.cardTitle
-        titleLabel.textColor = MarcoColors.primaryText
-        contentView.addSubview(titleLabel)
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        textStack.alignment = .fill
+        contentView.addSubview(textStack)
 
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = MarcoTypography.caption
-        subtitleLabel.textColor = MarcoColors.secondaryText
-        subtitleLabel.numberOfLines = 1
-        contentView.addSubview(subtitleLabel)
+        titleLabel.font = MarcoTypography.body
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+
+        searchSubtitleLabel.font = MarcoTypography.caption
+        searchSubtitleLabel.textColor = MarcoColors.secondaryText
+        searchSubtitleLabel.numberOfLines = 1
+        searchSubtitleLabel.lineBreakMode = .byTruncatingTail
+        searchSubtitleLabel.isHidden = true
+
+        textStack.addArrangedSubview(titleLabel)
+        textStack.addArrangedSubview(searchSubtitleLabel)
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = MarcoTypography.cardSubtitle
+        statusLabel.textColor = MarcoColors.secondaryText
+        statusLabel.textAlignment = .right
+        statusLabel.numberOfLines = 1
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contentView.addSubview(statusLabel)
+
+        let minHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
+        minHeight.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
+            minHeight,
+
             iconBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             iconBadge.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             iconBadge.widthAnchor.constraint(equalToConstant: 30),
@@ -219,18 +246,23 @@ private final class SettingsCategoryCell: UITableViewCell {
             iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
 
-            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 9),
-            titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+            statusLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            statusLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
 
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            subtitleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -9),
+            textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusLabel.leadingAnchor, constant: -10),
+            textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 12),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -12),
         ])
     }
 
-    func configure(category: SettingsCategory, isRegularMaster: Bool, isSelectedCategory: Bool) {
+    func configure(
+        category: SettingsCategory,
+        statusText: String,
+        isRegularMaster: Bool,
+        isSelectedCategory: Bool
+    ) {
         iconBadge.backgroundColor = category.badgeColor
         iconView.image = MarcoSymbols.image(
             category.symbolName,
@@ -239,7 +271,12 @@ private final class SettingsCategoryCell: UITableViewCell {
             hierarchicalColor: .white
         )
         titleLabel.text = category.title
-        subtitleLabel.text = category.subtitle
+        searchSubtitleLabel.text = nil
+        searchSubtitleLabel.isHidden = true
+
+        // Single-line authentic Apple System Settings style: concise right-aligned live status.
+        statusLabel.text = isRegularMaster ? "" : statusText
+        statusLabel.isHidden = isRegularMaster || statusText.isEmpty
         accessoryType = isRegularMaster ? .none : .disclosureIndicator
 
         if isRegularMaster && isSelectedCategory {
@@ -260,7 +297,10 @@ private final class SettingsCategoryCell: UITableViewCell {
             hierarchicalColor: .white
         )
         titleLabel.text = searchHit.title
-        subtitleLabel.text = "\(searchHit.category.title) · \(searchHit.subtitle)"
+        searchSubtitleLabel.text = searchHit.subtitle
+        searchSubtitleLabel.isHidden = false
+        statusLabel.text = searchHit.category.title
+        statusLabel.isHidden = isRegularMaster
         backgroundColor = MarcoColors.cardSurface
         titleLabel.textColor = MarcoColors.primaryText
         accessoryType = isRegularMaster ? .none : .disclosureIndicator
@@ -270,20 +310,28 @@ private final class SettingsCategoryCell: UITableViewCell {
 // MARK: - True iPadOS Master-Detail Split Settings View Controller
 
 /// Authentic iPadOS System Settings experience:
-/// - **iPad (`horizontalSizeClass == .regular`)**: Permanent left category list (`>= 260pt`) + hairline divider
-///   + right detail pane switching **in-place immediately** (never full-screen push).
-/// - **iPhone (`horizontalSizeClass == .compact`)**: Clean `.insetGrouped` list pushing each detail controller,
-///   with `112pt` bottom content inset clearing the floating Dock.
+/// - **iPad (`.regular` or `.formSheet` modal with `prefersTwoColumnModalLayout`)**: Permanent left category list
+///   (`260pt` in `780×660` formSheet / `280pt` full-width) + hairline divider + right detail pane switching in-place.
+/// - **iPhone (`.compact`)**: Clean single-line `.insetGrouped` Apple System Settings list with live right-aligned status.
 /// - Live `UISearchController` keyword search across all 10 categories & sub-settings.
 public final class SettingsSplitViewController: UIViewController,
     UITableViewDataSource,
     UITableViewDelegate,
     UISearchResultsUpdating {
 
+    /// Set `true` when presenting inside an iPad `.formSheet` modal (where UIKit reports `.compact` horizontal size class)
+    /// so the `780×660` sheet renders its authentic two-column `260pt + 520pt` master-detail layout.
+    public var prefersTwoColumnModalLayout: Bool = false {
+        didSet {
+            if isViewLoaded {
+                applyLayoutMode(for: traitCollection)
+            }
+        }
+    }
+
     private let store: AppStateStore
 
     private let masterTableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let masterHeaderLabel = UILabel()
     private let verticalDivider = UIView()
     private let detailContainerView = UIView()
     private let detailNavController = UINavigationController()
@@ -308,24 +356,39 @@ public final class SettingsSplitViewController: UIViewController,
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         navigationItem.title = "设置"
-        navigationItem.largeTitleDisplayMode = .automatic
+        navigationItem.largeTitleDisplayMode = prefersTwoColumnModalLayout ? .never : .automatic
         view.backgroundColor = MarcoColors.canvasBackground
 
         setupSearchController()
         setupViews()
+        if #available(iOS 15.0, *) {
+            setContentScrollView(masterTableView, for: .all)
+        }
         applyLayoutMode(for: traitCollection)
-        applyCompactBottomInset()
+        observeStatusUpdates()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        masterTableView.reloadData()
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        applyLayoutMode(for: traitCollection)
         guard isRegularSplitActive == true else { return }
         let w = view.bounds.width
         guard w > 0 else { return }
-        let targetMaster: CGFloat = w >= 760 ? 292 : max(260, min(280, floor(w * 0.38)))
+        let targetMaster: CGFloat = (w >= 720 && w <= 860)
+            ? 260
+            : (w > 860 ? 280 : max(240, floor(w * 0.35)))
         if masterWidthConstraint?.constant != targetMaster {
             masterWidthConstraint?.constant = targetMaster
         }
@@ -335,7 +398,6 @@ public final class SettingsSplitViewController: UIViewController,
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             applyLayoutMode(for: traitCollection)
-            applyCompactBottomInset()
         }
     }
 
@@ -346,8 +408,19 @@ public final class SettingsSplitViewController: UIViewController,
         super.willTransition(to: newCollection, with: coordinator)
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             self?.applyLayoutMode(for: newCollection)
-            self?.applyCompactBottomInset()
         }
+    }
+
+    private func observeStatusUpdates() {
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoThemeDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: MarcoThemeManager.didChangeThemeNotification, object: nil)
+    }
+
+    @objc private func handleLiveStatusChanged() {
+        masterTableView.reloadData()
     }
 
     private func setupSearchController() {
@@ -360,23 +433,14 @@ public final class SettingsSplitViewController: UIViewController,
         definesPresentationContext = true
     }
 
-    private func applyCompactBottomInset() {
-        let isCompact = traitCollection.horizontalSizeClass == .compact
-        let bottomInset: CGFloat = isCompact ? 112 : 24
-        masterTableView.contentInset.bottom = bottomInset
-        masterTableView.verticalScrollIndicatorInsets.bottom = bottomInset
-    }
-
     private func setupViews() {
-        masterHeaderLabel.translatesAutoresizingMaskIntoConstraints = false
-        masterHeaderLabel.text = "设置"
-        masterHeaderLabel.font = MarcoTypography.largeTitle
-        masterHeaderLabel.textColor = MarcoColors.primaryText
-        view.addSubview(masterHeaderLabel)
-
         masterTableView.translatesAutoresizingMaskIntoConstraints = false
         masterTableView.backgroundColor = MarcoColors.canvasBackground
         masterTableView.keyboardDismissMode = .onDrag
+        masterTableView.rowHeight = UITableView.automaticDimension
+        masterTableView.estimatedRowHeight = 52
+        masterTableView.contentInset.bottom = 16
+        masterTableView.verticalScrollIndicatorInsets.bottom = 16
         masterTableView.dataSource = self
         masterTableView.delegate = self
         masterTableView.register(SettingsCategoryCell.self, forCellReuseIdentifier: SettingsCategoryCell.reuseIdentifier)
@@ -413,14 +477,10 @@ public final class SettingsSplitViewController: UIViewController,
             masterTableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
 
-        let masterWidth = masterTableView.widthAnchor.constraint(equalToConstant: 292)
+        let masterWidth = masterTableView.widthAnchor.constraint(equalToConstant: 260)
         masterWidthConstraint = masterWidth
 
         regularConstraints = [
-            masterHeaderLabel.topAnchor.constraint(equalTo: guide.topAnchor, constant: 6),
-            masterHeaderLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
-            masterHeaderLabel.trailingAnchor.constraint(equalTo: masterTableView.trailingAnchor, constant: -16),
-
             masterTableView.topAnchor.constraint(equalTo: guide.topAnchor),
             masterTableView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             masterWidth,
@@ -438,15 +498,20 @@ public final class SettingsSplitViewController: UIViewController,
         ]
     }
 
+    private func shouldUseTwoColumnLayout(for traits: UITraitCollection) -> Bool {
+        prefersTwoColumnModalLayout
+            || traits.horizontalSizeClass == .regular
+            || (traits.userInterfaceIdiom == .pad && view.bounds.width >= 600)
+    }
+
     private func applyLayoutMode(for traits: UITraitCollection) {
-        let isRegular = traits.horizontalSizeClass == .regular
+        let isRegular = shouldUseTwoColumnLayout(for: traits)
         guard isRegular != isRegularSplitActive else { return }
         isRegularSplitActive = isRegular
 
         NSLayoutConstraint.deactivate(isRegular ? compactConstraints : regularConstraints)
         NSLayoutConstraint.activate(isRegular ? regularConstraints : compactConstraints)
 
-        masterHeaderLabel.isHidden = true
         verticalDivider.isHidden = !isRegular
         detailContainerView.isHidden = !isRegular
 
@@ -455,6 +520,41 @@ public final class SettingsSplitViewController: UIViewController,
             view.setNeedsLayout()
         }
         masterTableView.reloadData()
+    }
+
+    private func liveStatusText(for category: SettingsCategory) -> String {
+        let prefs = store.storage.preferences()
+        switch category {
+        case .sources:
+            let subCount = store.storage.subscriptions().filter {
+                store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate
+            }.count
+            return "\(subCount) 个订阅"
+        case .netdisk:
+            return "已登录 \(store.loggedInNetdiskCount) 个"
+        case .mediaLibrary:
+            let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
+            return "\(mediaCount) 个媒体库"
+        case .playback:
+            return prefs.iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
+        case .danmu:
+            return store.storage.danmuSettings().enabled ? "开启" : "关闭"
+        case .cloudSync:
+            let cfg = store.storage.loadWebDavConfig()
+            if !cfg.isConfigured { return "未配置" }
+            return cfg.autoSync ? "自动同步" : "已配置"
+        case .aiLab:
+            if !store.isAiLabUnlocked { return "未解锁" }
+            return store.storage.aiConfig().enabled ? "已开启" : "已解锁"
+        case .appearance:
+            return MarcoThemeManager.shared.mode.displayTitle
+        case .privacy:
+            return store.isPrivacySpaceUnlocked ? "已解锁" : "未解锁"
+        case .about:
+            let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (ver?.isEmpty == false) ? ver! : "0.8.0"
+        }
     }
 
     // MARK: - Locked Public API
@@ -580,6 +680,7 @@ public final class SettingsSplitViewController: UIViewController,
         let category = SettingsCategory.groupedSections[indexPath.section].items[indexPath.row]
         cell.configure(
             category: category,
+            statusText: liveStatusText(for: category),
             isRegularMaster: isRegularSplitActive == true,
             isSelectedCategory: category == selectedCategory
         )

@@ -23,26 +23,19 @@ public class MarcoBaseSettingsTableController: UITableViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = MarcoColors.canvasBackground
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 52
+        tableView.contentInset.bottom = 24
+        tableView.verticalScrollIndicatorInsets.bottom = 24
         navigationItem.largeTitleDisplayMode = .never
-        applyCompactBottomInset()
-    }
-
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
-            applyCompactBottomInset()
-        }
-    }
-
-    private func applyCompactBottomInset() {
-        let bottom: CGFloat = traitCollection.horizontalSizeClass == .compact ? 112 : 24
-        tableView.contentInset.bottom = bottom
-        tableView.verticalScrollIndicatorInsets.bottom = bottom
     }
 
     func makeValueCell(title: String, detail: String? = nil, accessory: UITableViewCell.AccessoryType = .none) -> UITableViewCell {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
+        cell.preservesSuperviewLayoutMargins = false
+        cell.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+        cell.contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.textLabel?.text = title
         cell.textLabel?.font = MarcoTypography.body
         cell.textLabel?.textColor = MarcoColors.primaryText
@@ -56,13 +49,16 @@ public class MarcoBaseSettingsTableController: UITableViewController {
     func makeSubtitleCell(title: String, subtitle: String, accessory: UITableViewCell.AccessoryType = .none) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
+        cell.preservesSuperviewLayoutMargins = false
+        cell.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+        cell.contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.textLabel?.text = title
         cell.textLabel?.font = MarcoTypography.cardTitle
         cell.textLabel?.textColor = MarcoColors.primaryText
         cell.detailTextLabel?.text = subtitle
         cell.detailTextLabel?.font = MarcoTypography.caption
         cell.detailTextLabel?.textColor = MarcoColors.secondaryText
-        cell.detailTextLabel?.numberOfLines = 2
+        cell.detailTextLabel?.numberOfLines = 0
         cell.accessoryType = accessory
         return cell
     }
@@ -132,7 +128,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "配置中心与资源向导"
+        case 0: return "资源库向导"
         case 1: return "导入订阅源"
         case 2: return "已配置订阅（\(subscriptions.count)）"
         case 3: return "蜘蛛网关（BYO Spider Gateway）"
@@ -141,9 +137,17 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         }
     }
 
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch section {
+        case 0: return "网盘账号授权请在「网盘账号」或首页右上角云盘入口管理。"
+        case 3: return "启用后可将 Android JAR 类型的片源转发至您自建的蜘蛛网关节点。"
+        default: return nil
+        }
+    }
+
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 2
+        case 0: return 1
         case 1: return 2
         case 2: return max(subscriptions.count, 1)
         case 3: return 3
@@ -155,14 +159,6 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch indexPath.section {
         case 0:
-            if indexPath.row == 0 {
-                let logged = store.loggedInNetdiskCount
-                return makeSubtitleCell(
-                    title: "打开统一配置中心（五大网盘）",
-                    subtitle: "已登录 \(logged)/5 个网盘 · 一次扫码全片源通用",
-                    accessory: .disclosureIndicator
-                )
-            }
             return makeSubtitleCell(
                 title: "添加资源库向导",
                 subtitle: "一键添加 Emby / Jellyfin / Plex / WebDAV / SMB / AList / 本地文件",
@@ -208,7 +204,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         case 3:
             let gw = store.storage.spiderGatewayConfig()
             if indexPath.row == 0 {
-                return makeToggleCell(title: "启用蜘蛛网关", subtitle: "将 Android JAR 类型源转发至您自建的网关节点", isOn: gw.enabled) { [weak self] on in
+                return makeToggleCell(title: "启用蜘蛛网关", isOn: gw.enabled) { [weak self] on in
                     guard let self = self else { return }
                     var next = self.store.storage.spiderGatewayConfig()
                     next.enabled = on
@@ -249,12 +245,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         let tappedCell = tableView.cellForRow(at: indexPath)
         switch indexPath.section {
         case 0:
-            if indexPath.row == 0 {
-                let center = ConfigCenterViewController(store: store)
-                navigationController?.pushViewController(center, animated: true)
-            } else {
-                AddResourceLibraryViewController.presentSheet(from: self, store: store)
-            }
+            AddResourceLibraryViewController.presentSheet(from: self, store: store)
         case 1:
             indexPath.row == 0 ? promptAddUrlSubscription() : promptAddJsonSubscription()
         case 2:
@@ -509,14 +500,21 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
         tableView.reloadData()
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "统一配置中心与线路优先级"
-        case 1: return "五大网盘授权状态（Apple Keychain 加密存储）"
+        case 1: return "五大网盘授权状态"
         case 2: return "选线策略"
-        case 3: return "网盘线路优先级快速排序"
+        default: return nil
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch section {
+        case 1: return "网盘凭据采用 Apple Keychain 加密存储，一次授权即可全片源复用。"
+        case 2: return "开启后，多网盘分享线路并存时将自动优先排列已登录网盘。"
         default: return nil
         }
     }
@@ -526,7 +524,6 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
         case 0: return 2
         case 1: return orderedDrives.count
         case 2: return 1
-        case 3: return orderedDrives.count + 1
         default: return 0
         }
     }
@@ -540,9 +537,10 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
                     accessory: .disclosureIndicator
                 )
             }
+            let orderChain = orderedDrives.map(\.tvName).joined(separator: " > ")
             return makeSubtitleCell(
-                title: "默认播放来源与网盘线路排序",
-                subtitle: "打开完整排序面板，支持直链与五大网盘拖拽优先序",
+                title: "调整网盘线路优先级",
+                subtitle: "当前顺序：\(orderChain)",
                 accessory: .disclosureIndicator
             )
         }
@@ -557,62 +555,15 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
             cell.detailTextLabel?.textColor = loggedIn ? MarcoColors.success : MarcoColors.secondaryText
             return cell
         }
-        if indexPath.section == 2 {
-            let prefs = store.storage.preferences()
-            return makeToggleCell(
-                title: "优先选择已登录网盘线路",
-                subtitle: "多网盘分享线路并存时，自动优先排序已授权网盘",
-                isOn: prefs.prioritizeLoggedInDrives
-            ) { [weak self] on in
-                guard let self = self else { return }
-                self.store.storage.updatePreferences { $0.prioritizeLoggedInDrives = on }
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            }
+        let prefs = store.storage.preferences()
+        return makeToggleCell(
+            title: "优先选择已登录网盘线路",
+            isOn: prefs.prioritizeLoggedInDrives
+        ) { [weak self] on in
+            guard let self = self else { return }
+            self.store.storage.updatePreferences { $0.prioritizeLoggedInDrives = on }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
         }
-        if indexPath.row == orderedDrives.count {
-            let resetCell = makeValueCell(title: "恢复默认网盘顺序", detail: "夸克 > UC > 百度 > 阿里 > 115")
-            resetCell.textLabel?.textColor = MarcoColors.accentTint
-            return resetCell
-        }
-
-        let row = indexPath.row
-        let provider = orderedDrives[row]
-        let cell = makeValueCell(title: "\(row + 1). \(provider.displayName)")
-        cell.selectionStyle = .none
-
-        let upBtn = UIButton(type: .system)
-        upBtn.setImage(MarcoSymbols.image("chevron.up", pointSize: 13, weight: .semibold), for: .normal)
-        upBtn.tintColor = row > 0 ? MarcoColors.accentTint : MarcoColors.tertiaryText
-        upBtn.isEnabled = row > 0
-        upBtn.addAction(UIAction { [weak self] _ in self?.moveDrive(at: row, offset: -1) }, for: .touchUpInside)
-
-        let downBtn = UIButton(type: .system)
-        downBtn.setImage(MarcoSymbols.image("chevron.down", pointSize: 13, weight: .semibold), for: .normal)
-        downBtn.tintColor = row < orderedDrives.count - 1 ? MarcoColors.accentTint : MarcoColors.tertiaryText
-        downBtn.isEnabled = row < orderedDrives.count - 1
-        downBtn.addAction(UIAction { [weak self] _ in self?.moveDrive(at: row, offset: 1) }, for: .touchUpInside)
-
-        let stack = UIStackView(arrangedSubviews: [upBtn, downBtn])
-        stack.axis = .horizontal
-        stack.spacing = 6
-        stack.alignment = .center
-        stack.frame = CGRect(x: 0, y: 0, width: 68, height: 30)
-        upBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        upBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        downBtn.widthAnchor.constraint(equalToConstant: 30).isActive = true
-        downBtn.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        cell.accessoryView = stack
-        return cell
-    }
-
-    private func moveDrive(at index: Int, offset: Int) {
-        let dest = index + offset
-        guard index >= 0, index < orderedDrives.count, dest >= 0, dest < orderedDrives.count else { return }
-        MarcoHaptics.selection()
-        orderedDrives.swapAt(index, dest)
-        store.storage.updatePreferences { $0.netdiskDriveOrder = orderedDrives.map(\.rawValue) }
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        tableView.reloadData()
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -622,18 +573,14 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
                 let center = ConfigCenterViewController(store: store)
                 navigationController?.pushViewController(center, animated: true)
             } else {
-                IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store)
+                IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store) { [weak self] in
+                    self?.loadDriveOrder()
+                }
             }
         } else if indexPath.section == 1 {
             let provider = orderedDrives[indexPath.row]
             let center = ConfigCenterViewController(store: store, initialDriveFilter: provider)
             navigationController?.pushViewController(center, animated: true)
-        } else if indexPath.section == 3 && indexPath.row == orderedDrives.count {
-            MarcoHaptics.selection()
-            orderedDrives = NetdiskProvider.defaultOrder
-            store.storage.updatePreferences { $0.netdiskDriveOrder = orderedDrives.map(\.rawValue) }
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-            tableView.reloadData()
         }
     }
 }
@@ -1056,7 +1003,11 @@ private final class DanmuBlockRulesViewController: MarcoBaseSettingsTableControl
     override func numberOfSections(in tableView: UITableView) -> Int { rules.isEmpty ? 1 : 2 }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "已生效规则（\(rules.count) 条 · 左滑删除）" : nil
+        section == 0 ? "已生效规则（\(rules.count) 条）" : nil
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        section == 0 ? "左滑任意规则可删除，支持关键词或 /正则/ 表达式。" : nil
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -1120,12 +1071,16 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "弹弹服务器（不内置任何默认地址，请自行添加）"
+        case 0: return "弹弹服务器"
         case 1: return "三轨道过滤开关"
         case 2: return "屏蔽词与正则规则（\(store.storage.danmuSettings().blockRules.count) 条）"
         case 3: return "弹幕显示与排版参数"
         default: return nil
         }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        section == 0 ? "不内置任何默认地址，请自行添加兼容 DandanPlay 协议的自有服务器。" : nil
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -1737,7 +1692,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "实验室通行证（Ed25519 离线签名校验）与隐私熔断"
+        case 0: return "实验室通行证（Ed25519）"
         case 1: return "模型服务商与密钥（共 \(AiService.presets.count) 组预设）"
         case 2: return "AI 观影能力开关"
         case 3: return "本月用量统计"
@@ -1745,9 +1700,16 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         }
     }
 
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 0 else { return nil }
+        return store.isPrivacySpaceUnlocked
+            ? "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
+            : "隐私空间安全硬熔断已启用：进入隐私空间后自动切断全部 AI 外部联网请求。"
+    }
+
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 2
+        case 0: return 1
         case 1: return 5
         case 2: return 6
         case 3: return 1
@@ -1760,25 +1722,15 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         switch indexPath.section {
         case 0:
-            if indexPath.row == 0 {
-                let unlocked = store.isAiLabUnlocked
-                let sub = unlocked
-                    ? "已解锁（\(store.cachedAiLabClaims?.subject ?? "AI Lab")）· 点击清除或更换"
-                    : "输入 MMAILAB1 离线 Ed25519 口令以解锁全部实验特性"
-                return makeSubtitleCell(
-                    title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
-                    subtitle: sub,
-                    accessory: .disclosureIndicator
-                )
-            }
-            let cell = makeSubtitleCell(
-                title: "隐私空间安全硬熔断",
-                subtitle: store.isPrivacySpaceUnlocked
-                    ? "当前处于隐私空间：所有外部 AI 请求已被强制拦截"
-                    : "已启用：进入隐私空间后自动切断全部 AI 联网请求"
+            let unlocked = store.isAiLabUnlocked
+            let sub = unlocked
+                ? "已解锁（\(store.cachedAiLabClaims?.subject ?? "AI Lab")）· 点击清除或更换"
+                : "输入 MMAILAB1 离线 Ed25519 口令以解锁全部实验特性"
+            return makeSubtitleCell(
+                title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
+                subtitle: sub,
+                accessory: .disclosureIndicator
             )
-            cell.selectionStyle = .none
-            return cell
 
         case 1:
             switch indexPath.row {
@@ -2237,54 +2189,50 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
         }
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 1 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "身份锁、自动锁定与生物识别" : "隐私空间隔离机制说明"
+        "身份锁、自动锁定与生物识别"
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        "五连击品牌 Logo 隐蔽切换：在首页左上角连续点击 5 次 Marco Movie 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? 5 : 1
+        5
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        if indexPath.section == 0 {
-            switch indexPath.row {
-            case 0:
-                let title = store.isPrivacySpaceUnlocked ? "立即锁定隐私空间" : "解锁进入隐私空间"
-                let detail = store.isPrivacySpaceUnlocked ? "当前已解锁" : "当前已锁定"
-                let cell = makeValueCell(title: title, detail: detail, accessory: .disclosureIndicator)
-                cell.detailTextLabel?.textColor = store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.secondaryText
-                return cell
-            case 1:
-                let autoLabel = Self.autoLockOptions.first(where: { $0.seconds == selectedAutoLockSeconds })?.label ?? "切入后台立即锁定"
-                return makeValueCell(title: "自动锁定超时", detail: autoLabel, accessory: .disclosureIndicator)
-            case 2:
-                return makeValueCell(title: "PIN 密码位数", detail: "\(preferredPinLength) 位数字", accessory: .disclosureIndicator)
-            case 3:
-                let hasPin = store.storage.hasPrivacyPin()
-                return makeValueCell(
-                    title: hasPin ? "修改 PBKDF2 PIN 密码" : "设置 PBKDF2 PIN 密码",
-                    detail: hasPin ? "已设置" : "未设置",
-                    accessory: .disclosureIndicator
-                )
-            default:
-                let bio = BiometricPrivacyAuth.availableBiometry()
-                return makeToggleCell(
-                    title: "使用 \(bio.displayName) 快速解锁",
-                    subtitle: bio == .none ? "当前设备未启用生物识别" : "验证 PIN 时自动触发 \(bio.displayName)",
-                    isOn: store.isBiometricUnlockEnabled && bio != .none
-                ) { [weak self] on in
-                    self?.store.isBiometricUnlockEnabled = on
-                }
+        switch indexPath.row {
+        case 0:
+            let title = store.isPrivacySpaceUnlocked ? "立即锁定隐私空间" : "解锁进入隐私空间"
+            let detail = store.isPrivacySpaceUnlocked ? "当前已解锁" : "当前已锁定"
+            let cell = makeValueCell(title: title, detail: detail, accessory: .disclosureIndicator)
+            cell.detailTextLabel?.textColor = store.isPrivacySpaceUnlocked ? MarcoColors.ratingGold : MarcoColors.secondaryText
+            return cell
+        case 1:
+            let autoLabel = Self.autoLockOptions.first(where: { $0.seconds == selectedAutoLockSeconds })?.label ?? "切入后台立即锁定"
+            return makeValueCell(title: "自动锁定超时", detail: autoLabel, accessory: .disclosureIndicator)
+        case 2:
+            return makeValueCell(title: "PIN 密码位数", detail: "\(preferredPinLength) 位数字", accessory: .disclosureIndicator)
+        case 3:
+            let hasPin = store.storage.hasPrivacyPin()
+            return makeValueCell(
+                title: hasPin ? "修改 PBKDF2 PIN 密码" : "设置 PBKDF2 PIN 密码",
+                detail: hasPin ? "已设置" : "未设置",
+                accessory: .disclosureIndicator
+            )
+        default:
+            let bio = BiometricPrivacyAuth.availableBiometry()
+            return makeToggleCell(
+                title: "使用 \(bio.displayName) 快速解锁",
+                subtitle: bio == .none ? "当前设备未启用生物识别" : "验证 PIN 时自动触发 \(bio.displayName)",
+                isOn: store.isBiometricUnlockEnabled && bio != .none
+            ) { [weak self] on in
+                self?.store.isBiometricUnlockEnabled = on
             }
         }
-        let cell = makeSubtitleCell(
-            title: "五连击品牌 Logo 隐蔽切换",
-            subtitle: "在首页左上角连续点击 5 次 Marco Movie 标志（1.8 秒内）即可唤起隐私空间验证；锁定后立即清空内存海报缓存并自动与 WebDAV 云端隔离。"
-        )
-        cell.selectionStyle = .none
-        return cell
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -2377,22 +2325,25 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         return 107
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "应用版本与更新通道"
         case 1: return "旧版 Flutter 数据无损迁移摘要"
-        case 2: return "工具声明与开源许可"
         default: return nil
         }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        guard section == 1 else { return nil }
+        return "免责与合规工具声明（GPL-3.0）：本应用为纯原生 UIKit 本地播放器与媒体库客户端，不内置、不提供、不托管任何影视内容或片源。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 2
         case 1: return 1
-        case 2: return 1
         default: return 0
         }
     }
@@ -2410,7 +2361,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             }
             return makeSubtitleCell(title: "检查版本更新", subtitle: updateStatusText, accessory: .disclosureIndicator)
 
-        case 1:
+        default:
             let report = store.lastMigrationReport
             let summary: String
             if let r = report, r.performed {
@@ -2419,14 +2370,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 summary = "已完成首次启动检测，老版本订阅、收藏、网盘及 WebDAV 凭证均无缝保留。"
             }
             let c = makeSubtitleCell(title: "覆盖升级无损迁移引擎", subtitle: summary)
-            c.selectionStyle = .none
-            return c
-
-        default:
-            let c = makeSubtitleCell(
-                title: "免责与合规工具声明（GPL-3.0）",
-                subtitle: "本应用为纯原生 UIKit 本地播放器与媒体库客户端，不内置、不提供、不托管任何影视内容或片源。"
-            )
             c.selectionStyle = .none
             return c
         }
