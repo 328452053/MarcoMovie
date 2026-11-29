@@ -2351,14 +2351,14 @@ final class MarcoAppStore: ObservableObject {
       siteName: resolvedSiteName,
       title: item.title,
       poster: item.poster,
-      remarks: item.episodeName
+      remarks: item.episode
     )
     let target = DetailNavigationTarget(
       siteKey: item.site,
       videoId: item.videoId,
       title: item.title,
       poster: item.poster,
-      remarks: item.episodeName
+      remarks: item.episode
     )
     presentDetailOptimistically(target: target, seedVideo: seed)
   }
