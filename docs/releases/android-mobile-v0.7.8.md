@@ -25,5 +25,8 @@
 ## 安装与校验
 
 - **正式包名**：`com.pilipala.marcomovie`（Mobile edition，`minSdk 23` / `targetSdk 28`；同字节兼容别名 `MarcoMovie-0.7.8-mobile.apk`）。
+- **Mobile APK SHA-256**：`MarcoMovie-0.7.8-android-mobile.apk`（`101085164` B）— `5e5485cc5a4f36a5e4a50edfef0a39128ed73a51cf5c8d1de25286d7ee9eebca`。
+- **APK v4 签名文件**：`MarcoMovie-0.7.8-android-mobile.apk.idsig`（`804262` B）— `953deea859e490b393f8d52203ff8d2deb96c4c1734e63466e1d8c538a419d23`。
+- **对应源码包 SHA-256**：`MarcoMovie-android-mobile-v0.7.8-source.zip`（`23613290` B）— `733643dbce10d2c48c85d5fdf99c4812acb1c19e42f13827fd6e6cf5452ff82f`。
 - **官方签名证书 SHA-256**：`2549f01e89c41201ea171847048228c6df79a7c57fff2ec9a439195c757a80de`。
-- 说明：最终构建提交哈希、APK / `.idsig` / 源码包字节大小与 SHA-256 校验值随正式 Release 发布记录同步更新。
+- **精确构建提交与校验**：`7d9d9b4192a9d55c69ef6f0c92b8b33bfdec90ad`（`git_dirty: false`，16 KB 页面对齐、双架构 CPython `3.11.17-0` `stamp=d929b31e7d9e0ff1`），并已同步至镜像站 `Pilipala9919/mtv`（Run [46207784969](https://github.com/Pilipala9919/mtv/actions/runs/46207784969)）。已通过 `check_public_content.py`（`2913` 文件）、`format_java --check`（`649` 文件）、`sync_readme_versions --check`、`run_api23_callback_checks.py`（`1041` 应用类）、`run_mobile_ui_redesign_checks.py`（`253` 项）、`run_checks.py`、`run_review_fix_checks.py`（`62` 项）、`run_update_checks.py`（`56+45` 项）、`run_conformance_checks.py`（`20/20`）与 `run_guard_checks.py`（`170` 项），并在实机 `NOH-AN00` 完成 `0.7.8` 覆盖安装与冷启零崩溃验证；HONOR `PPG-AN00`（Android 16）长时多仓实机复测、字幕/弹幕/多仓触控交互人工抽检与 32 位/API 23 真机验证待后续补齐。
