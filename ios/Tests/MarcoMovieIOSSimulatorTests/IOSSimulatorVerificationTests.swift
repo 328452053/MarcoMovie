@@ -182,6 +182,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return nil
     }
 
+    private func findChildDescendant<T: UIViewController>(
+        ofType type: T.Type,
+        in root: UIViewController
+    ) -> T? {
+        if let matched = root as? T {
+            return matched
+        }
+        for child in root.children {
+            if let found = findChildDescendant(ofType: type, in: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
     private func findSubview<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
         if let matched = root as? T {
             return matched
@@ -227,7 +242,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     }
 
     private func assertBrandHeaderIsStaticNonButton(_ header: MarcoBrandHeaderView, context: String) {
-        XCTAssertFalse(header is UIButton, "\(context): MarcoBrandHeaderView must NEVER be a UIButton")
+        let headerView: UIView = header
+        XCTAssertFalse(headerView is UIButton, "\(context): MarcoBrandHeaderView must NEVER be a UIButton")
         XCTAssertFalse(
             hasAncestor(ofType: UINavigationBar.self, from: header),
             "\(context): MarcoBrandHeaderView must NEVER be embedded inside a UINavigationBar / UIBarButtonItem"
@@ -382,11 +398,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "iPad Settings .formSheet must be modally presented"
         )
         // Verify root UISplitViewController secondary column was NOT replaced by SettingsSplitViewController
-        if let split = findDescendant(ofType: UISplitViewController.self, in: coordinator),
+        if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
            let secondary = split.viewController(for: .secondary)
         {
             XCTAssertNil(
-                findDescendant(ofType: SettingsSplitViewController.self, in: secondary),
+                findChildDescendant(ofType: SettingsSplitViewController.self, in: secondary),
                 "iPad Settings must NEVER be nested inside root UISplitViewController's secondary column (no 3-column squeeze)"
             )
         }
@@ -754,14 +770,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 coordinator: coordinator,
                 window: window
             )
-        } else if let dock = findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view) {
-            try await assertSettingsLastRowUnobstructedAboveDock(
-                settingsVC: settingsVC,
-                dock: dock,
-                window: window
-            )
+            try await captureWindow(window, filename: "\(prefix)_06_settings.png", settleSeconds: 0.45)
+        } else {
+            try await captureWindow(window, filename: "\(prefix)_06_settings.png", settleSeconds: 0.45)
+            if let dock = findSubview(ofType: MarcoFloatingDockView.self, in: coordinator.view) {
+                try await assertSettingsLastRowUnobstructedAboveDock(
+                    settingsVC: settingsVC,
+                    dock: dock,
+                    window: window
+                )
+            }
         }
-        try await captureWindow(window, filename: "\(prefix)_06_settings.png", settleSeconds: 0.45)
 
         // 7. 07_player.png — CinemaPlayerViewController in demoPreviewMode = true with HUD & 120Hz danmaku
         coordinator.presentDemoScreen("player")
@@ -822,10 +841,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 coordinator: coordinator,
                 window: window
             )
-            let split = try XCTUnwrap(findDescendant(ofType: UISplitViewController.self, in: coordinator))
+            let split = try XCTUnwrap(findChildDescendant(ofType: UISplitViewController.self, in: coordinator))
             let secondary = try XCTUnwrap(split.viewController(for: .secondary))
             XCTAssertNotNil(
-                findDescendant(ofType: HomeViewController.self, in: secondary),
+                findChildDescendant(ofType: HomeViewController.self, in: secondary),
                 "Underlying iPad HomeViewController must stay intact behind .formSheet Settings modal"
             )
             settingsVC.navigationController?.dismiss(animated: false)

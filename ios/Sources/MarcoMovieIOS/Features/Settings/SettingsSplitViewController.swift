@@ -21,7 +21,7 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     public var title: String {
         switch self {
         case .sources: return "片源与订阅管理"
-        case .netdisk: return "网盘账号（五大网盘）"
+        case .netdisk: return "网盘账号管理"
         case .mediaLibrary: return "媒体库与局域网"
         case .playback: return "播放与双内核"
         case .danmu: return "弹幕设置"
