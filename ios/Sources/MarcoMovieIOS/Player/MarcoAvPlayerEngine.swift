@@ -314,6 +314,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var fallbackEmittedForCurrentItem = false
     private var requestedRate: Float = 1.0
     private var requestedVolume: Float = 1.0
+    private var requestedMuted: Bool = false
     private var vocalLoudnessPreset: VocalLoudnessPreset = .off
     private var activeVocalTapProcessors: [MarcoVocalTapProcessor] = []
     private weak var activeAudioMixItem: AVPlayerItem?
@@ -456,16 +457,38 @@ public final class MarcoAvPlayerEngine: NSObject,
         let layer = layerView.playerLayer
         performOnMain { [weak self] in
             guard let self = self else { return }
+            let previousVisible = self.visiblePlayerLayer
             self.visiblePlayerLayer = layer
             let player = self.ensurePlayer()
-            layer.player = player
+
+            // Attach the destination layer before detaching the previous layer inside a
+            // non-animated CATransaction so mini-player <-> fullscreen transitions happen
+            // with zero playback interruption and zero pause.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if layer.player !== player {
+                layer.player = player
+            }
+            if let previous = previousVisible, previous !== layer {
+                let protectForPip = self.isPipActiveOrStarting && self.pipSourceLayer === previous
+                if !protectForPip && previous.player === player {
+                    previous.player = nil
+                }
+            }
+            CATransaction.commit()
+
             if self.isPipActiveOrStarting {
                 self.emitPipState()
                 return
             }
             if self.pipSourceLayer !== layer || self.pipController == nil {
                 if let oldSource = self.pipSourceLayer, oldSource !== layer {
-                    oldSource.player = nil
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    if oldSource.player === player {
+                        oldSource.player = nil
+                    }
+                    CATransaction.commit()
                 }
                 self.configurePictureInPicture(for: layer)
             } else {
@@ -580,6 +603,7 @@ public final class MarcoAvPlayerEngine: NSObject,
 
             let player = self.ensurePlayer()
             player.volume = self.effectivePlayerVolume()
+            player.isMuted = self.requestedMuted
             if let layer = self.visiblePlayerLayer {
                 if layer.player !== player {
                     layer.player = player
@@ -724,6 +748,20 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.state.volume = clamped
             self.queuePlayer?.volume = self.effectivePlayerVolume()
             self.emitPlaybackState()
+        }
+    }
+
+    public var isMuted: Bool {
+        get {
+            queuePlayer?.isMuted ?? requestedMuted
+        }
+        set {
+            requestedMuted = newValue
+            performOnMain { [weak self] in
+                guard let self = self else { return }
+                self.requestedMuted = newValue
+                self.queuePlayer?.isMuted = newValue
+            }
         }
     }
 
@@ -998,6 +1036,21 @@ public final class MarcoAvPlayerEngine: NSObject,
         return Int64((endSec * 1000.0).rounded())
     }
 
+    public func currentNaturalVideoSize() -> CGSize {
+        if let size = queuePlayer?.currentItem?.presentationSize,
+           size.width.isFinite, size.height.isFinite,
+           size.width > 0, size.height > 0
+        {
+            return size
+        }
+        if state.videoSize.width.isFinite, state.videoSize.height.isFinite,
+           state.videoSize.width > 0, state.videoSize.height > 0
+        {
+            return state.videoSize
+        }
+        return .zero
+    }
+
     public func stop() {
         performOnMain { [weak self] in
             guard let self = self else { return }
@@ -1061,6 +1114,7 @@ public final class MarcoAvPlayerEngine: NSObject,
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         player.actionAtItemEnd = .pause
         player.volume = effectivePlayerVolume()
+        player.isMuted = requestedMuted
 
         externalPlaybackObservation = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {

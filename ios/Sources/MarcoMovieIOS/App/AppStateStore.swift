@@ -1177,7 +1177,10 @@ public final class AppStateStore {
         startPositionMs: Int = 0,
         isLive: Bool = false,
         liveChannelName: String? = nil,
-        demoPreviewMode: Bool? = nil
+        demoPreviewMode: Bool? = nil,
+        sharedSession: MarcoSharedPlaybackSession? = nil,
+        initialPresentationMode: CinemaPresentationMode = .landscapeCinema,
+        onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)? = nil
     ) {
         let effectiveDemo = demoPreviewMode ?? isSimulatorDemoMode
         let isPriv = site.isEffectivelyPrivate || isPrivacySpaceUnlocked && site.isPrivate
@@ -1200,7 +1203,8 @@ public final class AppStateStore {
             liveChannelName: liveChannelName,
             directStreamURL: nil,
             directHeaders: [:],
-            demoPreviewMode: effectiveDemo
+            demoPreviewMode: effectiveDemo,
+            initialPresentationMode: initialPresentationMode
         )
 
         let player = CinemaPlayerViewController(
@@ -1241,7 +1245,10 @@ public final class AppStateStore {
                         self.notifyMutatedPublicData()
                     }
                 }
-            }
+            },
+            sharedSession: sharedSession,
+            initialPresentationMode: initialPresentationMode,
+            onReturnToMiniDetail: onReturnToMiniDetail
         )
         player.modalPresentationStyle = .fullScreen
         MarcoModalPresenter.topPresenter(from: presenter).present(player, animated: true)

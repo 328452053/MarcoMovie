@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -91,6 +92,14 @@ APP_ICON_CANDIDATES = (
 LOGO_MARK_CANDIDATES = (
     REPO_ROOT / "android-tv" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
     REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
+)
+
+BRAND_HORIZONTAL_DARK_CANDIDATES = (
+    REPO_ROOT / "docs" / "images" / "brand-horizontal-dark.png",
+)
+
+BRAND_HORIZONTAL_LIGHT_CANDIDATES = (
+    REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png",
 )
 
 RUNNER_DIR = IOS_DIR / "RunnerProject"
@@ -419,6 +428,139 @@ def encode_opaque_rgb_png(
                 rgb[x * 3 + 2] = (row[p + 2] * a + bb * inv) // 255
         scanlines.extend(rgb)
     return encode_png_from_scanlines(width, height, 2, bytes(scanlines))
+
+
+def crop_rgba_to_content(
+    src_w: int, src_h: int, src_rows: list[bytes], pad: int = 4
+) -> tuple[int, int, list[bytes]]:
+    """Crop RGBA rows to the non-transparent (alpha > 0) bounding box with clamped padding."""
+    if src_w <= 0 or src_h <= 0 or not src_rows:
+        return src_w, src_h, src_rows
+
+    min_x, min_y = src_w, src_h
+    max_x, max_y = -1, -1
+    for y, row in enumerate(src_rows):
+        alpha = row[3::4]
+        lstrip = alpha.lstrip(b"\x00")
+        if not lstrip:
+            continue
+        row_min_x = src_w - len(lstrip)
+        row_max_x = len(alpha.rstrip(b"\x00")) - 1
+        if y < min_y:
+            min_y = y
+        if y > max_y:
+            max_y = y
+        if row_min_x < min_x:
+            min_x = row_min_x
+        if row_max_x > max_x:
+            max_x = row_max_x
+
+    if max_x < 0 or max_y < 0:
+        return src_w, src_h, src_rows
+
+    margin = max(0, int(pad))
+    x0 = max(0, min_x - margin)
+    y0 = max(0, min_y - margin)
+    x1 = min(src_w, max_x + 1 + margin)
+    y1 = min(src_h, max_y + 1 + margin)
+    b0 = x0 * 4
+    b1 = x1 * 4
+    cropped_rows = [src_rows[y][b0:b1] for y in range(y0, y1)]
+    return x1 - x0, y1 - y0, cropped_rows
+
+
+def resize_rgba_contain(
+    src_w: int,
+    src_h: int,
+    src_rows: list[bytes],
+    dst_w: int,
+    dst_h: int,
+    pyramid: list[tuple[int, int, list[bytes]]] | None = None,
+) -> list[bytes]:
+    """Aspect-preserving RGBA resize centered on a transparent dst_w x dst_h canvas."""
+    if src_w <= 0 or src_h <= 0:
+        return [b"\x00" * (dst_w * 4) for _ in range(dst_h)]
+    scale = min(dst_w / src_w, dst_h / src_h)
+    fit_w = max(1, min(dst_w, int(round(src_w * scale))))
+    fit_h = max(1, min(dst_h, int(round(src_h * scale))))
+    if pyramid is not None:
+        fitted = resize_from_pyramid(pyramid, fit_w, fit_h)
+    else:
+        fitted = resize_rgba_box(src_w, src_h, src_rows, fit_w, fit_h)
+    if fit_w == dst_w and fit_h == dst_h:
+        return fitted
+    ox = (dst_w - fit_w) // 2
+    oy = (dst_h - fit_h) // 2
+    blank_row = b"\x00" * (dst_w * 4)
+    left_pad = b"\x00" * (ox * 4)
+    right_pad = b"\x00" * ((dst_w - fit_w - ox) * 4)
+    out_rows: list[bytes] = [blank_row] * oy
+    for row in fitted:
+        out_rows.append(left_pad + row + right_pad)
+    while len(out_rows) < dst_h:
+        out_rows.append(blank_row)
+    return out_rows
+
+
+def _render_cropped_rgba_variants(
+    src_path: Path,
+    targets: tuple[tuple[int, int], ...],
+    pad: int = 4,
+    *,
+    prefer_pil: bool = True,
+) -> dict[tuple[int, int], bytes]:
+    """Crop RGBA PNG to alpha > 0 content + pad and render aspect-fitted transparent PNGs.
+
+    Uses Pillow LANCZOS fast-path when installed, with a zero-dependency pure-Python fallback
+    preserving exact RGBA transparency and identical crop/centering geometry.
+    """
+    margin = max(0, int(pad))
+    rendered: dict[tuple[int, int], bytes] = {}
+
+    pil_image_mod = None
+    if prefer_pil:
+        try:
+            from PIL import Image as _pil_image  # type: ignore[import-not-found]
+
+            pil_image_mod = _pil_image
+        except ImportError:
+            pil_image_mod = None
+
+    if pil_image_mod is not None:
+        resample = getattr(getattr(pil_image_mod, "Resampling", pil_image_mod), "LANCZOS")
+        with pil_image_mod.open(src_path) as raw_img:
+            img = raw_img.convert("RGBA")
+        bbox = img.getchannel("A").getbbox()
+        if bbox is not None:
+            crop_box = (
+                max(0, bbox[0] - margin),
+                max(0, bbox[1] - margin),
+                min(img.width, bbox[2] + margin),
+                min(img.height, bbox[3] + margin),
+            )
+            cropped = img.crop(crop_box)
+        else:
+            cropped = img
+
+        for dst_w, dst_h in targets:
+            scale = min(dst_w / max(1, cropped.width), dst_h / max(1, cropped.height))
+            fit_w = max(1, min(dst_w, int(round(cropped.width * scale))))
+            fit_h = max(1, min(dst_h, int(round(cropped.height * scale))))
+            resized = cropped.resize((fit_w, fit_h), resample)
+            canvas = pil_image_mod.new("RGBA", (dst_w, dst_h), (0, 0, 0, 0))
+            canvas.paste(resized, ((dst_w - fit_w) // 2, (dst_h - fit_h) // 2))
+            buf = io.BytesIO()
+            canvas.save(buf, format="PNG")
+            rendered[(dst_w, dst_h)] = buf.getvalue()
+        return rendered
+
+    src_w, src_h, src_rows = decode_png_rgba(src_path)
+    crop_w, crop_h, crop_rows = crop_rgba_to_content(src_w, src_h, src_rows, pad=margin)
+    pyramid = _build_mip_pyramid(crop_w, crop_h, crop_rows)
+    for dst_w, dst_h in targets:
+        fitted = resize_rgba_contain(crop_w, crop_h, crop_rows, dst_w, dst_h, pyramid=pyramid)
+        rendered[(dst_w, dst_h)] = encode_rgba_png(dst_w, dst_h, fitted)
+    return rendered
 
 
 def png_dimensions(path: Path) -> tuple[int, int]:
@@ -849,9 +991,35 @@ def resolve_logo_mark_png(candidates: tuple[Path, ...] = LOGO_MARK_CANDIDATES) -
     raise FileNotFoundError(f"Missing transparent brand mark asset (logo_mark.png); searched: {searched}")
 
 
+def resolve_brand_horizontal_dark_png(
+    candidates: tuple[Path, ...] = BRAND_HORIZONTAL_DARK_CANDIDATES,
+) -> Path:
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    searched = ", ".join(str(p) for p in candidates)
+    raise FileNotFoundError(
+        f"Missing official dark-background horizontal brand asset (brand-horizontal-dark.png); searched: {searched}"
+    )
+
+
+def resolve_brand_horizontal_light_png(
+    candidates: tuple[Path, ...] = BRAND_HORIZONTAL_LIGHT_CANDIDATES,
+) -> Path:
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    searched = ", ".join(str(p) for p in candidates)
+    raise FileNotFoundError(
+        f"Missing official light-background horizontal brand asset (brand-horizontal-light.png); searched: {searched}"
+    )
+
+
 def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
     app_icon_src = resolve_app_icon_png()
     logo_mark_src = resolve_logo_mark_png()
+    brand_dark_src = resolve_brand_horizontal_dark_png()
+    brand_light_src = resolve_brand_horizontal_light_png()
 
     icon_w, icon_h, icon_rows = decode_png_rgba(app_icon_src)
     mark_w, mark_h, mark_rows = decode_png_rgba(logo_mark_src)
@@ -886,21 +1054,85 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         {"images": appicon_images, "info": {"author": "xcode", "version": 1}},
     )
 
-    # 2. BrandLogoMark.imageset (1x/2x/3x transparent RGBA)
+    # 2. BrandLogoMark.imageset (high-res 96/192/288 transparent RGBA cropped & centered)
+    brand_mark_specs: tuple[tuple[int, int], ...] = ((1, 96), (2, 192), (3, 288))
+    brand_mark_rendered = _render_cropped_rgba_variants(
+        logo_mark_src,
+        tuple((dim, dim) for _, dim in brand_mark_specs),
+        pad=4,
+    )
     brand_dir = assets_dir / "BrandLogoMark.imageset"
     brand_dir.mkdir(parents=True, exist_ok=True)
     brand_images: list[dict[str, str]] = []
-    for scale, dim in ((1, 48), (2, 96), (3, 144)):
+    for scale, dim in brand_mark_specs:
         fname = f"brand_logo_mark_{scale}x.png"
-        resized = resize_from_pyramid(mark_pyramid, dim, dim)
-        (brand_dir / fname).write_bytes(encode_rgba_png(dim, dim, resized))
+        (brand_dir / fname).write_bytes(brand_mark_rendered[(dim, dim)])
         brand_images.append({"filename": fname, "idiom": "universal", "scale": f"{scale}x"})
     _write_json(
         brand_dir / "Contents.json",
         {"images": brand_images, "info": {"author": "xcode", "version": 1}},
     )
 
-    # 3. LaunchImage.imageset (76x76 / 152x152 / 228x228 transparent RGBA)
+    # 3. BrandHorizontalDark.imageset (light wordmark + 3D film ribbon for DARK backgrounds)
+    horizontal_specs: tuple[tuple[int, int, int], ...] = (
+        (1, 184, 40),
+        (2, 368, 80),
+        (3, 552, 120),
+    )
+    horizontal_targets = tuple((w, h) for _, w, h in horizontal_specs)
+    brand_dark_rendered = _render_cropped_rgba_variants(brand_dark_src, horizontal_targets, pad=4)
+    brand_light_rendered = _render_cropped_rgba_variants(brand_light_src, horizontal_targets, pad=4)
+
+    brand_dark_dir = assets_dir / "BrandHorizontalDark.imageset"
+    brand_dark_dir.mkdir(parents=True, exist_ok=True)
+    brand_dark_images: list[dict[str, str]] = []
+    for scale, w, h in horizontal_specs:
+        fname = f"brand_horizontal_dark_{scale}x.png"
+        (brand_dark_dir / fname).write_bytes(brand_dark_rendered[(w, h)])
+        brand_dark_images.append({"filename": fname, "idiom": "universal", "scale": f"{scale}x"})
+    _write_json(
+        brand_dark_dir / "Contents.json",
+        {"images": brand_dark_images, "info": {"author": "xcode", "version": 1}},
+    )
+
+    # 4. BrandHorizontalLight.imageset (dark wordmark + 3D film ribbon for LIGHT backgrounds)
+    brand_light_dir = assets_dir / "BrandHorizontalLight.imageset"
+    brand_light_dir.mkdir(parents=True, exist_ok=True)
+    brand_light_images: list[dict[str, str]] = []
+    for scale, w, h in horizontal_specs:
+        fname = f"brand_horizontal_light_{scale}x.png"
+        (brand_light_dir / fname).write_bytes(brand_light_rendered[(w, h)])
+        brand_light_images.append({"filename": fname, "idiom": "universal", "scale": f"{scale}x"})
+    _write_json(
+        brand_light_dir / "Contents.json",
+        {"images": brand_light_images, "info": {"author": "xcode", "version": 1}},
+    )
+
+    # 5. BrandHorizontalLockup.imageset (appearance-adaptive universal asset: default=light-bg, luminosity:dark=dark-bg)
+    brand_lockup_dir = assets_dir / "BrandHorizontalLockup.imageset"
+    brand_lockup_dir.mkdir(parents=True, exist_ok=True)
+    brand_lockup_images: list[dict[str, object]] = []
+    for scale, w, h in horizontal_specs:
+        light_fname = f"brand_horizontal_lockup_light_{scale}x.png"
+        (brand_lockup_dir / light_fname).write_bytes(brand_light_rendered[(w, h)])
+        brand_lockup_images.append({"filename": light_fname, "idiom": "universal", "scale": f"{scale}x"})
+    for scale, w, h in horizontal_specs:
+        dark_fname = f"brand_horizontal_lockup_dark_{scale}x.png"
+        (brand_lockup_dir / dark_fname).write_bytes(brand_dark_rendered[(w, h)])
+        brand_lockup_images.append(
+            {
+                "appearances": [{"appearance": "luminosity", "value": "dark"}],
+                "filename": dark_fname,
+                "idiom": "universal",
+                "scale": f"{scale}x",
+            }
+        )
+    _write_json(
+        brand_lockup_dir / "Contents.json",
+        {"images": brand_lockup_images, "info": {"author": "xcode", "version": 1}},
+    )
+
+    # 6. LaunchImage.imageset (76x76 / 152x152 / 228x228 transparent RGBA)
     launch_dir = assets_dir / "LaunchImage.imageset"
     launch_dir.mkdir(parents=True, exist_ok=True)
     launch_images: list[dict[str, str]] = []

@@ -293,7 +293,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         glsl_files = sorted(shaders_dir.glob("*.glsl"))
         self.assertGreaterEqual(len(glsl_files), 1, "Expected synced Anime4K .glsl shader files")
 
-        # 5. AppIcon, BrandLogoMark & LaunchImage dimensions + real RGBA alpha
+        # 5. AppIcon, BrandLogoMark, BrandHorizontal* & LaunchImage dimensions + real RGBA alpha
         assets_dir = IOS_DIR / "RunnerProject" / "Assets.xcassets"
         appicon_dir = assets_dir / "AppIcon.appiconset"
         for idiom, size_label, scale, pixels in prepare_ios.APP_ICON_SLOTS:
@@ -302,7 +302,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertEqual(prepare_ios.png_dimensions(icon_file), (pixels, pixels))
 
         for imageset, specs in (
-            ("BrandLogoMark.imageset", (("brand_logo_mark_1x.png", 48), ("brand_logo_mark_2x.png", 96), ("brand_logo_mark_3x.png", 144))),
+            ("BrandLogoMark.imageset", (("brand_logo_mark_1x.png", 96), ("brand_logo_mark_2x.png", 192), ("brand_logo_mark_3x.png", 288))),
             ("LaunchImage.imageset", (("launch_image_1x.png", 76), ("launch_image_2x.png", 152), ("launch_image_3x.png", 228))),
         ):
             for fname, dim in specs:
@@ -316,6 +316,62 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                     has_transparent and has_opaque,
                     f"{imageset}/{fname} must preserve real RGBA transparency",
                 )
+
+        horizontal_expected_dims = ((184, 40), (368, 80), (552, 120))
+        for imageset, filenames in (
+            (
+                "BrandHorizontalDark.imageset",
+                ("brand_horizontal_dark_1x.png", "brand_horizontal_dark_2x.png", "brand_horizontal_dark_3x.png"),
+            ),
+            (
+                "BrandHorizontalLight.imageset",
+                ("brand_horizontal_light_1x.png", "brand_horizontal_light_2x.png", "brand_horizontal_light_3x.png"),
+            ),
+            (
+                "BrandHorizontalLockup.imageset",
+                (
+                    "brand_horizontal_lockup_light_1x.png",
+                    "brand_horizontal_lockup_light_2x.png",
+                    "brand_horizontal_lockup_light_3x.png",
+                    "brand_horizontal_lockup_dark_1x.png",
+                    "brand_horizontal_lockup_dark_2x.png",
+                    "brand_horizontal_lockup_dark_3x.png",
+                ),
+            ),
+        ):
+            imageset_dir = assets_dir / imageset
+            self.assertTrue(imageset_dir.is_dir(), f"Missing {imageset}")
+            self.assertTrue((imageset_dir / "Contents.json").is_file(), f"Missing {imageset}/Contents.json")
+            for idx, fname in enumerate(filenames):
+                expected_dim = horizontal_expected_dims[idx % 3]
+                png_path = imageset_dir / fname
+                self.assertTrue(png_path.is_file(), f"Missing {imageset}/{fname}")
+                self.assertEqual(prepare_ios.png_dimensions(png_path), expected_dim)
+                _, _, rows = prepare_ios.decode_png_rgba(png_path)
+                has_transparent = any(row[alpha_idx] == 0 for row in rows for alpha_idx in range(3, len(row), 4))
+                has_opaque = any(row[alpha_idx] > 0 for row in rows for alpha_idx in range(3, len(row), 4))
+                self.assertTrue(
+                    has_transparent and has_opaque,
+                    f"{imageset}/{fname} must preserve real RGBA transparency",
+                )
+
+        lockup_contents = json.loads(
+            (assets_dir / "BrandHorizontalLockup.imageset" / "Contents.json").read_text(encoding="utf-8")
+        )
+        lockup_dark_entries = [
+            entry
+            for entry in lockup_contents.get("images", [])
+            if isinstance(entry, dict)
+            and any(
+                isinstance(app, dict) and app.get("appearance") == "luminosity" and app.get("value") == "dark"
+                for app in entry.get("appearances", [])
+            )
+        ]
+        self.assertEqual(
+            len(lockup_dark_entries),
+            3,
+            "BrandHorizontalLockup.imageset/Contents.json must declare 1x/2x/3x luminosity: dark appearances",
+        )
 
         # 6. Info.plist required keys
         info = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
@@ -904,6 +960,77 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         )
         for v4_src in v4_required_sources:
             self.assertTrue(v4_src.is_file(), f"Missing required V4 source file: {v4_src.relative_to(IOS_DIR)}")
+
+        # V5 guardrails: 4-tier zero-toast engine, shared session/prewarmer, Dynamic Island docking & transition,
+        # CircularPokerDeckSwitcherView studio gallery, clean curated discovery & home top bar pills
+        v5_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DynamicIslandDockingMath.swift",
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlaybackStreamPrewarmer.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoSharedPlaybackSession.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "DynamicIslandDetailTransition.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V5ArchitectureAndRoutingTests.swift",
+        )
+        for v5_src in v5_required_sources:
+            self.assertTrue(v5_src.is_file(), f"Missing required V5 source file: {v5_src.relative_to(IOS_DIR)}")
+
+        cinema_player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "AVPlayer 无法解码，已自动切换至 libmpv",
+            cinema_player_src,
+            "CinemaPlayerViewController must perform zero-toast silent tier escalation",
+        )
+
+        self.assertNotIn(
+            "双指捏合缩放 · 上下滑动旋展",
+            helix_src,
+            "StudioRibbonHelixViewController must not render removed gesture hint text",
+        )
+        self.assertNotIn(
+            "hintPill",
+            helix_src,
+            "StudioRibbonHelixViewController must not reintroduce hintPill overlay",
+        )
+        self.assertIn(
+            "CircularPokerDeckSwitcherView",
+            helix_src,
+            "StudioRibbonHelixViewController must use CircularPokerDeckSwitcherView",
+        )
+
+        self.assertNotIn(
+            "3D 螺旋画廊",
+            curated_src,
+            "CuratedDiscoveryViewController must not expose removed 3D 螺旋画廊 button",
+        )
+        self.assertNotIn(
+            "helixPill",
+            curated_src,
+            "CuratedDiscoveryViewController must not reintroduce helixPill",
+        )
+        self.assertNotIn(
+            "launchStudioHelix",
+            curated_src,
+            "CuratedDiscoveryViewController must not reintroduce launchStudioHelix",
+        )
+
+        self.assertIn('"多仓"', home_src, 'HomeViewController must keep compact "多仓" top pill')
+        self.assertIn('"源管理"', home_src, 'HomeViewController must keep compact "源管理" top pill')
+        self.assertIn('"配置"', home_src, 'HomeViewController must keep compact "配置" top pill')
+        self.assertNotIn(
+            "private let detailButton",
+            home_src,
+            "HomeViewController must not reintroduce removed private let detailButton",
+        )
+
+        fav_overlay_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "FavoritePostcardFlightOverlay.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "favoriteExpandedCapsuleRect",
+            fav_overlay_src,
+            "FavoritePostcardFlightOverlay must anchor expanded toast via DynamicIslandDockingMath.favoriteExpandedCapsuleRect",
+        )
 
         # Verify Info.plist generator keeps 120Hz ProMotion enabled
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")

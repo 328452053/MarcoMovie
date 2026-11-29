@@ -671,6 +671,8 @@ public final class SearchViewController: UIViewController,
 
     private var searchTask: Task<Void, Never>?
     private var retryTasks: [String: Task<Void, Never>] = [:]
+    private var pendingHitFlushWorkItem: DispatchWorkItem?
+    private var hasPendingSearchHitRefresh = false
 
     // MARK: - UI Controls
 
@@ -714,6 +716,7 @@ public final class SearchViewController: UIViewController,
     }
 
     deinit {
+        pendingHitFlushWorkItem?.cancel()
         searchTask?.cancel()
         for t in retryTasks.values { t.cancel() }
         NotificationCenter.default.removeObserver(self)
@@ -1353,13 +1356,15 @@ public final class SearchViewController: UIViewController,
     // MARK: - Searchable Sites & Streaming Incremental Execution
 
     private func eligibleSearchableSites() -> [CmsSite] {
-        store.visibleAvailableSites().filter { site in
+        let filtered = store.visibleAvailableSites().filter { site in
             site.supported
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
         }
+        let pinnedKeys = Set(store.storage.pickerSiteOrder())
+        return SiteLatencyTracker.shared.sortBySpeed(filtered, pinnedKeys: pinnedKeys)
     }
 
     private func syncSearchableSiteSelection(resetAll: Bool) {
@@ -1376,7 +1381,67 @@ public final class SearchViewController: UIViewController,
         knownSearchableSiteKeys = latestKeys
     }
 
+    private func cancelPendingSearchRefresh() {
+        pendingHitFlushWorkItem?.cancel()
+        pendingHitFlushWorkItem = nil
+        hasPendingSearchHitRefresh = false
+    }
+
+    private func flushPendingSearchRefresh() {
+        pendingHitFlushWorkItem?.cancel()
+        pendingHitFlushWorkItem = nil
+        hasPendingSearchHitRefresh = false
+        recomputeAggregatedGroups()
+        rebuildSiteFilterStrip()
+        updateProgressPill()
+        applySnapshot()
+    }
+
+    private func scheduleDebouncedSearchRefresh(immediate: Bool) {
+        if immediate {
+            flushPendingSearchRefresh()
+            return
+        }
+        hasPendingSearchHitRefresh = true
+        guard pendingHitFlushWorkItem == nil else { return }
+        let expectedEpoch = searchEpoch
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.searchEpoch == expectedEpoch else { return }
+            self.pendingHitFlushWorkItem = nil
+            guard self.hasPendingSearchHitRefresh else { return }
+            self.hasPendingSearchHitRefresh = false
+            self.recomputeAggregatedGroups()
+            self.rebuildSiteFilterStrip()
+            self.updateProgressPill()
+            self.applySnapshot()
+        }
+        pendingHitFlushWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    nonisolated private static func withSiteSearchTimeout<T: Sendable>(
+        seconds: TimeInterval,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let clamped = max(0.2, seconds)
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000))
+                throw MarcoError.networkFailure("单源搜索超时")
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw MarcoError.networkFailure("单源搜索超时")
+            }
+            return first
+        }
+    }
+
     private func clearSearchToZeroState() {
+        cancelPendingSearchRefresh()
         searchTask?.cancel()
         for t in retryTasks.values { t.cancel() }
         retryTasks.removeAll()
@@ -1396,6 +1461,7 @@ public final class SearchViewController: UIViewController,
     }
 
     private func startStreamingSearch(query: String, preserveAiSuggestions: Bool) {
+        cancelPendingSearchRefresh()
         searchTask?.cancel()
         for t in retryTasks.values { t.cancel() }
         retryTasks.removeAll()
@@ -1488,15 +1554,19 @@ public final class SearchViewController: UIViewController,
         searchTask = Task { [weak self] in
             await withTaskGroup(of: SiteSearchOutcome.self) { group in
                 var nextIdx = 0
-                let maxConcurrency = 6
+                let maxConcurrency = 8
+                let perSiteTimeoutSeconds: TimeInterval = 6.0
 
                 func enqueueOne() {
                     guard nextIdx < targetSites.count else { return }
                     let site = targetSites[nextIdx]
                     nextIdx += 1
                     group.addTask {
+                        let startedAt = Date()
                         do {
-                            let found = try await cmsClient.search(site: site, keyword: trimmed, page: 1, storage: storage)
+                            let found = try await Self.withSiteSearchTimeout(seconds: perSiteTimeoutSeconds) {
+                                try await cmsClient.search(site: site, keyword: trimmed, page: 1, storage: storage)
+                            }
                             return .success(site: site, videos: found)
                         } catch let verifyErr as SourceVerificationError {
                             return .verificationRequired(
@@ -1504,6 +1574,13 @@ public final class SearchViewController: UIViewController,
                                 message: verifyErr.errorDescription ?? "需要人工验证"
                             )
                         } catch {
+                            if !Task.isCancelled,
+                               let marcoErr = error as? MarcoError,
+                               marcoErr == .networkFailure("单源搜索超时")
+                            {
+                                let elapsedMs = max(0.0, Date().timeIntervalSince(startedAt) * 1000.0)
+                                cmsClient.latencyTracker.record(siteKey: site.key, latencyMs: elapsedMs, succeeded: false)
+                            }
                             return .failed(site: site)
                         }
                     }
@@ -1515,6 +1592,8 @@ public final class SearchViewController: UIViewController,
 
                 for await outcome in group {
                     if Task.isCancelled { break }
+                    // Refill the worker pool before marshaling UI updates to the main thread.
+                    enqueueOne()
                     await MainActor.run { [weak self] in
                         guard let self = self, self.searchEpoch == expectedEpoch else { return }
                         self.completedSitesCount += 1
@@ -1524,12 +1603,11 @@ public final class SearchViewController: UIViewController,
                                 break
                             }
                             if !videos.isEmpty {
+                                let wasEmpty = self.rawHits.isEmpty
                                 for v in videos {
                                     self.rawHits.append((site: site, video: v))
                                 }
-                                self.recomputeAggregatedGroups()
-                                self.rebuildSiteFilterStrip()
-                                self.applySnapshot()
+                                self.scheduleDebouncedSearchRefresh(immediate: wasEmpty)
                             }
                         case .verificationRequired(let site, let message):
                             if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
@@ -1542,13 +1620,18 @@ public final class SearchViewController: UIViewController,
                         }
                         self.updateProgressPill()
                     }
-                    enqueueOne()
                 }
             }
 
             await MainActor.run { [weak self] in
                 guard let self = self, self.searchEpoch == expectedEpoch else { return }
                 self.isSearching = false
+                let hadPending = self.hasPendingSearchHitRefresh || self.pendingHitFlushWorkItem != nil
+                self.cancelPendingSearchRefresh()
+                if hadPending {
+                    self.recomputeAggregatedGroups()
+                    self.rebuildSiteFilterStrip()
+                }
                 self.updateProgressPill()
                 self.applySnapshot()
             }
@@ -1660,9 +1743,7 @@ public final class SearchViewController: UIViewController,
             guard let self = self else { return }
             MarcoHaptics.selection()
             self.activeSiteFilterKey = nil
-            self.recomputeAggregatedGroups()
-            self.rebuildSiteFilterStrip()
-            self.applySnapshot()
+            self.flushPendingSearchRefresh()
         }
         siteFilterStack.addArrangedSubview(allBtn)
 
@@ -1674,9 +1755,7 @@ public final class SearchViewController: UIViewController,
                 guard let self = self else { return }
                 MarcoHaptics.selection()
                 self.activeSiteFilterKey = (self.activeSiteFilterKey == key) ? nil : key
-                self.recomputeAggregatedGroups()
-                self.rebuildSiteFilterStrip()
-                self.applySnapshot()
+                self.flushPendingSearchRefresh()
             }
             siteFilterStack.addArrangedSubview(chip)
         }

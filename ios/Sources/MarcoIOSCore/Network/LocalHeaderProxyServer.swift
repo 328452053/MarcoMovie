@@ -153,6 +153,9 @@ public actor DiskBlockCache {
 /// supports HLS VOD discontinuity ad stripping (`stripHlsAdsIfVod`), and disguised MPEG-TS `0x47` header stripping.
 public final class LocalHeaderProxyServer: @unchecked Sendable {
     private static let maxRedirects = 8
+    private static let prewarmMaxEntries = 12
+    private static let prewarmTtlSeconds: TimeInterval = 60.0
+    private static let prewarmMaxBodyBytes = 2 * 1024 * 1024
 
     private struct StreamSession: Sendable {
         let id: String
@@ -164,6 +167,14 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         let createdAt: Date
     }
 
+    private struct PrewarmCacheEntry: Sendable {
+        let key: String
+        let sessionId: String
+        let resolvedUrl: URL
+        let response: ProxyUpstreamResponse
+        let storedAt: Date
+    }
+
     private struct ActiveRequestHandle {
         let cancel: @Sendable () -> Void
     }
@@ -172,6 +183,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private let lock = NSLock()
     private var sessions: [String: StreamSession] = [:]
     private var activeRequestsBySession: [String: [UUID: ActiveRequestHandle]] = [:]
+    private var prewarmCache: [String: PrewarmCacheEntry] = [:]
+    private var prewarmAccessOrder: [String] = []
     private var cancelledRequestsTotal: Int = 0
     private var listener: NWListener?
     private(set) public var port: UInt16 = 0
@@ -299,6 +312,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             listener = nil
             port = 0
             sessions.removeAll()
+            prewarmCache.removeAll()
+            prewarmAccessOrder.removeAll()
             let handles = activeRequestsBySession.values.flatMap(\.values)
             activeRequestsBySession.removeAll()
             return (existing, handles)
@@ -311,6 +326,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     public func revokeSession(_ sessionId: String) {
         let handles = withLock { () -> [ActiveRequestHandle] in
             _ = sessions.removeValue(forKey: sessionId)
+            purgePrewarmEntriesLocked(sessionId: sessionId)
             let removed = activeRequestsBySession.removeValue(forKey: sessionId)
             if let removed = removed, !removed.isEmpty {
                 cancelledRequestsTotal += removed.count
@@ -342,6 +358,258 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         withLock { cancelledRequestsTotal }
     }
 
+    public func prewarmCacheCount() -> Int {
+        withLock {
+            purgeExpiredPrewarmLocked(now: Date())
+            return prewarmCache.count
+        }
+    }
+
+    /// Best-effort RAM pre-warm for an active proxy session: fetches and caches the root manifest
+    /// (and, when HLS, the first variant playlist / first media segment) in a bounded LRU cache
+    /// (max 12 entries, 60s TTL, max 2 MiB/entry) so playback startup hits memory immediately.
+    public func prewarmSession(_ sessionId: String) async {
+        guard let streamSession = withLock({ sessions[sessionId] }) else { return }
+        do {
+            guard let (rootResolvedUrl, rootResp) = try await fetchFollowingRedirects(
+                targetUrl: streamSession.rootUrl,
+                method: "GET",
+                requestedRange: nil,
+                session: streamSession
+            ) else {
+                return
+            }
+            guard rootResp.statusCode >= 200 && rootResp.statusCode < 300 else { return }
+            storePrewarmEntry(
+                sessionId: sessionId,
+                requestUrl: streamSession.rootUrl,
+                resolvedUrl: rootResolvedUrl,
+                response: rootResp
+            )
+
+            guard Self.isHlsResponse(url: rootResolvedUrl, response: rootResp) else { return }
+            let rootText = String(decoding: rootResp.body, as: UTF8.self)
+            let cleanedRoot: String
+            if streamSession.stripHlsAds && !streamSession.isLive {
+                cleanedRoot = Self.stripHlsAdsIfVod(
+                    rootText,
+                    origin: rootResolvedUrl,
+                    enabled: true,
+                    isLive: false,
+                    adHosts: streamSession.adHosts
+                ).playlist
+            } else {
+                cleanedRoot = rootText
+            }
+
+            let isMasterPlaylist = cleanedRoot.uppercased().contains("#EXT-X-STREAM-INF")
+            guard let firstChildUrl = Self.extractFirstHlsMediaUri(cleanedRoot, baseUrl: rootResolvedUrl) else {
+                return
+            }
+
+            try Task.checkCancellation()
+            guard hasActiveSession(sessionId) else { return }
+            guard let (childResolvedUrl, childResp) = try await fetchFollowingRedirects(
+                targetUrl: firstChildUrl,
+                method: "GET",
+                requestedRange: nil,
+                session: streamSession
+            ) else {
+                return
+            }
+            guard childResp.statusCode >= 200 && childResp.statusCode < 300 else { return }
+            storePrewarmEntry(
+                sessionId: sessionId,
+                requestUrl: firstChildUrl,
+                resolvedUrl: childResolvedUrl,
+                response: childResp
+            )
+
+            if isMasterPlaylist && Self.isHlsResponse(url: childResolvedUrl, response: childResp) {
+                let childText = String(decoding: childResp.body, as: UTF8.self)
+                let cleanedChild: String
+                if streamSession.stripHlsAds && !streamSession.isLive {
+                    cleanedChild = Self.stripHlsAdsIfVod(
+                        childText,
+                        origin: childResolvedUrl,
+                        enabled: true,
+                        isLive: false,
+                        adHosts: streamSession.adHosts
+                    ).playlist
+                } else {
+                    cleanedChild = childText
+                }
+                guard let firstSegmentUrl = Self.extractFirstHlsMediaUri(cleanedChild, baseUrl: childResolvedUrl) else {
+                    return
+                }
+                try Task.checkCancellation()
+                guard hasActiveSession(sessionId) else { return }
+                if let (segResolvedUrl, segResp) = try await fetchFollowingRedirects(
+                    targetUrl: firstSegmentUrl,
+                    method: "GET",
+                    requestedRange: nil,
+                    session: streamSession
+                ), segResp.statusCode >= 200 && segResp.statusCode < 300 {
+                    storePrewarmEntry(
+                        sessionId: sessionId,
+                        requestUrl: firstSegmentUrl,
+                        resolvedUrl: segResolvedUrl,
+                        response: segResp
+                    )
+                }
+            }
+        } catch {
+            // Best-effort pre-warm never throws or interrupts playback.
+        }
+    }
+
+    private static func prewarmCacheKey(sessionId: String, url: URL) -> String {
+        "\(sessionId)|\(url.absoluteString)"
+    }
+
+    private func purgeExpiredPrewarmLocked(now: Date) {
+        var expiredKeys: [String] = []
+        for (key, entry) in prewarmCache {
+            if now.timeIntervalSince(entry.storedAt) > Self.prewarmTtlSeconds {
+                expiredKeys.append(key)
+            }
+        }
+        for key in expiredKeys {
+            prewarmCache.removeValue(forKey: key)
+        }
+        if !expiredKeys.isEmpty {
+            let expiredSet = Set(expiredKeys)
+            prewarmAccessOrder.removeAll { expiredSet.contains($0) }
+        }
+    }
+
+    private func purgePrewarmEntriesLocked(sessionId: String) {
+        let doomedKeys = prewarmCache.values.compactMap { $0.sessionId == sessionId ? $0.key : nil }
+        guard !doomedKeys.isEmpty else { return }
+        let doomedSet = Set(doomedKeys)
+        for key in doomedKeys {
+            prewarmCache.removeValue(forKey: key)
+        }
+        prewarmAccessOrder.removeAll { doomedSet.contains($0) }
+    }
+
+    private func storePrewarmEntry(
+        sessionId: String,
+        requestUrl: URL,
+        resolvedUrl: URL,
+        response: ProxyUpstreamResponse
+    ) {
+        guard response.statusCode >= 200 && response.statusCode < 300 else { return }
+        guard response.body.count <= Self.prewarmMaxBodyBytes else { return }
+        let now = Date()
+        let key = Self.prewarmCacheKey(sessionId: sessionId, url: requestUrl)
+        let entry = PrewarmCacheEntry(
+            key: key,
+            sessionId: sessionId,
+            resolvedUrl: resolvedUrl,
+            response: response,
+            storedAt: now
+        )
+        withLock {
+            guard sessions[sessionId] != nil else { return }
+            purgeExpiredPrewarmLocked(now: now)
+            prewarmCache[key] = entry
+            if let existingIdx = prewarmAccessOrder.firstIndex(of: key) {
+                prewarmAccessOrder.remove(at: existingIdx)
+            }
+            prewarmAccessOrder.append(key)
+            while prewarmAccessOrder.count > Self.prewarmMaxEntries {
+                let oldestKey = prewarmAccessOrder.removeFirst()
+                prewarmCache.removeValue(forKey: oldestKey)
+            }
+        }
+    }
+
+    private func lookupPrewarmEntry(
+        sessionId: String,
+        requestUrl: URL
+    ) -> (resolvedUrl: URL, response: ProxyUpstreamResponse)? {
+        let now = Date()
+        let key = Self.prewarmCacheKey(sessionId: sessionId, url: requestUrl)
+        return withLock {
+            guard let entry = prewarmCache[key] else { return nil }
+            if now.timeIntervalSince(entry.storedAt) > Self.prewarmTtlSeconds {
+                prewarmCache.removeValue(forKey: key)
+                prewarmAccessOrder.removeAll { $0 == key }
+                return nil
+            }
+            if let idx = prewarmAccessOrder.firstIndex(of: key) {
+                prewarmAccessOrder.remove(at: idx)
+            }
+            prewarmAccessOrder.append(key)
+            return (entry.resolvedUrl, entry.response)
+        }
+    }
+
+    private func fetchFollowingRedirects(
+        targetUrl: URL,
+        method: String,
+        requestedRange: String?,
+        session streamSession: StreamSession
+    ) async throws -> (resolvedUrl: URL, response: ProxyUpstreamResponse)? {
+        let fetcher = self.upstreamFetcher
+        var currentUrl = targetUrl
+        var currentMethod = method
+
+        for _ in 0...Self.maxRedirects {
+            try Task.checkCancellation()
+            guard hasActiveSession(streamSession.id) else { throw CancellationError() }
+            guard let scheme = currentUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                throw MarcoError.networkFailure("Unsupported redirect scheme")
+            }
+            let hopHeaders = streamSession.policy.headers(for: currentUrl, range: requestedRange)
+            let hopResponse = try await fetcher(currentUrl, currentMethod, hopHeaders)
+            try Task.checkCancellation()
+            guard hasActiveSession(streamSession.id) else { throw CancellationError() }
+            if [301, 302, 303, 307, 308].contains(hopResponse.statusCode),
+               let rawLoc = hopResponse.headers.first(where: { $0.key.lowercased() == "location" })?.value
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawLoc.isEmpty,
+               let nextUrl = URL(string: rawLoc, relativeTo: currentUrl)?.absoluteURL
+            {
+                if hopResponse.statusCode == 303 && currentMethod != "HEAD" {
+                    currentMethod = "GET"
+                }
+                currentUrl = nextUrl
+                continue
+            }
+            return (currentUrl, hopResponse)
+        }
+        return nil
+    }
+
+    private static func isHlsResponse(url: URL, response: ProxyUpstreamResponse) -> Bool {
+        let contentType = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
+        let bodyPrefix = String(decoding: response.body.prefix(32), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return url.path.lowercased().hasSuffix(".m3u8")
+            || contentType.lowercased().contains("mpegurl")
+            || bodyPrefix.hasPrefix("#EXTM3U")
+    }
+
+    private static func extractFirstHlsMediaUri(_ manifestText: String, baseUrl: URL) -> URL? {
+        let baseStr = baseUrl.absoluteString
+        let lines = manifestText.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let resolved = CmsParser.resolveUrl(base: baseStr, relative: trimmed)
+            guard let parsed = URL(string: resolved),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+            else {
+                continue
+            }
+            return parsed
+        }
+        return nil
+    }
+
     public func registerStreamWithId(
         url: URL,
         policy: NetdiskHeaderPolicy,
@@ -371,6 +639,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                let oldest = sessions.min(by: { $0.value.createdAt < $1.value.createdAt })?.key
             {
                 sessions.removeValue(forKey: oldest)
+                purgePrewarmEntriesLocked(sessionId: oldest)
                 if let removed = activeRequestsBySession.removeValue(forKey: oldest) {
                     evicted = Array(removed.values)
                 }
@@ -423,35 +692,69 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
 
     // MARK: - Disguised MPEG-TS Header Stripping (`0x47` Sync Lock)
 
+    /// Returns `true` when `data` begins with a PNG (`89 50 4E 47`), JPEG (`FF D8 FF`),
+    /// GIF (`47 49 46 38`), or BMP (`42 4D`) image header signature.
+    public static func hasFakeImageHeaderMagic(_ data: Data) -> Bool {
+        let header = [UInt8](data.prefix(4))
+        guard header.count >= 2 else { return false }
+        if header.count >= 4
+            && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+        {
+            return true
+        }
+        if header.count >= 3
+            && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF
+        {
+            return true
+        }
+        if header.count >= 4
+            && header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x38
+        {
+            return true
+        }
+        if header[0] == 0x42 && header[1] == 0x4D {
+            return true
+        }
+        return false
+    }
+
     /// Detects a fake image/padding prefix (e.g. PNG/JPG/GIF/BMP) prepended before an unencrypted
     /// 188-byte MPEG-TS packet stream and returns its byte offset. Returns `0` for standard media.
     public static func findDisguisedTsOffset(_ prefix: Data) -> Int {
-        let bytes = [UInt8](prefix.prefix(3500))
-        guard bytes.count >= 189, bytes[0] != 0x47 else { return 0 }
-
-        // Never strip ID3, FLV, EBML (MKV/WebM), MP4/fMP4 boxes, #EXTM3U, WEBVTT
-        if bytes.count >= 3 && bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33 { return 0 }
-        if bytes.count >= 4 {
-            if bytes[0] == 0x46 && bytes[1] == 0x4C && bytes[2] == 0x56 { return 0 }
-            if bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3 { return 0 }
-        }
-        if bytes.count >= 8 {
-            let box = String(bytes: bytes[4..<8], encoding: .isoLatin1) ?? ""
-            if ["ftyp", "styp", "moof", "moov", "mdat", "sidx", "free", "wide"].contains(box) {
-                return 0
-            }
-        }
-        if bytes.count >= 7 {
-            var s = 0
-            if bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { s = 3 }
-            while s < bytes.count && (bytes[s] == 0x20 || bytes[s] == 0x09 || bytes[s] == 0x0D || bytes[s] == 0x0A) {
-                s += 1
-            }
-            if s + 7 <= bytes.count, String(bytes: bytes[s..<(s + 7)], encoding: .isoLatin1) == "#EXTM3U" { return 0 }
-            if s + 6 <= bytes.count, String(bytes: bytes[s..<(s + 6)], encoding: .isoLatin1) == "WEBVTT" { return 0 }
+        let hasImageMagic = hasFakeImageHeaderMagic(prefix)
+        let scanCap = hasImageMagic ? 65_536 : 3_072
+        let bytes = [UInt8](prefix.prefix(scanCap + 384))
+        guard bytes.count >= 189 else { return 0 }
+        // GIF magic starts with 0x47 ('G'), so only short-circuit raw 0x47 TS when no fake image header is present.
+        if !hasImageMagic && bytes[0] == 0x47 {
+            return 0
         }
 
-        let maxOffset = min(bytes.count - 189, 3072)
+        if !hasImageMagic {
+            // Never strip ID3, FLV, EBML (MKV/WebM), MP4/fMP4 boxes, #EXTM3U, WEBVTT
+            if bytes.count >= 3 && bytes[0] == 0x49 && bytes[1] == 0x44 && bytes[2] == 0x33 { return 0 }
+            if bytes.count >= 4 {
+                if bytes[0] == 0x46 && bytes[1] == 0x4C && bytes[2] == 0x56 { return 0 }
+                if bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3 { return 0 }
+            }
+            if bytes.count >= 8 {
+                let box = String(bytes: bytes[4..<8], encoding: .isoLatin1) ?? ""
+                if ["ftyp", "styp", "moof", "moov", "mdat", "sidx", "free", "wide"].contains(box) {
+                    return 0
+                }
+            }
+            if bytes.count >= 7 {
+                var s = 0
+                if bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { s = 3 }
+                while s < bytes.count && (bytes[s] == 0x20 || bytes[s] == 0x09 || bytes[s] == 0x0D || bytes[s] == 0x0A) {
+                    s += 1
+                }
+                if s + 7 <= bytes.count, String(bytes: bytes[s..<(s + 7)], encoding: .isoLatin1) == "#EXTM3U" { return 0 }
+                if s + 6 <= bytes.count, String(bytes: bytes[s..<(s + 6)], encoding: .isoLatin1) == "WEBVTT" { return 0 }
+            }
+        }
+
+        let maxOffset = min(bytes.count - 189, scanCap)
         guard maxOffset >= 1 else { return 0 }
         for i in 1...maxOffset {
             if bytes[i] != 0x47 { continue }
@@ -848,7 +1151,6 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
 
         let requestedRange = clientHeaders["range"]
-        let fetcher = self.upstreamFetcher
         let requestId = UUID()
 
         let requestTask = Task { [weak self] in
@@ -860,50 +1162,32 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 self.unregisterActiveRequest(sessionId: sessionId, requestId: requestId)
             }
             do {
-                var currentUrl = targetUrl
-                var currentMethod = method
-                var resolvedUpstream: ProxyUpstreamResponse?
+                let currentUrl: URL
+                let upstream: ProxyUpstreamResponse
 
-                for _ in 0...Self.maxRedirects {
-                    try Task.checkCancellation()
-                    guard self.hasActiveSession(sessionId) else { throw CancellationError() }
-                    guard let scheme = currentUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-                        self.sendError(connection: connection, status: 502, message: "Unsupported redirect scheme")
+                if requestedRange == nil,
+                   let cached = self.lookupPrewarmEntry(sessionId: sessionId, requestUrl: targetUrl)
+                {
+                    currentUrl = cached.resolvedUrl
+                    upstream = cached.response
+                } else {
+                    guard let fetched = try await self.fetchFollowingRedirects(
+                        targetUrl: targetUrl,
+                        method: method,
+                        requestedRange: requestedRange,
+                        session: streamSession
+                    ) else {
+                        self.sendError(connection: connection, status: 502, message: "Too many upstream redirects")
                         return
                     }
-                    let hopHeaders = streamSession.policy.headers(for: currentUrl, range: requestedRange)
-                    let hopResponse = try await fetcher(currentUrl, currentMethod, hopHeaders)
-                    try Task.checkCancellation()
-                    guard self.hasActiveSession(sessionId) else { throw CancellationError() }
-                    if [301, 302, 303, 307, 308].contains(hopResponse.statusCode),
-                       let rawLoc = hopResponse.headers.first(where: { $0.key.lowercased() == "location" })?.value
-                           .trimmingCharacters(in: .whitespacesAndNewlines),
-                       !rawLoc.isEmpty,
-                       let nextUrl = URL(string: rawLoc, relativeTo: currentUrl)?.absoluteURL
-                    {
-                        if hopResponse.statusCode == 303 && currentMethod != "HEAD" {
-                            currentMethod = "GET"
-                        }
-                        currentUrl = nextUrl
-                        continue
-                    }
-                    resolvedUpstream = hopResponse
-                    break
+                    currentUrl = fetched.resolvedUrl
+                    upstream = fetched.response
                 }
 
                 try Task.checkCancellation()
                 guard self.hasActiveSession(sessionId) else { throw CancellationError() }
-                guard let upstream = resolvedUpstream else {
-                    self.sendError(connection: connection, status: 502, message: "Too many upstream redirects")
-                    return
-                }
 
-                let contentType = upstream.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
-                let bodyPrefix = String(decoding: upstream.body.prefix(32), as: UTF8.self)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let isHls = currentUrl.path.lowercased().hasSuffix(".m3u8")
-                    || contentType.lowercased().contains("mpegurl")
-                    || bodyPrefix.hasPrefix("#EXTM3U")
+                let isHls = Self.isHlsResponse(url: currentUrl, response: upstream)
 
                 if isHls && upstream.statusCode >= 200 && upstream.statusCode < 300 {
                     let manifestText = String(decoding: upstream.body, as: UTF8.self)
@@ -939,11 +1223,15 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 } else {
                     var bodyOut = upstream.body
                     var outContentType = upstream.headers.first(where: { $0.key.lowercased() == "content-type" })?.value
-                    if requestedRange == nil && upstream.statusCode == 200 {
+                    var strippedTsOffset = 0
+                    let canStripDisguisedTs = (upstream.statusCode == 200)
+                        || (upstream.statusCode == 206 && Self.isZeroStartByteRange(requestedRange))
+                    if canStripDisguisedTs {
                         let tsOffset = Self.findDisguisedTsOffset(bodyOut)
                         if tsOffset > 0 && tsOffset < bodyOut.count {
                             bodyOut = bodyOut.subdata(in: tsOffset..<bodyOut.count)
                             outContentType = "video/mp2t"
+                            strippedTsOffset = tsOffset
                         }
                     }
                     var respHeaders: [String: String] = [
@@ -952,7 +1240,15 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     ]
                     for forwarded in ["content-range", "accept-ranges"] {
                         if let match = upstream.headers.first(where: { $0.key.lowercased() == forwarded }) {
-                            respHeaders[match.key] = match.value
+                            if forwarded == "content-range" && strippedTsOffset > 0 && upstream.statusCode == 206 {
+                                respHeaders[match.key] = Self.adjustContentRangeAfterStrip(
+                                    match.value,
+                                    strippedBytes: strippedTsOffset,
+                                    newLength: bodyOut.count
+                                )
+                            } else {
+                                respHeaders[match.key] = match.value
+                            }
                         }
                     }
                     respHeaders["Content-Type"] = outContentType ?? "application/octet-stream"
@@ -997,6 +1293,36 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 requestTask.cancel()
             }
         }
+    }
+
+    private static func isZeroStartByteRange(_ rawRange: String?) -> Bool {
+        guard let rawRange = rawRange else { return false }
+        let compact = rawRange
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+        return compact.hasPrefix("bytes=0-")
+    }
+
+    private static func adjustContentRangeAfterStrip(
+        _ rawContentRange: String,
+        strippedBytes: Int,
+        newLength: Int
+    ) -> String {
+        guard strippedBytes > 0, newLength > 0 else { return rawContentRange }
+        let trimmed = rawContentRange.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return rawContentRange }
+        let totalStr = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let newEnd = newLength - 1
+        if totalStr == "*" {
+            return "bytes 0-\(newEnd)/*"
+        }
+        if let total = Int(totalStr) {
+            let adjustedTotal = max(newLength, total - strippedBytes)
+            return "bytes 0-\(newEnd)/\(adjustedTotal)"
+        }
+        return rawContentRange
     }
 
     private func registerActiveRequest(

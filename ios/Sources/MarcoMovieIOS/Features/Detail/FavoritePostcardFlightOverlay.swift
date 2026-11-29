@@ -678,7 +678,20 @@ public final class FavoritePostcardFlightOverlay {
     private static weak var activeOverlayView: UIView?
     private static var lastStyleIndex: Int = -1
 
+    /// Records the last expanded settle-toast capsule frame displayed for simulator UI verification.
+    public static var lastDisplayedCapsuleFrameForTesting: CGRect?
+
     private init() {}
+
+    /// Computes the expanded settle-toast capsule frame docked safely below the Dynamic Island cutout.
+    public static func resolvedExpandedCapsuleFrame(in window: UIWindow) -> CGRect {
+        let rect = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
+            windowWidth: Double(window.bounds.width),
+            safeAreaTop: Double(window.safeAreaInsets.top),
+            capsuleHeight: 56.0
+        )
+        return CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    }
 
     /// Required public entrypoint triggered when toggling favorite on `VideoDetailViewController`.
     public static func play(
@@ -735,11 +748,11 @@ public final class FavoritePostcardFlightOverlay {
     }
 
     private static func resolveIslandTargetRect(in window: UIWindow) -> CGRect {
-        let safeTop = window.safeAreaInsets.top
-        let w: CGFloat = 126
-        let h: CGFloat = 36
-        let topY: CGFloat = safeTop >= 50 ? 11 : max(10, safeTop + 6)
-        return CGRect(x: (window.bounds.width - w) * 0.5, y: topY, width: w, height: h)
+        let rect = DynamicIslandDockingMath.islandPillRect(
+            windowWidth: Double(window.bounds.width),
+            safeAreaTop: Double(window.safeAreaInsets.top)
+        )
+        return CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
     }
 
     // MARK: - Full 2.4s Choreographed Flight
@@ -755,6 +768,8 @@ public final class FavoritePostcardFlightOverlay {
         host.backgroundColor = .clear
         window.addSubview(host)
         activeOverlayView = host
+
+        let initialSafeAreaTop = window.safeAreaInsets.top
 
         let dimView = UIView(frame: host.bounds)
         dimView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -862,7 +877,7 @@ public final class FavoritePostcardFlightOverlay {
 
         // Phase 4 (1.10s - 2.40s): Dynamic Island magnetic settle capsule (`已收入收藏片单`)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.10) {
-            Task { @MainActor [weak host] in
+            Task { @MainActor [weak host, weak window] in
                 guard let host = host, host.superview != nil else { return }
                 MarcoHaptics.success()
 
@@ -872,22 +887,32 @@ public final class FavoritePostcardFlightOverlay {
                     posterImage: posterImage,
                     isFavorite: true
                 )
-                let targetW = min(312.0, host.bounds.width - 28.0)
-                let targetH: CGFloat = 56
+                let liveSafeTop = Double(window?.safeAreaInsets.top ?? initialSafeAreaTop)
+                let liveIslandRaw = DynamicIslandDockingMath.islandPillRect(
+                    windowWidth: Double(host.bounds.width),
+                    safeAreaTop: liveSafeTop
+                )
+                let liveIslandRect = CGRect(
+                    x: liveIslandRaw.x,
+                    y: liveIslandRaw.y,
+                    width: liveIslandRaw.width,
+                    height: liveIslandRaw.height
+                )
+                let targetRaw = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
+                    windowWidth: Double(host.bounds.width),
+                    safeAreaTop: liveSafeTop,
+                    capsuleHeight: 56.0
+                )
                 let targetFrame = CGRect(
-                    x: (host.bounds.width - targetW) * 0.5,
-                    y: islandRect.minY,
-                    width: targetW,
-                    height: targetH
+                    x: targetRaw.x,
+                    y: targetRaw.y,
+                    width: targetRaw.width,
+                    height: targetRaw.height
                 )
+                lastDisplayedCapsuleFrameForTesting = targetFrame
 
-                pill.frame = CGRect(
-                    x: islandRect.minX,
-                    y: islandRect.minY,
-                    width: islandRect.width,
-                    height: islandRect.height
-                )
-                pill.layer.cornerRadius = islandRect.height * 0.5
+                pill.frame = liveIslandRect
+                pill.layer.cornerRadius = liveIslandRect.height * 0.5
                 pill.alpha = 0.2
                 host.addSubview(pill)
 
@@ -903,7 +928,7 @@ public final class FavoritePostcardFlightOverlay {
                     pill.alpha = 1.0
                 }
 
-                // Phase 5 (2.06s - 2.40s): Smooth retract back into top notch/island and clean up
+                // Phase 5 (2.06s - 2.40s): Smooth retract back upward into top notch/island and clean up
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.96) {
                     Task { @MainActor [weak host, weak pill] in
                         guard let host = host, let pill = pill, host.superview != nil else { return }
@@ -912,13 +937,8 @@ public final class FavoritePostcardFlightOverlay {
                             delay: 0,
                             options: [.curveEaseIn],
                             animations: {
-                                pill.frame = CGRect(
-                                    x: islandRect.minX,
-                                    y: islandRect.minY,
-                                    width: islandRect.width,
-                                    height: islandRect.height
-                                )
-                                pill.layer.cornerRadius = islandRect.height * 0.5
+                                pill.frame = liveIslandRect
+                                pill.layer.cornerRadius = liveIslandRect.height * 0.5
                                 pill.alpha = 0
                             },
                             completion: { _ in
@@ -950,20 +970,26 @@ public final class FavoritePostcardFlightOverlay {
         window.addSubview(host)
         activeOverlayView = host
 
-        let islandRect = resolveIslandTargetRect(in: window)
         let pill = makeIslandSettleCapsule(
             title: title,
             subtitle: subtitle,
             posterImage: posterImage,
             isFavorite: isFavorite
         )
-        let targetW = min(312.0, host.bounds.width - 28.0)
-        pill.frame = CGRect(
-            x: (host.bounds.width - targetW) * 0.5,
-            y: islandRect.minY,
-            width: targetW,
-            height: 54
+        let targetRaw = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
+            windowWidth: Double(host.bounds.width),
+            safeAreaTop: Double(window.safeAreaInsets.top),
+            capsuleHeight: 54.0
         )
+        let targetFrame = CGRect(
+            x: targetRaw.x,
+            y: targetRaw.y,
+            width: targetRaw.width,
+            height: targetRaw.height
+        )
+        lastDisplayedCapsuleFrameForTesting = targetFrame
+
+        pill.frame = targetFrame
         pill.layer.cornerRadius = 25
         pill.alpha = 0
         host.addSubview(pill)

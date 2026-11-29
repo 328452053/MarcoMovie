@@ -16,14 +16,14 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
     public static let allItems: [PlayerToolbarItemDescriptor] = [
         PlayerToolbarItemDescriptor(
             id: "episodes",
-            title: "选集 / 版本",
+            title: "选集",
             subtitle: "剧集选集或电影多清晰度版本切换",
             symbolName: "square.grid.2x2.fill",
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
             id: "lines",
-            title: "线路",
+            title: "线路 / 换源",
             subtitle: "切换不同站点或网盘播放线路",
             symbolName: "square.3.stack.3d",
             lockedRequired: false
@@ -36,6 +36,13 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
+            id: "engine",
+            title: "播放器 / 软硬解",
+            subtitle: "四档解码内核（AV硬解 / AV洗流 / MPV硬解 / MPV软解）",
+            symbolName: "play.rectangle.fill",
+            lockedRequired: false
+        ),
+        PlayerToolbarItemDescriptor(
             id: "danmu_subtitle",
             title: "弹幕 / 字幕",
             subtitle: "弹幕开关、弹幕设置与内封/外挂字幕",
@@ -44,16 +51,16 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
         ),
         PlayerToolbarItemDescriptor(
             id: "aspect",
-            title: "画面",
+            title: "画面比例",
             subtitle: "画面铺满、裁切比例与缩放模式",
             symbolName: "slider.horizontal.3",
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
-            id: "engine",
-            title: "播放器",
-            subtitle: "切换 AVPlayer 低功耗与 libmpv 全能内核",
-            symbolName: "play.rectangle.fill",
+            id: "fullscreen",
+            title: "竖屏 / 全屏",
+            subtitle: "原生竖屏影院模式与横屏全屏一键切换",
+            symbolName: "arrow.up.left.and.arrow.down.right",
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
@@ -68,13 +75,6 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
             title: "片头片尾",
             subtitle: "快捷标记或微调跳过片头与片尾时长",
             symbolName: "forward.end.alt.fill",
-            lockedRequired: false
-        ),
-        PlayerToolbarItemDescriptor(
-            id: "fullscreen",
-            title: "全屏 / 竖屏",
-            subtitle: "横竖屏快捷切换按钮",
-            symbolName: "arrow.up.left.and.arrow.down.right",
             lockedRequired: false
         ),
         PlayerToolbarItemDescriptor(
@@ -132,16 +132,7 @@ public struct PlayerToolbarItemDescriptor: Hashable, Sendable {
 
     /// Normalizes a toolbar item list: deduplicates valid IDs and always locks `"more"` at the end.
     public static func normalize(_ raw: [String]) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for id in raw where byId[id] != nil && id != "more" && seen.insert(id).inserted {
-            out.append(id)
-        }
-        if out.isEmpty {
-            out = PlaybackPreferences.defaultToolbarItems.filter { $0 != "more" }
-        }
-        out.append("more")
-        return out
+        PlaybackPreferences.normalizeToolbarItems(raw)
     }
 }
 

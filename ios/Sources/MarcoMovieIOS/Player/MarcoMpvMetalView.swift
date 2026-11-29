@@ -92,6 +92,7 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var videoSize: CGSize = .zero
     public private(set) var currentTrackSpec: MediaTrackSpec = MediaTrackSpec()
     public private(set) var currentHwdec: String = ""
+    public private(set) var activeDecoderTier: IosDecoderTier = .mpvMetalHardware
     public private(set) var aspectMode: MarcoVideoAspectMode = .fit
     public private(set) var anime4kEnabled: Bool = false
     public private(set) var vocalLoudness: VocalLoudnessPreset = .off
@@ -111,6 +112,7 @@ public final class MarcoMpvMetalView: UIView {
     private var isMetalPaused = false
     private var isDestroyed = false
     private var isLiveStream = false
+    private var hasEmittedFatalErrorForCurrentLoad = false
     private var lastDrawableSize: CGSize = .zero
     private var latestPixelBuffer: CVPixelBuffer?
     private var cachedTracksSnapshot = MarcoMpvTracksSnapshot()
@@ -511,9 +513,10 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     private func configureOptimalMpvOptions(on target: MMMpvNativeBridge) {
-        // Hardware decode & zero-copy NV12 VideoToolbox pipeline.
-        target.setPropertyString("hwdec", value: "videotoolbox")
+        // Hardware decode & zero-copy NV12 VideoToolbox pipeline (or multi-core software decode for Tier 4).
+        target.setPropertyString("hwdec", value: activeDecoderTier.mpvHwdecValue)
         target.setPropertyString("hwdec-image-format", value: "nv12")
+        target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
 
         // RAM-tiered demuxer cache sizing matching physical iOS device memory.
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
@@ -607,6 +610,7 @@ public final class MarcoMpvMetalView: UIView {
 
     public func applyAdaptivePlan(_ plan: AdaptivePlaybackPlan) {
         activeAdaptivePlan = plan
+        activeDecoderTier = plan.decoderTier
         hdrToneMapping = plan.effectiveToneMapping
         #if canImport(MarcoNativeBridges)
         guard let target = bridge else { return }
@@ -614,12 +618,53 @@ public final class MarcoMpvMetalView: UIView {
         #endif
     }
 
+    /// Dynamically updates `hwdec` (`"videotoolbox"` for Tier 3 vs `"no"` for Tier 4)
+    /// and `vd-lavc-threads` (`"0"` vs `"auto"`) on the running `MMMpvNativeBridge`.
+    public func applyDecoderTier(_ tier: IosDecoderTier) {
+        activeDecoderTier = tier
+        hasEmittedFatalErrorForCurrentLoad = false
+        if let existing = activeAdaptivePlan {
+            var updatedProps = existing.mpvProperties
+            updatedProps["hwdec"] = tier.mpvHwdecValue
+            updatedProps["vd-lavc-threads"] = tier.mpvLavcThreadsValue
+            if tier == .mpvMetalHardware {
+                updatedProps["hwdec-image-format"] = "nv12"
+            }
+            activeAdaptivePlan = AdaptivePlaybackPlan(
+                engine: tier.engineMode,
+                decoderTier: tier,
+                isAutoSelected: existing.isAutoSelected,
+                avPreferredForwardBufferSeconds: existing.avPreferredForwardBufferSeconds,
+                mpvCacheMaxMiB: existing.mpvCacheMaxMiB,
+                mpvCacheBackMiB: existing.mpvCacheBackMiB,
+                mpvHwdec: tier.mpvHwdecValue,
+                mpvHwdecImageFormat: existing.mpvHwdecImageFormat,
+                effectiveToneMapping: existing.effectiveToneMapping,
+                thermalDowngradeActive: existing.thermalDowngradeActive,
+                strategyBadge: existing.thermalDowngradeActive ? "温控·\(tier.shortLabel)" : tier.badgeLabel,
+                reason: existing.reason,
+                mpvProperties: updatedProps
+            )
+        }
+        #if canImport(MarcoNativeBridges)
+        guard let target = bridge else { return }
+        target.setPropertyString("hwdec", value: tier.mpvHwdecValue)
+        target.setPropertyString("vd-lavc-threads", value: tier.mpvLavcThreadsValue)
+        if tier == .mpvMetalHardware {
+            target.setPropertyString("hwdec-image-format", value: "nv12")
+        }
+        #endif
+    }
+
     #if canImport(MarcoNativeBridges)
     private func applyAdaptivePlanToBridge(_ plan: AdaptivePlaybackPlan, target: MMMpvNativeBridge) {
         let props = plan.mpvProperties
-        if props["hwdec"] == nil {
-            target.setPropertyString("hwdec", value: plan.mpvHwdec)
-        }
+        let resolvedHwdec = props["hwdec"]
+            ?? (plan.decoderTier == .mpvMultiCoreSoftware ? "no" : plan.mpvHwdec)
+        let resolvedThreads = props["vd-lavc-threads"]
+            ?? (resolvedHwdec == "no" ? "auto" : plan.decoderTier.mpvLavcThreadsValue)
+        target.setPropertyString("hwdec", value: resolvedHwdec)
+        target.setPropertyString("vd-lavc-threads", value: resolvedThreads)
         if props["hwdec-image-format"] == nil {
             target.setPropertyString("hwdec-image-format", value: plan.mpvHwdecImageFormat)
         }
@@ -639,6 +684,7 @@ public final class MarcoMpvMetalView: UIView {
             )
         }
         for (key, value) in props.sorted(by: { $0.key < $1.key }) {
+            if key == "hwdec" || key == "vd-lavc-threads" { continue }
             target.setPropertyString(key, value: value)
         }
         if plan.thermalDowngradeActive && anime4kEnabled {
@@ -675,8 +721,10 @@ public final class MarcoMpvMetalView: UIView {
     ) {
         if let plan = adaptivePlan {
             activeAdaptivePlan = plan
+            activeDecoderTier = plan.decoderTier
             hdrToneMapping = plan.effectiveToneMapping
         }
+        hasEmittedFatalErrorForCurrentLoad = false
         guard Self.isRuntimeAvailable else {
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
@@ -736,6 +784,9 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
         if let plan = adaptivePlan ?? activeAdaptivePlan {
             applyAdaptivePlanToBridge(plan, target: target)
+        } else {
+            target.setPropertyString("hwdec", value: activeDecoderTier.mpvHwdecValue)
+            target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
         }
         if startPositionMs > 0 && !isLive {
             let startSec = String(format: "%.3f", Double(startPositionMs) / 1000.0)
@@ -963,9 +1014,11 @@ public final class MarcoMpvMetalView: UIView {
 
         case "end-file":
             let reason = (payload["reason"] as? NSNumber)?.intValue ?? -1
+            let errorCode = (payload["error"] as? NSNumber)?.intValue ?? 0
             if reason == 0 {
                 isPlaying = false
                 isBuffering = false
+                delegate?.mpvMetalView(self, onBufferingChanged: false)
                 delegate?.mpvMetalView(
                     self,
                     onPlaybackStateChanged: false,
@@ -973,11 +1026,22 @@ public final class MarcoMpvMetalView: UIView {
                     rate: currentRate
                 )
                 delegate?.mpvMetalViewDidComplete(self)
-            } else if reason == 4 {
-                isPlaying = false
-                isBuffering = false
-                let errText = (payload["errorString"] as? String) ?? "libmpv 播放失败"
-                delegate?.mpvMetalView(self, onError: errText)
+            } else if reason == 4 || (reason != 2 && reason != 3 && reason != 5 && errorCode < 0) {
+                let rawErr = ((payload["errorString"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let errText = rawErr.isEmpty ? "libmpv 播放失败 (\(errorCode))" : rawErr
+                emitFatalErrorOnce(errText)
+            }
+
+        case "log-message":
+            let level = ((payload["level"] as? String) ?? "").lowercased()
+            guard level == "fatal", activeDecoderTier == .mpvMetalHardware else { return }
+            let prefix = ((payload["prefix"] as? String) ?? "").lowercased()
+            let text = ((payload["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let combined = "\(prefix) \(text)".lowercased()
+            if combined.contains("videotoolbox") || combined.contains("hwdec") {
+                let detail = text.isEmpty ? "VideoToolbox 硬件解码失败" : text
+                emitFatalErrorOnce("VideoToolbox 硬件解码异常：\(detail)")
             }
 
         case "property-change":
@@ -988,6 +1052,21 @@ public final class MarcoMpvMetalView: UIView {
         default:
             break
         }
+    }
+
+    private func emitFatalErrorOnce(_ message: String) {
+        guard !hasEmittedFatalErrorForCurrentLoad else { return }
+        hasEmittedFatalErrorForCurrentLoad = true
+        isPlaying = false
+        isBuffering = false
+        delegate?.mpvMetalView(self, onBufferingChanged: false)
+        delegate?.mpvMetalView(
+            self,
+            onPlaybackStateChanged: false,
+            isBuffering: false,
+            rate: currentRate
+        )
+        delegate?.mpvMetalView(self, onError: message)
     }
 
     private func handlePropertyChange(name: String, value: Any?) {

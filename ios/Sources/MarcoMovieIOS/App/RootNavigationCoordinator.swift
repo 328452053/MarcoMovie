@@ -1432,7 +1432,24 @@ public final class RootNavigationCoordinator: UIViewController,
         from fromVC: UIViewController,
         to toVC: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
-        MarcoZoomTransitionHelper.animationController(
+        if #available(iOS 18.0, *) {
+            if toVC is VideoDetailViewController {
+                toVC.preferredTransition = nil
+            }
+            if fromVC is VideoDetailViewController {
+                fromVC.preferredTransition = nil
+            }
+        }
+        if operation == .push, toVC is VideoDetailViewController {
+            return DynamicIslandSplitDetailTransitionAnimator(operation: .push)
+        }
+        if operation == .pop, fromVC is VideoDetailViewController {
+            let popState = navigationController.interactivePopGestureRecognizer?.state
+            if popState != .began && popState != .changed {
+                return DynamicIslandSplitDetailTransitionAnimator(operation: .pop)
+            }
+        }
+        return MarcoZoomTransitionHelper.animationController(
             for: navigationController,
             operation: operation,
             from: fromVC,
@@ -1445,6 +1462,9 @@ public final class RootNavigationCoordinator: UIViewController,
         willShow viewController: UIViewController,
         animated: Bool
     ) {
+        if #available(iOS 18.0, *), viewController is VideoDetailViewController {
+            viewController.preferredTransition = nil
+        }
         // Localize system back button across all pushed screens (never show English "< Back").
         viewController.navigationItem.backButtonTitle = "返回"
         viewController.navigationItem.backButtonDisplayMode = .minimal
@@ -1586,7 +1606,7 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
-    private func currentActiveNavigationController() -> UINavigationController? {
+    public func currentActiveNavigationController() -> UINavigationController? {
         switch currentShellMode {
         case .compactDock:
             return activeCompactNavigationController()

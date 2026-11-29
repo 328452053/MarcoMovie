@@ -4,8 +4,9 @@
 import MarcoIOSCore
 import UIKit
 
-/// Renders the static `BrandLogoMark` + dual-weight `"Marco Movie"` wordmark strictly without any
-/// button chrome, backdrop, border, pointer lift, or press-highlight feedback.
+/// Renders the official horizontal `BrandHorizontalDark` / `BrandHorizontalLight` brand lockup
+/// (with `BrandLogoMark` icon-only fallback) strictly without any button chrome, backdrop, border,
+/// pointer lift, or press-highlight feedback.
 ///
 /// Taps 1..4 on the logo produce zero visual or haptic feedback; the 5th tap within 1.8s triggers
 /// `AppStateStore.shared.recordLogoTap(from:)` to unlock/lock Privacy Space via PIN / Biometrics.
@@ -28,7 +29,7 @@ public final class MarcoBrandHeaderView: UIView {
         }
     }
 
-    /// Optional override to hide the wordmark (e.g. when width is ultra-narrow).
+    /// Optional override to hide the horizontal wordmark lockup and show icon-only `BrandLogoMark`.
     public var showsWordmark: Bool = true {
         didSet {
             if oldValue != showsWordmark {
@@ -40,11 +41,28 @@ public final class MarcoBrandHeaderView: UIView {
     public weak var presenter: UIViewController?
     public var onExitPrivacyTapped: (() -> Void)?
 
+    // MARK: - Testing Hooks
+
+    public var usesOfficialBrandLockupForTesting: Bool {
+        !brandLockupImageView.isHidden && brandLockupImageView.image != nil
+    }
+
+    public var activeBrandAssetNameForTesting: String {
+        activeBrandAssetName
+    }
+
+    public var brandLockupImageSizeForTesting: CGSize {
+        if !brandLockupImageView.isHidden, let image = brandLockupImageView.image {
+            return image.size
+        }
+        return logoImageView.image?.size ?? .zero
+    }
+
     private let rootStack = UIStackView()
     private let logoContainer = UIView()
     private let logoStack = UIStackView()
+    private let brandLockupImageView = UIImageView()
     private let logoImageView = UIImageView()
-    private let wordmarkLabel = UILabel()
 
     private let privacyPillView = UIView()
     private let privacyGradientLayer = CAGradientLayer()
@@ -52,15 +70,17 @@ public final class MarcoBrandHeaderView: UIView {
     private let privacyIconView = UIImageView()
     private let privacyLabel = UILabel()
 
+    private var brandLockupWidthConstraint: NSLayoutConstraint!
+    private var brandLockupHeightConstraint: NSLayoutConstraint!
     private var logoWidthConstraint: NSLayoutConstraint!
     private var logoHeightConstraint: NSLayoutConstraint!
+    private var activeBrandAssetName: String = "BrandLogoMark"
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         setupHierarchy()
         observeNotifications()
         applySizeMetrics()
-        applyInkAppearance()
         refreshState()
     }
 
@@ -88,6 +108,8 @@ public final class MarcoBrandHeaderView: UIView {
         logoContainer.translatesAutoresizingMaskIntoConstraints = false
         logoContainer.backgroundColor = .clear
         logoContainer.isOpaque = false
+        logoContainer.clipsToBounds = false
+        logoContainer.layer.borderWidth = 0
         logoContainer.isUserInteractionEnabled = true
         logoContainer.isAccessibilityElement = true
         logoContainer.accessibilityTraits = [.header, .staticText]
@@ -100,28 +122,31 @@ public final class MarcoBrandHeaderView: UIView {
 
         logoStack.translatesAutoresizingMaskIntoConstraints = false
         logoStack.axis = .horizontal
-        logoStack.spacing = 8
+        logoStack.spacing = 0
         logoStack.alignment = .center
+        logoStack.clipsToBounds = false
         logoStack.isUserInteractionEnabled = false
         logoContainer.addSubview(logoStack)
 
+        brandLockupImageView.translatesAutoresizingMaskIntoConstraints = false
+        brandLockupImageView.contentMode = .scaleAspectFit
+        brandLockupImageView.clipsToBounds = false
+        brandLockupImageView.isUserInteractionEnabled = false
+        brandLockupWidthConstraint = brandLockupImageView.widthAnchor.constraint(equalToConstant: 147)
+        brandLockupHeightConstraint = brandLockupImageView.heightAnchor.constraint(equalToConstant: 32)
+
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
-        logoImageView.image = UIImage(named: "BrandLogoMark")
+        logoImageView.image = UIImage(named: "BrandLogoMark")?.withRenderingMode(.alwaysOriginal)
             ?? MarcoSymbols.image("film.fill", pointSize: 24, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
         logoImageView.contentMode = .scaleAspectFit
         logoImageView.clipsToBounds = false
         logoImageView.isUserInteractionEnabled = false
+        logoImageView.isHidden = true
         logoWidthConstraint = logoImageView.widthAnchor.constraint(equalToConstant: 36)
         logoHeightConstraint = logoImageView.heightAnchor.constraint(equalToConstant: 36)
 
-        wordmarkLabel.translatesAutoresizingMaskIntoConstraints = false
-        wordmarkLabel.numberOfLines = 1
-        wordmarkLabel.lineBreakMode = .byTruncatingTail
-        wordmarkLabel.isUserInteractionEnabled = false
-        wordmarkLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-
+        logoStack.addArrangedSubview(brandLockupImageView)
         logoStack.addArrangedSubview(logoImageView)
-        logoStack.addArrangedSubview(wordmarkLabel)
 
         // Privacy Space unlocked exit pill (#7C3AED -> #4F46E5) — hidden unless unlocked.
         privacyPillView.translatesAutoresizingMaskIntoConstraints = false
@@ -189,6 +214,8 @@ public final class MarcoBrandHeaderView: UIView {
             logoStack.leadingAnchor.constraint(equalTo: logoContainer.leadingAnchor),
             logoStack.trailingAnchor.constraint(equalTo: logoContainer.trailingAnchor),
 
+            brandLockupWidthConstraint,
+            brandLockupHeightConstraint,
             logoWidthConstraint,
             logoHeightConstraint,
 
@@ -227,13 +254,16 @@ public final class MarcoBrandHeaderView: UIView {
     public func refreshState() {
         let unlocked = AppStateStore.shared.isPrivacySpaceUnlocked
         privacyPillView.isHidden = !unlocked
-        // In compact mode when Privacy Space is unlocked, keep wordmark hidden so the pill stays crisp.
-        wordmarkLabel.isHidden = !showsWordmark || (compact && unlocked)
         applyInkAppearance()
         invalidateIntrinsicContentSize()
     }
 
     private func applySizeMetrics() {
+        let lockupHeight: CGFloat = compact ? 26 : 32
+        let lockupWidth: CGFloat = round(lockupHeight * 4.6)
+        brandLockupHeightConstraint.constant = lockupHeight
+        brandLockupWidthConstraint.constant = lockupWidth
+
         let iconDimension: CGFloat = compact ? 32 : 36
         logoWidthConstraint.constant = iconDimension
         logoHeightConstraint.constant = iconDimension
@@ -241,42 +271,33 @@ public final class MarcoBrandHeaderView: UIView {
     }
 
     private func applyInkAppearance() {
+        let unlocked = AppStateStore.shared.isPrivacySpaceUnlocked
+        let wantsHorizontalLockup = showsWordmark && !(compact && unlocked)
         let useLight = forceLightInk || traitCollection.userInterfaceStyle == .dark
-        let fontSize: CGFloat = compact ? 16.5 : 18.0
-        let primaryColor = useLight
-            ? UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)
-            : UIColor(red: 0.067, green: 0.067, blue: 0.078, alpha: 1.0)
-        let secondaryColor = useLight
-            ? UIColor(red: 0.847, green: 0.878, blue: 0.933, alpha: 1.0)
-            : UIColor(red: 0.388, green: 0.388, blue: 0.424, alpha: 1.0)
+        let assetName = useLight ? "BrandHorizontalDark" : "BrandHorizontalLight"
 
-        var shadowAttrs: [NSAttributedString.Key: Any] = [:]
+        if wantsHorizontalLockup, let lockupImage = UIImage(named: assetName)?.withRenderingMode(.alwaysOriginal) {
+            brandLockupImageView.image = lockupImage
+            brandLockupImageView.isHidden = false
+            logoImageView.isHidden = true
+            activeBrandAssetName = assetName
+        } else {
+            brandLockupImageView.isHidden = true
+            logoImageView.isHidden = false
+            activeBrandAssetName = "BrandLogoMark"
+        }
+
         if forceLightInk {
-            let shadow = NSShadow()
-            shadow.shadowColor = UIColor.black.withAlphaComponent(0.55)
-            shadow.shadowBlurRadius = 8
-            shadow.shadowOffset = CGSize(width: 0, height: 1)
-            shadowAttrs[.shadow] = shadow
+            brandLockupImageView.layer.shadowColor = UIColor.black.cgColor
+            brandLockupImageView.layer.shadowOpacity = 0.52
+            brandLockupImageView.layer.shadowRadius = 7
+            brandLockupImageView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        } else {
+            brandLockupImageView.layer.shadowColor = nil
+            brandLockupImageView.layer.shadowOpacity = 0
+            brandLockupImageView.layer.shadowRadius = 0
+            brandLockupImageView.layer.shadowOffset = .zero
         }
-
-        let attributed = NSMutableAttributedString()
-        var marcoAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
-            .foregroundColor: primaryColor,
-            .kern: -0.4,
-        ]
-        var movieAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: secondaryColor,
-            .kern: -0.3,
-        ]
-        for (k, v) in shadowAttrs {
-            marcoAttrs[k] = v
-            movieAttrs[k] = v
-        }
-        attributed.append(NSAttributedString(string: "Marco", attributes: marcoAttrs))
-        attributed.append(NSAttributedString(string: " Movie", attributes: movieAttrs))
-        wordmarkLabel.attributedText = attributed
     }
 
     @objc private func handleSilentLogoTap() {

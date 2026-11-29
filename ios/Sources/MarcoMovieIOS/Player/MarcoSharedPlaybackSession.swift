@@ -1,0 +1,293 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+// Marco Movie iOS — Shared Dual-Engine Playback Session Kernel for Zero-Black-Screen
+// Mini-Player <-> Portrait Cinema <-> Landscape Fullscreen Handoff
+
+import Foundation
+import MarcoIOSCore
+import QuartzCore
+import UIKit
+
+/// Single-instance active playback kernel shared seamlessly across `VideoDetailViewController`
+/// (upper half-screen mini-player) and `CinemaPlayerViewController` (portrait & landscape cinema).
+///
+/// Reparenting `stageContainerView` into any destination host view inside a non-animated
+/// `CATransaction` transfers live `AVPlayerLayer` / `CAMetalLayer` video output with zero black
+/// frame, zero audio interruption, and zero stream reload.
+@MainActor
+public final class MarcoSharedPlaybackSession {
+    /// Lightweight weak reference to the most recently active session for cross-screen coordination.
+    public static weak var currentActiveSession: MarcoSharedPlaybackSession?
+
+    // MARK: - Single Active Playback Kernel Instances
+
+    public let avEngine = MarcoAvPlayerEngine()
+    public let avLayerView = MarcoAvPlayerLayerView()
+    public let mpvMetalView = MarcoMpvMetalView()
+    public let stageContainerView = UIView()
+
+    public let headerProxy: LocalHeaderProxyServer
+    public let rangeProxy: NetdiskRangeProxyServer
+
+    // MARK: - Live Playback & Routing State
+
+    public var currentContext: CinemaPlayerLaunchContext
+    public var activeDecoderTier: IosDecoderTier = .avPlayerHardware
+    public var activeEngineMode: IosPlaybackEngineMode = .avplayer
+    public var activeAdaptivePlan: AdaptivePlaybackPlan?
+
+    public var currentLineIndex: Int
+    public var currentEpisodeIndex: Int
+    public var currentPositionMs: Int64 = 0
+    public var currentDurationMs: Int64 = 0
+    public var currentBufferedMs: Int64 = 0
+    public var isPlaying: Bool = false
+    public var isMuted: Bool = false
+
+    public var currentResolvedPlayback: ResolvedPlayback?
+    public var currentResolvedURL: URL?
+    public var currentOriginalStreamURL: String = ""
+    public var currentResolvedHeaders: [String: String] = [:]
+    public var currentResolutionBadge: String = ""
+
+    public var activeTrackSpec: MediaTrackSpec = MediaTrackSpec()
+    public var naturalVideoSize: CGSize = .zero
+    public var isStreamLoaded: Bool = false
+    public var loadedStreamKey: String = ""
+    public var fallbackEscalator: SilentFallbackEscalator?
+
+    public var audioTracks: [MarcoMediaTrack] = []
+    public var subtitleTracks: [MarcoMediaTrack] = []
+
+    public var activeHeaderProxySessionId: String?
+    public var activeRangeProxyResourceId: String?
+    public var activeOfflineHlsLease: OfflineHlsLease?
+
+    public private(set) weak var currentHostView: UIView?
+    private var stageConstraints: [NSLayoutConstraint] = []
+    private var isTornDown: Bool = false
+
+    // MARK: - Init
+
+    public init(
+        context: CinemaPlayerLaunchContext,
+        headerProxy: LocalHeaderProxyServer? = nil,
+        rangeProxy: NetdiskRangeProxyServer? = nil
+    ) {
+        self.currentContext = context
+        self.headerProxy = headerProxy ?? AppStateStore.shared.headerProxy
+        self.rangeProxy = rangeProxy ?? AppStateStore.shared.rangeProxy
+        self.currentLineIndex = context.initialLineIndex
+        self.currentEpisodeIndex = context.initialEpisodeIndex
+        self.currentPositionMs = context.startPositionMs
+
+        setupStageContainer()
+        Self.currentActiveSession = self
+    }
+
+    private func setupStageContainer() {
+        stageContainerView.translatesAutoresizingMaskIntoConstraints = false
+        stageContainerView.backgroundColor = .black
+        stageContainerView.clipsToBounds = true
+
+        avLayerView.translatesAutoresizingMaskIntoConstraints = false
+        avLayerView.backgroundColor = .black
+        mpvMetalView.translatesAutoresizingMaskIntoConstraints = false
+        mpvMetalView.backgroundColor = .black
+
+        stageContainerView.addSubview(avLayerView)
+        stageContainerView.addSubview(mpvMetalView)
+
+        NSLayoutConstraint.activate([
+            avLayerView.topAnchor.constraint(equalTo: stageContainerView.topAnchor),
+            avLayerView.leadingAnchor.constraint(equalTo: stageContainerView.leadingAnchor),
+            avLayerView.trailingAnchor.constraint(equalTo: stageContainerView.trailingAnchor),
+            avLayerView.bottomAnchor.constraint(equalTo: stageContainerView.bottomAnchor),
+
+            mpvMetalView.topAnchor.constraint(equalTo: stageContainerView.topAnchor),
+            mpvMetalView.leadingAnchor.constraint(equalTo: stageContainerView.leadingAnchor),
+            mpvMetalView.trailingAnchor.constraint(equalTo: stageContainerView.trailingAnchor),
+            mpvMetalView.bottomAnchor.constraint(equalTo: stageContainerView.bottomAnchor),
+        ])
+
+        mpvMetalView.isHidden = true
+        avLayerView.isHidden = false
+        avEngine.attach(to: avLayerView)
+    }
+
+    // MARK: - Stream Identity Matching
+
+    public static func makeStreamKey(
+        siteKey: String,
+        lineIndex: Int,
+        episodeIndex: Int,
+        episodeUrl: String
+    ) -> String {
+        let cleanSite = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = episodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(cleanSite)|\(lineIndex)|\(episodeIndex)|\(cleanUrl)"
+    }
+
+    public func matchesLoadedStream(
+        siteKey: String,
+        lineIndex: Int,
+        episodeIndex: Int,
+        episodeUrl: String
+    ) -> Bool {
+        guard isStreamLoaded, !loadedStreamKey.isEmpty else { return false }
+        let candidate = Self.makeStreamKey(
+            siteKey: siteKey,
+            lineIndex: lineIndex,
+            episodeIndex: episodeIndex,
+            episodeUrl: episodeUrl
+        )
+        return candidate == loadedStreamKey
+    }
+
+    // MARK: - Zero-Black-Screen Stage Reparenting
+
+    /// Moves `stageContainerView` into `hostView` inside a disabled-actions `CATransaction`
+    /// with edge-to-edge Auto Layout constraints, re-attaching `avEngine` if AVPlayer is active
+    /// with zero playback pause and zero stream reload.
+    public func attachStage(to hostView: UIView) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        if stageContainerView.superview !== hostView {
+            NSLayoutConstraint.deactivate(stageConstraints)
+            stageConstraints.removeAll()
+            stageContainerView.removeFromSuperview()
+            stageContainerView.translatesAutoresizingMaskIntoConstraints = false
+            hostView.addSubview(stageContainerView)
+            let constraints = [
+                stageContainerView.topAnchor.constraint(equalTo: hostView.topAnchor),
+                stageContainerView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor),
+                stageContainerView.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
+                stageContainerView.bottomAnchor.constraint(equalTo: hostView.bottomAnchor),
+            ]
+            NSLayoutConstraint.activate(constraints)
+            stageConstraints = constraints
+        }
+
+        currentHostView = hostView
+        configureActiveEngineVisibility(activeEngineMode)
+
+        if activeEngineMode == .avplayer {
+            avEngine.attach(to: avLayerView)
+        }
+        hostView.layoutIfNeeded()
+    }
+
+    // MARK: - Unified Controls
+
+    public func setMuted(_ muted: Bool) {
+        isMuted = muted
+        avEngine.isMuted = muted
+        mpvMetalView.setVolume(muted ? 0.0 : 1.0)
+    }
+
+    public func play() {
+        isPlaying = true
+        if activeEngineMode == .avplayer {
+            avEngine.play()
+        } else {
+            mpvMetalView.play()
+        }
+    }
+
+    public func pause() {
+        isPlaying = false
+        if activeEngineMode == .avplayer {
+            avEngine.pause()
+        } else {
+            mpvMetalView.pause()
+        }
+    }
+
+    public func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    public func configureActiveEngineVisibility(_ mode: IosPlaybackEngineMode) {
+        activeEngineMode = mode
+        avLayerView.isHidden = (mode != .avplayer)
+        mpvMetalView.isHidden = (mode != .mpv)
+    }
+
+    @discardableResult
+    public func refreshNaturalVideoSize() -> CGSize {
+        let candidate: CGSize
+        if activeEngineMode == .avplayer {
+            candidate = avEngine.currentNaturalVideoSize()
+        } else {
+            candidate = mpvMetalView.videoSize
+        }
+        if candidate.width.isFinite, candidate.height.isFinite,
+           candidate.width > 1, candidate.height > 1
+        {
+            naturalVideoSize = candidate
+            return candidate
+        }
+        if activeTrackSpec.width > 0 && activeTrackSpec.height > 0 {
+            let specSize = CGSize(
+                width: CGFloat(activeTrackSpec.width),
+                height: CGFloat(activeTrackSpec.height)
+            )
+            naturalVideoSize = specSize
+            return specSize
+        }
+        return naturalVideoSize
+    }
+
+    // MARK: - Proxy Lease & Full Teardown
+
+    public func revokeActiveProxyLeases() {
+        activeOfflineHlsLease?.close()
+        activeOfflineHlsLease = nil
+
+        if let sid = activeHeaderProxySessionId {
+            headerProxy.revokeSession(sid)
+            activeHeaderProxySessionId = nil
+        }
+
+        if let rid = activeRangeProxyResourceId {
+            activeRangeProxyResourceId = nil
+            let proxy = rangeProxy
+            Task {
+                await proxy.revokeResource(rid)
+            }
+        }
+    }
+
+    public func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
+
+        avEngine.delegate = nil
+        mpvMetalView.delegate = nil
+        avEngine.stop()
+        mpvMetalView.stop()
+        mpvMetalView.destroy()
+        revokeActiveProxyLeases()
+
+        isPlaying = false
+        isStreamLoaded = false
+        loadedStreamKey = ""
+        currentResolvedPlayback = nil
+        currentResolvedURL = nil
+        fallbackEscalator = nil
+
+        NSLayoutConstraint.deactivate(stageConstraints)
+        stageConstraints.removeAll()
+        stageContainerView.removeFromSuperview()
+        currentHostView = nil
+
+        if Self.currentActiveSession === self {
+            Self.currentActiveSession = nil
+        }
+    }
+}

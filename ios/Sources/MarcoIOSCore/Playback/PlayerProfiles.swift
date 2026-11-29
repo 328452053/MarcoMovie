@@ -847,8 +847,9 @@ public struct StreamFeatureProfile: Equatable, Sendable {
 }
 
 /// Complete, immutable playback strategy output from `AdaptivePlaybackAutoTuner`.
-public struct AdaptivePlaybackPlan: Equatable, Sendable {
+public struct AdaptivePlaybackPlan: Equatable, Hashable, Sendable {
     public let engine: IosPlaybackEngineMode
+    public let decoderTier: IosDecoderTier
     public let isAutoSelected: Bool
     public let avPreferredForwardBufferSeconds: Double
     public let mpvCacheMaxMiB: Int
@@ -863,6 +864,7 @@ public struct AdaptivePlaybackPlan: Equatable, Sendable {
 
     public init(
         engine: IosPlaybackEngineMode,
+        decoderTier: IosDecoderTier? = nil,
         isAutoSelected: Bool,
         avPreferredForwardBufferSeconds: Double,
         mpvCacheMaxMiB: Int,
@@ -876,6 +878,13 @@ public struct AdaptivePlaybackPlan: Equatable, Sendable {
         mpvProperties: [String: String]
     ) {
         self.engine = engine
+        if let explicitTier = decoderTier {
+            self.decoderTier = explicitTier
+        } else if engine == .mpv {
+            self.decoderTier = (mpvHwdec.lowercased() == "no") ? .mpvMultiCoreSoftware : .mpvMetalHardware
+        } else {
+            self.decoderTier = .avPlayerHardware
+        }
         self.isAutoSelected = isAutoSelected
         self.avPreferredForwardBufferSeconds = avPreferredForwardBufferSeconds
         self.mpvCacheMaxMiB = mpvCacheMaxMiB
@@ -1077,6 +1086,7 @@ public enum AdaptivePlaybackAutoTuner {
 
         return AdaptivePlaybackPlan(
             engine: selectedEngine,
+            decoderTier: selectedEngine == .mpv ? .mpvMetalHardware : .avPlayerHardware,
             isAutoSelected: isAutoSelected,
             avPreferredForwardBufferSeconds: avPreferredForwardBufferSeconds,
             mpvCacheMaxMiB: mpvCacheMaxMiB,
@@ -1117,3 +1127,741 @@ public enum AdaptivePlaybackAutoTuner {
         return nil
     }
 }
+
+// MARK: - V5 4-Tier Adaptive Engine (First-Packet Prober, Auto-Router & Silent Fallback Escalator)
+
+/// Container / payload signature detected from the first bytes of a media stream.
+public enum FirstPacketMagicKind: String, Equatable, Hashable, Sendable {
+    case unknown
+    case ebmlMkvWebm
+    case flv
+    case rawMpegTs
+    case disguisedImageTs
+    case m3u8Playlist
+    case m3u8WithDisguisedSegments
+    case mp4Mov
+    case legacySoftwareContainer
+}
+
+/// Result of inspecting the leading bytes (or 200ms bounded Range probe) of a media URL.
+public struct StreamFirstPacketProbeResult: Equatable, Hashable, Sendable {
+    public let magicKind: FirstPacketMagicKind
+    public let detectedDisguisedImageHeader: Bool
+    public let disguisedTsOffset: Int
+    public let m3u8HasDisguisedSegments: Bool
+    public let probeElapsedMs: Int
+    public let contentType: String
+
+    private static let disguisedImageSegmentExtensions: [String] = [
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico",
+    ]
+
+    private static let sharedProbeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 3.0
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.urlCache = nil
+        return URLSession(configuration: cfg)
+    }()
+
+    public init(
+        magicKind: FirstPacketMagicKind = .unknown,
+        detectedDisguisedImageHeader: Bool = false,
+        disguisedTsOffset: Int = 0,
+        m3u8HasDisguisedSegments: Bool = false,
+        probeElapsedMs: Int = 0,
+        contentType: String = ""
+    ) {
+        self.magicKind = magicKind
+        self.detectedDisguisedImageHeader = detectedDisguisedImageHeader
+        self.disguisedTsOffset = disguisedTsOffset
+        self.m3u8HasDisguisedSegments = m3u8HasDisguisedSegments
+        self.probeElapsedMs = probeElapsedMs
+        self.contentType = contentType
+    }
+
+    /// Pure offline byte-signature analyzer classifying EBML (MKV/WebM), FLV, legacy software
+    /// containers (AVI/RMVB/ASF/MPEG-PS), MP4/MOV, raw MPEG-TS, disguised PNG/JPG/GIF/BMP TS,
+    /// and `#EXTM3U` playlists containing image-disguised segment URIs.
+    public static func inspect(
+        bytes: Data,
+        contentType: String = "",
+        urlString: String = ""
+    ) -> StreamFirstPacketProbeResult {
+        let cleanCt = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bytes.isEmpty else {
+            return StreamFirstPacketProbeResult(contentType: cleanCt)
+        }
+
+        let head = [UInt8](bytes.prefix(32))
+
+        // 1. HLS #EXTM3U manifest (allow UTF-8 BOM + leading ASCII whitespace)
+        if startsWithExtM3u(head) {
+            let text = String(decoding: bytes, as: UTF8.self)
+            let hasDisguisedSegs = playlistHasDisguisedImageSegments(text)
+            return StreamFirstPacketProbeResult(
+                magicKind: hasDisguisedSegs ? .m3u8WithDisguisedSegments : .m3u8Playlist,
+                detectedDisguisedImageHeader: false,
+                disguisedTsOffset: 0,
+                m3u8HasDisguisedSegments: hasDisguisedSegs,
+                probeElapsedMs: 0,
+                contentType: cleanCt
+            )
+        }
+
+        // 2. EBML (MKV / WebM): 1A 45 DF A3
+        if head.count >= 4
+            && head[0] == 0x1A && head[1] == 0x45 && head[2] == 0xDF && head[3] == 0xA3
+        {
+            return StreamFirstPacketProbeResult(magicKind: .ebmlMkvWebm, contentType: cleanCt)
+        }
+
+        // 3. FLV: 46 4C 56 ("FLV")
+        if head.count >= 3
+            && head[0] == 0x46 && head[1] == 0x4C && head[2] == 0x56
+        {
+            return StreamFirstPacketProbeResult(magicKind: .flv, contentType: cleanCt)
+        }
+
+        // 4. Legacy software containers: AVI (RIFF....AVI ), RMVB (.RMF), ASF/WMV (30 26 B2 75), MPEG-PS (00 00 01 BA)
+        if isLegacySoftwareMagic(head) {
+            return StreamFirstPacketProbeResult(magicKind: .legacySoftwareContainer, contentType: cleanCt)
+        }
+
+        // 5. MP4 / MOV / fMP4 ISO-BMFF boxes (ftyp / moov / moof / styp)
+        if head.count >= 8 {
+            let boxType = String(bytes: head[4..<8], encoding: .isoLatin1) ?? ""
+            if boxType == "ftyp" || boxType == "moov" || boxType == "moof" || boxType == "styp" {
+                return StreamFirstPacketProbeResult(magicKind: .mp4Mov, contentType: cleanCt)
+            }
+        }
+
+        // 6. Disguised image header (PNG/JPG/GIF/BMP) or padding + embedded 0x47 MPEG-TS sync
+        // Evaluated BEFORE raw 0x47 check because GIF magic ("GIF8") begins with 0x47.
+        let hasFakeImage = LocalHeaderProxyServer.hasFakeImageHeaderMagic(bytes)
+        let tsOffset = LocalHeaderProxyServer.findDisguisedTsOffset(bytes)
+        if tsOffset > 0 {
+            return StreamFirstPacketProbeResult(
+                magicKind: .disguisedImageTs,
+                detectedDisguisedImageHeader: true,
+                disguisedTsOffset: tsOffset,
+                m3u8HasDisguisedSegments: false,
+                probeElapsedMs: 0,
+                contentType: cleanCt
+            )
+        }
+
+        // 7. Raw 188-byte MPEG-TS stream (0x47 sync lock)
+        if !hasFakeImage && isRawMpegTs(bytes) {
+            return StreamFirstPacketProbeResult(magicKind: .rawMpegTs, contentType: cleanCt)
+        }
+
+        _ = urlString
+        return StreamFirstPacketProbeResult(magicKind: .unknown, contentType: cleanCt)
+    }
+
+    /// Bounded async Range probe (`Range: bytes=0-4095`, default 200ms hard deadline) using
+    /// iOS 14-safe `URLSession.marcoData(for:)` and structured TaskGroup cancellation.
+    public static func probeHead(
+        url: URL,
+        headers: [String: String] = [:],
+        timeoutMs: Int = 200,
+        session: URLSession? = nil
+    ) async -> StreamFirstPacketProbeResult {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return StreamFirstPacketProbeResult()
+        }
+
+        let clampedTimeoutMs = max(20, min(timeoutMs, 5_000))
+        let activeSession = session ?? sharedProbeSession
+
+        var request = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: max(0.05, Double(clampedTimeoutMs) / 1000.0)
+        )
+        request.httpMethod = "GET"
+        request.httpShouldHandleCookies = false
+        var hasUserAgent = false
+        for (rawKey, rawValue) in headers {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, !value.isEmpty else { continue }
+            let lower = key.lowercased()
+            if lower == "range" { continue }
+            if lower == "user-agent" { hasUserAgent = true }
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        if !hasUserAgent {
+            request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        }
+        request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
+
+        let finalRequest = request
+        let startedAt = Date()
+        let outcome: (Data, String)? = await withTaskGroup(of: (Data, String)?.self) { group in
+            group.addTask {
+                do {
+                    let (data, response) = try await activeSession.marcoData(for: finalRequest)
+                    let http = response as? HTTPURLResponse
+                    let statusCode = http?.statusCode ?? 200
+                    guard statusCode >= 200 && statusCode < 400 else { return nil }
+                    let ct = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
+                    return (Data(data.prefix(65_536)), ct)
+                } catch {
+                    return nil
+                }
+            }
+            group.addTask {
+                let nanos = UInt64(clampedTimeoutMs) * 1_000_000
+                try? await Task.sleep(nanoseconds: nanos)
+                return nil
+            }
+            let firstResult = await group.next() ?? nil
+            group.cancelAll()
+            return firstResult
+        }
+
+        let elapsedMs = max(0, Int((Date().timeIntervalSince(startedAt) * 1000.0).rounded()))
+        guard let (payload, responseContentType) = outcome else {
+            return StreamFirstPacketProbeResult(probeElapsedMs: elapsedMs)
+        }
+
+        let analyzed = inspect(
+            bytes: payload,
+            contentType: responseContentType,
+            urlString: url.absoluteString
+        )
+        return StreamFirstPacketProbeResult(
+            magicKind: analyzed.magicKind,
+            detectedDisguisedImageHeader: analyzed.detectedDisguisedImageHeader,
+            disguisedTsOffset: analyzed.disguisedTsOffset,
+            m3u8HasDisguisedSegments: analyzed.m3u8HasDisguisedSegments,
+            probeElapsedMs: elapsedMs,
+            contentType: analyzed.contentType
+        )
+    }
+
+    private static func startsWithExtM3u(_ head: [UInt8]) -> Bool {
+        var idx = 0
+        if head.count >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF {
+            idx = 3
+        }
+        while idx < head.count {
+            let b = head[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0D || b == 0x0A {
+                idx += 1
+            } else {
+                break
+            }
+        }
+        guard idx + 7 <= head.count else { return false }
+        let tag = String(bytes: head[idx..<(idx + 7)], encoding: .isoLatin1) ?? ""
+        return tag.uppercased() == "#EXTM3U"
+    }
+
+    private static func playlistHasDisguisedImageSegments(_ manifest: String) -> Bool {
+        let lines = manifest.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            let withoutFragment = trimmed.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+                .first.map(String.init) ?? trimmed
+            let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+                .first.map(String.init) ?? withoutFragment
+            let lowerPath = withoutQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if disguisedImageSegmentExtensions.contains(where: { lowerPath.hasSuffix($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isLegacySoftwareMagic(_ head: [UInt8]) -> Bool {
+        // AVI: RIFF....AVI 
+        if head.count >= 12
+            && head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
+            && head[8] == 0x41 && head[9] == 0x56 && head[10] == 0x49 && head[11] == 0x20
+        {
+            return true
+        }
+        // RMVB / RM: .RMF (2E 52 4D 46)
+        if head.count >= 4
+            && head[0] == 0x2E && head[1] == 0x52 && head[2] == 0x4D && head[3] == 0x46
+        {
+            return true
+        }
+        // ASF / WMV: 30 26 B2 75
+        if head.count >= 4
+            && head[0] == 0x30 && head[1] == 0x26 && head[2] == 0xB2 && head[3] == 0x75
+        {
+            return true
+        }
+        // MPEG-PS: 00 00 01 BA
+        if head.count >= 4
+            && head[0] == 0x00 && head[1] == 0x00 && head[2] == 0x01 && head[3] == 0xBA
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func isRawMpegTs(_ bytes: Data) -> Bool {
+        let sample = [UInt8](bytes.prefix(570))
+        guard !sample.isEmpty, sample[0] == 0x47 else { return false }
+        if sample.count >= 377 {
+            return sample[188] == 0x47 && sample[376] == 0x47
+        }
+        if sample.count >= 189 {
+            return sample[188] == 0x47
+        }
+        return sample.count == 188
+    }
+}
+
+/// Complete 4-tier routing decision emitted by `StreamQualityAutoRouter`.
+public struct StreamTierRouteDecision: Equatable, Hashable, Sendable {
+    public let tier: IosDecoderTier
+    public let effectiveExecutionTier: IosDecoderTier
+    public let engineMode: IosPlaybackEngineMode
+    public let requiresProxyWash: Bool
+    public let shouldEmitUserToast: Bool
+    public let reason: String
+    public let badgeLabel: String
+    public let mpvProperties: [String: String]
+    public let adaptivePlan: AdaptivePlaybackPlan
+
+    public init(
+        tier: IosDecoderTier,
+        effectiveExecutionTier: IosDecoderTier,
+        engineMode: IosPlaybackEngineMode,
+        requiresProxyWash: Bool,
+        shouldEmitUserToast: Bool = false,
+        reason: String,
+        badgeLabel: String,
+        mpvProperties: [String: String],
+        adaptivePlan: AdaptivePlaybackPlan
+    ) {
+        self.tier = tier
+        self.effectiveExecutionTier = effectiveExecutionTier
+        self.engineMode = engineMode
+        self.requiresProxyWash = requiresProxyWash
+        self.shouldEmitUserToast = shouldEmitUserToast
+        self.reason = reason
+        self.badgeLabel = badgeLabel
+        self.mpvProperties = mpvProperties
+        self.adaptivePlan = adaptivePlan
+    }
+}
+
+/// Deterministic V5 4-tier quality & decoder router:
+/// Tier 1 (`avPlayerHardware`) -> clean HLS/MP4/MOV & Dolby Vision P5/8.4 + Apple EDR
+/// Tier 2 (`avPlayerProxyWash`) -> anti-hotlink headers or disguised image-header TS/M3U8
+/// Tier 3 (`mpvMetalHardware`) -> 4K Remux, DV P7/P8, DTS/TrueHD/FLAC/PCM, ASS/PGS, netdisk, FLV/TS/MKV/MPD
+/// Tier 4 (`mpvMultiCoreSoftware`) -> Hi10P, 10bit AVC, VC-1, MPEG-2, RMVB/AVI/WMV/DivX/VOB/ASF, AV1 software
+public enum StreamQualityAutoRouter {
+    private static let legacySoftwareExtRegex = try! NSRegularExpression(
+        pattern: #"\.(?:rmvb|rm|avi|wmv|divx|vob|asf)(?:$|[?&#\s\]）\)])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let softwareCodecTokenRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:hi10p|hi10|vc[\s._\-]?1|mpeg[\s._\-]?2|rmvb|divx|wmv)(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let avc10BitRegex = try! NSRegularExpression(
+        pattern: #"(?:10[\s._\-]*bit[\s._\-]*(?:avc|h\.?264|x264)|(?:avc|h\.?264|x264)[\s._\-]*10[\s._\-]*bit)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let av1ExtensionRegex = try! NSRegularExpression(
+        pattern: #"\.av1(?:$|[?&#\s\]）\)])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let av1TokenRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:av1|av01)(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let dvProfile84Regex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:(?:dv[\s._\-]*)?p(?:rofile)?[\s._\-]*8\.4)(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let dvProfile7Regex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:dv[\s._\-]*p(?:rofile)?[\s._\-]*7|profile[\s._\-]*7)(?![a-z0-9.])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let dvProfile8Regex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:dv[\s._\-]*p(?:rofile)?[\s._\-]*8(?!\.4)|profile[\s._\-]*8(?!\.4))(?![0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let bareDvProfile78Regex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])p(?:7|8(?!\.4))(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let cinemaMultiChannelAudioRegex = try! NSRegularExpression(
+        pattern: #"(?<![a-z0-9])(?:dts(?:[\s._:\-]*(?:hd|x|ma|es))?|dtsx|truehd|flac|lpcm|pcm)(?![a-z0-9])"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let antiHotlinkHeaderKeys: Set<String> = [
+        "referer", "referrer", "cookie", "origin",
+    ]
+
+    public static func route(
+        stream: StreamFeatureProfile,
+        headers: [String: String] = [:],
+        probe: StreamFirstPacketProbeResult? = nil,
+        hardware: DeviceHardwareProfile = .current(),
+        preferredTierOverride: IosDecoderTier? = nil,
+        preferredMode: IosPlaybackEngineMode = .avplayer,
+        preferredToneMapping: IosHdrToneMappingMode = .auto,
+        vocalLoudness: VocalLoudnessPreset = .off,
+        mpvAvailable: Bool = true
+    ) -> StreamTierRouteDecision {
+        let hasHotlink = hasAntiHotlinkHeaders(headers)
+        let hasDisguised = hasDisguisedImageMedia(probe)
+        let needsProxyWash = hasHotlink || hasDisguised
+
+        let resolvedTier: IosDecoderTier
+        let baseReason: String
+
+        if let explicitTier = preferredTierOverride {
+            resolvedTier = explicitTier
+            baseReason = "用户手动指定 \(explicitTier.title)"
+        } else if preferredMode == .mpv {
+            if let swReason = matchTier4SoftwareReason(stream: stream, probe: probe, hardware: hardware) {
+                resolvedTier = .mpvMultiCoreSoftware
+                baseReason = swReason
+            } else {
+                resolvedTier = .mpvMetalHardware
+                baseReason = "用户偏好 libmpv 全能内核（VideoToolbox Metal 硬解）"
+            }
+        } else if let swReason = matchTier4SoftwareReason(stream: stream, probe: probe, hardware: hardware) {
+            resolvedTier = .mpvMultiCoreSoftware
+            baseReason = swReason
+        } else if let hwMpvReason = matchTier3MpvHardwareReason(
+            stream: stream,
+            probe: probe,
+            hasDisguisedMedia: hasDisguised
+        ) {
+            resolvedTier = .mpvMetalHardware
+            baseReason = hwMpvReason
+        } else if needsProxyWash {
+            resolvedTier = .avPlayerProxyWash
+            if hasDisguised {
+                baseReason = "检测到伪装图片头或伪装分片，启用本地代理洗流（AVPlayer 硬解）"
+            } else {
+                baseReason = "检测到防盗链请求头（Referer/Cookie/Origin），启用本地代理洗流（AVPlayer 硬解）"
+            }
+        } else {
+            resolvedTier = .avPlayerHardware
+            if stream.isLikelyDolbyVision {
+                baseReason = "原生杜比视界（P5/8.4）兼容封装直出 AVPlayer 硬解与原彩 EDR"
+            } else if stream.isLive {
+                baseReason = "标准直播流直出低功耗 Apple AVPlayer 硬解"
+            } else {
+                baseReason = "标准 HLS/MP4 封装直出低功耗 Apple AVPlayer 原生硬解"
+            }
+        }
+
+        let effectiveTier: IosDecoderTier
+        let finalReason: String
+        if resolvedTier.engineMode == .mpv && !mpvAvailable {
+            effectiveTier = needsProxyWash ? .avPlayerProxyWash : .avPlayerHardware
+            finalReason = "\(baseReason)（当前轻量构建未链接 libmpv，静默回退至 \(effectiveTier.title)）"
+        } else {
+            effectiveTier = resolvedTier
+            finalReason = baseReason
+        }
+
+        let basePlan = AdaptivePlaybackAutoTuner.buildPlan(
+            preferredMode: effectiveTier.engineMode,
+            stream: stream,
+            hardware: hardware,
+            preferredToneMapping: preferredToneMapping,
+            vocalLoudness: vocalLoudness,
+            mpvAvailable: mpvAvailable
+        )
+
+        var mpvProps = basePlan.mpvProperties
+        mpvProps["hwdec"] = effectiveTier.mpvHwdecValue
+        mpvProps["vd-lavc-threads"] = effectiveTier.mpvLavcThreadsValue
+        if effectiveTier == .mpvMetalHardware {
+            mpvProps["hwdec-image-format"] = "nv12"
+        }
+
+        let badgeLabel = basePlan.thermalDowngradeActive
+            ? "温控·\(effectiveTier.shortLabel)"
+            : effectiveTier.badgeLabel
+        let annotatedReason = basePlan.thermalDowngradeActive
+            ? "\(finalReason)；已启用温控/低电量降载保护"
+            : finalReason
+
+        let finalPlan = AdaptivePlaybackPlan(
+            engine: effectiveTier.engineMode,
+            decoderTier: effectiveTier,
+            isAutoSelected: preferredTierOverride == nil,
+            avPreferredForwardBufferSeconds: basePlan.avPreferredForwardBufferSeconds,
+            mpvCacheMaxMiB: basePlan.mpvCacheMaxMiB,
+            mpvCacheBackMiB: basePlan.mpvCacheBackMiB,
+            mpvHwdec: effectiveTier.mpvHwdecValue,
+            mpvHwdecImageFormat: basePlan.mpvHwdecImageFormat,
+            effectiveToneMapping: basePlan.effectiveToneMapping,
+            thermalDowngradeActive: basePlan.thermalDowngradeActive,
+            strategyBadge: badgeLabel,
+            reason: annotatedReason,
+            mpvProperties: mpvProps
+        )
+
+        return StreamTierRouteDecision(
+            tier: resolvedTier,
+            effectiveExecutionTier: effectiveTier,
+            engineMode: effectiveTier.engineMode,
+            requiresProxyWash: effectiveTier.requiresProxyWash,
+            shouldEmitUserToast: false,
+            reason: annotatedReason,
+            badgeLabel: badgeLabel,
+            mpvProperties: mpvProps,
+            adaptivePlan: finalPlan
+        )
+    }
+
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func combinedMetadataText(for stream: StreamFeatureProfile) -> String {
+        let decodedUrl = stream.url.removingPercentEncoding ?? stream.url
+        return "\(stream.episodeName) \(stream.lineName) \(stream.videoTitle) \(stream.videoRemarks) \(decodedUrl)"
+    }
+
+    private static func hasAntiHotlinkHeaders(_ headers: [String: String]) -> Bool {
+        for (rawKey, rawValue) in headers {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard antiHotlinkHeaderKeys.contains(key) else { continue }
+            if !rawValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hasDisguisedImageMedia(_ probe: StreamFirstPacketProbeResult?) -> Bool {
+        guard let probe = probe else { return false }
+        return probe.detectedDisguisedImageHeader
+            || probe.m3u8HasDisguisedSegments
+            || probe.magicKind == .disguisedImageTs
+            || probe.magicKind == .m3u8WithDisguisedSegments
+    }
+
+    private static func matchTier4SoftwareReason(
+        stream: StreamFeatureProfile,
+        probe: StreamFirstPacketProbeResult?,
+        hardware: DeviceHardwareProfile
+    ) -> String? {
+        if probe?.magicKind == .legacySoftwareContainer {
+            return "首包探测到传统软解封装（AVI/RMVB/ASF/MPEG-PS），直连 libmpv 多核软解"
+        }
+
+        let decodedUrl = stream.url.removingPercentEncoding ?? stream.url
+        let combined = combinedMetadataText(for: stream)
+        if matches(legacySoftwareExtRegex, in: decodedUrl)
+            || matches(legacySoftwareExtRegex, in: stream.episodeName)
+            || matches(softwareCodecTokenRegex, in: combined)
+            || matches(avc10BitRegex, in: combined)
+        {
+            return "检测到 Hi10P / 10bit AVC / VC-1 / MPEG-2 / RMVB / AVI 等软解格式，直连 libmpv 多核软解"
+        }
+
+        let hasAv1Ext = matches(av1ExtensionRegex, in: decodedUrl)
+            || matches(av1ExtensionRegex, in: stream.episodeName)
+        let hasAv1Token = matches(av1TokenRegex, in: combined)
+        if hasAv1Ext {
+            return "检测到 .AV1 原始流封装，直连 libmpv 多核软解"
+        }
+        if hasAv1Token {
+            let nonNativeContainer = !stream.isAppleNativeFriendly
+                || probe?.magicKind == .ebmlMkvWebm
+                || probe?.magicKind == .flv
+            let softwareFallbackHardware = hardware.iosMajorVersion < 17
+                || hardware.ramClass != .pro8GbPlus
+            if nonNativeContainer || softwareFallbackHardware {
+                return "检测到 AV1 编码流（非原生封装或设备需软解兼容），直连 libmpv 多核软解"
+            }
+        }
+
+        return nil
+    }
+
+    private static func matchTier3MpvHardwareReason(
+        stream: StreamFeatureProfile,
+        probe: StreamFirstPacketProbeResult?,
+        hasDisguisedMedia: Bool
+    ) -> String? {
+        if let kind = probe?.magicKind {
+            if kind == .ebmlMkvWebm || kind == .flv || kind == .rawMpegTs {
+                return "首包探测到 \(kind.rawValue) 封装，零等待直连 libmpv Metal 硬解"
+            }
+        }
+
+        if stream.isRemuxOrHighBitrateContainer {
+            return "检测到 4K Remux / 原盘 / BDMV / MKV 封装，零等待直连 libmpv Metal 硬解"
+        }
+
+        let combined = combinedMetadataText(for: stream)
+        if isDolbyVisionProfile7Or8(stream: stream, combinedText: combined) {
+            return "检测到杜比视界 Profile 7/8，直连 libmpv Metal 硬解动态色调映射"
+        }
+
+        if matches(cinemaMultiChannelAudioRegex, in: combined) {
+            return "检测到 DTS / TrueHD / DTS-HD / DTS:X / FLAC / PCM 多声道无损音轨，直连 libmpv Metal 硬解"
+        }
+
+        if stream.hasStyledOrBitmapSubtitle {
+            return "检测到 ASS / SSA / PGS / SUP 特效或图形字幕，直连 libmpv Metal 硬解渲染"
+        }
+
+        if stream.isNetdiskSource || stream.isNetdiskHighBitrateSource {
+            return "检测到网盘高速代理流，直连 libmpv Metal 硬解大缓存播放"
+        }
+
+        if stream.isDashManifest {
+            return "检测到 MPEG-DASH (.mpd) 流，直连 libmpv Metal 硬解"
+        }
+
+        if !hasDisguisedMedia && stream.isLiveLegacyContainer {
+            return "检测到 FLV / TS / RTMP / RTSP 传统流媒体，直连 libmpv Metal 硬解"
+        }
+
+        if !hasDisguisedMedia {
+            let precheck = IosPlaybackEngineSelector.precheckAvPlayer(
+                url: stream.url,
+                episodeName: stream.episodeName,
+                subtitleUrl: stream.subtitleUrl
+            )
+            if !precheck.supported {
+                return precheck.reason ?? "AVPlayer 不支持当前容器，直连 libmpv Metal 硬解"
+            }
+        }
+
+        return nil
+    }
+
+    private static func isDolbyVisionProfile7Or8(
+        stream: StreamFeatureProfile,
+        combinedText: String
+    ) -> Bool {
+        if matches(dvProfile84Regex, in: combinedText) {
+            return false
+        }
+        if matches(dvProfile7Regex, in: combinedText) || matches(dvProfile8Regex, in: combinedText) {
+            return true
+        }
+        if stream.isLikelyDolbyVision && matches(bareDvProfile78Regex, in: combinedText) {
+            return true
+        }
+        return false
+    }
+}
+
+/// Single step produced by `SilentFallbackEscalator` when silently stepping up the 4-tier decoder ladder.
+public struct StreamFallbackStep: Equatable, Hashable, Sendable {
+    public let fromTier: IosDecoderTier
+    public let nextTier: IosDecoderTier
+    public let shouldShowToast: Bool
+    public let mpvHwdec: String
+    public let mpvThreads: String
+    public let reason: String
+
+    public init(
+        fromTier: IosDecoderTier,
+        nextTier: IosDecoderTier,
+        shouldShowToast: Bool = false,
+        mpvHwdec: String,
+        mpvThreads: String,
+        reason: String
+    ) {
+        self.fromTier = fromTier
+        self.nextTier = nextTier
+        self.shouldShowToast = false
+        self.mpvHwdec = mpvHwdec
+        self.mpvThreads = mpvThreads
+        self.reason = reason
+    }
+}
+
+/// Pure, zero-toast state machine escalating playback failures along the 4-tier ladder:
+/// Tier 1 (`avPlayerHardware`) -> Tier 2 (`avPlayerProxyWash`) -> Tier 3 (`mpvMetalHardware`) -> Tier 4 (`mpvMultiCoreSoftware`).
+public struct SilentFallbackEscalator: Equatable, Hashable, Sendable {
+    public private(set) var attemptedTiers: [IosDecoderTier]
+    public private(set) var currentTier: IosDecoderTier
+
+    public init(initialTier: IosDecoderTier) {
+        self.currentTier = initialTier
+        self.attemptedTiers = [initialTier]
+    }
+
+    public func hasAttempted(_ tier: IosDecoderTier) -> Bool {
+        attemptedTiers.contains(tier)
+    }
+
+    public mutating func escalateAfterFailure(
+        mpvAvailable: Bool,
+        allowProxyWash: Bool
+    ) -> StreamFallbackStep? {
+        let prevTier = currentTier
+        let candidate: IosDecoderTier?
+
+        switch currentTier {
+        case .avPlayerHardware:
+            if allowProxyWash && !attemptedTiers.contains(.avPlayerProxyWash) {
+                candidate = .avPlayerProxyWash
+            } else if mpvAvailable && !attemptedTiers.contains(.mpvMetalHardware) {
+                candidate = .mpvMetalHardware
+            } else {
+                candidate = nil
+            }
+        case .avPlayerProxyWash:
+            if mpvAvailable && !attemptedTiers.contains(.mpvMetalHardware) {
+                candidate = .mpvMetalHardware
+            } else {
+                candidate = nil
+            }
+        case .mpvMetalHardware:
+            if mpvAvailable && !attemptedTiers.contains(.mpvMultiCoreSoftware) {
+                candidate = .mpvMultiCoreSoftware
+            } else {
+                candidate = nil
+            }
+        case .mpvMultiCoreSoftware:
+            candidate = nil
+        }
+
+        guard let nextTier = candidate else {
+            return nil
+        }
+
+        currentTier = nextTier
+        attemptedTiers.append(nextTier)
+        return StreamFallbackStep(
+            fromTier: prevTier,
+            nextTier: nextTier,
+            shouldShowToast: false,
+            mpvHwdec: nextTier.mpvHwdecValue,
+            mpvThreads: nextTier.mpvLavcThreadsValue,
+            reason: "静默升级解码档位：\(prevTier.shortLabel) -> \(nextTier.shortLabel)"
+        )
+    }
+}
+

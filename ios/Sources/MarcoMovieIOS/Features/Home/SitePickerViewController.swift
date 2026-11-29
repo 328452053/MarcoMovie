@@ -67,7 +67,7 @@ private struct SiteCapabilityBadge {
     }
 }
 
-// MARK: - Site Picker Row Cell
+// MARK: - Site Picker Row Cell (Enabled Sites)
 
 private final class SitePickerRowCell: UITableViewCell {
     static let reuseIdentifier = "SitePickerRowCell"
@@ -80,9 +80,11 @@ private final class SitePickerRowCell: UITableViewCell {
     private let badgeContainer = UIView()
     private let badgeLabel = UILabel()
     private let subtitleLabel = UILabel()
-    private let starButton = UIButton(type: .system)
+    private let pinButton = UIButton(type: .system)
+    private let enableSwitch = UISwitch()
 
     var onTogglePin: (() -> Void)?
+    var onToggleEnabled: ((Bool) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -144,31 +146,43 @@ private final class SitePickerRowCell: UITableViewCell {
         textStack.addArrangedSubview(nameRow)
         textStack.addArrangedSubview(subtitleLabel)
 
-        starButton.translatesAutoresizingMaskIntoConstraints = false
-        starButton.addTarget(self, action: #selector(handleStarTapped), for: .touchUpInside)
-        starButton.accessibilityLabel = "置顶片源"
-        contentView.addSubview(starButton)
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        pinButton.addTarget(self, action: #selector(handlePinTapped), for: .touchUpInside)
+        pinButton.accessibilityLabel = "置顶"
+        pinButton.accessibilityIdentifier = "marco.sitepicker.pin_button"
+        contentView.addSubview(pinButton)
+
+        enableSwitch.translatesAutoresizingMaskIntoConstraints = false
+        enableSwitch.onTintColor = MarcoColors.accentTint
+        enableSwitch.transform = CGAffineTransform(scaleX: 0.76, y: 0.76)
+        enableSwitch.accessibilityLabel = "启停片源"
+        enableSwitch.accessibilityIdentifier = "marco.sitepicker.enable_switch"
+        enableSwitch.addTarget(self, action: #selector(handleSwitchChanged), for: .valueChanged)
+        contentView.addSubview(enableSwitch)
 
         NSLayoutConstraint.activate([
-            checkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            checkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             checkView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             checkView.widthAnchor.constraint(equalToConstant: 20),
             checkView.heightAnchor.constraint(equalToConstant: 20),
 
-            textStack.leadingAnchor.constraint(equalTo: checkView.trailingAnchor, constant: 12),
+            textStack.leadingAnchor.constraint(equalTo: checkView.trailingAnchor, constant: 10),
             textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
             textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: starButton.leadingAnchor, constant: -8),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: pinButton.leadingAnchor, constant: -6),
 
             badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 2.5),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -2.5),
             badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 6),
             badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -6),
 
-            starButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            starButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            starButton.widthAnchor.constraint(equalToConstant: 40),
-            starButton.heightAnchor.constraint(equalToConstant: 40),
+            pinButton.trailingAnchor.constraint(equalTo: enableSwitch.leadingAnchor, constant: -2),
+            pinButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: 34),
+            pinButton.heightAnchor.constraint(equalToConstant: 36),
+
+            enableSwitch.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            enableSwitch.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
     }
 
@@ -208,20 +222,154 @@ private final class SitePickerRowCell: UITableViewCell {
             checkView.tintColor = MarcoColors.tertiaryText
         }
 
-        let starImg = MarcoSymbols.image(
-            isPinned ? "star.fill" : "star",
-            pointSize: 16,
+        let pinImg = MarcoSymbols.image(
+            isPinned ? "pin.fill" : "pin",
+            pointSize: 15,
             weight: .medium,
             hierarchicalColor: isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
         )
-        starButton.setImage(starImg, for: .normal)
-        starButton.tintColor = isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
-        starButton.accessibilityLabel = isPinned ? "取消置顶" : "置顶片源"
+        pinButton.setImage(pinImg, for: .normal)
+        pinButton.tintColor = isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
+        pinButton.accessibilityLabel = isPinned ? "取消置顶" : "置顶"
+
+        enableSwitch.setOn(true, animated: false)
     }
 
-    @objc private func handleStarTapped() {
+    @objc private func handlePinTapped() {
         MarcoHaptics.selection()
         onTogglePin?()
+    }
+
+    @objc private func handleSwitchChanged() {
+        MarcoHaptics.selection()
+        onToggleEnabled?(enableSwitch.isOn)
+    }
+}
+
+// MARK: - Disabled Site Row Cell
+
+private final class DisabledSiteRowCell: UITableViewCell {
+    static let reuseIdentifier = "DisabledSiteRowCell"
+
+    private let iconView = UIImageView()
+    private let textStack = UIStackView()
+    private let nameRow = UIStackView()
+    private let nameLabel = UILabel()
+    private let badgeContainer = UIView()
+    private let badgeLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let reenableButton = UIButton(type: .system)
+
+    var onReenableTapped: (() -> Void)?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = MarcoColors.cardSurface
+        selectionStyle = .default
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.image = MarcoSymbols.image(
+            "eye.slash",
+            pointSize: 16,
+            weight: .medium,
+            hierarchicalColor: MarcoColors.tertiaryText
+        )
+        iconView.tintColor = MarcoColors.tertiaryText
+        contentView.addSubview(iconView)
+
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 3
+        textStack.alignment = .leading
+        contentView.addSubview(textStack)
+
+        nameRow.axis = .horizontal
+        nameRow.spacing = 6
+        nameRow.alignment = .center
+
+        nameLabel.font = MarcoTypography.cardTitle
+        nameLabel.textColor = MarcoColors.secondaryText
+        nameLabel.numberOfLines = 1
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.backgroundColor = MarcoColors.subtleFill
+        badgeContainer.applyContinuousCorners(6)
+        badgeContainer.setContentHuggingPriority(.required, for: .horizontal)
+        badgeContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.text = "已停用"
+        badgeLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
+        badgeLabel.textColor = MarcoColors.secondaryText
+        badgeLabel.numberOfLines = 1
+        badgeContainer.addSubview(badgeLabel)
+
+        nameRow.addArrangedSubview(nameLabel)
+        nameRow.addArrangedSubview(badgeContainer)
+
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.tertiaryText
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+
+        textStack.addArrangedSubview(nameRow)
+        textStack.addArrangedSubview(subtitleLabel)
+
+        reenableButton.translatesAutoresizingMaskIntoConstraints = false
+        reenableButton.setTitle("重新启用", for: .normal)
+        reenableButton.setTitleColor(.white, for: .normal)
+        reenableButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        reenableButton.backgroundColor = MarcoColors.accentTint
+        reenableButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        reenableButton.applyContinuousCorners(13)
+        reenableButton.setContentHuggingPriority(.required, for: .horizontal)
+        reenableButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reenableButton.accessibilityIdentifier = "marco.sitepicker.reenable_button"
+        reenableButton.addTarget(self, action: #selector(handleReenableTapped), for: .touchUpInside)
+        contentView.addSubview(reenableButton)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            iconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+
+            textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
+            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: reenableButton.leadingAnchor, constant: -10),
+
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 2.5),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -2.5),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 6),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -6),
+
+            reenableButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            reenableButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            reenableButton.heightAnchor.constraint(equalToConstant: 28),
+        ])
+    }
+
+    func configure(name: String, subtitle: String) {
+        nameLabel.text = name
+        subtitleLabel.text = subtitle
+    }
+
+    @objc private func handleReenableTapped() {
+        MarcoHaptics.selection()
+        onReenableTapped?()
     }
 }
 
@@ -276,11 +424,11 @@ private final class SiteGroupChipCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Site Picker View Controller
+// MARK: - Site Picker View Controller (源管理)
 
-/// Searchable grouped site picker modal hiding utility/banner notice sites by default,
-/// with `"仅看可用"` toggle, star-pinning (`storage.pickerSiteOrder()` / `siteOverrides`),
-/// and 9 runtime capability badges (`原生`, `网盘`, `JS`, `Python`, `规则`, `CatPaw`, `网关`, `媒体库`, `受限`).
+/// Searchable grouped source management modal (`源管理`) supporting instant search,
+/// pin-to-top (`storage.pickerSiteOrder()`), inline enable/disable (`siteOverrides.hidden`),
+/// `"仅看可用"` toggle, and 9 runtime capability badges (`原生`, `网盘`, `JS`, `Python`, `规则`, `CatPaw`, `网关`, `媒体库`, `受限`).
 public final class SitePickerViewController: UIViewController,
     UISearchBarDelegate,
     UITableViewDataSource,
@@ -288,15 +436,37 @@ public final class SitePickerViewController: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegate
 {
+    private enum StatusFilter: Int {
+        case all = 0
+        case enabled = 1
+        case disabled = 2
+    }
+
+    private struct DisabledSiteEntry {
+        let key: String
+        let overrideKeys: [String]
+        let name: String
+        let group: String
+        let supported: Bool
+        let unsupportedReason: String
+        let isPrivate: Bool
+    }
+
+    private enum SiteRowItem {
+        case enabled(CmsSite)
+        case disabled(DisabledSiteEntry)
+    }
+
     private struct SiteSection {
         let title: String
-        let sites: [CmsSite]
+        let items: [SiteRowItem]
     }
 
     private let store: AppStateStore
     private let onSelected: ((CmsSite) -> Void)?
 
     private var searchQuery: String = ""
+    private var statusFilter: StatusFilter = .all
     private var selectedGroup: String = "全部"
     private var onlyAvailable: Bool = false
     private var showHiddenUtilitySites: Bool = false
@@ -306,11 +476,14 @@ public final class SitePickerViewController: UIViewController,
     private var pinnedKeySet = Set<String>()
 
     private let searchBar = UISearchBar()
+    private let statusSegmentedControl = UISegmentedControl(items: ["全部", "已启用", "已停用"])
     private let controlBar = UIView()
     private let onlyAvailableLabel = UILabel()
     private let onlyAvailableSwitch = UISwitch()
     private let utilityToggleButton = UIButton(type: .system)
     private var groupCollectionView: UICollectionView!
+    private var controlBarHeightConstraint: NSLayoutConstraint!
+    private var groupCollectionHeightConstraint: NSLayoutConstraint!
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
     public init(store: AppStateStore = .shared, onSelected: ((CmsSite) -> Void)? = nil) {
@@ -363,6 +536,7 @@ public final class SitePickerViewController: UIViewController,
     }
 
     private func setupNavigationBar() {
+        navigationItem.title = "源管理"
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(
             title: "关闭",
@@ -385,7 +559,14 @@ public final class SitePickerViewController: UIViewController,
         searchBar.delegate = self
         view.addSubview(searchBar)
 
+        statusSegmentedControl.translatesAutoresizingMaskIntoConstraints = false
+        statusSegmentedControl.selectedSegmentIndex = StatusFilter.all.rawValue
+        statusSegmentedControl.accessibilityIdentifier = "marco.sitepicker.status_segment"
+        statusSegmentedControl.addTarget(self, action: #selector(handleStatusFilterChanged), for: .valueChanged)
+        view.addSubview(statusSegmentedControl)
+
         controlBar.translatesAutoresizingMaskIntoConstraints = false
+        controlBar.clipsToBounds = true
         view.addSubview(controlBar)
 
         onlyAvailableLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -398,7 +579,7 @@ public final class SitePickerViewController: UIViewController,
 
         onlyAvailableSwitch.translatesAutoresizingMaskIntoConstraints = false
         onlyAvailableSwitch.onTintColor = MarcoColors.accentTint
-        onlyAvailableSwitch.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+        onlyAvailableSwitch.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
         onlyAvailableSwitch.setContentHuggingPriority(.required, for: .horizontal)
         onlyAvailableSwitch.setContentCompressionResistancePriority(.required, for: .horizontal)
         onlyAvailableSwitch.addTarget(self, action: #selector(handleOnlyAvailableChanged), for: .valueChanged)
@@ -441,17 +622,26 @@ public final class SitePickerViewController: UIViewController,
             tableView.sectionHeaderTopPadding = 8
         }
         tableView.register(SitePickerRowCell.self, forCellReuseIdentifier: SitePickerRowCell.reuseIdentifier)
+        tableView.register(DisabledSiteRowCell.self, forCellReuseIdentifier: DisabledSiteRowCell.reuseIdentifier)
         view.addSubview(tableView)
+
+        controlBarHeightConstraint = controlBar.heightAnchor.constraint(equalToConstant: 34)
+        groupCollectionHeightConstraint = groupCollectionView.heightAnchor.constraint(equalToConstant: 34)
 
         NSLayoutConstraint.activate([
             searchBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
             searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
             searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8),
 
-            controlBar.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
+            statusSegmentedControl.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
+            statusSegmentedControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            statusSegmentedControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            statusSegmentedControl.heightAnchor.constraint(equalToConstant: 30),
+
+            controlBar.topAnchor.constraint(equalTo: statusSegmentedControl.bottomAnchor, constant: 6),
             controlBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             controlBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            controlBar.heightAnchor.constraint(equalToConstant: 36),
+            controlBarHeightConstraint,
 
             onlyAvailableLabel.leadingAnchor.constraint(equalTo: controlBar.leadingAnchor),
             onlyAvailableLabel.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
@@ -463,10 +653,10 @@ public final class SitePickerViewController: UIViewController,
             utilityToggleButton.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
             utilityToggleButton.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
-            groupCollectionView.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 6),
+            groupCollectionView.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 4),
             groupCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             groupCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            groupCollectionView.heightAnchor.constraint(equalToConstant: 34),
+            groupCollectionHeightConstraint,
 
             tableView.topAnchor.constraint(equalTo: groupCollectionView.bottomAnchor, constant: 6),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -477,23 +667,154 @@ public final class SitePickerViewController: UIViewController,
 
     // MARK: - Data Computation
 
-    private func rawSitesPool() -> [CmsSite] {
+    private func resolveEnabledAndDisabledPools(
+        inPrivacy: Bool,
+        defaultGroupName: String
+    ) -> (enabled: [CmsSite], disabled: [DisabledSiteEntry]) {
+        let overrides = store.storage.siteOverrides()
+        let hiddenOverrides = overrides.filter { $0.value.hidden == true }
+
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
-            return SimulatorDemoFixtures.sites
+            let demoSites = SimulatorDemoFixtures.sites
+            var enabledDemo: [CmsSite] = []
+            var disabledDemo: [DisabledSiteEntry] = []
+            for site in demoSites {
+                if hiddenOverrides[site.key]?.hidden == true {
+                    let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+                    disabledDemo.append(
+                        DisabledSiteEntry(
+                            key: site.key,
+                            overrideKeys: [site.key],
+                            name: site.name,
+                            group: grp.isEmpty ? defaultGroupName : grp,
+                            supported: site.supported,
+                            unsupportedReason: site.unsupportedReason,
+                            isPrivate: site.isEffectivelyPrivate
+                        )
+                    )
+                } else {
+                    enabledDemo.append(site)
+                }
+            }
+            return (enabledDemo, disabledDemo)
         }
         #endif
-        let inPrivacy = store.isPrivacySpaceUnlocked
-        return store.config.sites.filter { site in
+
+        let enabledSites = store.config.sites.filter { site in
             inPrivacy ? true : !site.isEffectivelyPrivate
         }
+
+        guard !hiddenOverrides.isEmpty else {
+            return (enabledSites, [])
+        }
+
+        let enabledKeys = Set(store.config.sites.map(\.key))
+        var disabledList: [DisabledSiteEntry] = []
+        var seenDisabledKeys = Set<String>()
+        var matchedOverrideKeys = Set<String>()
+
+        for owner in store.config.siteOwners {
+            guard owner.isEnabled,
+                  (inPrivacy || !owner.isPrivate),
+                  !enabledKeys.contains(owner.canonicalKey)
+            else { continue }
+
+            let matchingKeys = matchingHiddenKeys(for: owner, in: hiddenOverrides)
+            guard !matchingKeys.isEmpty, seenDisabledKeys.insert(owner.canonicalKey).inserted else { continue }
+            matchedOverrideKeys.formUnion(matchingKeys)
+
+            let displayName = owner.siteName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? owner.rawKey
+                : owner.siteName
+            let displayGroup = owner.subscriptionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? defaultGroupName
+                : owner.subscriptionName
+            disabledList.append(
+                DisabledSiteEntry(
+                    key: owner.canonicalKey,
+                    overrideKeys: matchingKeys,
+                    name: displayName,
+                    group: displayGroup,
+                    supported: owner.isSupported,
+                    unsupportedReason: owner.unsupportedReason,
+                    isPrivate: owner.isPrivate
+                )
+            )
+        }
+
+        for (rawKey, ov) in hiddenOverrides where !matchedOverrideKeys.contains(rawKey) {
+            let isPriv = (ov.isPrivate == true) || store.config.isPrivateSiteKey(rawKey)
+            guard inPrivacy || !isPriv else { continue }
+            guard seenDisabledKeys.insert(rawKey).inserted else { continue }
+            let name = (ov.name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? ov.name!
+                : rawKey
+            let grp = (ov.group?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? ov.group!
+                : defaultGroupName
+            disabledList.append(
+                DisabledSiteEntry(
+                    key: rawKey,
+                    overrideKeys: [rawKey],
+                    name: name,
+                    group: grp,
+                    supported: true,
+                    unsupportedReason: "",
+                    isPrivate: isPriv
+                )
+            )
+        }
+
+        return (enabledSites, disabledList)
+    }
+
+    private func matchingHiddenKeys(
+        for owner: SiteOwnershipRecord,
+        in hiddenOverrides: [String: SiteOverride]
+    ) -> [String] {
+        var matches: [String] = []
+        let scoped = owner.subscriptionId.isEmpty
+            ? ""
+            : CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId)
+        let suffixed = owner.subscriptionId.isEmpty ? "" : "\(owner.rawKey)_\(owner.subscriptionId)"
+
+        for key in hiddenOverrides.keys {
+            let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean == owner.canonicalKey || clean == owner.rawKey {
+                matches.append(key)
+                continue
+            }
+            if !scoped.isEmpty && (clean == scoped || clean == suffixed) {
+                matches.append(key)
+                continue
+            }
+            if clean.hasPrefix("["),
+               let data = clean.data(using: .utf8),
+               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String],
+               arr.count == 3
+            {
+                let subId = arr[0]
+                let siteKey = arr[1]
+                let subOk = subId.isEmpty || subId == owner.subscriptionId
+                let keyOk = siteKey == owner.canonicalKey
+                    || siteKey == owner.rawKey
+                    || (!suffixed.isEmpty && siteKey == suffixed)
+                if subOk && keyOk {
+                    matches.append(key)
+                }
+            }
+        }
+        return matches
     }
 
     private func rebuildData() {
         let inPrivacy = store.isPrivacySpaceUnlocked
         let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
         let activeKey = store.activeSite?.key ?? ""
-        let rawPool = rawSitesPool()
+        let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
+        let rawPool = pools.enabled
+        let allDisabled = pools.disabled
 
         let hasRegularSites = rawPool.contains { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
         let hiddenUtilityCount = rawPool.filter { $0.isPickerHiddenUtilitySite || $0.isBannerNoticeSite }.count
@@ -507,16 +828,24 @@ public final class SitePickerViewController: UIViewController,
             }
         }
 
+        navigationItem.title = "源管理"
+
+        let disabledTitle = allDisabled.isEmpty ? "已停用" : "已停用 (\(allDisabled.count))"
+        statusSegmentedControl.setTitle("全部", forSegmentAt: StatusFilter.all.rawValue)
+        statusSegmentedControl.setTitle("已启用", forSegmentAt: StatusFilter.enabled.rawValue)
+        statusSegmentedControl.setTitle(disabledTitle, forSegmentAt: StatusFilter.disabled.rawValue)
+
+        let hideEnabledControls = (statusFilter == .disabled)
+        controlBar.isHidden = hideEnabledControls
+        controlBarHeightConstraint.constant = hideEnabledControls ? 0 : 34
+        groupCollectionView.isHidden = hideEnabledControls
+        groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
+
         utilityToggleButton.isHidden = (hiddenUtilityCount == 0)
         utilityToggleButton.setTitle(
             showHiddenUtilitySites ? "隐藏公告/工具源 (\(hiddenUtilityCount))" : "显示公告/工具源 (\(hiddenUtilityCount))",
             for: .normal
         )
-
-        let totalCount = visiblePool.count
-        let availableCount = visiblePool.filter(\.supported).count
-        let prefix = inPrivacy ? "切换隐私片源" : "切换片源"
-        navigationItem.title = "\(prefix) (\(availableCount)/\(totalCount))"
 
         // Compute groups
         var countsByGroup: [String: Int] = ["全部": visiblePool.count]
@@ -539,61 +868,93 @@ public final class SitePickerViewController: UIViewController,
         let storedOrder = store.storage.pickerSiteOrder()
         pinnedKeySet = Set(storedOrder)
 
-        // Filter by group, availability & search
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = visiblePool.filter { site in
-            if onlyAvailable && !site.supported { return false }
-            let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? defaultGroupName
-                : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
-            if selectedGroup != "全部" && grp != selectedGroup { return false }
-            guard !query.isEmpty else { return true }
-            let badgeTitle = SiteCapabilityBadge.resolve(for: site).title.lowercased()
-            return site.name.lowercased().contains(query)
-                || grp.lowercased().contains(query)
-                || site.api.lowercased().contains(query)
-                || badgeTitle.contains(query)
-        }
-
-        // Partition into pinned, grouped available, and restricted
-        var pinnedSites: [CmsSite] = []
-        var availableByGroup: [String: [CmsSite]] = [:]
-        var availableGroupOrder: [String] = []
-        var restrictedSites: [CmsSite] = []
-
-        for site in filtered {
-            if pinnedKeySet.contains(site.key) {
-                pinnedSites.append(site)
-                continue
-            }
-            if !site.supported {
-                restrictedSites.append(site)
-                continue
-            }
-            let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? defaultGroupName
-                : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
-            if availableByGroup[grp] == nil {
-                availableGroupOrder.append(grp)
-            }
-            availableByGroup[grp, default: []].append(site)
-        }
-
-        // Keep pinned sites in exact pickerSiteOrder rank
-        let orderIndex = Dictionary(uniqueKeysWithValues: storedOrder.enumerated().map { ($1, $0) })
-        pinnedSites.sort { (orderIndex[$0.key] ?? Int.max) < (orderIndex[$1.key] ?? Int.max) }
-
         var nextSections: [SiteSection] = []
-        if !pinnedSites.isEmpty {
-            nextSections.append(SiteSection(title: "已置顶 (\(pinnedSites.count))", sites: pinnedSites))
-        }
-        for grp in availableGroupOrder {
-            if let list = availableByGroup[grp], !list.isEmpty {
-                nextSections.append(SiteSection(title: "\(grp) (\(list.count))", sites: list))
+
+        if statusFilter != .disabled {
+            let filtered = visiblePool.filter { site in
+                if onlyAvailable && !site.supported { return false }
+                let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? defaultGroupName
+                    : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+                if selectedGroup != "全部" && grp != selectedGroup { return false }
+                guard !query.isEmpty else { return true }
+                let badgeTitle = SiteCapabilityBadge.resolve(for: site).title.lowercased()
+                return site.name.lowercased().contains(query)
+                    || grp.lowercased().contains(query)
+                    || site.api.lowercased().contains(query)
+                    || badgeTitle.contains(query)
+            }
+
+            var pinnedSites: [CmsSite] = []
+            var availableByGroup: [String: [CmsSite]] = [:]
+            var availableGroupOrder: [String] = []
+            var restrictedSites: [CmsSite] = []
+
+            for site in filtered {
+                if pinnedKeySet.contains(site.key) {
+                    pinnedSites.append(site)
+                    continue
+                }
+                if !site.supported {
+                    restrictedSites.append(site)
+                    continue
+                }
+                let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? defaultGroupName
+                    : site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+                if availableByGroup[grp] == nil {
+                    availableGroupOrder.append(grp)
+                }
+                availableByGroup[grp, default: []].append(site)
+            }
+
+            let orderIndex = Dictionary(uniqueKeysWithValues: storedOrder.enumerated().map { ($1, $0) })
+            pinnedSites.sort { (orderIndex[$0.key] ?? Int.max) < (orderIndex[$1.key] ?? Int.max) }
+
+            if !pinnedSites.isEmpty {
+                nextSections.append(
+                    SiteSection(
+                        title: "已置顶 (\(pinnedSites.count))",
+                        items: pinnedSites.map { .enabled($0) }
+                    )
+                )
+            }
+            for grp in availableGroupOrder {
+                if let list = availableByGroup[grp], !list.isEmpty {
+                    nextSections.append(
+                        SiteSection(
+                            title: "\(grp) (\(list.count))",
+                            items: list.map { .enabled($0) }
+                        )
+                    )
+                }
+            }
+            if !restrictedSites.isEmpty {
+                nextSections.append(
+                    SiteSection(
+                        title: "受限 / 待适配 (\(restrictedSites.count))",
+                        items: restrictedSites.map { .enabled($0) }
+                    )
+                )
             }
         }
-        if !restrictedSites.isEmpty {
-            nextSections.append(SiteSection(title: "受限 / 待适配 (\(restrictedSites.count))", sites: restrictedSites))
+
+        if statusFilter != .enabled {
+            let filteredDisabled = allDisabled.filter { entry in
+                guard !query.isEmpty else { return true }
+                return entry.name.lowercased().contains(query)
+                    || entry.group.lowercased().contains(query)
+                    || entry.key.lowercased().contains(query)
+            }
+            if !filteredDisabled.isEmpty {
+                nextSections.append(
+                    SiteSection(
+                        title: "已停用站点 (\(filteredDisabled.count))",
+                        items: filteredDisabled.map { .disabled($0) }
+                    )
+                )
+            }
         }
 
         sections = nextSections
@@ -610,7 +971,13 @@ public final class SitePickerViewController: UIViewController,
         let container = UIView()
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = searchQuery.isEmpty ? "暂无可切换片源，请先导入订阅配置" : "未找到匹配「\(searchQuery)」的片源"
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            label.text = "未找到匹配「\(searchQuery)」的片源"
+        } else if statusFilter == .disabled {
+            label.text = "暂无已停用的片源站点"
+        } else {
+            label.text = "暂无可切换片源，请先导入订阅配置"
+        }
         label.font = MarcoTypography.body
         label.textColor = MarcoColors.secondaryText
         label.textAlignment = .center
@@ -625,7 +992,7 @@ public final class SitePickerViewController: UIViewController,
         tableView.backgroundView = container
     }
 
-    // MARK: - Pinning & Overrides
+    // MARK: - Pinning & Enable/Disable Overrides
 
     private func togglePin(for site: CmsSite) {
         var order = store.storage.pickerSiteOrder()
@@ -646,7 +1013,7 @@ public final class SitePickerViewController: UIViewController,
         MarcoHaptics.success()
     }
 
-    private func hideSite(_ site: CmsSite) {
+    private func disableSite(_ site: CmsSite) {
         var overrides = store.storage.siteOverrides()
         var ov = overrides[site.key] ?? SiteOverride()
         ov.hidden = true
@@ -654,6 +1021,26 @@ public final class SitePickerViewController: UIViewController,
         store.storage.saveSiteOverrides(overrides)
         store.reloadConfig()
         rebuildData()
+    }
+
+    private func enableDisabledSite(_ entry: DisabledSiteEntry) {
+        var overrides = store.storage.siteOverrides()
+        var keysToClear = Set(entry.overrideKeys)
+        keysToClear.insert(entry.key)
+        for key in keysToClear {
+            if var ov = overrides[key] {
+                ov.hidden = nil
+                if ov.isEmpty {
+                    overrides.removeValue(forKey: key)
+                } else {
+                    overrides[key] = ov
+                }
+            }
+        }
+        store.storage.saveSiteOverrides(overrides)
+        store.reloadConfig()
+        rebuildData()
+        MarcoHaptics.success()
     }
 
     // MARK: - Actions
@@ -669,6 +1056,12 @@ public final class SitePickerViewController: UIViewController,
                 AddResourceLibraryViewController.presentSubscriptionImportSheet(from: host, store: store)
             }
         }
+    }
+
+    @objc private func handleStatusFilterChanged() {
+        MarcoHaptics.selection()
+        statusFilter = StatusFilter(rawValue: statusSegmentedControl.selectedSegmentIndex) ?? .all
+        rebuildData()
     }
 
     @objc private func handleOnlyAvailableChanged() {
@@ -728,7 +1121,7 @@ public final class SitePickerViewController: UIViewController,
     }
 
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section].sites.count
+        sections[section].items.count
     }
 
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -736,35 +1129,119 @@ public final class SitePickerViewController: UIViewController,
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: SitePickerRowCell.reuseIdentifier, for: indexPath) as! SitePickerRowCell
-        let site = sections[indexPath.section].sites[indexPath.row]
-        let isSelected = (site.key == store.activeSite?.key)
-        let isPinned = pinnedKeySet.contains(site.key)
-        cell.configure(site: site, isSelected: isSelected, isPinned: isPinned)
-        cell.onTogglePin = { [weak self] in
-            self?.togglePin(for: site)
+        let item = sections[indexPath.section].items[indexPath.row]
+        switch item {
+        case .enabled(let site):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SitePickerRowCell.reuseIdentifier,
+                for: indexPath
+            ) as! SitePickerRowCell
+            let isSelected = (site.key == store.activeSite?.key)
+            let isPinned = pinnedKeySet.contains(site.key)
+            cell.configure(site: site, isSelected: isSelected, isPinned: isPinned)
+            cell.onTogglePin = { [weak self] in
+                self?.togglePin(for: site)
+            }
+            cell.onToggleEnabled = { [weak self] isEnabled in
+                guard !isEnabled else { return }
+                self?.disableSite(site)
+            }
+            return cell
+
+        case .disabled(let entry):
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: DisabledSiteRowCell.reuseIdentifier,
+                for: indexPath
+            ) as! DisabledSiteRowCell
+            var parts: [String] = []
+            if !entry.group.isEmpty { parts.append(entry.group) }
+            if !entry.supported && !entry.unsupportedReason.isEmpty {
+                parts.append(entry.unsupportedReason)
+            } else {
+                parts.append("点击右侧重新启用")
+            }
+            cell.configure(name: entry.name, subtitle: parts.joined(separator: " · "))
+            cell.onReenableTapped = { [weak self] in
+                self?.enableDisabledSite(entry)
+            }
+            return cell
         }
-        return cell
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let site = sections[indexPath.section].sites[indexPath.row]
-        guard site.supported else {
-            MarcoHaptics.warning()
-            let alert = UIAlertController(
-                title: "\(site.name) 暂不可用",
-                message: site.unsupportedReason,
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "知道了", style: .default))
-            present(alert, animated: true)
-            return
+        let item = sections[indexPath.section].items[indexPath.row]
+        switch item {
+        case .enabled(let site):
+            guard site.supported else {
+                MarcoHaptics.warning()
+                let alert = UIAlertController(
+                    title: "\(site.name) 暂不可用",
+                    message: site.unsupportedReason,
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "知道了", style: .default))
+                present(alert, animated: true)
+                return
+            }
+            MarcoHaptics.selection()
+            store.selectSite(site)
+            dismiss(animated: true) { [onSelected] in
+                onSelected?(site)
+            }
+
+        case .disabled(let entry):
+            enableDisabledSite(entry)
         }
-        MarcoHaptics.selection()
-        store.selectSite(site)
-        dismiss(animated: true) { [onSelected] in
-            onSelected?(site)
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        let item = sections[indexPath.section].items[indexPath.row]
+        guard case .enabled(let site) = item else { return nil }
+        let isPinned = pinnedKeySet.contains(site.key)
+        let pinAction = UIContextualAction(
+            style: .normal,
+            title: isPinned ? "取消置顶" : "置顶"
+        ) { [weak self] _, _, done in
+            self?.togglePin(for: site)
+            done(true)
+        }
+        pinAction.backgroundColor = isPinned ? MarcoColors.secondaryText : MarcoColors.ratingGold
+        pinAction.image = UIImage(systemName: isPinned ? "pin.slash" : "pin.fill")
+        let cfg = UISwipeActionsConfiguration(actions: [pinAction])
+        cfg.performsFirstActionWithFullSwipe = true
+        return cfg
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        let item = sections[indexPath.section].items[indexPath.row]
+        switch item {
+        case .enabled(let site):
+            let disableAction = UIContextualAction(style: .destructive, title: "停用") { [weak self] _, _, done in
+                self?.disableSite(site)
+                done(true)
+            }
+            disableAction.image = UIImage(systemName: "eye.slash")
+            let cfg = UISwipeActionsConfiguration(actions: [disableAction])
+            cfg.performsFirstActionWithFullSwipe = false
+            return cfg
+
+        case .disabled(let entry):
+            let enableAction = UIContextualAction(style: .normal, title: "重新启用") { [weak self] _, _, done in
+                self?.enableDisabledSite(entry)
+                done(true)
+            }
+            enableAction.backgroundColor = MarcoColors.accentTint
+            enableAction.image = UIImage(systemName: "eye")
+            let cfg = UISwipeActionsConfiguration(actions: [enableAction])
+            cfg.performsFirstActionWithFullSwipe = true
+            return cfg
         }
     }
 
@@ -773,29 +1250,43 @@ public final class SitePickerViewController: UIViewController,
         contextMenuConfigurationForRowAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        let site = sections[indexPath.section].sites[indexPath.row]
-        let isPinned = pinnedKeySet.contains(site.key)
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-            let pinAction = UIAction(
-                title: isPinned ? "取消置顶" : "置顶片源",
-                image: UIImage(systemName: isPinned ? "star.slash" : "star.fill")
-            ) { _ in
-                self?.togglePin(for: site)
+        let item = sections[indexPath.section].items[indexPath.row]
+        switch item {
+        case .enabled(let site):
+            let isPinned = pinnedKeySet.contains(site.key)
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let pinAction = UIAction(
+                    title: isPinned ? "取消置顶" : "置顶",
+                    image: UIImage(systemName: isPinned ? "pin.slash" : "pin.fill")
+                ) { _ in
+                    self?.togglePin(for: site)
+                }
+                let defaultAction = UIAction(
+                    title: "设为默认启动片源",
+                    image: UIImage(systemName: "checkmark.seal")
+                ) { _ in
+                    self?.setPreferredSite(site)
+                }
+                let disableAction = UIAction(
+                    title: "停用此片源",
+                    image: UIImage(systemName: "eye.slash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.disableSite(site)
+                }
+                return UIMenu(title: site.name, children: [pinAction, defaultAction, disableAction])
             }
-            let defaultAction = UIAction(
-                title: "设为默认启动片源",
-                image: UIImage(systemName: "checkmark.seal")
-            ) { _ in
-                self?.setPreferredSite(site)
+
+        case .disabled(let entry):
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let enableAction = UIAction(
+                    title: "重新启用",
+                    image: UIImage(systemName: "eye")
+                ) { _ in
+                    self?.enableDisabledSite(entry)
+                }
+                return UIMenu(title: entry.name, children: [enableAction])
             }
-            let hideAction = UIAction(
-                title: "隐藏此片源",
-                image: UIImage(systemName: "eye.slash"),
-                attributes: .destructive
-            ) { _ in
-                self?.hideSite(site)
-            }
-            return UIMenu(title: site.name, children: [pinAction, defaultAction, hideAction])
         }
     }
 }

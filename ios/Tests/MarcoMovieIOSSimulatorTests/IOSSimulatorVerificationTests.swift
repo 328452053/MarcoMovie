@@ -536,6 +536,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertGreaterThan(logo.size.height, 0)
         }
 
+        for brandAssetName in ["BrandHorizontalDark", "BrandHorizontalLight"] {
+            let lockup = try XCTUnwrap(
+                UIImage(named: brandAssetName),
+                "\(brandAssetName) missing from compiled Assets.car"
+            )
+            let cgImage = try XCTUnwrap(
+                lockup.cgImage,
+                "\(brandAssetName) must decode a valid CGImage from compiled Assets.car"
+            )
+            XCTAssertGreaterThanOrEqual(
+                cgImage.width,
+                300,
+                "\(brandAssetName) pixel width too small: \(cgImage.width)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                cgImage.height,
+                60,
+                "\(brandAssetName) pixel height too small: \(cgImage.height)"
+            )
+        }
+
         // Live QuickJS-NG evaluation on iOS Simulator
         let bridge = try QuickJSBridge()
         defer { bridge.close() }
@@ -1123,7 +1144,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         if let homeVC = findDescendant(ofType: HomeViewController.self, in: coordinator) {
             let cv = homeVC.collectionViewForTesting
             var gradientCards: [MarcoGradientCardView] = []
-            for probeY in [CGFloat(480), 780, 1080, 1400, 1750] {
+            for probeY in [CGFloat(480), 780, 1080, 1400, 1750, 2100, 2450] {
                 let targetY = min(max(0, cv.contentSize.height - cv.bounds.height), probeY)
                 cv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
                 cv.layoutIfNeeded()
@@ -2080,6 +2101,596 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "AppearanceSettingsViewController section \(section) must not retain removed Ambient Glow header: \(header)"
             )
         }
+    }
+
+    // MARK: - Sim Test 8: V5 Architecture (Brand Lockups, Split Detail, 3-Key Player + Portrait Mode, Poker Deck Helix, Multi-Touch Curated & Dynamic Island)
+
+    func testSim08_V5ArchitectureBrandSplitDetailGalleryCuratedPlayerAndDynamicIsland() async throws {
+        let (prefix, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevToolbarItems = AppStateStore.shared.storage.preferences().iosPlayerToolbarItems
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            AppStateStore.shared.storage.updatePreferences { prefs in
+                prefs.iosPlayerToolbarItems = prevToolbarItems
+            }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.reloadConfig()
+
+        let coordinator = RootNavigationCoordinator()
+        let host = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        MarcoThemeManager.shared.apply(to: window)
+
+        // A. Home Brand Asset Pack + Top-Right 多仓 / 源管理 / 配置 Safe Area + Giant Hero + Single Compact 播放 Button
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.8)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing after presentDemoScreen(\"home\")"
+        )
+        homeVC.view.setNeedsLayout()
+        homeVC.view.layoutIfNeeded()
+
+        var resolvedBrandHeader: MarcoBrandHeaderView?
+        if let homeBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: homeVC.view),
+           !homeBrand.isHidden
+        {
+            resolvedBrandHeader = homeBrand
+        } else if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
+                  let primaryView = split.viewController(for: .primary)?.view,
+                  let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView),
+                  !sidebarBrand.isHidden
+        {
+            resolvedBrandHeader = sidebarBrand
+        } else {
+            resolvedBrandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view)
+        }
+        let activeBrandHeader = try XCTUnwrap(
+            resolvedBrandHeader,
+            "MarcoBrandHeaderView missing on Home / iPad Sidebar"
+        )
+        assertBrandHeaderIsStaticNonButton(activeBrandHeader, context: isPad ? "V5 iPad Home/Sidebar" : "V5 iPhone Home")
+        XCTAssertTrue(
+            activeBrandHeader.usesOfficialBrandLockupForTesting,
+            "MarcoBrandHeaderView must render the official horizontal brand lockup asset"
+        )
+        XCTAssertEqual(
+            activeBrandHeader.activeBrandAssetNameForTesting,
+            "BrandHorizontalDark",
+            "Dark mode MarcoBrandHeaderView must use BrandHorizontalDark"
+        )
+        XCTAssertGreaterThan(
+            activeBrandHeader.brandLockupImageSizeForTesting.width,
+            80.0,
+            "Official horizontal brand lockup width too small: \(activeBrandHeader.brandLockupImageSizeForTesting)"
+        )
+
+        // Verify light mode polarity switches cleanly to BrandHorizontalLight
+        let lightBrandProbe = MarcoBrandHeaderView(frame: CGRect(x: 0, y: 0, width: 180, height: 44))
+        lightBrandProbe.forceLightInk = false
+        lightBrandProbe.overrideUserInterfaceStyle = .light
+        window.addSubview(lightBrandProbe)
+        lightBrandProbe.setNeedsLayout()
+        lightBrandProbe.layoutIfNeeded()
+        lightBrandProbe.refreshState()
+        assertBrandHeaderIsStaticNonButton(lightBrandProbe, context: "V5 Light BrandHeader Probe")
+        XCTAssertTrue(
+            lightBrandProbe.usesOfficialBrandLockupForTesting,
+            "Light mode MarcoBrandHeaderView must render the official horizontal brand lockup"
+        )
+        XCTAssertEqual(
+            lightBrandProbe.activeBrandAssetNameForTesting,
+            "BrandHorizontalLight",
+            "Light mode MarcoBrandHeaderView (forceLightInk=false, .light) must use BrandHorizontalLight"
+        )
+        lightBrandProbe.removeFromSuperview()
+
+        XCTAssertEqual(
+            homeVC.topRightPillTitlesForTesting,
+            ["多仓", "源管理", "配置"],
+            "Home top-right pills must strictly display [多仓, 源管理, 配置]"
+        )
+
+        let homeSafeInWindow = homeVC.view.convert(homeVC.view.safeAreaLayoutGuide.layoutFrame, to: window)
+        for pillId in ["marco.home.pill.depot", "marco.home.pill.site", "marco.home.pill.config"] {
+            let pill = try XCTUnwrap(
+                findView(accessibilityIdentifier: pillId, in: homeVC.view),
+                "Missing V5 Home header pill: \(pillId)"
+            )
+            XCTAssertFalse(pill.isHidden, "V5 Home pill \(pillId) must be visible")
+            XCTAssertGreaterThan(pill.alpha, 0.01, "V5 Home pill \(pillId) alpha must be > 0.01")
+            let pillFrame = pill.convert(pill.bounds, to: window)
+            XCTAssertGreaterThan(pillFrame.width, 20.0, "V5 Home pill \(pillId) width collapsed: \(pillFrame)")
+            XCTAssertGreaterThanOrEqual(
+                pillFrame.minX,
+                homeSafeInWindow.minX - 0.5,
+                "V5 Home pill \(pillId) overflows leading safeAreaLayoutGuide (pill=\(pillFrame), safe=\(homeSafeInWindow))"
+            )
+            XCTAssertLessThanOrEqual(
+                pillFrame.maxX,
+                homeSafeInWindow.maxX + 0.5,
+                "V5 Home pill \(pillId) overflows trailing safeAreaLayoutGuide (pill=\(pillFrame), safe=\(homeSafeInWindow))"
+            )
+        }
+
+        XCTAssertFalse(
+            homeVC.heroHasDetailButtonForTesting,
+            "V5 Home Hero must NOT expose a secondary 详情 button"
+        )
+        XCTAssertEqual(
+            homeVC.heroPlayButtonTitleForTesting,
+            "播放",
+            "V5 Home Hero play button title must strictly be 播放"
+        )
+
+        let heroPlayButton = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.home.hero.play_button", in: homeVC.view),
+            "Missing compact Hero play button (marco.home.hero.play_button)"
+        )
+        XCTAssertFalse(heroPlayButton.isHidden, "Home Hero play button must be visible")
+        XCTAssertGreaterThan(heroPlayButton.alpha, 0.01, "Home Hero play button must be opaque")
+        XCTAssertGreaterThanOrEqual(
+            heroPlayButton.bounds.height,
+            34.0,
+            "Home Hero compact play button height must be >= 34pt (got \(heroPlayButton.bounds.height))"
+        )
+        XCTAssertLessThanOrEqual(
+            heroPlayButton.bounds.height,
+            42.0,
+            "Home Hero compact play button height must be <= 42pt (got \(heroPlayButton.bounds.height))"
+        )
+
+        let heroCell = try XCTUnwrap(
+            homeVC.collectionViewForTesting.visibleCells.first(where: { cell in
+                findView(accessibilityIdentifier: "marco.home.hero.play_button", in: cell) != nil
+            }),
+            "Visible Home Hero cell containing marco.home.hero.play_button missing"
+        )
+        let heroButtons = findAllSubviews(ofType: UIButton.self, in: heroCell)
+        let detailButtonsInHero = heroButtons.filter { btn in
+            let normalTitle = btn.title(for: .normal) ?? ""
+            let labelText = btn.titleLabel?.text ?? ""
+            let a11yLabel = btn.accessibilityLabel ?? ""
+            var configTitle = ""
+            if #available(iOS 15.0, *), let cfg = btn.configuration {
+                if let plain = cfg.title, !plain.isEmpty {
+                    configTitle = plain
+                } else if let attr = cfg.attributedTitle {
+                    configTitle = String(attr.characters)
+                }
+            }
+            return normalTitle == "详情"
+                || labelText == "详情"
+                || configTitle == "详情"
+                || a11yLabel == "详情"
+        }
+        XCTAssertTrue(
+            detailButtonsInHero.isEmpty,
+            "V5 Home Hero cell must contain ZERO button titled 详情"
+        )
+
+        let heroHeight = homeVC.heroHeightForTesting
+        if !isPad && !wantLandscape {
+            XCTAssertGreaterThanOrEqual(
+                heroHeight,
+                window.bounds.height * 0.72,
+                "iPhone portrait V5 Giant Hero height (\(heroHeight)) must be >= 72% of window height (\(window.bounds.height))"
+            )
+        } else if isPad {
+            XCTAssertGreaterThanOrEqual(
+                heroHeight,
+                window.bounds.height * 0.65,
+                "iPad V5 Giant Hero height (\(heroHeight)) must be >= 65% of window height (\(window.bounds.height))"
+            )
+        }
+
+        // B. Split-Screen VideoDetailViewController (Upper Mini-Player + Lower Detail/Episodes & Exact Order)
+        coordinator.presentDemoScreen("detail")
+        await settle(seconds: 0.8)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let detailVC = try XCTUnwrap(
+            findDescendant(ofType: VideoDetailViewController.self, in: coordinator),
+            "VideoDetailViewController missing after presentDemoScreen(\"detail\")"
+        )
+        detailVC.view.setNeedsLayout()
+        detailVC.view.layoutIfNeeded()
+
+        let miniStage = detailVC.miniPlayerStageViewForTesting
+        let lowerContainer = detailVC.lowerDetailContainerForTesting
+        XCTAssertFalse(miniStage.isHidden, "Split-screen upper mini-player stage must be visible")
+        XCTAssertGreaterThan(miniStage.alpha, 0.01, "Split-screen upper mini-player stage alpha must be > 0.01")
+        let miniFrame = miniStage.convert(miniStage.bounds, to: detailVC.view)
+        let lowerFrame = lowerContainer.convert(lowerContainer.bounds, to: detailVC.view)
+        XCTAssertGreaterThanOrEqual(
+            miniFrame.height,
+            130.0,
+            "Split-screen upper mini-player stage height too small: \(miniFrame)"
+        )
+        XCTAssertGreaterThan(
+            miniFrame.width,
+            200.0,
+            "Split-screen upper mini-player stage width too small: \(miniFrame)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            lowerFrame.minY,
+            miniFrame.maxY - 2.0,
+            "Lower detail container (\(lowerFrame)) must dock strictly below upper mini-player stage (\(miniFrame))"
+        )
+
+        let primaryPlayTitle = detailVC.primaryPlayButtonTitleForTesting
+        XCTAssertTrue(
+            primaryPlayTitle == "播放" || primaryPlayTitle == "继续播放",
+            "Detail primary play CTA must strictly be 播放 or 继续播放, got '\(primaryPlayTitle)'"
+        )
+        XCTAssertFalse(
+            primaryPlayTitle.contains("第"),
+            "Detail primary play CTA must never include episode number: '\(primaryPlayTitle)'"
+        )
+        XCTAssertFalse(
+            primaryPlayTitle.lowercased().contains(".mkv"),
+            "Detail primary play CTA must never include filename suffix: '\(primaryPlayTitle)'"
+        )
+
+        let matchedFileName = detailVC.matchedFileNameTextForTesting
+        XCTAssertFalse(matchedFileName.isEmpty, "Detail matched original filename label must be non-empty")
+        XCTAssertTrue(
+            matchedFileName.contains("Stellar.Horizon"),
+            "Detail matched filename must prioritize episode.originalFileName ('Stellar.Horizon'), got '\(matchedFileName)'"
+        )
+
+        let headerDownloadButton = detailVC.headerDownloadButtonForTesting
+        let headerFavoriteButton = detailVC.headerFavoriteButtonForTesting
+        XCTAssertFalse(headerDownloadButton.isHidden, "Detail header download button must be visible")
+        XCTAssertGreaterThan(headerDownloadButton.bounds.width, 20.0, "Detail header download button width collapsed")
+        XCTAssertGreaterThan(headerDownloadButton.bounds.height, 20.0, "Detail header download button height collapsed")
+        XCTAssertFalse(headerFavoriteButton.isHidden, "Detail header favorite button must be visible")
+        XCTAssertGreaterThan(headerFavoriteButton.bounds.width, 20.0, "Detail header favorite button width collapsed")
+        XCTAssertGreaterThan(headerFavoriteButton.bounds.height, 20.0, "Detail header favorite button height collapsed")
+
+        let orderedSections = detailVC.orderedSectionMinYsForTesting
+        XCTAssertEqual(
+            orderedSections.map(\.id),
+            ["cast", "depot", "sources", "lines", "episodes"],
+            "Detail lower sections must follow exact V5 order [cast, depot, sources, lines, episodes]"
+        )
+        for idx in 1..<orderedSections.count {
+            let prev = orderedSections[idx - 1]
+            let curr = orderedSections[idx]
+            XCTAssertLessThan(
+                prev.minY,
+                curr.minY,
+                "Detail section order violated: \(prev.id) (minY=\(prev.minY)) must precede \(curr.id) (minY=\(curr.minY))"
+            )
+        }
+
+        try await captureWindow(window, filename: "\(prefix)_16_v5_split_detail.png", settleSeconds: 0.35)
+
+        // C. Landscape Fullscreen Player (Strictly 3 Top-Right Keys) + Customizable Toolbar Sync + Native Portrait Cinema Mode + Seamless Back Return
+        let originalSessionId = detailVC.sharedPlaybackSessionIdentifierForTesting
+        detailVC.openFullscreenPlayer(mode: .landscapeCinema)
+        await settle(seconds: 0.65)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let presentedPlayer = findDescendant(ofType: CinemaPlayerViewController.self, in: coordinator)
+            ?? findDescendant(ofType: CinemaPlayerViewController.self, in: host)
+        let playerVC = try XCTUnwrap(
+            presentedPlayer,
+            "CinemaPlayerViewController was not presented after detailVC.openFullscreenPlayer(mode: .landscapeCinema)"
+        )
+        playerVC.view.setNeedsLayout()
+        playerVC.view.layoutIfNeeded()
+
+        XCTAssertEqual(
+            playerVC.topRightActionIdentifiersForTesting,
+            ["marco.player.top.download", "marco.player.top.favorite", "marco.player.top.cast"],
+            "Fullscreen player top-right capsule must strictly expose 3 buttons: download / favorite / cast"
+        )
+        XCTAssertEqual(
+            playerVC.sharedPlaybackSessionIdentifierForTesting,
+            originalSessionId,
+            "Fullscreen player must inherit the exact MarcoSharedPlaybackSession instance from VideoDetail (zero reload)"
+        )
+
+        // Verify live customizable bottom toolbar preference sync
+        let reorderedToolbar = ["speed", "episodes", "engine", "lines", "more"]
+        AppStateStore.shared.storage.updatePreferences { prefs in
+            prefs.iosPlayerToolbarItems = reorderedToolbar
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        await settle(seconds: 0.25)
+        XCTAssertEqual(
+            playerVC.renderedToolbarItemIdsForTesting,
+            reorderedToolbar,
+            "CinemaPlayerViewController bottom toolbar must live-sync when PlaybackPreferences.iosPlayerToolbarItems changes"
+        )
+        AppStateStore.shared.storage.updatePreferences { prefs in
+            prefs.iosPlayerToolbarItems = prevToolbarItems
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        await settle(seconds: 0.15)
+
+        // Switch to Native Portrait Cinema Mode
+        playerVC.setPresentationMode(.portraitCinema, animated: false)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        playerVC.view.setNeedsLayout()
+        playerVC.view.layoutIfNeeded()
+        await settle(seconds: 0.35)
+
+        XCTAssertTrue(
+            playerVC.isPortraitCinemaModeForTesting,
+            "CinemaPlayerViewController must activate native Portrait Cinema mode"
+        )
+        let portraitStageFrame = playerVC.portraitVideoStageFrameForTesting
+        XCTAssertGreaterThan(
+            portraitStageFrame.width,
+            180.0,
+            "Portrait Cinema video stage width collapsed: \(portraitStageFrame)"
+        )
+        XCTAssertGreaterThan(
+            portraitStageFrame.height,
+            100.0,
+            "Portrait Cinema video stage height collapsed: \(portraitStageFrame)"
+        )
+        let portraitToLandscapeBtn = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.player.portrait_to_landscape_button", in: playerVC.view),
+            "Portrait Cinema mode must expose marco.player.portrait_to_landscape_button"
+        )
+        XCTAssertFalse(
+            portraitToLandscapeBtn.isHidden,
+            "Portrait Cinema marco.player.portrait_to_landscape_button must stay visible"
+        )
+
+        try await captureWindow(window, filename: "\(prefix)_17_v5_portrait_player.png", settleSeconds: 0.35)
+
+        // Tap Back -> dismiss cleanly & seamlessly return playback to split VideoDetail mini-player
+        playerVC.triggerBackButtonForTesting()
+        await settle(seconds: 0.5)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let remainingPlayer = findDescendant(ofType: CinemaPlayerViewController.self, in: coordinator)
+            ?? findDescendant(ofType: CinemaPlayerViewController.self, in: host)
+        XCTAssertNil(
+            remainingPlayer,
+            "CinemaPlayerViewController must dismiss cleanly after triggerBackButtonForTesting()"
+        )
+        let returnedDetailVC = try XCTUnwrap(
+            findDescendant(ofType: VideoDetailViewController.self, in: coordinator),
+            "VideoDetailViewController must remain visible after fullscreen player dismissal"
+        )
+        XCTAssertTrue(
+            returnedDetailVC === detailVC,
+            "Dismissing fullscreen player must return to the active split-screen VideoDetailViewController"
+        )
+        XCTAssertNotNil(
+            returnedDetailVC.view.window,
+            "VideoDetailViewController must stay attached to window after player dismissal"
+        )
+        XCTAssertEqual(
+            returnedDetailVC.sharedPlaybackSessionIdentifierForTesting,
+            originalSessionId,
+            "Returned VideoDetailViewController must retain exact same MarcoSharedPlaybackSession"
+        )
+        XCTAssertTrue(
+            returnedDetailVC.isMiniPlayerStageAttachedForTesting,
+            "Playback stage must seamlessly re-attach to VideoDetail upper mini-player on back return"
+        )
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.3)
+
+        // D. Studio 3D Ribbon Helix Gallery (No Hint Pill + Large Title Above 3D + Pinch-Scalable Top-Right Poker Deck)
+        coordinator.pushStudioRibbonHelix(
+            initialPresetId: "marvel",
+            initialVideos: SimulatorDemoFixtures.videos,
+            animated: false
+        )
+        await settle(seconds: 0.6)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let helixVC = try XCTUnwrap(
+            findDescendant(ofType: StudioRibbonHelixViewController.self, in: coordinator),
+            "StudioRibbonHelixViewController missing after pushStudioRibbonHelix"
+        )
+        helixVC.view.setNeedsLayout()
+        helixVC.view.layoutIfNeeded()
+
+        XCTAssertFalse(
+            helixVC.hasHintPillForTesting,
+            "V5 StudioRibbonHelixViewController must NOT render removed bottom gesture hint pill"
+        )
+        let helixLabels = findAllSubviews(ofType: UILabel.self, in: helixVC.view)
+        let forbiddenHintLabels = helixLabels.filter { ($0.text ?? "").contains("双指捏合缩放 · 上下滑动旋展") }
+        XCTAssertTrue(
+            forbiddenHintLabels.isEmpty,
+            "StudioRibbonHelixViewController must contain ZERO UILabel containing '双指捏合缩放 · 上下滑动旋展'"
+        )
+        XCTAssertGreaterThanOrEqual(
+            helixVC.focusTitleFontSizeForTesting,
+            28.0,
+            "StudioRibbonHelix focus title font size must be >= 28pt (got \(helixVC.focusTitleFontSizeForTesting))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            helixVC.focusTitleZPositionForTesting,
+            200.0,
+            "StudioRibbonHelix focus title container zPosition must be >= 200pt (got \(helixVC.focusTitleZPositionForTesting))"
+        )
+
+        let pokerDeck = helixVC.pokerDeckSwitcherViewForTesting
+        XCTAssertFalse(pokerDeck.isHidden, "Top-right 3D poker deck studio switcher must be visible")
+        XCTAssertGreaterThan(pokerDeck.alpha, 0.01, "Top-right 3D poker deck studio switcher alpha must be > 0.01")
+        let pokerFrame = pokerDeck.convert(pokerDeck.bounds, to: helixVC.view)
+        let helixSafeMaxX = helixVC.view.safeAreaLayoutGuide.layoutFrame.maxX
+        XCTAssertGreaterThanOrEqual(
+            pokerFrame.width,
+            60.0,
+            "Poker deck switcher width too small: \(pokerFrame)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            pokerFrame.height,
+            44.0,
+            "Poker deck switcher height too small: \(pokerFrame)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            pokerFrame.minX,
+            helixVC.view.bounds.midX - 40.0,
+            "Poker deck switcher (\(pokerFrame)) must dock in top-right area (midX=\(helixVC.view.bounds.midX))"
+        )
+        XCTAssertLessThanOrEqual(
+            pokerFrame.maxX,
+            helixSafeMaxX + 2.0,
+            "Poker deck switcher (\(pokerFrame)) must stay within trailing safe area (safeMaxX=\(helixSafeMaxX))"
+        )
+
+        helixVC.applyPokerDeckPinchScaleForTesting(1.32)
+        helixVC.view.setNeedsLayout()
+        helixVC.view.layoutIfNeeded()
+        await settle(seconds: 0.2)
+        XCTAssertLessThan(
+            abs(helixVC.pokerDeckScaleForTesting - 1.32),
+            0.08,
+            "Poker deck pinch scale must update to ~1.32 (got \(helixVC.pokerDeckScaleForTesting))"
+        )
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.3)
+
+        // E. Curated Discovery Ordinary Topics (Zero 3D Gallery Button + 2-Finger & 3-Finger Gestures Active)
+        coordinator.pushCuratedPosterWall(initialPresetId: "weekly_trending", animated: false)
+        await settle(seconds: 0.55)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let curatedVC = try XCTUnwrap(
+            findDescendant(ofType: CuratedPosterWallViewController.self, in: coordinator),
+            "CuratedPosterWallViewController missing after pushCuratedPosterWall"
+        )
+        curatedVC.view.setNeedsLayout()
+        curatedVC.view.layoutIfNeeded()
+
+        XCTAssertFalse(
+            curatedVC.has3DHelixEntryForTesting,
+            "CuratedPosterWallViewController ordinary topics must NOT expose a 3D Helix entry button"
+        )
+        XCTAssertNil(
+            findView(accessibilityIdentifier: "marco.curated.helix_entry", in: curatedVC.view),
+            "marco.curated.helix_entry must be completely absent from CuratedPosterWallViewController"
+        )
+
+        let multiTouchGestures = curatedVC.registeredMultiTouchGesturesForTesting
+        XCTAssertTrue(
+            multiTouchGestures.contains(where: { $0 is UIPinchGestureRecognizer }),
+            "CuratedPosterWallViewController must register a 2-finger UIPinchGestureRecognizer"
+        )
+        let hasThreeFingerGesture = multiTouchGestures.contains { gesture in
+            if let tap = gesture as? UITapGestureRecognizer, tap.numberOfTouchesRequired == 3 {
+                return true
+            }
+            if let swipe = gesture as? UISwipeGestureRecognizer, swipe.numberOfTouchesRequired == 3 {
+                return true
+            }
+            return false
+        }
+        XCTAssertTrue(
+            hasThreeFingerGesture,
+            "CuratedPosterWallViewController must register at least one 3-finger creative gesture"
+        )
+
+        for topicId in ["weekly_trending", "cn_hot", "douban_top", "rotten_tomatoes", "cn_variety"] {
+            curatedVC.switchPresetForTesting(topicId)
+            curatedVC.view.layoutIfNeeded()
+            let stateBefore = curatedVC.activeTopicInteractiveStateForTesting
+            XCTAssertFalse(stateBefore.isEmpty, "Topic \(topicId) initial interactive state must be non-empty")
+            XCTAssertTrue(
+                stateBefore.hasPrefix(topicId),
+                "Topic \(topicId) interactive state must reflect active preset, got '\(stateBefore)'"
+            )
+
+            curatedVC.applyTwoFingerPinchForTesting(scale: 1.45)
+            curatedVC.view.layoutIfNeeded()
+            let stateAfterPinch = curatedVC.activeTopicInteractiveStateForTesting
+            XCTAssertFalse(stateAfterPinch.isEmpty, "Topic \(topicId) state after 2-finger pinch must be non-empty")
+            XCTAssertNotEqual(
+                stateAfterPinch,
+                stateBefore,
+                "Topic \(topicId) 2-finger pinch (scale=1.45) must mutate interactive state (stuck at '\(stateBefore)')"
+            )
+
+            curatedVC.triggerThreeFingerCreativeGestureForTesting()
+            curatedVC.view.layoutIfNeeded()
+            let stateAfterThreeFinger = curatedVC.activeTopicInteractiveStateForTesting
+            XCTAssertFalse(stateAfterThreeFinger.isEmpty, "Topic \(topicId) state after 3-finger gesture must be non-empty")
+            XCTAssertNotEqual(
+                stateAfterThreeFinger,
+                stateAfterPinch,
+                "Topic \(topicId) 3-finger creative gesture must mutate interactive state (stuck at '\(stateAfterPinch)')"
+            )
+        }
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.3)
+
+        // F. Favorite Capsule Dynamic Island Safe Coordinates
+        let capsuleFrame = FavoritePostcardFlightOverlay.resolvedExpandedCapsuleFrame(in: window)
+        XCTAssertGreaterThanOrEqual(
+            capsuleFrame.minY,
+            window.safeAreaInsets.top,
+            "Favorite expanded capsule minY (\(capsuleFrame.minY)) must stay below safeAreaInsets.top (\(window.safeAreaInsets.top))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            capsuleFrame.minY,
+            56.0,
+            "Favorite expanded capsule minY (\(capsuleFrame.minY)) must be >= 56pt to clear Dynamic Island"
+        )
+        XCTAssertGreaterThanOrEqual(
+            capsuleFrame.height,
+            50.0,
+            "Favorite expanded capsule height collapsed: \(capsuleFrame)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            capsuleFrame.width,
+            200.0,
+            "Favorite expanded capsule width collapsed: \(capsuleFrame)"
+        )
+
+        let islandCapsuleRect = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
+            windowWidth: 393.0,
+            safeAreaTop: 59.0
+        )
+        XCTAssertGreaterThanOrEqual(
+            islandCapsuleRect.minY,
+            65.0,
+            "DynamicIslandDockingMath.favoriteExpandedCapsuleRect(393, 59) minY (\(islandCapsuleRect.minY)) must be >= 65pt"
+        )
     }
 }
 #endif

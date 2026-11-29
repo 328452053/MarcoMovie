@@ -2974,6 +2974,104 @@ public enum IosPlaybackEngineMode: String, Codable, CaseIterable, Hashable, Send
     }
 }
 
+public enum IosDecoderTier: String, Codable, CaseIterable, Hashable, Sendable {
+    case avPlayerHardware = "av_hw"
+    case avPlayerProxyWash = "av_proxy_wash"
+    case mpvMetalHardware = "mpv_hw"
+    case mpvMultiCoreSoftware = "mpv_sw"
+
+    public var title: String {
+        switch self {
+        case .avPlayerHardware:
+            return "AVPlayer 原生硬解"
+        case .avPlayerProxyWash:
+            return "AVPlayer 代理洗流"
+        case .mpvMetalHardware:
+            return "libmpv Metal 硬解"
+        case .mpvMultiCoreSoftware:
+            return "libmpv 多核软解"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .avPlayerHardware:
+            return "AV硬解"
+        case .avPlayerProxyWash:
+            return "AV洗流"
+        case .mpvMetalHardware:
+            return "MPV硬解"
+        case .mpvMultiCoreSoftware:
+            return "MPV软解"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .avPlayerHardware:
+            return "原生超清硬解 · 低功耗与原彩 EDR"
+        case .avPlayerProxyWash:
+            return "自动补齐请求头并剥离伪装分片垃圾头"
+        case .mpvMetalHardware:
+            return "VideoToolbox 零拷贝硬解 · 4K Remux / 多声道 / ASS"
+        case .mpvMultiCoreSoftware:
+            return "全格式多核软解兼容（Hi10P / AV1 / VC-1 / RMVB）"
+        }
+    }
+
+    public var engineMode: IosPlaybackEngineMode {
+        switch self {
+        case .avPlayerHardware, .avPlayerProxyWash:
+            return .avplayer
+        case .mpvMetalHardware, .mpvMultiCoreSoftware:
+            return .mpv
+        }
+    }
+
+    public var requiresProxyWash: Bool {
+        self == .avPlayerProxyWash
+    }
+
+    public var mpvHwdecValue: String {
+        switch self {
+        case .mpvMultiCoreSoftware:
+            return "no"
+        case .mpvMetalHardware, .avPlayerHardware, .avPlayerProxyWash:
+            return "videotoolbox"
+        }
+    }
+
+    public var mpvLavcThreadsValue: String {
+        switch self {
+        case .mpvMultiCoreSoftware:
+            return "auto"
+        case .mpvMetalHardware, .avPlayerHardware, .avPlayerProxyWash:
+            return "0"
+        }
+    }
+
+    public var badgeLabel: String {
+        shortLabel
+    }
+
+    public static func fromId(_ raw: String?) -> IosDecoderTier? {
+        let norm = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !norm.isEmpty, norm != "auto" else { return nil }
+        switch norm {
+        case "av_hw", "avplayer_hw", "avplayerhardware", "tier1", "1":
+            return .avPlayerHardware
+        case "av_proxy_wash", "av_wash", "avplayer_proxy_wash", "avplayerproxywash", "tier2", "2":
+            return .avPlayerProxyWash
+        case "mpv_hw", "mpv_metal_hw", "mpvmetalhardware", "tier3", "3":
+            return .mpvMetalHardware
+        case "mpv_sw", "mpv_software", "mpvmulticoresoftware", "tier4", "4":
+            return .mpvMultiCoreSoftware
+        default:
+            return IosDecoderTier(rawValue: norm)
+        }
+    }
+}
+
 public enum IosHdrToneMappingMode: String, Codable, CaseIterable, Hashable, Sendable {
     case auto
     case bt2390 = "bt.2390"
@@ -3082,7 +3180,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public static let supportedAmbientThemes = ["aurora", "twilight", "ocean", "amber", "nebula", "frost"]
     public static let supportedAmbientIntensities = ["soft", "standard", "vivid"]
     public static let defaultToolbarItems: [String] = [
-        "episodes", "lines", "speed", "danmu_subtitle", "aspect", "engine", "audio", "skip_intro_outro", "more",
+        "episodes", "lines", "speed", "engine", "danmu_subtitle", "aspect", "fullscreen", "more",
+    ]
+    public static let allToolbarItemIds: [String] = [
+        "episodes", "lines", "speed", "engine", "danmu_subtitle", "aspect", "fullscreen",
+        "audio", "skip_intro_outro", "loudness", "anime4k", "sleep_timer", "pip", "more",
     ]
     public static let defaultHomeSectionOrder: [String] = [
         "watch_history",
@@ -3121,6 +3223,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     }
     public var playerKernel: String
     public var iosEngineMode: IosPlaybackEngineMode
+    public var preferredDecoderTier: IosDecoderTier?
     public var hdrToneMapping: IosHdrToneMappingMode
     public var vocalLoudness: VocalLoudnessPreset
     public var anime4kLightweight: Bool
@@ -3150,7 +3253,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
         case selectedSiteKey, preferredSiteKey, preferredLine, netdiskQuality, preferredQuality, playerKernel
-        case iosEngineMode, hdrToneMapping, vocalLoudness, anime4kLightweight, iosMpvLargeBuffer
+        case iosEngineMode, preferredDecoderTier, hdrToneMapping, vocalLoudness, anime4kLightweight, iosMpvLargeBuffer
         case appThemeMode, ambientGlowEnabled, ambientTheme, ambientIntensity, ambientPosterSync
         case hlsAdStripEnabled, diskCacheMaxMb, defaultAspectMode, playerAlwaysShowClock
         case gridDensity, cardSubtitleMode
@@ -3169,6 +3272,26 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         default:
             return "auto"
         }
+    }
+
+    /// Validates against all 14 toolbar IDs, deduplicates, defaults to `defaultToolbarItems` when empty,
+    /// and always keeps `"more"` pinned at the end.
+    public static func normalizeToolbarItems(_ raw: [String]) -> [String] {
+        let validSet = Set(allToolbarItemIds)
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard validSet.contains(trimmed), trimmed != "more", seen.insert(trimmed).inserted else {
+                continue
+            }
+            out.append(trimmed)
+        }
+        if out.isEmpty {
+            out = defaultToolbarItems.filter { $0 != "more" }
+        }
+        out.append("more")
+        return out
     }
 
     public init(
@@ -3209,7 +3332,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         iosMpvLargeBuffer: Bool = false,
         gridDensity: String = "standard",
         cardSubtitleMode: String = "remarks",
-        preferredQuality: String? = nil
+        preferredQuality: String? = nil,
+        preferredDecoderTier: IosDecoderTier? = nil
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -3235,6 +3359,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let cleanKernel = playerKernel.trimmingCharacters(in: .whitespacesAndNewlines)
         self.playerKernel = cleanKernel.isEmpty ? "range_proxy" : cleanKernel
         self.iosEngineMode = iosEngineMode
+        self.preferredDecoderTier = preferredDecoderTier
         self.hdrToneMapping = hdrToneMapping
         self.vocalLoudness = vocalLoudness
         self.anime4kLightweight = anime4kLightweight
@@ -3257,7 +3382,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.showCuratedDiscovery = showCuratedDiscovery
         self.homeSectionOrder = homeSectionOrder.isEmpty ? Self.defaultHomeSectionOrder : homeSectionOrder
         self.homeSectionHidden = homeSectionHidden
-        self.iosPlayerToolbarItems = iosPlayerToolbarItems.isEmpty ? Self.defaultToolbarItems : iosPlayerToolbarItems
+        self.iosPlayerToolbarItems = Self.normalizeToolbarItems(iosPlayerToolbarItems)
         self.netdiskDriveOrder = netdiskDriveOrder.isEmpty ? NetdiskProvider.defaultOrder.map(\.rawValue) : netdiskDriveOrder
         self.prioritizeLoggedInDrives = prioritizeLoggedInDrives
         self.liveAutoCategorize = liveAutoCategorize
@@ -3268,6 +3393,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let decodedNetdisk = try c.decodeIfPresent(String.self, forKey: .netdiskQuality) ?? "auto"
         let decodedPreferred = try c.decodeIfPresent(String.self, forKey: .preferredQuality)
+        let decodedTierRaw = (try? c.decodeIfPresent(String.self, forKey: .preferredDecoderTier)) ?? nil
+        let decodedTier = IosDecoderTier.fromId(decodedTierRaw)
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -3306,7 +3433,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             iosMpvLargeBuffer: try c.decodeIfPresent(Bool.self, forKey: .iosMpvLargeBuffer) ?? false,
             gridDensity: try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "standard",
             cardSubtitleMode: try c.decodeIfPresent(String.self, forKey: .cardSubtitleMode) ?? "remarks",
-            preferredQuality: decodedPreferred
+            preferredQuality: decodedPreferred,
+            preferredDecoderTier: decodedTier
         )
     }
 }

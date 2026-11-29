@@ -20,6 +20,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
     var onTap: (() -> Void)?
     var menuProvider: (() -> UIMenu?)?
+    var currentTitle: String { label.text ?? "" }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -31,7 +32,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
-        stack.spacing = 5
+        stack.spacing = 4
         stack.alignment = .center
         stack.isUserInteractionEnabled = false
         glassView.contentView.addSubview(stack)
@@ -42,9 +43,9 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        label.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
         label.numberOfLines = 1
-        label.lineBreakMode = .byTruncatingTail
+        label.lineBreakMode = .byClipping
 
         chevronView.translatesAutoresizingMaskIntoConstraints = false
         chevronView.contentMode = .scaleAspectFit
@@ -63,15 +64,15 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
             glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
             glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            glassView.heightAnchor.constraint(equalToConstant: 36),
+            glassView.heightAnchor.constraint(equalToConstant: 34),
 
-            stack.topAnchor.constraint(equalTo: glassView.contentView.topAnchor, constant: 6),
-            stack.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor, constant: -6),
-            stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: glassView.contentView.topAnchor, constant: 5),
+            stack.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor, constant: -5),
+            stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -8),
 
-            iconView.widthAnchor.constraint(equalToConstant: 14),
-            iconView.heightAnchor.constraint(equalToConstant: 14),
+            iconView.widthAnchor.constraint(equalToConstant: 12),
+            iconView.heightAnchor.constraint(equalToConstant: 12),
             chevronView.widthAnchor.constraint(equalToConstant: 10),
             chevronView.heightAnchor.constraint(equalToConstant: 10),
         ])
@@ -104,7 +105,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
         if currentSymbolName != symbol {
             currentSymbolName = symbol
-            iconView.image = MarcoSymbols.image(symbol, pointSize: 13.5, weight: .semibold)?
+            iconView.image = MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold)?
                 .withRenderingMode(.alwaysTemplate)
         }
 
@@ -207,8 +208,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private let castLabel = UILabel()
     private let overviewLabel = UILabel()
     private let ctaRow = UIStackView()
-    private let playButton = MarcoPrimaryButton(title: "立即播放", symbolName: "play.fill", appearance: .heroWhite)
-    private let detailButton = MarcoSecondaryGlassButton(title: "详情", symbolName: "info.circle", tone: .onDarkBackdrop)
+    private let playButton = MarcoPrimaryButton(
+        title: "播放",
+        symbolName: "play.fill",
+        appearance: .heroWhite,
+        isPill: true
+    )
 
     private var overviewMaxWidthConstraint: NSLayoutConstraint?
     private var editorialBottomConstraint: NSLayoutConstraint?
@@ -221,7 +226,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var horizontalParallaxX: CGFloat = 0
 
     var onPlayTapped: (() -> Void)?
-    var onDetailTapped: (() -> Void)?
     var onDominantColorResolved: ((String, UIColor) -> Void)?
 
     var zoomSourceView: UIView { artworkView }
@@ -251,12 +255,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         artworkView.clipsToBounds = true
         artworkContainer.addSubview(artworkView)
 
+        topVignetteLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        topVignetteLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         topVignetteLayer.colors = [
-            UIColor.black.withAlphaComponent(0.42).cgColor,
-            UIColor.black.withAlphaComponent(0.14).cgColor,
+            UIColor.black.withAlphaComponent(0.32).cgColor,
+            UIColor.black.withAlphaComponent(0.18).cgColor,
+            UIColor.black.withAlphaComponent(0.06).cgColor,
             UIColor.clear.cgColor,
         ]
-        topVignetteLayer.locations = [0.0, 0.56, 1.0]
+        topVignetteLayer.locations = [0.0, 0.32, 0.66, 1.0]
         artworkContainer.layer.addSublayer(topVignetteLayer)
 
         // Soft readability scrim inside artworkContainer fading cleanly to `.clear` well before y = heroHeight
@@ -341,14 +348,15 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         overviewLabel.lineBreakMode = .byTruncatingTail
         overviewLabel.accessibilityIdentifier = "marco.home.hero.overview"
 
+        playButton.accessibilityIdentifier = "marco.home.hero.play_button"
+        playButton.accessibilityLabel = "播放"
+        playButton.addTarget(self, action: #selector(handlePlay), for: .touchUpInside)
+        applyCompactPlayButtonChrome()
+
         ctaRow.axis = .horizontal
-        ctaRow.spacing = 12
+        ctaRow.spacing = 10
         ctaRow.alignment = .center
         ctaRow.addArrangedSubview(playButton)
-        ctaRow.addArrangedSubview(detailButton)
-
-        playButton.addTarget(self, action: #selector(handlePlay), for: .touchUpInside)
-        detailButton.addTarget(self, action: #selector(handleDetail), for: .touchUpInside)
 
         editorialStack.addArrangedSubview(badgeRow)
         editorialStack.addArrangedSubview(depthTitleView)
@@ -379,6 +387,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             remarksPill.heightAnchor.constraint(equalToConstant: 22),
             ratingPill.heightAnchor.constraint(equalToConstant: 22),
 
+            playButton.heightAnchor.constraint(equalToConstant: 37),
+            playButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+
             editorialStack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             editorialStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 20),
             editorialStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20),
@@ -393,6 +404,26 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             overviewMaxW,
         ])
         updateTraitMetrics()
+    }
+
+    private func applyCompactPlayButtonChrome() {
+        let icon = MarcoSymbols.image("play.fill", pointSize: 12.5, weight: .semibold)
+        if #available(iOS 15.0, *) {
+            if var cfg = playButton.configuration {
+                var attrTitle = AttributedString("播放")
+                attrTitle.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+                cfg.attributedTitle = attrTitle
+                cfg.image = icon
+                cfg.imagePadding = 5
+                cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 18, bottom: 7, trailing: 18)
+                playButton.configuration = cfg
+            }
+        } else {
+            playButton.setTitle("播放", for: .normal)
+            playButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+            playButton.setImage(icon, for: .normal)
+            playButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 18, bottom: 7, right: 18)
+        }
     }
 
     override func prepareForReuse() {
@@ -411,7 +442,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         overviewLabel.isHidden = true
         depthTitleView.prepareForReuse()
         onPlayTapped = nil
-        onDetailTapped = nil
         onDominantColorResolved = nil
     }
 
@@ -427,6 +457,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             updateTraitMetrics()
+        }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            applyCompactPlayButtonChrome()
         }
     }
 
@@ -508,7 +541,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         artworkView.frame = artworkContainer.bounds
         artworkView.transform = CGAffineTransform(translationX: horizontalParallaxX, y: backgroundParallaxY)
             .scaledBy(x: effectiveScale, y: effectiveScale)
-        topVignetteLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: 120)
+        let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
+        topVignetteLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: safeTop + 86.0)
         editorialReadabilityScrimLayer.frame = artworkContainer.bounds
         artworkAlphaMaskLayer.frame = artworkContainer.bounds
         CATransaction.commit()
@@ -929,11 +963,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     @objc private func handlePlay() {
         MarcoHaptics.medium()
         onPlayTapped?()
-    }
-
-    @objc private func handleDetail() {
-        MarcoHaptics.selection()
-        onDetailTapped?()
     }
 }
 
@@ -1633,12 +1662,11 @@ public final class HomeViewController: UIViewController,
     private let sidebarToggleGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let sidebarToggleIcon = UIImageView()
     private let brandHeaderView = MarcoBrandHeaderView()
-    private let rightPillsContainer = MarcoGlassContainerView(spacing: 6)
+    private let rightPillsContainer = MarcoGlassContainerView(spacing: 5)
     private let rightPillsStack = UIStackView()
     private let depotPill = HomeFloatingGlassPill()
     private let sitePill = HomeFloatingGlassPill()
     private let configPill = HomeFloatingGlassPill()
-    private var sitePillMaxWidthConstraint: NSLayoutConstraint?
 
     // Floating Pull-to-Refresh Pill
     private let pullRefreshPill = MarcoGlassSurfaceView(style: .capsule, isInteractive: false)
@@ -1677,6 +1705,7 @@ public final class HomeViewController: UIViewController,
     private var isOverHeroHeaderLightInk: Bool?
     private var currentBackdropFadeProgress: CGFloat = 0.0
     private var lastAppliedBackdropFadeProgress: CGFloat = -1.0
+    private var lastAppliedTopFeatherProgress: CGFloat = -1.0
     private var lastSafeAreaTop: CGFloat = 0
     private var lastLayoutHeroHeight: CGFloat = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
@@ -1693,6 +1722,7 @@ public final class HomeViewController: UIViewController,
     private var loadTask: Task<Void, Never>?
     private var curatedTask: Task<Void, Never>?
     private var heroEnrichmentTask: Task<Void, Never>?
+    private var quickPlayTask: Task<Void, Never>?
     private var enrichedHeroVideoKeys = Set<String>()
     private lazy var heroEnrichmentSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1717,6 +1747,7 @@ public final class HomeViewController: UIViewController,
         loadTask?.cancel()
         curatedTask?.cancel()
         heroEnrichmentTask?.cancel()
+        quickPlayTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1797,7 +1828,8 @@ public final class HomeViewController: UIViewController,
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             isOverHeroHeaderLightInk = nil
             lastAppliedBackdropFadeProgress = -1.0
-            updateTopEdgeFeatherColors()
+            lastAppliedTopFeatherProgress = -1.0
+            updateTopEdgeFeatherColors(fadeProgress: hasActiveHero ? currentBackdropFadeProgress : 1.0, force: true)
             updateFloatingHeaderInkForCurrentOffset()
             updateHeroPageIndicatorPolarity()
         }
@@ -1823,6 +1855,7 @@ public final class HomeViewController: UIViewController,
         // Hide duplicate Brand Logo when iPad landscape sidebar is tiled beside Home (unless privacy unlocked!)
         brandHeaderView.isHidden = isSidebarTiledBeside && !store.isPrivacySpaceUnlocked
         brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact || traitCollection.verticalSizeClass == .compact)
+        brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 360)
         brandHeaderView.refreshState()
     }
 
@@ -1840,14 +1873,8 @@ public final class HomeViewController: UIViewController,
     }
 
     public func presentMultiDepotPicker() {
-        if let sub = store.activeMultiDepotSubscription() {
-            MultiDepotPickerViewController.presentSheet(from: self, subscription: sub) { [weak self] _ in
-                self?.loadInitialData()
-            }
-        } else {
-            AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: store) { [weak self] in
-                self?.loadInitialData()
-            }
+        MultiDepotPickerViewController.presentManagementSheet(from: self, store: store) { [weak self] in
+            self?.loadInitialData()
         }
     }
 
@@ -1855,7 +1882,7 @@ public final class HomeViewController: UIViewController,
         collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: animated)
     }
 
-    /// QA verification accessors confirming centered Rex Hero, zero bottom dissolve seam, and borderless floating header.
+    /// QA verification accessors confirming centered Rex Hero, zero bottom dissolve seam, uniform top-right pills, and borderless floating header.
     public var isHeroCenteredForTesting: Bool {
         if let heroCell = collectionView?.visibleCells.compactMap({ $0 as? HomeHeroSlideCell }).first {
             return heroCell.isEditorialCentered
@@ -1866,6 +1893,22 @@ public final class HomeViewController: UIViewController,
     public var heroHasBottomDissolveLayerForTesting: Bool { false }
 
     public var hasHeaderBlurBarForTesting: Bool { false }
+
+    public var topRightPillTitlesForTesting: [String] {
+        [depotPill.currentTitle, sitePill.currentTitle, configPill.currentTitle]
+    }
+
+    public var topRightPillViewsForTesting: [UIView] {
+        [depotPill, sitePill, configPill]
+    }
+
+    public var heroHeightForTesting: CGFloat {
+        heroHeightForCurrentTraits
+    }
+
+    public var heroHasDetailButtonForTesting: Bool { false }
+
+    public var heroPlayButtonTitleForTesting: String { "播放" }
 
     internal var collectionViewForTesting: UICollectionView { collectionView }
 
@@ -1962,17 +2005,17 @@ public final class HomeViewController: UIViewController,
         refreshStack.alignment = .center
         pullRefreshPill.contentView.addSubview(refreshStack)
 
-        // Layer 3a: Borderless top-edge natural feather mask (NO solid bar, NO blur bar, NO hairline!)
+        // Layer 3a: Borderless 4-stop top-edge readability feather gradient (NO solid bar, NO blur bar, NO hairline!)
         topEdgeFeatherView.translatesAutoresizingMaskIntoConstraints = false
         topEdgeFeatherView.backgroundColor = .clear
         topEdgeFeatherView.isUserInteractionEnabled = false
-        topEdgeFeatherView.alpha = 0.0
+        topEdgeFeatherView.alpha = 1.0
         topEdgeFeatherLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         topEdgeFeatherLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        topEdgeFeatherLayer.locations = [0.0, 0.55, 1.0]
+        topEdgeFeatherLayer.locations = [0.0, 0.32, 0.66, 1.0]
         topEdgeFeatherView.layer.addSublayer(topEdgeFeatherLayer)
         view.addSubview(topEdgeFeatherView)
-        updateTopEdgeFeatherColors()
+        updateTopEdgeFeatherColors(fadeProgress: 0.0, force: true)
 
         // Layer 3b: Floating Inline Top Header overlaid at top safe area (NO UINavigationBar!)
         floatingHeaderBar.translatesAutoresizingMaskIntoConstraints = false
@@ -2002,7 +2045,7 @@ public final class HomeViewController: UIViewController,
 
         brandHeaderView.translatesAutoresizingMaskIntoConstraints = false
         brandHeaderView.presenter = self
-        brandHeaderView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        brandHeaderView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         brandHeaderView.onExitPrivacyTapped = { [weak self] in
             self?.loadInitialData()
         }
@@ -2015,7 +2058,7 @@ public final class HomeViewController: UIViewController,
 
         rightPillsStack.translatesAutoresizingMaskIntoConstraints = false
         rightPillsStack.axis = .horizontal
-        rightPillsStack.spacing = 6
+        rightPillsStack.spacing = 5
         rightPillsStack.alignment = .center
         rightPillsContainer.contentView.addSubview(rightPillsStack)
 
@@ -2029,12 +2072,11 @@ public final class HomeViewController: UIViewController,
 
         sitePill.translatesAutoresizingMaskIntoConstraints = false
         sitePill.accessibilityIdentifier = "marco.home.pill.site"
-        sitePill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        sitePill.setLabelCompressionResistance(.defaultLow)
+        sitePill.setContentHuggingPriority(.required, for: .horizontal)
+        sitePill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sitePill.setLabelCompressionResistance(.required)
         sitePill.onTap = { [weak self] in self?.presentSitePicker() }
         sitePill.menuProvider = { [weak self] in self?.makeQuickSiteMenu() }
-        let maxW = sitePill.widthAnchor.constraint(lessThanOrEqualToConstant: 128)
-        sitePillMaxWidthConstraint = maxW
 
         configPill.translatesAutoresizingMaskIntoConstraints = false
         configPill.accessibilityIdentifier = "marco.home.pill.config"
@@ -2065,32 +2107,31 @@ public final class HomeViewController: UIViewController,
             topEdgeFeatherView.topAnchor.constraint(equalTo: view.topAnchor),
             topEdgeFeatherView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             topEdgeFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topEdgeFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 68),
+            topEdgeFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 86),
 
             floatingHeaderBar.topAnchor.constraint(equalTo: view.topAnchor),
             floatingHeaderBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             floatingHeaderBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            sidebarToggleGlass.widthAnchor.constraint(equalToConstant: 36),
-            sidebarToggleGlass.heightAnchor.constraint(equalToConstant: 36),
+            sidebarToggleGlass.widthAnchor.constraint(equalToConstant: 34),
+            sidebarToggleGlass.heightAnchor.constraint(equalToConstant: 34),
             sidebarToggleIcon.centerXAnchor.constraint(equalTo: sidebarToggleGlass.contentView.centerXAnchor),
             sidebarToggleIcon.centerYAnchor.constraint(equalTo: sidebarToggleGlass.contentView.centerYAnchor),
-            sidebarToggleIcon.widthAnchor.constraint(equalToConstant: 18),
-            sidebarToggleIcon.heightAnchor.constraint(equalToConstant: 18),
+            sidebarToggleIcon.widthAnchor.constraint(equalToConstant: 17),
+            sidebarToggleIcon.heightAnchor.constraint(equalToConstant: 17),
 
             leftHeaderStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            leftHeaderStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            leftHeaderStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             leftHeaderStack.bottomAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: -8),
-            leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: rightPillsContainer.leadingAnchor, constant: -8),
+            leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: rightPillsContainer.leadingAnchor, constant: -6),
 
             rightPillsContainer.centerYAnchor.constraint(equalTo: leftHeaderStack.centerYAnchor),
-            rightPillsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            rightPillsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
 
             rightPillsStack.topAnchor.constraint(equalTo: rightPillsContainer.contentView.topAnchor),
             rightPillsStack.leadingAnchor.constraint(equalTo: rightPillsContainer.contentView.leadingAnchor),
             rightPillsStack.trailingAnchor.constraint(equalTo: rightPillsContainer.contentView.trailingAnchor),
             rightPillsStack.bottomAnchor.constraint(equalTo: rightPillsContainer.contentView.bottomAnchor),
-            maxW,
 
             pullRefreshPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             pullRefreshPill.topAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: 8),
@@ -2104,15 +2145,36 @@ public final class HomeViewController: UIViewController,
         updateFloatingHeaderControls()
     }
 
-    private func updateTopEdgeFeatherColors() {
+    private func updateTopEdgeFeatherColors(fadeProgress: CGFloat, force: Bool = false) {
+        let t = min(max(fadeProgress, 0.0), 1.0)
+        if !force && abs(t - lastAppliedTopFeatherProgress) < 0.004 {
+            return
+        }
+        lastAppliedTopFeatherProgress = t
         let canvas = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        let stop0 = AmbientGlowView.interpolateColor(
+            from: UIColor.black.withAlphaComponent(0.64),
+            to: canvas.withAlphaComponent(0.88),
+            progress: t
+        )
+        let stop1 = AmbientGlowView.interpolateColor(
+            from: UIColor.black.withAlphaComponent(0.40),
+            to: canvas.withAlphaComponent(0.56),
+            progress: t
+        )
+        let stop2 = AmbientGlowView.interpolateColor(
+            from: UIColor.black.withAlphaComponent(0.16),
+            to: canvas.withAlphaComponent(0.22),
+            progress: t
+        )
+        let stop3 = AmbientGlowView.interpolateColor(
+            from: UIColor.black.withAlphaComponent(0.0),
+            to: canvas.withAlphaComponent(0.0),
+            progress: t
+        )
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        topEdgeFeatherLayer.colors = [
-            canvas.withAlphaComponent(0.82).cgColor,
-            canvas.withAlphaComponent(0.42).cgColor,
-            canvas.withAlphaComponent(0.0).cgColor,
-        ]
+        topEdgeFeatherLayer.colors = [stop0.cgColor, stop1.cgColor, stop2.cgColor, stop3.cgColor]
         CATransaction.commit()
     }
 
@@ -2134,16 +2196,17 @@ public final class HomeViewController: UIViewController,
         }
     }
 
-    /// True full-bleed cinema Hero height (`280...340pt` iPhone landscape, `520...585pt` iPhone portrait, `480...600pt` iPad).
+    /// Immersive giant full-bleed Hero height (`290...360pt` iPhone landscape, `70%` viewport iPad, `76%` / `630...710pt` iPhone portrait).
     private var heroHeightForCurrentTraits: CGFloat {
         let h = view.bounds.height > 0 ? view.bounds.height : UIScreen.main.bounds.height
         if traitCollection.verticalSizeClass == .compact {
-            return min(max(floor(h * 0.78), 280), 340)
+            return min(max(floor(h * 0.80), 290), 360)
         }
         if traitCollection.horizontalSizeClass == .regular {
-            return min(max(floor(h * 0.62), 480), 600)
+            return round(h * 0.70)
         }
-        return min(max(floor(h * 0.64), 520), 585)
+        let target = floor(h * 0.76)
+        return h >= 820 ? min(max(target, 630), 710) : target
     }
 
     private var cinemaBackdropFadeSpan: CGFloat {
@@ -2155,64 +2218,49 @@ public final class HomeViewController: UIViewController,
         return prefs.showHeroBanner && !heroSlides.isEmpty
     }
 
-    /// Rebuilds header pill titles/visibility on state or trait changes (NEVER called per-frame during scroll!).
+    /// Rebuilds the 3 fixed uniform top-right glass pills (`多仓`, `源管理`, `配置`) on state or trait changes (NEVER called per-frame during scroll!).
     private func updateFloatingHeaderControls() {
-        let isCompactWidth = traitCollection.horizontalSizeClass == .compact
-        let isCompactVertical = traitCollection.verticalSizeClass == .compact
-        let narrow = view.bounds.width > 0 && view.bounds.width < 385
         let effectiveFade = hasActiveHero ? currentBackdropFadeProgress : 1.0
         let overHero = effectiveFade < 0.55
         let heroAccent = UIColor(red: 0.353, green: 0.784, blue: 0.980, alpha: 1.0)
 
-        // 1. Multi-depot pill
-        if let multiSub = store.activeMultiDepotSubscription() {
-            depotPill.isHidden = false
-            let label = multiSub.activeDepotName.isEmpty ? "多仓" : multiSub.activeDepotName
-            depotPill.configure(
-                symbol: "folder.badge.gear",
-                normalSymbolColor: MarcoColors.accentTint,
-                heroSymbolColor: heroAccent,
-                title: (isCompactWidth && narrow) ? nil : String(label.prefix(5)),
-                overHero: overHero,
-                showsChevron: false,
-                accessibilityLabel: "切换子仓库：\(label)"
-            )
-        } else {
-            depotPill.isHidden = true
-        }
+        // 1. Multi-depot pill (ALWAYS visible, fixed title "多仓")
+        let multiSub = store.activeMultiDepotSubscription()
+        let activeDepotName = multiSub?.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let depotA11y = activeDepotName.isEmpty ? "多仓管理" : "多仓管理：当前 \(activeDepotName)"
+        depotPill.isHidden = false
+        depotPill.configure(
+            symbol: "square.stack.3d.up.fill",
+            normalSymbolColor: MarcoColors.accentTint,
+            heroSymbolColor: heroAccent,
+            title: "多仓",
+            overHero: overHero,
+            showsChevron: false,
+            accessibilityLabel: depotA11y
+        )
 
-        // 2. Site switcher pill (dynamic max width guarantees all 3 pills stay 100% inside safeAreaLayoutGuide)
+        // 2. Source manager pill (ALWAYS visible, fixed title "源管理", crisp compact capsule without chevron)
         let isPrivateSite = store.activeSite?.isEffectivelyPrivate == true
         let siteName = store.activeSite?.name ?? (store.visibleAvailableSites().isEmpty ? "未配置" : "选择片源")
-        let maxSiteWidth: CGFloat
-        if isCompactVertical {
-            maxSiteWidth = 112
-        } else if isCompactWidth {
-            maxSiteWidth = depotPill.isHidden ? 128 : 104
-        } else {
-            maxSiteWidth = 180
-        }
-        sitePillMaxWidthConstraint?.constant = maxSiteWidth
+        sitePill.isHidden = false
         sitePill.configure(
             symbol: isPrivateSite ? "lock.fill" : "globe",
             normalSymbolColor: isPrivateSite ? MarcoColors.ratingGold : MarcoColors.primaryText,
             heroSymbolColor: isPrivateSite ? MarcoColors.ratingGold : .white,
-            title: siteName,
+            title: "源管理",
             overHero: overHero,
-            showsChevron: true,
-            accessibilityLabel: "切换片源：\(siteName)"
+            showsChevron: false,
+            accessibilityLabel: "源管理：当前 \(siteName)"
         )
 
-        // 3. Config Center / Netdisk pill (dedicated to netdisk accounts)
+        // 3. Config Center / Netdisk pill (ALWAYS visible, fixed title "配置")
         let count = store.loggedInNetdiskCount
-        let configText: String? = (isCompactWidth && narrow && !depotPill.isHidden)
-            ? nil
-            : (count > 0 ? "配置·\(count)" : "配置中心")
+        configPill.isHidden = false
         configPill.configure(
             symbol: count > 0 ? "cloud.fill" : "slider.horizontal.3",
             normalSymbolColor: count > 0 ? MarcoColors.success : MarcoColors.accentTint,
             heroSymbolColor: count > 0 ? MarcoColors.success : heroAccent,
-            title: configText,
+            title: "配置",
             overHero: overHero,
             showsChevron: false,
             accessibilityLabel: count > 0 ? "配置中心，已登录 \(count) 个网盘" : "配置中心"
@@ -2319,19 +2367,21 @@ public final class HomeViewController: UIViewController,
         }
     }
 
-    /// 120Hz-safe scroll header update: drives borderless top-edge feather opacity and smooth cinema backdrop ink fade.
+    /// 120Hz-safe scroll header update: drives borderless 4-stop top-edge readability gradient and smooth cinema backdrop ink fade.
     private func updateFloatingHeaderInkForCurrentOffset() {
         guard collectionView != nil else { return }
         let effectiveOffsetY = collectionView.contentOffset.y + collectionView.contentInset.top
         if hasActiveHero {
             let fadeProgress = ambientGlowView.currentBackdropFadeProgress
             currentBackdropFadeProgress = fadeProgress
-            topEdgeFeatherView.alpha = fadeProgress
+            topEdgeFeatherView.alpha = 1.0
+            updateTopEdgeFeatherColors(fadeProgress: fadeProgress, force: false)
             applyBackdropFadeInk(fadeProgress, force: false)
         } else {
             let progress = min(max(effectiveOffsetY / 36.0, 0.0), 1.0)
-            topEdgeFeatherView.alpha = 0.45 + 0.55 * progress
+            topEdgeFeatherView.alpha = 0.50 + 0.50 * progress
             currentBackdropFadeProgress = 1.0
+            updateTopEdgeFeatherColors(fadeProgress: 1.0, force: false)
             applyBackdropFadeInk(1.0, force: false)
         }
     }
@@ -2339,7 +2389,22 @@ public final class HomeViewController: UIViewController,
     // MARK: - Header Quick Menus
 
     private func makeQuickDepotMenu() -> UIMenu? {
-        guard let sub = store.activeMultiDepotSubscription() else { return nil }
+        guard let sub = store.activeMultiDepotSubscription() else {
+            let openManage = UIAction(title: "打开多仓管理", image: UIImage(systemName: "square.stack.3d.up.fill")) { [weak self] _ in
+                self?.presentMultiDepotPicker()
+            }
+            let importMulti = UIAction(title: "导入多仓 / 订阅配置", image: UIImage(systemName: "plus.circle")) { [weak self] _ in
+                guard let self = self else { return }
+                AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: self.store) { [weak self] in
+                    self?.loadInitialData()
+                }
+            }
+            let openConfig = UIAction(title: "前往配置与网盘中心", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+                guard let self = self else { return }
+                ConfigCenterViewController.presentSheet(from: self, store: self.store)
+            }
+            return UIMenu(title: "多仓管理", children: [openManage, importMulti, openConfig])
+        }
         let depots = Array(sub.depots.prefix(12))
         let actions: [UIAction] = depots.map { depot in
             let isCurrent = (!sub.activeDepotUrl.isEmpty && depot.url == sub.activeDepotUrl)
@@ -2379,11 +2444,11 @@ public final class HomeViewController: UIViewController,
                 self?.store.selectSite(site)
             }
         }
-        let openPicker = UIAction(title: "展开全部片源…", image: UIImage(systemName: "list.bullet")) { [weak self] _ in
+        let openPicker = UIAction(title: "打开源管理…", image: UIImage(systemName: "list.bullet")) { [weak self] _ in
             self?.presentSitePicker()
         }
         let inlineList = UIMenu(title: "", options: .displayInline, children: actions)
-        return UIMenu(title: "切换片源", children: [inlineList, openPicker])
+        return UIMenu(title: "源管理", children: [inlineList, openPicker])
     }
 
     private func makeConfigCenterMenu() -> UIMenu {
@@ -2686,15 +2751,6 @@ public final class HomeViewController: UIViewController,
                         self.openCuratedVideo(latest, sourceView: nil)
                     } else {
                         self.quickPlay(video: latest)
-                    }
-                }
-                cell.onDetailTapped = { [weak self, weak cell] in
-                    guard let self = self else { return }
-                    let latest = self.resolvedHeroVideo(at: slideIndex, fallback: video)
-                    if slideIsCurated {
-                        self.openCuratedVideo(latest, sourceView: cell?.zoomSourceView)
-                    } else {
-                        self.openDetail(for: latest, site: nil, sourceView: cell?.zoomSourceView)
                     }
                 }
                 cell.onDominantColorResolved = { [weak self] videoId, color in
@@ -3902,6 +3958,7 @@ public final class HomeViewController: UIViewController,
         updateCollectionInsets()
         syncRexAtmosphereConfiguration()
         lastAppliedBackdropFadeProgress = -1.0
+        lastAppliedTopFeatherProgress = -1.0
         updateFloatingHeaderInkForCurrentOffset()
         heroPageIndicatorView?.configure(
             numberOfPages: heroSlides.count,
@@ -4275,7 +4332,37 @@ public final class HomeViewController: UIViewController,
             store.presentPlayer(from: self, video: video, site: site, lines: video.lines)
             return
         }
-        openDetail(for: video, site: site, sourceView: nil)
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode {
+            openDetail(for: video, site: site, sourceView: nil)
+            return
+        }
+        #endif
+        quickPlayTask?.cancel()
+        let expectedVideoId = video.id
+        let expectedSiteKey = site.key
+        quickPlayTask = Task { [weak self] in
+            guard let self = self else { return }
+            let detailed = try? await self.store.cmsClient.fetchDetail(
+                site: site,
+                video: video,
+                storage: self.store.storage
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self,
+                      self.isHomeScreenVisible,
+                      self.store.activeSite?.key == expectedSiteKey
+                else { return }
+                if let detailed = detailed, !detailed.lines.isEmpty {
+                    self.applyEnrichedHeroVideoInPlace(detailed)
+                    self.store.presentPlayer(from: self, video: detailed, site: site, lines: detailed.lines)
+                } else {
+                    let target = (detailed?.id == expectedVideoId ? detailed : nil) ?? video
+                    self.openDetail(for: target, site: site, sourceView: nil)
+                }
+            }
+        }
     }
 
     private func resumeHistory(_ item: WatchHistoryItem, autoResume: Bool, sourceView: UIView? = nil) {

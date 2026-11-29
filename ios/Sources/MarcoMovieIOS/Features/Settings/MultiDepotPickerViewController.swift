@@ -4,10 +4,203 @@
 import MarcoIOSCore
 import UIKit
 
-/// Native iOS / iPadOS multi-depot warehouse browser supporting unlimited sub-depots,
-/// instant search filtering, single-tap switching, multi-depot merge, and warehouse directory refresh.
+// MARK: - Management Mode Subscription Row Cell
+
+private final class MultiDepotSubscriptionRowCell: UITableViewCell {
+    static let reuseIdentifier = "MultiDepotSubscriptionRowCell"
+
+    private let iconView = UIImageView()
+    private let contentStack = UIStackView()
+    private let headerRow = UIStackView()
+    private let titleLabel = UILabel()
+    private let badgeContainer = UIView()
+    private let badgeLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let actionsRow = UIStackView()
+    private let manageButton = UIButton(type: .system)
+    private let mergeAllButton = UIButton(type: .system)
+
+    var onManageTapped: (() -> Void)?
+    var onMergeAllTapped: (() -> Void)?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = MarcoColors.cardSurface
+        selectionStyle = .default
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        contentView.addSubview(iconView)
+
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.spacing = 6
+        contentStack.alignment = .fill
+        contentView.addSubview(contentStack)
+
+        headerRow.axis = .horizontal
+        headerRow.spacing = 8
+        headerRow.alignment = .center
+
+        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        badgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.applyContinuousCorners(6)
+        badgeContainer.setContentHuggingPriority(.required, for: .horizontal)
+        badgeContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+        badgeLabel.numberOfLines = 1
+        badgeContainer.addSubview(badgeLabel)
+
+        headerRow.addArrangedSubview(titleLabel)
+        headerRow.addArrangedSubview(badgeContainer)
+
+        subtitleLabel.font = MarcoTypography.caption
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 2
+        subtitleLabel.lineBreakMode = .byTruncatingMiddle
+
+        actionsRow.axis = .horizontal
+        actionsRow.spacing = 8
+        actionsRow.alignment = .center
+        actionsRow.isHidden = true
+
+        configurePillButton(
+            manageButton,
+            title: "管理仓库",
+            backgroundColor: MarcoColors.subtleFill,
+            titleColor: MarcoColors.accentTint
+        )
+        manageButton.accessibilityIdentifier = "marco.multidepot.manage_sub_button"
+        manageButton.addTarget(self, action: #selector(handleManageTapped), for: .touchUpInside)
+
+        configurePillButton(
+            mergeAllButton,
+            title: "全选合并",
+            backgroundColor: MarcoColors.accentTint,
+            titleColor: .white
+        )
+        mergeAllButton.accessibilityIdentifier = "marco.multidepot.sub_merge_all_button"
+        mergeAllButton.addTarget(self, action: #selector(handleMergeAllTapped), for: .touchUpInside)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        actionsRow.addArrangedSubview(manageButton)
+        actionsRow.addArrangedSubview(mergeAllButton)
+        actionsRow.addArrangedSubview(spacer)
+
+        contentStack.addArrangedSubview(headerRow)
+        contentStack.addArrangedSubview(subtitleLabel)
+        contentStack.addArrangedSubview(actionsRow)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            iconView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+
+            contentStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 11),
+            contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -11),
+
+            badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 3),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -3),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 7),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -7),
+
+            manageButton.heightAnchor.constraint(equalToConstant: 28),
+            mergeAllButton.heightAnchor.constraint(equalToConstant: 28),
+        ])
+    }
+
+    private func configurePillButton(
+        _ button: UIButton,
+        title: String,
+        backgroundColor: UIColor,
+        titleColor: UIColor
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(titleColor, for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        button.backgroundColor = backgroundColor
+        button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        button.applyContinuousCorners(14)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    func configure(subscription: SubscriptionEntry, isBusy: Bool) {
+        let isMulti = !subscription.depots.isEmpty
+        let iconName = isMulti ? "square.stack.3d.up.fill" : "doc.text.fill"
+        let iconTint = isMulti ? MarcoColors.accentTint : MarcoColors.secondaryText
+        iconView.image = MarcoSymbols.image(iconName, pointSize: 18, weight: .semibold, hierarchicalColor: iconTint)
+        iconView.tintColor = iconTint
+
+        titleLabel.text = subscription.name
+        titleLabel.textColor = subscription.enabled ? MarcoColors.primaryText : MarcoColors.secondaryText
+
+        if isMulti {
+            badgeLabel.text = "多仓 \(subscription.depots.count) 仓"
+            badgeLabel.textColor = MarcoColors.accentTint
+            badgeContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        } else {
+            badgeLabel.text = "单仓"
+            badgeLabel.textColor = MarcoColors.secondaryText
+            badgeContainer.backgroundColor = MarcoColors.subtleFill
+        }
+
+        let enabledSuffix = subscription.enabled ? "" : " · 已停用"
+        if isMulti {
+            let activeName = subscription.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let activeLabel = activeName.isEmpty ? "默认仓库" : activeName
+            subtitleLabel.text = "当前：\(activeLabel) · \(subscription.siteCount) 站点 / \(subscription.liveCount) 直播\(enabledSuffix)"
+        } else {
+            let cleanUrl = subscription.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stats = "\(subscription.siteCount) 站点 / \(subscription.liveCount) 直播\(enabledSuffix)"
+            subtitleLabel.text = cleanUrl.isEmpty ? stats : "\(stats)\n\(cleanUrl)"
+        }
+
+        actionsRow.isHidden = !isMulti
+        manageButton.isEnabled = !isBusy
+        mergeAllButton.isHidden = subscription.depots.count < 2
+        mergeAllButton.isEnabled = !isBusy
+        accessoryType = isMulti ? .none : .disclosureIndicator
+    }
+
+    @objc private func handleManageTapped() {
+        MarcoHaptics.selection()
+        onManageTapped?()
+    }
+
+    @objc private func handleMergeAllTapped() {
+        MarcoHaptics.medium()
+        onMergeAllTapped?()
+    }
+}
+
+/// Native iOS / iPadOS multi-depot warehouse browser & management sheet supporting unlimited sub-depots,
+/// instant search filtering, single-tap switching, multi-depot merge, warehouse directory refresh,
+/// and single-depot / unimported multi-depot management mode.
 public final class MultiDepotPickerViewController: MarcoBaseSettingsTableController, UISearchResultsUpdating {
-    private var subscription: SubscriptionEntry
+    private var subscription: SubscriptionEntry?
+    private let startedInManagementMode: Bool
     private var searchQuery: String = ""
     private var isMultiSelectMode: Bool = false
     private var selectedUrls = Set<String>()
@@ -17,6 +210,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     private var activeTask: Task<Void, Never>?
     private let dismissOnSwitch: Bool
     private let onDepotUpdated: ((SubscriptionEntry) -> Void)?
+    private let onManagementUpdated: (() -> Void)?
 
     private let searchController = UISearchController(searchResultsController: nil)
 
@@ -26,13 +220,30 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         onDepotUpdated: ((SubscriptionEntry) -> Void)? = nil
     ) {
         self.subscription = subscription
+        self.startedInManagementMode = false
         self.dismissOnSwitch = dismissOnSwitch
         self.onDepotUpdated = onDepotUpdated
-        super.init(pageTitle: "切换子仓库")
+        self.onManagementUpdated = nil
+        super.init(pageTitle: "切换子仓库", store: .shared)
+    }
+
+    public init(
+        store: AppStateStore,
+        subscription: SubscriptionEntry?,
+        dismissOnSwitch: Bool = true,
+        onManagementUpdated: (() -> Void)? = nil
+    ) {
+        self.subscription = subscription
+        self.startedInManagementMode = (subscription == nil)
+        self.dismissOnSwitch = dismissOnSwitch
+        self.onDepotUpdated = nil
+        self.onManagementUpdated = onManagementUpdated
+        super.init(pageTitle: subscription == nil ? "多仓管理" : "切换子仓库", store: store)
     }
 
     deinit {
         activeTask?.cancel()
+        NotificationCenter.default.removeObserver(self)
     }
 
     /// Presents the picker in an adaptive iPad `.formSheet` or iPhone iOS 15+ detent sheet
@@ -47,6 +258,35 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             dismissOnSwitch: true,
             onDepotUpdated: onUpdated
         )
+        presentAdaptiveSheet(picker, from: presenter)
+    }
+
+    /// Unified multi-depot management entrypoint: opens the active multi-depot switcher directly
+    /// if a multi-depot subscription is active, or opens the `"多仓管理"` panel when single-depot / unimported.
+    public static func presentManagementSheet(
+        from presenter: UIViewController,
+        store: AppStateStore = .shared,
+        onUpdated: (() -> Void)? = nil
+    ) {
+        if let activeSub = store.activeMultiDepotSubscription() {
+            MultiDepotPickerViewController.presentSheet(from: presenter, subscription: activeSub) { _ in
+                onUpdated?()
+            }
+            return
+        }
+        let picker = MultiDepotPickerViewController(
+            store: store,
+            subscription: nil,
+            dismissOnSwitch: true,
+            onManagementUpdated: onUpdated
+        )
+        presentAdaptiveSheet(picker, from: presenter)
+    }
+
+    private static func presentAdaptiveSheet(
+        _ picker: MultiDepotPickerViewController,
+        from presenter: UIViewController
+    ) {
         let host = MarcoModalPresenter.topPresenter(from: presenter)
         let nav = UINavigationController(rootViewController: picker)
         nav.overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
@@ -72,27 +312,111 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     public override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
+        tableView.register(
+            MultiDepotSubscriptionRowCell.self,
+            forCellReuseIdentifier: MultiDepotSubscriptionRowCell.reuseIdentifier
+        )
+
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
-        searchController.searchBar.placeholder = "搜索子仓库名称或地址（共 \(subscription.depots.count) 个）"
-        navigationItem.searchController = searchController
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
 
+        applyCurrentModeChrome()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleStoreStateChanged),
+            name: .marcoStateDidChange,
+            object: nil
+        )
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if isManagementMode && !isBusyGlobal {
+            tableView.reloadData()
+        }
+    }
+
+    private var isManagementMode: Bool {
+        subscription == nil
+    }
+
+    private func visibleSubscriptions() -> [SubscriptionEntry] {
+        let all = store.storage.subscriptions()
+        if store.isPrivacySpaceUnlocked {
+            return all
+        }
+        return all.filter { !$0.isEffectivelyPrivate }
+    }
+
+    private func applyCurrentModeChrome() {
+        if let sub = subscription {
+            title = "切换子仓库"
+            navigationItem.title = "切换子仓库"
+            searchController.searchBar.placeholder = "搜索子仓库名称或地址（共 \(sub.depots.count) 个）"
+            navigationItem.searchController = searchController
+        } else {
+            title = "多仓管理"
+            navigationItem.title = "多仓管理"
+            searchQuery = ""
+            isMultiSelectMode = false
+            selectedUrls.removeAll()
+            if searchController.isActive {
+                searchController.isActive = false
+            }
+            searchController.searchBar.text = nil
+            navigationItem.searchController = nil
+        }
         rebuildNavBarItems()
     }
 
+    private func enterDepotListMode(for target: SubscriptionEntry, autoMergeAll: Bool = false) {
+        subscription = target
+        searchQuery = ""
+        isMultiSelectMode = false
+        selectedUrls.removeAll()
+        applyCurrentModeChrome()
+        tableView.reloadData()
+        if autoMergeAll && target.depots.count >= 2 {
+            handleMergeAllDepots()
+        }
+    }
+
+    private func exitDepotListMode() {
+        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        subscription = nil
+        applyCurrentModeChrome()
+        tableView.reloadData()
+    }
+
+    @objc private func handleStoreStateChanged() {
+        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        if let currentSub = subscription {
+            if let latest = store.storage.subscriptions().first(where: { $0.id == currentSub.id }) {
+                subscription = latest
+            }
+            applyCurrentModeChrome()
+            tableView.reloadData()
+        } else {
+            tableView.reloadData()
+        }
+    }
+
     private var filteredDepots: [CmsDepot] {
+        guard let sub = subscription else { return [] }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return subscription.depots }
-        return subscription.depots.filter {
+        guard !q.isEmpty else { return sub.depots }
+        return sub.depots.filter {
             $0.name.lowercased().contains(q) || $0.url.lowercased().contains(q)
         }
     }
 
     private var selectAllTargetDepots: [CmsDepot] {
+        guard let sub = subscription else { return [] }
         let filtered = filteredDepots
-        return filtered.isEmpty ? subscription.depots : filtered
+        return filtered.isEmpty ? sub.depots : filtered
     }
 
     private var areAllTargetDepotsSelected: Bool {
@@ -103,25 +427,36 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     private func isActiveDepot(_ depot: CmsDepot) -> Bool {
-        let activeUrl = subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sub = subscription else { return false }
+        let activeUrl = sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !activeUrl.isEmpty && depot.url == activeUrl {
             return true
         }
-        let activeName = subscription.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeName = sub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
         return !activeName.isEmpty && depot.name == activeName
     }
 
     private func rebuildNavBarItems() {
-        if presentingViewController != nil && navigationController?.viewControllers.first === self {
-            let leftItem = UIBarButtonItem(
-                title: isMultiSelectMode ? "取消多选" : "关闭",
-                style: .plain,
-                target: self,
-                action: #selector(handleLeftBarTapped)
-            )
-            leftItem.isEnabled = !isBusyGlobal || !isMultiSelectMode
-            navigationItem.leftBarButtonItem = leftItem
-        } else if isMultiSelectMode {
+        if isManagementMode {
+            if presentingViewController != nil && navigationController?.viewControllers.first === self {
+                let closeItem = UIBarButtonItem(
+                    title: "关闭",
+                    style: .plain,
+                    target: self,
+                    action: #selector(handleLeftBarTapped)
+                )
+                closeItem.isEnabled = !isBusyGlobal
+                navigationItem.leftBarButtonItem = closeItem
+            } else {
+                navigationItem.leftBarButtonItem = nil
+            }
+            navigationItem.rightBarButtonItems = nil
+            return
+        }
+
+        guard let sub = subscription else { return }
+
+        if isMultiSelectMode {
             let cancelMulti = UIBarButtonItem(
                 title: "取消多选",
                 style: .plain,
@@ -130,6 +465,24 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             )
             cancelMulti.isEnabled = !isBusyGlobal
             navigationItem.leftBarButtonItem = cancelMulti
+        } else if startedInManagementMode {
+            let backItem = UIBarButtonItem(
+                title: "返回多仓",
+                style: .plain,
+                target: self,
+                action: #selector(handleLeftBarTapped)
+            )
+            backItem.isEnabled = !isBusyGlobal && busyDepotUrl == nil
+            navigationItem.leftBarButtonItem = backItem
+        } else if presentingViewController != nil && navigationController?.viewControllers.first === self {
+            let closeItem = UIBarButtonItem(
+                title: "关闭",
+                style: .plain,
+                target: self,
+                action: #selector(handleLeftBarTapped)
+            )
+            closeItem.isEnabled = !isBusyGlobal || !isMultiSelectMode
+            navigationItem.leftBarButtonItem = closeItem
         } else {
             navigationItem.leftBarButtonItem = nil
         }
@@ -155,7 +508,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             navigationItem.rightBarButtonItems = [mergeBtn, toggleAllBtn]
         } else {
             var items: [UIBarButtonItem] = []
-            if subscription.depots.count >= 2 {
+            if sub.depots.count >= 2 {
                 let multiBtn = UIBarButtonItem(
                     title: "多选合并",
                     style: .plain,
@@ -165,7 +518,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
                 multiBtn.isEnabled = !isBusyGlobal && busyDepotUrl == nil
                 items.append(multiBtn)
             }
-            if !subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !sub.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let refreshBtn = UIBarButtonItem(
                     image: MarcoSymbols.image("arrow.clockwise", pointSize: 15, weight: .medium),
                     style: .plain,
@@ -181,29 +534,37 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     private func syncSubscriptionFromStore() {
-        if let latest = AppStateStore.shared.storage.subscriptions().first(where: { $0.id == subscription.id }) {
+        guard let sub = subscription else {
+            rebuildNavBarItems()
+            tableView.reloadData()
+            return
+        }
+        if let latest = store.storage.subscriptions().first(where: { $0.id == sub.id }) {
             subscription = latest
         }
-        searchController.searchBar.placeholder = "搜索子仓库名称或地址（共 \(subscription.depots.count) 个）"
+        let count = subscription?.depots.count ?? 0
+        searchController.searchBar.placeholder = "搜索子仓库名称或地址（共 \(count) 个）"
         rebuildNavBarItems()
         tableView.reloadData()
     }
 
     private func summarySubtitleText() -> String {
-        let activeText = subscription.activeDepotName.isEmpty ? "默认仓库" : subscription.activeDepotName
-        let whText = subscription.warehouseUrl.isEmpty ? subscription.url : subscription.warehouseUrl
+        guard let sub = subscription else { return "" }
+        let activeText = sub.activeDepotName.isEmpty ? "默认仓库" : sub.activeDepotName
+        let whText = sub.warehouseUrl.isEmpty ? sub.url : sub.warehouseUrl
         let statusPrefix: String
         if isBusyGlobal, let progress = mergeProgressText, !progress.isEmpty {
             statusPrefix = progress
         } else if isBusyGlobal {
             statusPrefix = "正在同步多仓…"
         } else {
-            statusPrefix = "当前：\(activeText)（\(subscription.siteCount) 站点 / \(subscription.liveCount) 直播）"
+            statusPrefix = "当前：\(activeText)（\(sub.siteCount) 站点 / \(sub.liveCount) 直播）"
         }
         return "\(statusPrefix)\n\(whText)"
     }
 
     private func updateSummaryProgressRowInPlace() {
+        guard !isManagementMode else { return }
         let summaryIndexPath = IndexPath(row: 0, section: 0)
         if let cell = tableView.cellForRow(at: summaryIndexPath) {
             cell.detailTextLabel?.text = summarySubtitleText()
@@ -222,15 +583,19 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             tableView.reloadData()
             return
         }
+        if startedInManagementMode && !isManagementMode {
+            exitDepotListMode()
+            return
+        }
         dismiss(animated: true)
     }
 
     @objc private func handleEnterMultiSelect() {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        guard let sub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
         MarcoHaptics.selection()
         isMultiSelectMode = true
         selectedUrls.removeAll()
-        if let active = subscription.depots.first(where: { isActiveDepot($0) }) {
+        if let active = sub.depots.first(where: { isActiveDepot($0) }) {
             selectedUrls.insert(active.url)
         }
         rebuildNavBarItems()
@@ -238,7 +603,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     @objc private func handleToggleSelectAll() {
-        guard !isBusyGlobal else { return }
+        guard !isManagementMode, !isBusyGlobal else { return }
         MarcoHaptics.selection()
         let targetUrls = Set(selectAllTargetDepots.map(\.url))
         if targetUrls.isSubset(of: selectedUrls) {
@@ -251,14 +616,14 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     @objc private func handleMergeAllDepots() {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
-        let allDepots = subscription.depots
+        guard let sub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
+        let allDepots = sub.depots
         guard allDepots.count >= 2 else { return }
         executeDepotMerge(allDepots, isMergeAll: true)
     }
 
     @objc private func handleRefreshDirectory() {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        guard let currentSub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
         MarcoHaptics.selection()
         isBusyGlobal = true
         mergeProgressText = "正在刷新多仓目录…"
@@ -269,12 +634,13 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         activeTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let updated = try await AppStateStore.shared.refreshSubscription(self.subscription)
+                let updated = try await self.store.refreshSubscription(currentSub)
                 self.subscription = updated
                 self.isBusyGlobal = false
                 self.mergeProgressText = nil
                 self.syncSubscriptionFromStore()
                 self.onDepotUpdated?(updated)
+                self.onManagementUpdated?()
                 MarcoHaptics.success()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -288,8 +654,8 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     @objc private func handleConfirmMerge() {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
-        let chosen = subscription.depots.filter { selectedUrls.contains($0.url) }
+        guard let sub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
+        let chosen = sub.depots.filter { selectedUrls.contains($0.url) }
         guard chosen.count >= 2 else {
             showMessage(title: "请至少选择 2 个子仓库", message: "勾选 2 个及以上子仓库即可合并并自动按仓库分组。")
             return
@@ -298,7 +664,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     private func executeDepotMerge(_ depots: [CmsDepot], isMergeAll: Bool) {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        guard let currentSub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
         let requestedCount = depots.count
         MarcoHaptics.medium()
         isBusyGlobal = true
@@ -310,9 +676,9 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         activeTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let updated = try await AppStateStore.shared.mergeDepots(
+                let updated = try await self.store.mergeDepots(
                     depots,
-                    for: self.subscription
+                    for: currentSub
                 ) { [weak self] done, total, name in
                     Task { @MainActor [weak self] in
                         guard let self = self, self.isBusyGlobal else { return }
@@ -329,6 +695,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
                 self.selectedUrls.removeAll()
                 self.syncSubscriptionFromStore()
                 self.onDepotUpdated?(updated)
+                self.onManagementUpdated?()
                 MarcoHaptics.success()
 
                 let activeSummary = updated.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -354,7 +721,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     private func switchToDepot(_ depot: CmsDepot) {
-        guard !isBusyGlobal && busyDepotUrl == nil else { return }
+        guard let currentSub = subscription, !isBusyGlobal && busyDepotUrl == nil else { return }
         MarcoHaptics.selection()
         busyDepotUrl = depot.url
         rebuildNavBarItems()
@@ -364,11 +731,12 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         activeTask = Task { [weak self] in
             guard let self = self else { return }
             do {
-                let updated = try await AppStateStore.shared.switchDepot(depot, for: self.subscription)
+                let updated = try await self.store.switchDepot(depot, for: currentSub)
                 self.subscription = updated
                 self.busyDepotUrl = nil
                 self.syncSubscriptionFromStore()
                 self.onDepotUpdated?(updated)
+                self.onManagementUpdated?()
                 MarcoHaptics.success()
                 if self.dismissOnSwitch {
                     self.dismiss(animated: true)
@@ -386,9 +754,82 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         }
     }
 
+    private func openImportSubscriptionSheet() {
+        MarcoHaptics.selection()
+        AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: store) { [weak self] in
+            guard let self = self else { return }
+            self.onManagementUpdated?()
+            if let multiSub = self.store.activeMultiDepotSubscription() {
+                self.enterDepotListMode(for: multiSub)
+            } else {
+                self.tableView.reloadData()
+            }
+        }
+    }
+
+    private func openConfigCenter() {
+        MarcoHaptics.selection()
+        ConfigCenterViewController.presentSheet(from: self, store: store)
+    }
+
+    private func refreshSingleDepotSubscription(_ sub: SubscriptionEntry) {
+        guard !isBusyGlobal else { return }
+        MarcoHaptics.selection()
+        isBusyGlobal = true
+        rebuildNavBarItems()
+        tableView.reloadData()
+
+        activeTask?.cancel()
+        activeTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let updated = try await self.store.refreshSubscription(sub)
+                self.isBusyGlobal = false
+                self.onManagementUpdated?()
+                MarcoHaptics.success()
+                if !updated.depots.isEmpty {
+                    self.enterDepotListMode(for: updated)
+                } else {
+                    self.rebuildNavBarItems()
+                    self.tableView.reloadData()
+                    self.showMessage(
+                        title: "订阅已刷新",
+                        message: "「\(updated.name)」当前为单仓订阅，共 \(updated.siteCount) 个站点 / \(updated.liveCount) 条直播源。"
+                    )
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isBusyGlobal = false
+                self.rebuildNavBarItems()
+                self.tableView.reloadData()
+                self.showMessage(title: "刷新订阅失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func presentSingleDepotOptions(for sub: SubscriptionEntry, sourceCell: UITableViewCell?) {
+        let sheet = UIAlertController(
+            title: sub.name,
+            message: "当前订阅为单仓配置（\(sub.siteCount) 站点 / \(sub.liveCount) 直播），不包含多仓子仓库列表。",
+            preferredStyle: .actionSheet
+        )
+        if !sub.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sheet.addAction(UIAlertAction(title: "刷新此订阅", style: .default) { [weak self] _ in
+                self?.refreshSingleDepotSubscription(sub)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "导入多仓 / 订阅配置", style: .default) { [weak self] _ in
+            self?.openImportSubscriptionSheet()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorActionSheet(sheet, to: sourceCell)
+        present(sheet, animated: true)
+    }
+
     // MARK: - UISearchResultsUpdating
 
     public func updateSearchResults(for searchController: UISearchController) {
+        guard !isManagementMode else { return }
         searchQuery = searchController.searchBar.text ?? ""
         if isMultiSelectMode {
             rebuildNavBarItems()
@@ -398,22 +839,43 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
 
     // MARK: - UITableViewDataSource & Delegate
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    public override func numberOfSections(in tableView: UITableView) -> Int {
+        isManagementMode ? 3 : 2
+    }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        if isManagementMode {
+            switch section {
+            case 0:
+                return "快捷操作"
+            case 1:
+                let count = visibleSubscriptions().count
+                return count > 0 ? "已导入订阅（共 \(count) 个）" : "已导入订阅"
+            default:
+                return "多仓与合并说明"
+            }
+        }
+
         if section == 0 {
             return "多仓订阅信息"
         }
+        let totalDepots = subscription?.depots.count ?? 0
         let filtered = filteredDepots
         if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return isMultiSelectMode
                 ? "勾选 2 个及以上子仓库合并（共 \(filtered.count) 个）"
                 : "全部子仓库（共 \(filtered.count) 个）"
         }
-        return "搜索结果（\(filtered.count) / \(subscription.depots.count)）"
+        return "搜索结果（\(filtered.count) / \(totalDepots)）"
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if isManagementMode {
+            if section == 1 {
+                return "点击多仓订阅即可进入子仓库切换与全选合并界面；也可随时导入新的多仓配置。"
+            }
+            return nil
+        }
         if section == 1 {
             return "若某个上游子仓库临时失效或超时，系统会自动跳过并保留可用线路，您可以随时切换其他子仓库、点击「一键全选合并」或使用「多选合并」。"
         }
@@ -421,13 +883,25 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if isManagementMode {
+            switch section {
+            case 0:
+                return 2
+            case 1:
+                return max(visibleSubscriptions().count, 1)
+            default:
+                return 1
+            }
+        }
         if section == 0 {
-            return subscription.depots.count >= 2 ? 2 : 1
+            let depotCount = subscription?.depots.count ?? 0
+            return depotCount >= 2 ? 2 : 1
         }
         return max(filteredDepots.count, 1)
     }
 
     private func makeMergeAllActionCell() -> UITableViewCell {
+        let depotCount = subscription?.depots.count ?? 0
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
         cell.selectionStyle = .none
@@ -436,8 +910,8 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityIdentifier = "marco.multidepot.merge_all_button"
         let title = isBusyGlobal
-            ? "正在并发合并（共 \(subscription.depots.count) 仓）…"
-            : "一键全选合并（共 \(subscription.depots.count) 仓）"
+            ? "正在并发合并（共 \(depotCount) 仓）…"
+            : "一键全选合并（共 \(depotCount) 仓）"
         button.setTitle(title, for: .normal)
         button.setImage(
             MarcoSymbols.image("square.stack.3d.up.fill", pointSize: 15, weight: .semibold, hierarchicalColor: .white),
@@ -471,12 +945,19 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if isManagementMode {
+            return makeManagementCell(tableView: tableView, indexPath: indexPath)
+        }
+        guard let sub = subscription else {
+            return makeValueCell(title: "未选择多仓订阅")
+        }
+
         if indexPath.section == 0 {
-            if indexPath.row == 1 && subscription.depots.count >= 2 {
+            if indexPath.row == 1 && sub.depots.count >= 2 {
                 return makeMergeAllActionCell()
             }
             let cell = makeSubtitleCell(
-                title: "\(subscription.name) · \(subscription.depots.count) 仓",
+                title: "\(sub.name) · \(sub.depots.count) 仓",
                 subtitle: summarySubtitleText()
             )
             cell.detailTextLabel?.numberOfLines = 4
@@ -530,8 +1011,106 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         return cell
     }
 
+    private func makeManagementCell(tableView: UITableView, indexPath: IndexPath) -> UITableViewCell {
+        switch indexPath.section {
+        case 0:
+            if indexPath.row == 0 {
+                let cell = makeSubtitleCell(
+                    title: "导入多仓 / 订阅配置",
+                    subtitle: "支持多仓目录链接、单仓 JSON 订阅及本地配置",
+                    accessory: .disclosureIndicator
+                )
+                cell.imageView?.image = MarcoSymbols.image(
+                    "plus.circle.fill",
+                    pointSize: 20,
+                    weight: .semibold,
+                    hierarchicalColor: MarcoColors.accentTint
+                )
+                cell.accessibilityIdentifier = "marco.multidepot.import_action"
+                return cell
+            }
+            let cell = makeSubtitleCell(
+                title: "前往配置与网盘中心",
+                subtitle: "管理个人网盘授权、优先级排序与局域网配置快传",
+                accessory: .disclosureIndicator
+            )
+            cell.imageView?.image = MarcoSymbols.image(
+                "slider.horizontal.3",
+                pointSize: 18,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.accentTint
+            )
+            cell.accessibilityIdentifier = "marco.multidepot.config_center_action"
+            return cell
+
+        case 1:
+            let subs = visibleSubscriptions()
+            if subs.isEmpty {
+                let cell = makeSubtitleCell(
+                    title: "暂未导入多仓或订阅配置",
+                    subtitle: "点击上方「导入多仓 / 订阅配置」即可添加多仓目录或单仓订阅。"
+                )
+                cell.textLabel?.textColor = MarcoColors.secondaryText
+                cell.selectionStyle = .none
+                return cell
+            }
+            let sub = subs[indexPath.row]
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: MultiDepotSubscriptionRowCell.reuseIdentifier,
+                for: indexPath
+            ) as! MultiDepotSubscriptionRowCell
+            cell.configure(subscription: sub, isBusy: isBusyGlobal)
+            cell.onManageTapped = { [weak self] in
+                self?.enterDepotListMode(for: sub, autoMergeAll: false)
+            }
+            cell.onMergeAllTapped = { [weak self] in
+                self?.enterDepotListMode(for: sub, autoMergeAll: true)
+            }
+            return cell
+
+        default:
+            let cell = makeSubtitleCell(
+                title: "什么是多仓与全选合并？",
+                subtitle: "• 多仓订阅包含多个独立子仓库线路，导入后可在此快速搜索与切换子仓库。\n• 开启「一键全选合并」或「多选合并」后，客户端会并发拉取所选子仓、自动跳过失效或超时线路，并按仓库名称自动分组。\n• 若当前仅有单仓订阅，也可随时导入多仓链接，或通过配置中心管理网盘账号。"
+            )
+            cell.imageView?.image = MarcoSymbols.image(
+                "info.circle",
+                pointSize: 18,
+                weight: .medium,
+                hierarchicalColor: MarcoColors.secondaryText
+            )
+            cell.selectionStyle = .none
+            return cell
+        }
+    }
+
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+
+        if isManagementMode {
+            switch indexPath.section {
+            case 0:
+                if indexPath.row == 0 {
+                    openImportSubscriptionSheet()
+                } else {
+                    openConfigCenter()
+                }
+            case 1:
+                let subs = visibleSubscriptions()
+                guard indexPath.row < subs.count else { return }
+                let sub = subs[indexPath.row]
+                if !sub.depots.isEmpty {
+                    MarcoHaptics.selection()
+                    enterDepotListMode(for: sub, autoMergeAll: false)
+                } else {
+                    presentSingleDepotOptions(for: sub, sourceCell: tableView.cellForRow(at: indexPath))
+                }
+            default:
+                break
+            }
+            return
+        }
+
         guard indexPath.section == 1 else { return }
         let depots = filteredDepots
         guard indexPath.row < depots.count else { return }

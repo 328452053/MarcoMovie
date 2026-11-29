@@ -65,9 +65,11 @@ public enum SimulatorDemoFixtures {
                 id: "demo_line_4k",
                 name: "4K HDR 原画直出",
                 episodes: (1...10).map { ep in
-                    CmsEpisode(
-                        name: "第\(String(format: "%02d", ep))集",
-                        url: "demo://stellar-horizon/4k/ep-\(ep).m3u8"
+                    let epNum = String(format: "%02d", ep)
+                    return CmsEpisode(
+                        name: "第\(epNum)集",
+                        url: "demo://stellar-horizon/4k/ep-\(ep).m3u8",
+                        originalFileName: "Stellar.Horizon.S01E\(epNum).2160p.WEB-DL.DV.Atmos.mkv"
                     )
                 }
             ),
@@ -75,9 +77,11 @@ public enum SimulatorDemoFixtures {
                 id: "demo_line_1080",
                 name: "1080P 极速线路",
                 episodes: (1...10).map { ep in
-                    CmsEpisode(
-                        name: "第\(String(format: "%02d", ep))集",
-                        url: "demo://stellar-horizon/1080p/ep-\(ep).m3u8"
+                    let epNum = String(format: "%02d", ep)
+                    return CmsEpisode(
+                        name: "第\(epNum)集",
+                        url: "demo://stellar-horizon/1080p/ep-\(ep).m3u8",
+                        originalFileName: "Stellar.Horizon.S01E\(epNum).1080p.WEB-DL.H265.mp4"
                     )
                 }
             ),

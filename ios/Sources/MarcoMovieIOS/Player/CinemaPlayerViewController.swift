@@ -16,6 +16,13 @@ import UIKit
 import MarcoNativeBridges
 #endif
 
+// MARK: - Presentation Mode Contract
+
+public enum CinemaPresentationMode: String, Sendable {
+    case landscapeCinema
+    case portraitCinema
+}
+
 // MARK: - Public Launch Context Contract
 
 public struct CinemaPlayerLaunchContext {
@@ -34,6 +41,7 @@ public struct CinemaPlayerLaunchContext {
     public let liveFlatChannels: [LiveChannel]
     public let liveChannelIndex: Int
     public let liveEpgUrls: [String]
+    public let initialPresentationMode: CinemaPresentationMode
 
     public init(
         video: CmsVideo,
@@ -50,7 +58,8 @@ public struct CinemaPlayerLaunchContext {
         demoPreviewMode: Bool = false,
         liveFlatChannels: [LiveChannel] = [],
         liveChannelIndex: Int = 0,
-        liveEpgUrls: [String] = []
+        liveEpgUrls: [String] = [],
+        initialPresentationMode: CinemaPresentationMode = .landscapeCinema
     ) {
         self.video = video
         self.site = site
@@ -67,6 +76,7 @@ public struct CinemaPlayerLaunchContext {
         self.liveFlatChannels = liveFlatChannels
         self.liveChannelIndex = max(0, liveChannelIndex)
         self.liveEpgUrls = liveEpgUrls
+        self.initialPresentationMode = initialPresentationMode
     }
 }
 
@@ -98,6 +108,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private let danmuService: DanmuService
     private let castService: CastService
     private let onPlaybackStateChanged: ((Int, Int, Int64, Int64) -> Void)?
+    private let onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)?
+
+    private let playbackSession: MarcoSharedPlaybackSession
+    private let receivedExternalSharedSession: Bool
+    private var shouldPreserveSharedSessionOnDismiss = false
+
+    public private(set) var presentationMode: CinemaPresentationMode
 
     private var lines: [CmsLine]
     private var currentLineIndex: Int
@@ -110,20 +127,40 @@ public final class CinemaPlayerViewController: UIViewController,
     private var liveEpgTask: Task<Void, Never>?
     private var liveEpgTimer: Timer?
 
-    // MARK: Dual Engines & Proxies
+    // MARK: Shared Dual Engines & Proxies
 
-    private let avLayerView = MarcoAvPlayerLayerView()
-    private let avEngine = MarcoAvPlayerEngine()
-    private let mpvMetalView = MarcoMpvMetalView()
+    private var avLayerView: MarcoAvPlayerLayerView { playbackSession.avLayerView }
+    private var avEngine: MarcoAvPlayerEngine { playbackSession.avEngine }
+    private var mpvMetalView: MarcoMpvMetalView { playbackSession.mpvMetalView }
+    private var headerProxy: LocalHeaderProxyServer { playbackSession.headerProxy }
+    private var rangeProxy: NetdiskRangeProxyServer { playbackSession.rangeProxy }
+
+    private var activeOfflineHlsLease: OfflineHlsLease? {
+        get { playbackSession.activeOfflineHlsLease }
+        set { playbackSession.activeOfflineHlsLease = newValue }
+    }
+    private var activeHeaderProxySessionId: String? {
+        get { playbackSession.activeHeaderProxySessionId }
+        set { playbackSession.activeHeaderProxySessionId = newValue }
+    }
+    private var activeRangeProxyResourceId: String? {
+        get { playbackSession.activeRangeProxyResourceId }
+        set { playbackSession.activeRangeProxyResourceId = newValue }
+    }
+    private var activeDecoderTier: IosDecoderTier {
+        get { playbackSession.activeDecoderTier }
+        set { playbackSession.activeDecoderTier = newValue }
+    }
+    private var fallbackEscalator: SilentFallbackEscalator? {
+        get { playbackSession.fallbackEscalator }
+        set { playbackSession.fallbackEscalator = newValue }
+    }
+
     private let danmakuView = DanmakuMetalLayerView()
+    private var danmakuConstraints: [NSLayoutConstraint] = []
     private var danmakuTopConstraint: NSLayoutConstraint?
+    private var subtitleConstraints: [NSLayoutConstraint] = []
     private let demoBackdropView = CinemaDemoBackdropView()
-
-    private let headerProxy = LocalHeaderProxyServer()
-    private let rangeProxy = NetdiskRangeProxyServer()
-    private var activeOfflineHlsLease: OfflineHlsLease?
-    private var activeHeaderProxySessionId: String?
-    private var activeRangeProxyResourceId: String?
 
     private var activeEngineMode: IosPlaybackEngineMode = .avplayer
     private var activeAdaptivePlan: AdaptivePlaybackPlan?
@@ -132,14 +169,15 @@ public final class CinemaPlayerViewController: UIViewController,
     private var currentOriginalStreamURL: String = ""
     private var currentResolvedHeaders: [String: String] = [:]
     private var currentResolutionBadge: String = ""
-    private var hasFallbackOccurredForCurrentLoad = false
     private var hasSniffedFallbackForCurrentLoad = false
+    private var isEscalatingSilently = false
 
     // MARK: Playback & Settings State
 
     private var isPlaying = false
     private var isBuffering = false
     private var isScrubbing = false
+    private var scrubStartPositionMs: Int64 = 0
     private var currentPositionMs: Int64 = 0
     private var currentDurationMs: Int64 = 0
     private var currentBufferedMs: Int64 = 0
@@ -209,7 +247,18 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: UI Hierarchy
 
+    private let portraitAmbientGlowView = AmbientGlowView()
     private let stageContainer = UIView()
+    private let videoSurfaceHostView = UIView()
+    private var stageTopConstraint: NSLayoutConstraint?
+    private var stageHeightConstraint: NSLayoutConstraint?
+    private let portraitSubtitleDanmakuDeck = UIView()
+    private let portraitToLandscapeButton = CinemaHudPillButton(
+        title: "横屏全屏",
+        symbolName: "arrow.up.left.and.arrow.down.right"
+    )
+    private var lastAppliedPortraitStageSignature: String = ""
+
     private let gestureOverlayView = UIView()
     private let subtitleBackdropView = UIView()
     private let subtitleLabel = UILabel()
@@ -229,17 +278,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let liveStationBadgeView = LiveStationBadgeView(cornerRadius: 7)
     private let titleLabel = UILabel()
 
+    // Top-right Liquid Glass Capsule — STRICTLY 3 buttons (Download / Favorite / Unified Cast)
     private let topRightGlassCapsule = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 20, isInteractive: true)
     private let topRightControlsStack = UIStackView()
-    private let clockLabel = UILabel()
-    private let pipButton = CinemaHudButton(symbolName: "pip.enter", pointSize: 14, diameter: 32)
-    private let airplayContainer = UIView()
-    private lazy var airPlayPickerView: AVRoutePickerView = avEngine.makeAirPlayRoutePickerView(
-        tintColor: .white,
-        activeTintColor: MarcoColors.accentTint
-    )
-    private let castButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 14, diameter: 32)
-    private let moreMenuButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 15, diameter: 32)
+    private let topDownloadButton = CinemaHudButton(symbolName: "arrow.down.circle", pointSize: 15, diameter: 34)
+    private let topFavoriteButton = CinemaHudButton(symbolName: "heart", pointSize: 15, diameter: 34)
+    private let topCastButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 15, diameter: 34)
 
     // Row 2: High-contrast Decoded Spec Badge Bar
     private let specBadgeScrollView = UIScrollView()
@@ -265,12 +309,17 @@ public final class CinemaPlayerViewController: UIViewController,
     private let bufferingIndicator = UIActivityIndicatorView(style: .medium)
     private let bufferingLabel = UILabel()
 
-    // Bottom bar controls (VOD scrubber + Live EPG deck)
+    // Bottom bar controls (Precision VOD scrubber + Live EPG deck)
     private let scrubberContainer = UIView()
     private let elapsedTimeLabel = UILabel()
     private let remainingTimeLabel = UILabel()
     private let bufferedProgressView = UIProgressView(progressViewStyle: .default)
     private let progressSlider = UISlider()
+    private let scrubThumbHaloView = UIView()
+    private var scrubThumbHaloCenterXConstraint: NSLayoutConstraint?
+    private let scrubPreviewBubble = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 14)
+    private let scrubPreviewLabel = UILabel()
+    private var scrubPreviewCenterXConstraint: NSLayoutConstraint?
 
     private let liveEpgDeckView = UIView()
     private let liveEpgTitleLabel = UILabel()
@@ -281,17 +330,18 @@ public final class CinemaPlayerViewController: UIViewController,
     private let bottomActionsStack = UIStackView()
     private let bottomPlayPauseButton = CinemaHudButton(symbolName: "play.fill", pointSize: 13, diameter: 34)
     private let nextEpisodeButton = CinemaHudPillButton(title: "下一集", symbolName: "forward.end.fill")
-    private let speedButton = CinemaHudPillButton(title: "1.0x", symbolName: "speedometer")
-    private let episodesButton = CinemaHudPillButton(title: "选集", symbolName: "list.bullet.rectangle")
-    private let linesButton = CinemaHudPillButton(title: "线路", symbolName: "arrow.triangle.branch")
-    private let danmakuToggleButton = CinemaHudPillButton(title: "弹幕", symbolName: "captions.bubble")
-    private let danmakuSettingsButton = CinemaHudButton(symbolName: "slider.horizontal.3", pointSize: 14, diameter: 34)
-    private let tracksButton = CinemaHudPillButton(title: "音轨/字幕", symbolName: "waveform")
+
+    // Dynamic 14-item VOD toolbar buttons keyed by descriptor ID
+    private var vodToolbarButtonsById: [String: CinemaHudPillButton] = [:]
+    private var renderedVodToolbarItemIds: [String] = []
+
+    // Live TV specific action controls
+    private let linesButton = CinemaHudPillButton(title: "线路", symbolName: "square.3.stack.3d")
     private let prevChannelButton = CinemaHudPillButton(title: "上一台", symbolName: "backward.end.fill")
     private let nextChannelButton = CinemaHudPillButton(title: "下一台", symbolName: "forward.end.fill")
     private let channelListButton = CinemaHudPillButton(title: "频道列表", symbolName: "list.bullet")
     private let liveEpgSheetButton = CinemaHudPillButton(title: "节目单", symbolName: "calendar")
-    private let liveAspectButton = CinemaHudPillButton(title: "适应屏幕", symbolName: "aspectratio")
+    private let liveAspectButton = CinemaHudPillButton(title: "适应屏幕", symbolName: "slider.horizontal.3")
     private let orientationButton = CinemaHudButton(symbolName: "rotate.right", pointSize: 14, diameter: 34)
 
     // Floating Pills & Banners
@@ -325,7 +375,35 @@ public final class CinemaPlayerViewController: UIViewController,
     private let errorTitleLabel = UILabel()
     private let errorDetailLabel = UILabel()
     private let errorRetryButton = MarcoPrimaryButton(title: "重试播放", symbolName: "arrow.clockwise", appearance: .heroWhite)
-    private let errorSwitchLineButton = MarcoSecondaryGlassButton(title: "切换线路", symbolName: "arrow.triangle.branch", tone: .onDarkBackdrop)
+    private let errorSwitchLineButton = MarcoSecondaryGlassButton(title: "切换线路", symbolName: "square.3.stack.3d", tone: .onDarkBackdrop)
+
+    // MARK: - Testing / QA Inspection Hooks
+
+    public var topRightActionIdentifiersForTesting: [String] {
+        topRightControlsStack.arrangedSubviews
+            .filter { !$0.isHidden }
+            .compactMap(\.accessibilityIdentifier)
+    }
+
+    public var renderedToolbarItemIdsForTesting: [String] {
+        renderedVodToolbarItemIds
+    }
+
+    public var isPortraitCinemaModeForTesting: Bool {
+        presentationMode == .portraitCinema
+    }
+
+    public var portraitVideoStageFrameForTesting: CGRect {
+        stageContainer.frame
+    }
+
+    public var sharedPlaybackSessionIdentifierForTesting: ObjectIdentifier {
+        ObjectIdentifier(playbackSession)
+    }
+
+    public func triggerBackButtonForTesting() {
+        handleCloseTapped()
+    }
 
     // MARK: - Initializer
 
@@ -335,7 +413,10 @@ public final class CinemaPlayerViewController: UIViewController,
         storage: IOSStorageManager,
         danmuService: DanmuService,
         castService: CastService,
-        onPlaybackStateChanged: ((Int, Int, Int64, Int64) -> Void)? = nil
+        onPlaybackStateChanged: ((Int, Int, Int64, Int64) -> Void)? = nil,
+        sharedSession: MarcoSharedPlaybackSession? = nil,
+        initialPresentationMode: CinemaPresentationMode? = nil,
+        onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)? = nil
     ) {
         self.context = context
         self.cmsClient = cmsClient
@@ -343,6 +424,7 @@ public final class CinemaPlayerViewController: UIViewController,
         self.danmuService = danmuService
         self.castService = castService
         self.onPlaybackStateChanged = onPlaybackStateChanged
+        self.onReturnToMiniDetail = onReturnToMiniDetail
 
         let resolvedLines = context.lines.isEmpty ? context.video.lines : context.lines
         self.lines = resolvedLines
@@ -360,6 +442,22 @@ public final class CinemaPlayerViewController: UIViewController,
         self.liveEpgUrls = context.liveEpgUrls
         self.currentLiveChannelName = context.liveChannelName
 
+        if let existing = sharedSession {
+            self.playbackSession = existing
+            self.receivedExternalSharedSession = true
+        } else {
+            self.playbackSession = MarcoSharedPlaybackSession(context: context)
+            self.receivedExternalSharedSession = false
+        }
+
+        let resolvedMode = initialPresentationMode ?? context.initialPresentationMode
+        self.presentationMode = context.isLive ? .landscapeCinema : resolvedMode
+        if self.presentationMode == .portraitCinema && UIDevice.current.userInterfaceIdiom != .pad {
+            self.preferredOrientationMask = .portrait
+        } else {
+            self.preferredOrientationMask = .allButUpsideDown
+        }
+
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalPresentationCapturesStatusBarAppearance = true
@@ -371,7 +469,26 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     deinit {
-        teardownAllResources()
+        resolveTask?.cancel()
+        danmuTask?.cancel()
+        liveEpgTask?.cancel()
+        posterImageToken?.cancel()
+        demoTimer?.invalidate()
+        skipCountdownTimer?.invalidate()
+        sleepTickTimer?.invalidate()
+        clockUpdateTimer?.invalidate()
+        liveEpgTimer?.invalidate()
+        hudAutoHideWorkItem?.cancel()
+        toastHideWorkItem?.cancel()
+        for token in thermalPowerObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        if !shouldPreserveSharedSessionOnDismiss {
+            let session = playbackSession
+            Task { @MainActor in
+                session.teardown()
+            }
+        }
     }
 
     // MARK: - View Controller Overrides
@@ -423,9 +540,11 @@ public final class CinemaPlayerViewController: UIViewController,
         installGestures()
         configureDelegates()
         installThermalAndPowerObservers()
+        refreshFavoriteButtonAppearance()
         refreshMetadataLabels()
         rebuildMenus()
         updateResponsiveHudMetrics(force: true)
+        applyPresentationModeAppearance(animated: false)
         loadPosterArtworkForNowPlaying()
         startClockTimerIfNeeded()
 
@@ -434,13 +553,23 @@ public final class CinemaPlayerViewController: UIViewController,
             startLiveEpgTimer()
         }
 
-        openCurrentEpisode(startPositionMs: context.startPositionMs)
-        scheduleHudAutoHide()
+        if adoptSharedSessionIfPossible() {
+            scheduleHudAutoHide()
+        } else {
+            openCurrentEpisode(startPositionMs: context.startPositionMs)
+            scheduleHudAutoHide()
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
+        if presentationMode == .landscapeCinema && UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
+            // Keep natural rotation support while ensuring landscape launch on iPhone if explicitly requested.
+            if view.bounds.width < view.bounds.height && receivedExternalSharedSession {
+                requestDeviceOrientation(.landscapeRight)
+            }
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -453,6 +582,7 @@ public final class CinemaPlayerViewController: UIViewController,
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateResponsiveHudMetrics()
+        updateStageLayoutForPresentationMode()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let topHeight = min(184.0, view.bounds.height * 0.34)
@@ -471,11 +601,15 @@ public final class CinemaPlayerViewController: UIViewController,
         super.viewWillDisappear(animated)
         if isBeingDismissed || isMovingFromParent {
             persistWatchHistoryIfAllowed(force: true)
-            teardownAllResources()
+            if shouldPreserveSharedSessionOnDismiss {
+                cleanupLocalChromeWithoutStoppingSession()
+            } else {
+                teardownAllResources()
+            }
         }
     }
 
-    // MARK: - Preferences & State Bootstrap
+    // MARK: - Preferences, Shared Session Handoff & Presentation Mode
 
     private func loadPreferencesSnapshot() {
         let prefs = storage.preferences()
@@ -484,7 +618,7 @@ public final class CinemaPlayerViewController: UIViewController,
         anime4kEnabled = prefs.anime4kLightweight
         vocalLoudness = prefs.vocalLoudness
         hdrToneMapping = prefs.hdrToneMapping
-        activeEngineMode = prefs.iosEngineMode
+        activeEngineMode = prefs.preferredDecoderTier?.engineMode ?? prefs.iosEngineMode
         alwaysShowClock = prefs.playerAlwaysShowClock
 
         danmuSettings = storage.danmuSettings()
@@ -509,52 +643,336 @@ public final class CinemaPlayerViewController: UIViewController,
         mpvMetalView.delegate = self
     }
 
+    /// Zero-black-screen, zero-reload handoff when expanding directly from `VideoDetailViewController`'s
+    /// active upper-half mini-player.
+    private func adoptSharedSessionIfPossible() -> Bool {
+        guard !context.demoPreviewMode, !context.isLive, receivedExternalSharedSession else {
+            return false
+        }
+        let targetEpUrl = currentEpisode()?.url ?? context.directStreamURL ?? ""
+        guard playbackSession.matchesLoadedStream(
+            siteKey: context.site?.key ?? "",
+            lineIndex: currentLineIndex,
+            episodeIndex: currentEpisodeIndex,
+            episodeUrl: targetEpUrl
+        ) else {
+            return false
+        }
+
+        playbackSession.attachStage(to: videoSurfaceHostView)
+        if playbackSession.isMuted {
+            playbackSession.setMuted(false)
+        }
+
+        activeEngineMode = playbackSession.activeEngineMode
+        activeAdaptivePlan = playbackSession.activeAdaptivePlan
+        currentTrackSpec = playbackSession.activeTrackSpec
+        currentResolvedURL = playbackSession.currentResolvedURL
+        currentOriginalStreamURL = playbackSession.currentOriginalStreamURL
+        currentResolvedHeaders = playbackSession.currentResolvedHeaders
+        currentResolutionBadge = playbackSession.currentResolutionBadge
+        currentPositionMs = playbackSession.currentPositionMs
+        currentDurationMs = playbackSession.currentDurationMs
+        currentBufferedMs = playbackSession.currentBufferedMs
+        isPlaying = playbackSession.isPlaying
+        audioTracks = playbackSession.audioTracks
+        subtitleTracks = playbackSession.subtitleTracks
+
+        if fallbackEscalator == nil {
+            fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
+        }
+
+        demoBackdropView.isHidden = true
+        setBufferingOverlay(visible: false, text: nil)
+        syncPlayPauseButtons(playing: isPlaying)
+        updateScrubberUI()
+        refreshMetadataLabels()
+        updateSpecBadgesUI()
+        rebuildMenus()
+        _ = playbackSession.refreshNaturalVideoSize()
+        updateStageLayoutForPresentationMode(force: true)
+
+        if danmuSettings.enabled {
+            fetchDanmakuForCurrentEpisode()
+        }
+        return true
+    }
+
+    private func syncStateToSharedSession() {
+        playbackSession.currentContext = context
+        playbackSession.activeEngineMode = activeEngineMode
+        playbackSession.activeAdaptivePlan = activeAdaptivePlan
+        playbackSession.currentLineIndex = currentLineIndex
+        playbackSession.currentEpisodeIndex = currentEpisodeIndex
+        playbackSession.currentPositionMs = currentPositionMs
+        playbackSession.currentDurationMs = currentDurationMs
+        playbackSession.currentBufferedMs = currentBufferedMs
+        playbackSession.isPlaying = isPlaying
+        playbackSession.currentResolvedURL = currentResolvedURL
+        playbackSession.currentOriginalStreamURL = currentOriginalStreamURL
+        playbackSession.currentResolvedHeaders = currentResolvedHeaders
+        playbackSession.currentResolutionBadge = currentResolutionBadge
+        playbackSession.activeTrackSpec = currentTrackSpec
+        playbackSession.audioTracks = audioTracks
+        playbackSession.subtitleTracks = subtitleTracks
+        _ = playbackSession.refreshNaturalVideoSize()
+    }
+
+    public func setPresentationMode(_ mode: CinemaPresentationMode, animated: Bool) {
+        let effectiveMode: CinemaPresentationMode = context.isLive ? .landscapeCinema : mode
+        let changed = (presentationMode != effectiveMode)
+        presentationMode = effectiveMode
+
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            preferredOrientationMask = .allButUpsideDown
+        } else {
+            preferredOrientationMask = (effectiveMode == .portraitCinema) ? .portrait : .allButUpsideDown
+        }
+
+        applyPresentationModeAppearance(animated: animated)
+
+        if changed && UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
+            let targetOrientation: UIInterfaceOrientationMask = (effectiveMode == .portraitCinema)
+                ? .portrait
+                : .landscapeRight
+            requestDeviceOrientation(targetOrientation)
+        }
+    }
+
+    private func applyPresentationModeAppearance(animated: Bool) {
+        let isPortrait = (presentationMode == .portraitCinema)
+        portraitAmbientGlowView.isHidden = !isPortrait
+        portraitToLandscapeButton.isHidden = !isPortrait
+
+        if let fsBtn = vodToolbarButtonsById["fullscreen"] {
+            fsBtn.setContent(
+                title: isPortrait ? "横屏全屏" : "竖屏影院",
+                symbolName: isPortrait ? "arrow.up.left.and.arrow.down.right" : "rectangle.portrait"
+            )
+        }
+
+        let applyLayout = {
+            self.portraitAmbientGlowView.alpha = isPortrait ? 1.0 : 0.0
+            self.portraitToLandscapeButton.alpha = isPortrait ? 1.0 : 0.0
+            self.updateStageLayoutForPresentationMode(force: true)
+            self.view.layoutIfNeeded()
+        }
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState],
+                animations: applyLayout
+            )
+        } else {
+            applyLayout()
+        }
+    }
+
+    private func requestDeviceOrientation(_ targetMask: UIInterfaceOrientationMask) {
+        if #available(iOS 16.0, *) {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+            if let windowScene = view.window?.windowScene {
+                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
+                windowScene.requestGeometryUpdate(prefs) { _ in }
+            }
+        } else {
+            let value: Int = (targetMask == .portrait)
+                ? UIInterfaceOrientation.portrait.rawValue
+                : UIInterfaceOrientation.landscapeRight.rawValue
+            UIDevice.current.setValue(value, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    private func isVerticalSourceVideo() -> Bool {
+        let natural = playbackSession.refreshNaturalVideoSize()
+        if natural.width > 1 && natural.height > 1 {
+            return natural.height > natural.width * 1.15
+        }
+        if currentTrackSpec.width > 0 && currentTrackSpec.height > 0 {
+            return Double(currentTrackSpec.height) > Double(currentTrackSpec.width) * 1.15
+        }
+        return false
+    }
+
+    private func updateStageLayoutForPresentationMode(force: Bool = false) {
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height > 1 else { return }
+
+        let safeTop = view.safeAreaInsets.top
+        let safeBottom = view.safeAreaInsets.bottom
+        let isPortraitMode = (presentationMode == .portraitCinema) && !context.isLive
+        let verticalVideo = isVerticalSourceVideo()
+        let usePortraitHorizontalDeck = isPortraitMode && !verticalVideo
+
+        let signature = "\(Int(bounds.width))x\(Int(bounds.height))|\(Int(safeTop))|\(Int(safeBottom))|\(isPortraitMode)|\(verticalVideo)"
+        if !force && signature == lastAppliedPortraitStageSignature {
+            return
+        }
+        lastAppliedPortraitStageSignature = signature
+
+        if usePortraitHorizontalDeck {
+            let idealHeight = round(bounds.width * 9.0 / 16.0)
+            let stageHeight = max(180.0, min(idealHeight, round(bounds.height * 0.44)))
+            let minTop = safeTop + 84.0
+            let maxTop = max(minTop, bounds.height - safeBottom - 236.0 - stageHeight)
+            let goldenCenterTop = round(bounds.height * 0.40 - stageHeight * 0.5)
+            let clampedTop = min(max(goldenCenterTop, minTop), maxTop)
+
+            stageTopConstraint?.constant = clampedTop
+            stageHeightConstraint?.constant = stageHeight
+            portraitSubtitleDanmakuDeck.isHidden = false
+            portraitToLandscapeButton.isHidden = false
+            stageContainer.layer.borderWidth = 0.5
+            stageContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        } else {
+            stageTopConstraint?.constant = 0
+            stageHeightConstraint?.constant = bounds.height
+            portraitSubtitleDanmakuDeck.isHidden = true
+            portraitToLandscapeButton.isHidden = !isPortraitMode
+            stageContainer.layer.borderWidth = 0
+            stageContainer.layer.borderColor = nil
+        }
+
+        reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: usePortraitHorizontalDeck)
+    }
+
+    private func reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: Bool) {
+        // 1. Danmaku view placement: strictly below 16:9 stage in Portrait Cinema so video stays unobstructed
+        let targetDanmakuHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : stageContainer
+        if danmakuView.superview !== targetDanmakuHost || danmakuConstraints.isEmpty {
+            NSLayoutConstraint.deactivate(danmakuConstraints)
+            danmakuConstraints.removeAll()
+            danmakuTopConstraint = nil
+            danmakuView.removeFromSuperview()
+            danmakuView.translatesAutoresizingMaskIntoConstraints = false
+            targetDanmakuHost.addSubview(danmakuView)
+
+            if isPortraitHorizontalStage {
+                let c = [
+                    danmakuView.topAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.topAnchor, constant: 4),
+                    danmakuView.leadingAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.leadingAnchor),
+                    danmakuView.trailingAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.trailingAnchor),
+                    danmakuView.bottomAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.bottomAnchor, constant: -4),
+                ]
+                danmakuConstraints = c
+                NSLayoutConstraint.activate(c)
+            } else {
+                let topC = danmakuView.topAnchor.constraint(
+                    equalTo: view.safeAreaLayoutGuide.topAnchor,
+                    constant: isHudVisible ? 88 : 12
+                )
+                danmakuTopConstraint = topC
+                let c = [
+                    topC,
+                    danmakuView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
+                    danmakuView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
+                    danmakuView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                ]
+                danmakuConstraints = c
+                NSLayoutConstraint.activate(c)
+            }
+        }
+
+        // 2. Subtitle pill placement: inside dedicated lower deck in Portrait Cinema (zero overlap with video frame)
+        let targetSubHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : view
+        if subtitleBackdropView.superview !== targetSubHost || subtitleConstraints.isEmpty {
+            NSLayoutConstraint.deactivate(subtitleConstraints)
+            subtitleConstraints.removeAll()
+            subtitleBackdropView.removeFromSuperview()
+            subtitleBackdropView.translatesAutoresizingMaskIntoConstraints = false
+            if isPortraitHorizontalStage {
+                portraitSubtitleDanmakuDeck.addSubview(subtitleBackdropView)
+                let c = [
+                    subtitleBackdropView.centerXAnchor.constraint(equalTo: portraitSubtitleDanmakuDeck.centerXAnchor),
+                    subtitleBackdropView.widthAnchor.constraint(
+                        lessThanOrEqualTo: portraitSubtitleDanmakuDeck.widthAnchor,
+                        constant: -28
+                    ),
+                    subtitleBackdropView.bottomAnchor.constraint(
+                        equalTo: portraitSubtitleDanmakuDeck.bottomAnchor,
+                        constant: -10
+                    ),
+                ]
+                subtitleConstraints = c
+                NSLayoutConstraint.activate(c)
+            } else {
+                view.insertSubview(subtitleBackdropView, belowSubview: hudContainerView)
+                let c = [
+                    subtitleBackdropView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                    subtitleBackdropView.widthAnchor.constraint(
+                        lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor,
+                        constant: -48
+                    ),
+                    subtitleBackdropView.bottomAnchor.constraint(
+                        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                        constant: -128
+                    ),
+                ]
+                subtitleConstraints = c
+                NSLayoutConstraint.activate(c)
+            }
+        }
+    }
+
     // MARK: - UI Hierarchy Construction
 
     private func buildHierarchy() {
-        // 1. Video stage container (AVPlayerLayer + Metal libmpv + Demo Preview Stage)
+        // 0. Portrait Cinema Ambient Glow Layer (visible in `.portraitCinema`)
+        portraitAmbientGlowView.translatesAutoresizingMaskIntoConstraints = false
+        portraitAmbientGlowView.configureStudioRadialBackdrop(animated: false)
+        portraitAmbientGlowView.isHidden = (presentationMode != .portraitCinema)
+        view.addSubview(portraitAmbientGlowView)
+        NSLayoutConstraint.activate([
+            portraitAmbientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
+            portraitAmbientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            portraitAmbientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            portraitAmbientGlowView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        // 1. Video stage container (Shared Session AVPlayerLayer + Metal libmpv + Demo Preview Stage)
         stageContainer.translatesAutoresizingMaskIntoConstraints = false
         stageContainer.backgroundColor = .black
+        stageContainer.clipsToBounds = true
         view.addSubview(stageContainer)
+
+        let initialHeight = max(220.0, view.bounds.height > 0 ? view.bounds.height : UIScreen.main.bounds.height)
+        let sTop = stageContainer.topAnchor.constraint(equalTo: view.topAnchor, constant: 0)
+        let sHeight = stageContainer.heightAnchor.constraint(equalToConstant: initialHeight)
+        stageTopConstraint = sTop
+        stageHeightConstraint = sHeight
+
         NSLayoutConstraint.activate([
-            stageContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            sTop,
             stageContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             stageContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stageContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            sHeight,
         ])
 
-        for sub in [avLayerView, mpvMetalView, demoBackdropView] {
-            sub.translatesAutoresizingMaskIntoConstraints = false
-            stageContainer.addSubview(sub)
-            NSLayoutConstraint.activate([
-                sub.topAnchor.constraint(equalTo: stageContainer.topAnchor),
-                sub.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
-                sub.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
-                sub.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
-            ])
-        }
-
-        // Pin danmaku strictly below the vertical safe area (and clear of the 2-row Top HUD when visible)
-        // so bullet comments never collide with the Dynamic Island, title, or 4K/Dolby spec badges.
-        danmakuView.translatesAutoresizingMaskIntoConstraints = false
-        danmakuView.isHidden = context.isLive
-        stageContainer.addSubview(danmakuView)
-        let topConstraint = danmakuView.topAnchor.constraint(
-            equalTo: view.safeAreaLayoutGuide.topAnchor,
-            constant: isHudVisible ? 88 : 12
-        )
-        danmakuTopConstraint = topConstraint
+        videoSurfaceHostView.translatesAutoresizingMaskIntoConstraints = false
+        videoSurfaceHostView.backgroundColor = .black
+        stageContainer.addSubview(videoSurfaceHostView)
         NSLayoutConstraint.activate([
-            topConstraint,
-            danmakuView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
-            danmakuView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
-            danmakuView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            videoSurfaceHostView.topAnchor.constraint(equalTo: stageContainer.topAnchor),
+            videoSurfaceHostView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
+            videoSurfaceHostView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
+            videoSurfaceHostView.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
+        ])
+        playbackSession.attachStage(to: videoSurfaceHostView)
+
+        demoBackdropView.translatesAutoresizingMaskIntoConstraints = false
+        demoBackdropView.isHidden = !context.demoPreviewMode
+        stageContainer.addSubview(demoBackdropView)
+        NSLayoutConstraint.activate([
+            demoBackdropView.topAnchor.constraint(equalTo: stageContainer.topAnchor),
+            demoBackdropView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
+            demoBackdropView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
+            demoBackdropView.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
         ])
 
-        mpvMetalView.isHidden = true
-        demoBackdropView.isHidden = !context.demoPreviewMode
-
-        // 2. Gesture capture overlay above video/danmaku and beneath interactive HUD
+        // 2. Gesture capture overlay above video and beneath interactive HUD
         gestureOverlayView.translatesAutoresizingMaskIntoConstraints = false
         gestureOverlayView.backgroundColor = .clear
         view.addSubview(gestureOverlayView)
@@ -565,13 +983,20 @@ public final class CinemaPlayerViewController: UIViewController,
             gestureOverlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        // 3. Cinema subtitle overlay pill
+        // 3. Dedicated Non-Overlapping Portrait Subtitle & Danmaku Deck (strictly below 16:9 stage)
+        portraitSubtitleDanmakuDeck.translatesAutoresizingMaskIntoConstraints = false
+        portraitSubtitleDanmakuDeck.backgroundColor = .clear
+        portraitSubtitleDanmakuDeck.isUserInteractionEnabled = false
+        portraitSubtitleDanmakuDeck.isHidden = true
+        portraitSubtitleDanmakuDeck.accessibilityIdentifier = "marco.player.portrait_subtitle_danmaku_deck"
+        view.addSubview(portraitSubtitleDanmakuDeck)
+
+        // 4. Cinema subtitle overlay pill
         subtitleBackdropView.translatesAutoresizingMaskIntoConstraints = false
         subtitleBackdropView.backgroundColor = UIColor.black.withAlphaComponent(0.56)
         subtitleBackdropView.applyContinuousCorners(10)
         subtitleBackdropView.isHidden = true
         subtitleBackdropView.isUserInteractionEnabled = false
-        view.addSubview(subtitleBackdropView)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
@@ -586,12 +1011,9 @@ public final class CinemaPlayerViewController: UIViewController,
             subtitleLabel.bottomAnchor.constraint(equalTo: subtitleBackdropView.bottomAnchor, constant: -6),
             subtitleLabel.leadingAnchor.constraint(equalTo: subtitleBackdropView.leadingAnchor, constant: 14),
             subtitleLabel.trailingAnchor.constraint(equalTo: subtitleBackdropView.trailingAnchor, constant: -14),
-            subtitleBackdropView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            subtitleBackdropView.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -48),
-            subtitleBackdropView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -128),
         ])
 
-        // 4. Soft Borderless Scrims & HUD Container
+        // 5. Soft Borderless Scrims & HUD Container
         topScrimLayer.colors = [
             UIColor.black.withAlphaComponent(0.74).cgColor,
             UIColor.black.withAlphaComponent(0.38).cgColor,
@@ -621,6 +1043,29 @@ public final class CinemaPlayerViewController: UIViewController,
         buildCenterTransportControls()
         buildBottomHudBar()
         buildFloatingOverlays()
+
+        // Portrait Subtitle/Danmaku Deck sits strictly between stage bottom and bottom HUD bar
+        NSLayoutConstraint.activate([
+            portraitSubtitleDanmakuDeck.topAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: 46),
+            portraitSubtitleDanmakuDeck.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            portraitSubtitleDanmakuDeck.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            portraitSubtitleDanmakuDeck.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -8),
+        ])
+
+        // Prominent "横屏全屏" Liquid Glass button docked cleanly below 16:9 stage in Portrait Cinema
+        portraitToLandscapeButton.translatesAutoresizingMaskIntoConstraints = false
+        portraitToLandscapeButton.accessibilityIdentifier = "marco.player.portrait_to_landscape_button"
+        portraitToLandscapeButton.accessibilityLabel = "横屏全屏"
+        portraitToLandscapeButton.isHidden = (presentationMode != .portraitCinema)
+        portraitToLandscapeButton.addTarget(self, action: #selector(handlePortraitToLandscapeTapped), for: .touchUpInside)
+        hudContainerView.addSubview(portraitToLandscapeButton)
+        NSLayoutConstraint.activate([
+            portraitToLandscapeButton.topAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: 10),
+            portraitToLandscapeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+        ])
+
+        danmakuView.isHidden = context.isLive
+        reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: false)
     }
 
     private var isCompactHudWidth: Bool {
@@ -648,6 +1093,7 @@ public final class CinemaPlayerViewController: UIViewController,
         topPrimaryRow.addSubview(backButtonGlass)
 
         closeButton.backgroundColor = .clear
+        closeButton.accessibilityIdentifier = "marco.player.back_button"
         closeButton.accessibilityLabel = "返回"
         closeButton.addTarget(self, action: #selector(handleCloseTapped), for: .touchUpInside)
         backButtonGlass.contentView.addSubview(closeButton)
@@ -677,36 +1123,25 @@ public final class CinemaPlayerViewController: UIViewController,
         topTitleRowStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         topPrimaryRow.addSubview(topTitleRowStack)
 
-        // Row 1 Right: sleek compact capsule pill group (Clock on wide, AirPlay, PiP, Cast on wide, More)
+        // Row 1 Right: Liquid Glass Capsule with STRICTLY 3 buttons (Download / Favorite / Unified Cast)
         topRightGlassCapsule.translatesAutoresizingMaskIntoConstraints = false
+        topRightGlassCapsule.accessibilityIdentifier = "marco.player.top_right_capsule"
         topPrimaryRow.addSubview(topRightGlassCapsule)
 
-        clockLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
-        clockLabel.textColor = UIColor.white.withAlphaComponent(0.88)
-        clockLabel.isHidden = !alwaysShowClock || isCompactHudWidth
-        clockLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        clockLabel.setContentHuggingPriority(.required, for: .horizontal)
+        topDownloadButton.backgroundColor = .clear
+        topDownloadButton.accessibilityIdentifier = "marco.player.top.download"
+        topDownloadButton.accessibilityLabel = "离线下载"
+        topDownloadButton.addTarget(self, action: #selector(handleTopDownloadTapped), for: .touchUpInside)
 
-        airplayContainer.translatesAutoresizingMaskIntoConstraints = false
-        airplayContainer.backgroundColor = .clear
-        airplayContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
-        airplayContainer.setContentHuggingPriority(.required, for: .horizontal)
+        topFavoriteButton.backgroundColor = .clear
+        topFavoriteButton.accessibilityIdentifier = "marco.player.top.favorite"
+        topFavoriteButton.accessibilityLabel = "收藏"
+        topFavoriteButton.addTarget(self, action: #selector(handleTopFavoriteTapped), for: .touchUpInside)
 
-        airPlayPickerView.translatesAutoresizingMaskIntoConstraints = false
-        airplayContainer.addSubview(airPlayPickerView)
-
-        pipButton.backgroundColor = .clear
-        pipButton.accessibilityLabel = "画中画"
-        pipButton.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
-
-        castButton.backgroundColor = .clear
-        castButton.accessibilityLabel = "DLNA 投屏"
-        castButton.addTarget(self, action: #selector(handleDlnaCastTapped), for: .touchUpInside)
-        castButton.isHidden = isCompactHudWidth
-
-        moreMenuButton.backgroundColor = .clear
-        moreMenuButton.accessibilityLabel = "更多影院设置"
-        moreMenuButton.showsMenuAsPrimaryAction = true
+        topCastButton.backgroundColor = .clear
+        topCastButton.accessibilityIdentifier = "marco.player.top.cast"
+        topCastButton.accessibilityLabel = "投屏"
+        topCastButton.showsMenuAsPrimaryAction = true
 
         topRightControlsStack.translatesAutoresizingMaskIntoConstraints = false
         topRightControlsStack.axis = .horizontal
@@ -715,13 +1150,7 @@ public final class CinemaPlayerViewController: UIViewController,
         topRightControlsStack.spacing = 4
         topRightControlsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         topRightControlsStack.setContentHuggingPriority(.required, for: .horizontal)
-        for item in [
-            clockLabel,
-            airplayContainer,
-            pipButton,
-            castButton,
-            moreMenuButton,
-        ] {
+        for item in [topDownloadButton, topFavoriteButton, topCastButton] {
             item.setContentCompressionResistancePriority(.required, for: .horizontal)
             item.setContentHuggingPriority(.required, for: .horizontal)
             topRightControlsStack.addArrangedSubview(item)
@@ -745,7 +1174,7 @@ public final class CinemaPlayerViewController: UIViewController,
         resolutionBadgePill.accessibilityIdentifier = "marco.player.resolution_badge"
         dolbyBadgePill.accessibilityIdentifier = "marco.player.dolby_badge"
         strategyBadgeButton.accessibilityIdentifier = "marco.player.strategy_badge"
-        strategyBadgeButton.addTarget(self, action: #selector(handleEngineHotSwitchTapped), for: .touchUpInside)
+        strategyBadgeButton.showsMenuAsPrimaryAction = true
 
         livePulseBadgeView.isHidden = !context.isLive
         resolutionBadgePill.isHidden = true
@@ -800,13 +1229,6 @@ public final class CinemaPlayerViewController: UIViewController,
             topRightControlsStack.trailingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.trailingAnchor, constant: -6),
             topRightControlsStack.centerYAnchor.constraint(equalTo: topRightGlassCapsule.contentView.centerYAnchor),
 
-            airplayContainer.widthAnchor.constraint(equalToConstant: 32),
-            airplayContainer.heightAnchor.constraint(equalToConstant: 32),
-            airPlayPickerView.centerXAnchor.constraint(equalTo: airplayContainer.centerXAnchor),
-            airPlayPickerView.centerYAnchor.constraint(equalTo: airplayContainer.centerYAnchor),
-            airPlayPickerView.widthAnchor.constraint(equalToConstant: 28),
-            airPlayPickerView.heightAnchor.constraint(equalToConstant: 28),
-
             topTitleRowStack.leadingAnchor.constraint(equalTo: backButtonGlass.trailingAnchor, constant: 10),
             topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightGlassCapsule.leadingAnchor, constant: -10),
             topTitleRowStack.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
@@ -834,22 +1256,20 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         lastCompactHudLayout = isCompact
         topRightControlsStack.spacing = isCompact ? 3 : 6
-        castButton.isHidden = isCompact
-        clockLabel.isHidden = !alwaysShowClock || isCompact
         bottomActionsStack.spacing = isCompact ? 6 : 10
 
+        for pill in vodToolbarButtonsById.values {
+            pill.setCompactMode(isCompact)
+        }
         for pill in [
             nextEpisodeButton,
-            speedButton,
-            episodesButton,
             linesButton,
-            danmakuToggleButton,
-            tracksButton,
             prevChannelButton,
             nextChannelButton,
             channelListButton,
             liveEpgSheetButton,
             liveAspectButton,
+            portraitToLandscapeButton,
         ] {
             pill.setCompactMode(isCompact)
         }
@@ -874,8 +1294,8 @@ public final class CinemaPlayerViewController: UIViewController,
         hudContainerView.addSubview(centerTransportStack)
 
         NSLayoutConstraint.activate([
-            centerTransportStack.centerXAnchor.constraint(equalTo: hudContainerView.centerXAnchor),
-            centerTransportStack.centerYAnchor.constraint(equalTo: hudContainerView.centerYAnchor),
+            centerTransportStack.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
+            centerTransportStack.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
         ])
 
         // Lock button stays in `view` directly so it stays accessible even when `hudContainerView` is locked/hidden.
@@ -884,7 +1304,7 @@ public final class CinemaPlayerViewController: UIViewController,
         view.addSubview(lockToggleButton)
         NSLayoutConstraint.activate([
             lockToggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            lockToggleButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            lockToggleButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor),
         ])
 
         // Buffering glass pill
@@ -909,8 +1329,8 @@ public final class CinemaPlayerViewController: UIViewController,
             bufStack.bottomAnchor.constraint(equalTo: bufferingContainer.contentView.bottomAnchor, constant: -8),
             bufStack.leadingAnchor.constraint(equalTo: bufferingContainer.contentView.leadingAnchor, constant: 14),
             bufStack.trailingAnchor.constraint(equalTo: bufferingContainer.contentView.trailingAnchor, constant: -14),
-            bufferingContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            bufferingContainer.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: 62),
+            bufferingContainer.centerXAnchor.constraint(equalTo: stageContainer.centerXAnchor),
+            bufferingContainer.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor, constant: 60),
         ])
     }
 
@@ -918,7 +1338,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarSurface.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.addSubview(bottomBarSurface)
 
-        // Row 1 (VOD): Smooth Timeline Progress Scrubber
+        // Row 1 (VOD): Precision Timeline Progress Scrubber + Thumb Halo + Floating Preview Bubble
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
@@ -953,10 +1373,23 @@ public final class CinemaPlayerViewController: UIViewController,
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
+        scrubThumbHaloView.translatesAutoresizingMaskIntoConstraints = false
+        scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.26)
+        scrubThumbHaloView.layer.borderColor = UIColor.white.withAlphaComponent(0.82).cgColor
+        scrubThumbHaloView.layer.borderWidth = 1.25
+        scrubThumbHaloView.layer.cornerRadius = 15
+        scrubThumbHaloView.isUserInteractionEnabled = false
+        scrubThumbHaloView.isHidden = true
+        scrubThumbHaloView.alpha = 0
+
         scrubberContainer.addSubview(elapsedTimeLabel)
         scrubberContainer.addSubview(bufferedProgressView)
+        scrubberContainer.addSubview(scrubThumbHaloView)
         scrubberContainer.addSubview(progressSlider)
         scrubberContainer.addSubview(remainingTimeLabel)
+
+        let haloCenterX = scrubThumbHaloView.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 10)
+        scrubThumbHaloCenterXConstraint = haloCenterX
 
         NSLayoutConstraint.activate([
             elapsedTimeLabel.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
@@ -976,9 +1409,41 @@ public final class CinemaPlayerViewController: UIViewController,
             bufferedProgressView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
             bufferedProgressView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
             bufferedProgressView.heightAnchor.constraint(equalToConstant: 3.5),
+
+            haloCenterX,
+            scrubThumbHaloView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
+            scrubThumbHaloView.widthAnchor.constraint(equalToConstant: 30),
+            scrubThumbHaloView.heightAnchor.constraint(equalToConstant: 30),
         ])
 
-        // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar (hidden cleanly if EPG unavailable)
+        // Floating Time Preview Bubble pinned cleanly above the active scrubber thumb
+        scrubPreviewBubble.translatesAutoresizingMaskIntoConstraints = false
+        scrubPreviewBubble.isUserInteractionEnabled = false
+        scrubPreviewBubble.isHidden = true
+        scrubPreviewBubble.alpha = 0
+        scrubPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
+        scrubPreviewLabel.font = MarcoTypography.monospacedDigits(size: 13, weight: .bold)
+        scrubPreviewLabel.textColor = .white
+        scrubPreviewLabel.textAlignment = .center
+        scrubPreviewBubble.contentView.addSubview(scrubPreviewLabel)
+        hudContainerView.addSubview(scrubPreviewBubble)
+
+        let previewCenterX = scrubPreviewBubble.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 40)
+        previewCenterX.priority = .defaultHigh
+        scrubPreviewCenterXConstraint = previewCenterX
+
+        NSLayoutConstraint.activate([
+            scrubPreviewLabel.topAnchor.constraint(equalTo: scrubPreviewBubble.contentView.topAnchor, constant: 6),
+            scrubPreviewLabel.bottomAnchor.constraint(equalTo: scrubPreviewBubble.contentView.bottomAnchor, constant: -6),
+            scrubPreviewLabel.leadingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.leadingAnchor, constant: 12),
+            scrubPreviewLabel.trailingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.trailingAnchor, constant: -12),
+            previewCenterX,
+            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
+            scrubPreviewBubble.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+        ])
+
+        // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar
         liveEpgDeckView.translatesAutoresizingMaskIntoConstraints = false
         liveEpgTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
@@ -1021,16 +1486,11 @@ public final class CinemaPlayerViewController: UIViewController,
         scrubberContainer.isHidden = context.isLive
         liveEpgDeckView.isHidden = true
 
-        // Row 2: Action buttons (distinct VOD vs Live decks)
+        // Row 2: Action buttons (Live deck vs Dynamic 14-item customizable VOD deck)
         bottomPlayPauseButton.addTarget(self, action: #selector(handlePlayPauseTapped), for: .touchUpInside)
         nextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
-        speedButton.showsMenuAsPrimaryAction = true
-        episodesButton.addTarget(self, action: #selector(handleEpisodesTapped), for: .touchUpInside)
-        linesButton.showsMenuAsPrimaryAction = true
-        danmakuToggleButton.addTarget(self, action: #selector(handleDanmakuToggleTapped), for: .touchUpInside)
-        danmakuSettingsButton.addTarget(self, action: #selector(handleDanmakuSettingsTapped), for: .touchUpInside)
-        tracksButton.showsMenuAsPrimaryAction = true
 
+        linesButton.showsMenuAsPrimaryAction = true
         prevChannelButton.addTarget(self, action: #selector(handlePrevLiveChannelTapped), for: .touchUpInside)
         nextChannelButton.addTarget(self, action: #selector(handleNextLiveChannelTapped), for: .touchUpInside)
         channelListButton.addTarget(self, action: #selector(handleOpenLiveChannelPickerTapped), for: .touchUpInside)
@@ -1049,48 +1509,6 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsStack.alignment = .center
         bottomActionsStack.distribution = .fill
         bottomActionsStack.spacing = isCompactHudWidth ? 6 : 10
-
-        let controls: [UIView]
-        if context.isLive {
-            bottomPlayPauseButton.isHidden = true
-            nextEpisodeButton.isHidden = true
-            episodesButton.isHidden = true
-            speedButton.isHidden = true
-            danmakuToggleButton.isHidden = true
-            danmakuSettingsButton.isHidden = true
-            tracksButton.isHidden = true
-            controls = [
-                prevChannelButton,
-                nextChannelButton,
-                channelListButton,
-                linesButton,
-                liveEpgSheetButton,
-                liveAspectButton,
-                orientationButton,
-            ]
-        } else {
-            prevChannelButton.isHidden = true
-            nextChannelButton.isHidden = true
-            channelListButton.isHidden = true
-            liveEpgSheetButton.isHidden = true
-            liveAspectButton.isHidden = true
-            controls = [
-                bottomPlayPauseButton,
-                nextEpisodeButton,
-                episodesButton,
-                linesButton,
-                speedButton,
-                tracksButton,
-                danmakuToggleButton,
-                danmakuSettingsButton,
-                orientationButton,
-            ]
-        }
-        for control in controls {
-            control.setContentCompressionResistancePriority(.required, for: .horizontal)
-            control.setContentHuggingPriority(.required, for: .horizontal)
-            bottomActionsStack.addArrangedSubview(control)
-        }
         bottomActionsScroll.addSubview(bottomActionsStack)
 
         NSLayoutConstraint.activate([
@@ -1101,6 +1519,12 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomActionsStack.heightAnchor.constraint(equalTo: bottomActionsScroll.frameLayoutGuide.heightAnchor),
             bottomActionsScroll.heightAnchor.constraint(equalToConstant: 38),
         ])
+
+        if context.isLive {
+            configureLiveBottomActions()
+        } else {
+            rebuildCustomizableBottomToolbar()
+        }
 
         let bottomVStack = UIStackView(arrangedSubviews: [scrubberContainer, liveEpgDeckView, bottomActionsScroll])
         bottomVStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1122,6 +1546,132 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshDanmakuButtonAppearance()
         refreshEpisodeNavigationVisibility()
         refreshLiveChannelControlsAvailability()
+    }
+
+    private func configureLiveBottomActions() {
+        for sub in bottomActionsStack.arrangedSubviews {
+            bottomActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        let controls: [UIView] = [
+            prevChannelButton,
+            nextChannelButton,
+            channelListButton,
+            linesButton,
+            liveEpgSheetButton,
+            liveAspectButton,
+            orientationButton,
+        ]
+        for control in controls {
+            control.isHidden = false
+            control.setContentCompressionResistancePriority(.required, for: .horizontal)
+            control.setContentHuggingPriority(.required, for: .horizontal)
+            bottomActionsStack.addArrangedSubview(control)
+        }
+    }
+
+    private func rebuildCustomizableBottomToolbar() {
+        guard !context.isLive else { return }
+        for sub in bottomActionsStack.arrangedSubviews {
+            bottomActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        vodToolbarButtonsById.removeAll()
+
+        let normalizedIds = PlaybackPreferences.normalizeToolbarItems(storage.preferences().iosPlayerToolbarItems)
+        renderedVodToolbarItemIds = normalizedIds
+
+        bottomPlayPauseButton.isHidden = false
+        bottomPlayPauseButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        bottomPlayPauseButton.setContentHuggingPriority(.required, for: .horizontal)
+        bottomActionsStack.addArrangedSubview(bottomPlayPauseButton)
+
+        nextEpisodeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        nextEpisodeButton.setContentHuggingPriority(.required, for: .horizontal)
+        bottomActionsStack.addArrangedSubview(nextEpisodeButton)
+
+        let compact = isCompactHudWidth
+        for id in normalizedIds {
+            let btn = makeVodToolbarButton(for: id, compact: compact)
+            vodToolbarButtonsById[id] = btn
+            bottomActionsStack.addArrangedSubview(btn)
+        }
+
+        refreshEpisodeNavigationVisibility()
+        refreshDanmakuButtonAppearance()
+        rebuildMenus()
+    }
+
+    private func makeVodToolbarButton(for id: String, compact: Bool) -> CinemaHudPillButton {
+        let meta = PlayerToolbarItemDescriptor.descriptor(for: id)
+        let initialTitle: String
+        let initialSymbol: String
+        switch id {
+        case "episodes":
+            initialTitle = "选集"
+            initialSymbol = "square.grid.2x2.fill"
+        case "lines":
+            initialTitle = currentLine()?.name ?? "线路"
+            initialSymbol = "square.3.stack.3d"
+        case "speed":
+            initialTitle = Self.formatRate(currentRate)
+            initialSymbol = "speedometer"
+        case "engine":
+            initialTitle = activeDecoderTier.shortLabel
+            initialSymbol = "play.rectangle.fill"
+        case "danmu_subtitle":
+            initialTitle = danmakuView.isDanmakuEnabled ? "弹幕/字幕" : "弹幕关"
+            initialSymbol = "captions.bubble.fill"
+        case "aspect":
+            initialTitle = aspectMode.displayTitle
+            initialSymbol = "slider.horizontal.3"
+        case "fullscreen":
+            initialTitle = (presentationMode == .portraitCinema) ? "横屏全屏" : "竖屏影院"
+            initialSymbol = (presentationMode == .portraitCinema) ? "arrow.up.left.and.arrow.down.right" : "rectangle.portrait"
+        case "audio":
+            initialTitle = "音轨"
+            initialSymbol = "speaker.wave.2.fill"
+        case "skip_intro_outro":
+            initialTitle = "片头片尾"
+            initialSymbol = "forward.end.alt.fill"
+        case "loudness":
+            initialTitle = vocalLoudness == .off ? "人声响度" : vocalLoudness.labelZh
+            initialSymbol = "waveform.path.ecg"
+        case "anime4k":
+            initialTitle = anime4kEnabled ? "超分 开" : "超分画质"
+            initialSymbol = "wand.and.stars"
+        case "sleep_timer":
+            initialTitle = sleepTimerMode.isActive ? "定时 开" : "定时关闭"
+            initialSymbol = "moon.zzz.fill"
+        case "pip":
+            initialTitle = "画中画"
+            initialSymbol = "pip"
+        default:
+            initialTitle = meta.title
+            initialSymbol = meta.symbolName
+        }
+
+        let button = CinemaHudPillButton(title: initialTitle, symbolName: initialSymbol)
+        button.accessibilityIdentifier = "marco.player.toolbar.\(id)"
+        button.setCompactMode(compact)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+
+        switch id {
+        case "episodes":
+            button.addTarget(self, action: #selector(handleEpisodesTapped), for: .touchUpInside)
+        case "fullscreen":
+            button.addTarget(self, action: #selector(handleTogglePresentationModeTapped), for: .touchUpInside)
+        case "anime4k":
+            button.addTarget(self, action: #selector(handleToolbarAnime4kTapped), for: .touchUpInside)
+        case "pip":
+            button.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
+        case "lines", "speed", "engine", "danmu_subtitle", "aspect", "audio", "skip_intro_outro", "loudness", "sleep_timer", "more":
+            button.showsMenuAsPrimaryAction = true
+        default:
+            button.showsMenuAsPrimaryAction = true
+        }
+        return button
     }
 
     private func buildFloatingOverlays() {
@@ -1388,6 +1938,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             if touchedView.isDescendant(of: topHudContainer)
                 || touchedView.isDescendant(of: bottomBarSurface)
+                || touchedView.isDescendant(of: portraitToLandscapeButton)
                 || touchedView.isDescendant(of: skipBannerSurface)
                 || touchedView.isDescendant(of: sleepBannerSurface)
                 || touchedView.isDescendant(of: errorOverlaySurface)
@@ -1588,8 +2139,12 @@ public final class CinemaPlayerViewController: UIViewController,
         errorOverlaySurface.isHidden = true
         introHandledForEpisode = false
         outroHandledForEpisode = false
-        hasFallbackOccurredForCurrentLoad = false
         hasSniffedFallbackForCurrentLoad = false
+        isEscalatingSilently = false
+        fallbackEscalator = nil
+        playbackSession.isStreamLoaded = false
+        playbackSession.loadedStreamKey = ""
+        playbackSession.currentResolvedPlayback = nil
         currentOriginalStreamURL = ""
         currentTrackSpec = MediaTrackSpec()
         audioTracks = []
@@ -1625,6 +2180,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 var resolvedHeaders: [String: String]
                 var originalUrlStr: String
                 var badge: String
+                var resolvedPlaybackObj: ResolvedPlayback?
 
                 if let rawDirect = directUrl, !rawDirect.isEmpty {
                     let (url, hdrs) = try await self.prepareDirectStreamURL(rawDirect, headers: self.context.directHeaders)
@@ -1633,17 +2189,30 @@ public final class CinemaPlayerViewController: UIViewController,
                     originalUrlStr = url.absoluteString
                     badge = self.context.isLive ? "LIVE" : ""
                 } else if let site = self.context.site, let ep = episode {
-                    let configParses = self.storage.mergedConfig().parses
-                    let resolved = try await self.cmsClient.resolvePlayableStream(
-                        site: site,
-                        lineName: line?.name ?? "",
-                        episode: ep,
-                        parses: configParses,
-                        storage: self.storage,
-                        headerProxy: self.headerProxy,
-                        rangeProxy: self.rangeProxy
+                    let prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
+                        siteKey: site.key,
+                        lineId: line?.id ?? "",
+                        episodeUrl: ep.url,
+                        timeoutSeconds: 2.5
                     )
                     try Task.checkCancellation()
+                    let resolved: ResolvedPlayback
+                    if let hit = prewarmed {
+                        resolved = hit
+                    } else {
+                        let configParses = self.storage.mergedConfig().parses
+                        resolved = try await self.cmsClient.resolvePlayableStream(
+                            site: site,
+                            lineName: line?.name ?? "",
+                            episode: ep,
+                            parses: configParses,
+                            storage: self.storage,
+                            headerProxy: self.headerProxy,
+                            rangeProxy: self.rangeProxy
+                        )
+                    }
+                    try Task.checkCancellation()
+                    resolvedPlaybackObj = resolved
                     self.activeHeaderProxySessionId = resolved.headerProxySessionId
                     self.activeRangeProxyResourceId = resolved.rangeProxyResourceId
                     resolvedURL = try await self.wrapOfflineHlsIfNeeded(url: resolved.playableUrl)
@@ -1682,21 +2251,14 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
 
                 try Task.checkCancellation()
-                await MainActor.run {
-                    self.currentResolvedURL = resolvedURL
-                    self.currentOriginalStreamURL = originalUrlStr
-                    self.currentResolvedHeaders = resolvedHeaders
-                    self.currentResolutionBadge = badge
-                    self.refreshMetadataLabels()
-
-                    let desiredEngine = self.selectInitialEngine(for: originalUrlStr.isEmpty ? resolvedURL.absoluteString : originalUrlStr)
-                    self.startPlayback(
-                        on: desiredEngine,
-                        url: resolvedURL,
-                        headers: resolvedHeaders,
-                        startPositionMs: startPositionMs
-                    )
-                }
+                await self.routeAndStartResolvedStream(
+                    resolvedURL: resolvedURL,
+                    originalUrlStr: originalUrlStr,
+                    headers: resolvedHeaders,
+                    badge: badge,
+                    resolvedPlayback: resolvedPlaybackObj,
+                    startPositionMs: startPositionMs
+                )
 
                 if !self.context.isLive && self.danmuSettings.enabled {
                     self.fetchDanmakuForCurrentEpisode()
@@ -1724,20 +2286,14 @@ public final class CinemaPlayerViewController: UIViewController,
                             let sniffBadge = self.context.isLive
                                 ? "LIVE"
                                 : NetdiskShareResolver.inferResolutionBadge(from: sniffed.originalUrl, fallbackQuality: "auto")
-                            await MainActor.run {
-                                self.currentResolvedURL = sniffed.url
-                                self.currentOriginalStreamURL = sniffed.originalUrl
-                                self.currentResolvedHeaders = sniffed.headers
-                                self.currentResolutionBadge = sniffBadge
-                                self.refreshMetadataLabels()
-                                let desiredEngine = self.selectInitialEngine(for: sniffed.originalUrl)
-                                self.startPlayback(
-                                    on: desiredEngine,
-                                    url: sniffed.url,
-                                    headers: sniffed.headers,
-                                    startPositionMs: startPositionMs
-                                )
-                            }
+                            await self.routeAndStartResolvedStream(
+                                resolvedURL: sniffed.url,
+                                originalUrlStr: sniffed.originalUrl,
+                                headers: sniffed.headers,
+                                badge: sniffBadge,
+                                resolvedPlayback: nil,
+                                startPositionMs: startPositionMs
+                            )
                             if !self.context.isLive && self.danmuSettings.enabled {
                                 self.fetchDanmakuForCurrentEpisode()
                             }
@@ -1751,6 +2307,108 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.showPlaybackError(error.localizedDescription)
                 }
             }
+        }
+    }
+
+    private static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
+            return false
+        }
+        return h == "127.0.0.1" || h == "localhost" || h == "::1"
+    }
+
+    /// Runs 200ms first-packet magic-byte probe + deterministic 4-tier `StreamQualityAutoRouter`
+    /// and starts playback on the optimal tier with ZERO user-facing toast.
+    private func routeAndStartResolvedStream(
+        resolvedURL: URL,
+        originalUrlStr: String,
+        headers: [String: String],
+        badge: String,
+        resolvedPlayback: ResolvedPlayback?,
+        startPositionMs: Int64
+    ) async {
+        let effectiveOriginal = originalUrlStr.isEmpty ? resolvedURL.absoluteString : originalUrlStr
+        var probeResult: StreamFirstPacketProbeResult?
+        if let probeUrl = URL(string: effectiveOriginal),
+           let scheme = probeUrl.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           !Self.isLoopbackHost(probeUrl.host)
+        {
+            probeResult = await StreamFirstPacketProbeResult.probeHead(
+                url: probeUrl,
+                headers: headers,
+                timeoutMs: 200
+            )
+        }
+        if Task.isCancelled { return }
+
+        let prefs = storage.preferences()
+        let hardware = DeviceHardwareProfile.current(
+            maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
+        )
+        let streamProfile = makeStreamFeatureProfile(for: effectiveOriginal)
+        let decision = StreamQualityAutoRouter.route(
+            stream: streamProfile,
+            headers: headers,
+            probe: probeResult,
+            hardware: hardware,
+            preferredTierOverride: prefs.preferredDecoderTier,
+            preferredMode: prefs.iosEngineMode,
+            preferredToneMapping: hdrToneMapping,
+            vocalLoudness: vocalLoudness,
+            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
+        )
+
+        var finalPlayableURL = resolvedURL
+        if decision.requiresProxyWash,
+           !Self.isLoopbackHost(finalPlayableURL.host),
+           let scheme = finalPlayableURL.scheme?.lowercased(),
+           scheme == "http" || scheme == "https"
+        {
+            if let oldSid = activeHeaderProxySessionId {
+                headerProxy.revokeSession(oldSid)
+                activeHeaderProxySessionId = nil
+            }
+            if let (sid, proxied) = try? await headerProxy.registerStreamWithId(
+                url: finalPlayableURL,
+                headers: headers,
+                isLive: context.isLive,
+                stripHlsAds: prefs.hlsAdStripEnabled,
+                adHosts: storage.mergedConfig().ads
+            ) {
+                activeHeaderProxySessionId = sid
+                finalPlayableURL = proxied
+            }
+        }
+        if Task.isCancelled { return }
+
+        await MainActor.run {
+            self.playbackSession.currentResolvedPlayback = resolvedPlayback
+            self.currentResolvedURL = finalPlayableURL
+            self.currentOriginalStreamURL = effectiveOriginal
+            self.currentResolvedHeaders = headers
+            self.currentResolutionBadge = badge
+            self.activeDecoderTier = decision.effectiveExecutionTier
+            self.activeAdaptivePlan = decision.adaptivePlan
+            self.fallbackEscalator = SilentFallbackEscalator(initialTier: decision.effectiveExecutionTier)
+            self.isEscalatingSilently = false
+
+            let epUrl = self.currentEpisode()?.url ?? self.context.directStreamURL ?? effectiveOriginal
+            self.playbackSession.loadedStreamKey = MarcoSharedPlaybackSession.makeStreamKey(
+                siteKey: self.context.site?.key ?? "",
+                lineIndex: self.currentLineIndex,
+                episodeIndex: self.currentEpisodeIndex,
+                episodeUrl: epUrl
+            )
+            self.playbackSession.isStreamLoaded = true
+
+            self.refreshMetadataLabels()
+            self.startPlayback(
+                on: decision.engineMode,
+                url: finalPlayableURL,
+                headers: headers,
+                startPositionMs: startPositionMs
+            )
         }
     }
 
@@ -1890,20 +2548,14 @@ public final class CinemaPlayerViewController: UIViewController,
             if let sniffed = try? await self.attemptHeadlessWebSniffFallback(candidates: candidates),
                !Task.isCancelled
             {
-                await MainActor.run {
-                    self.currentResolvedURL = sniffed.url
-                    self.currentOriginalStreamURL = sniffed.originalUrl
-                    self.currentResolvedHeaders = sniffed.headers
-                    self.hasFallbackOccurredForCurrentLoad = false
-                    self.refreshMetadataLabels()
-                    let desiredEngine = self.selectInitialEngine(for: sniffed.originalUrl)
-                    self.startPlayback(
-                        on: desiredEngine,
-                        url: sniffed.url,
-                        headers: sniffed.headers,
-                        startPositionMs: carryPosMs
-                    )
-                }
+                await self.routeAndStartResolvedStream(
+                    resolvedURL: sniffed.url,
+                    originalUrlStr: sniffed.originalUrl,
+                    headers: sniffed.headers,
+                    badge: self.currentResolutionBadge,
+                    resolvedPlayback: nil,
+                    startPositionMs: carryPosMs
+                )
                 return
             }
             if Task.isCancelled { return }
@@ -2026,7 +2678,7 @@ public final class CinemaPlayerViewController: UIViewController,
         return url
     }
 
-    // MARK: - Hardware & Stream Adaptive AutoTuner
+    // MARK: - Hardware & 4-Tier Stream Auto-Router / Silent Fallback Escalator
 
     private func installThermalAndPowerObservers() {
         let center = NotificationCenter.default
@@ -2048,61 +2700,79 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.handleThermalOrPowerStateChanged()
             }
         )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: .marcoStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleExternalStateChanged()
+            }
+        )
+    }
+
+    private func handleExternalStateChanged() {
+        let prefs = storage.preferences()
+        let nextToolbar = PlaybackPreferences.normalizeToolbarItems(prefs.iosPlayerToolbarItems)
+        if !context.isLive && nextToolbar != renderedVodToolbarItemIds {
+            rebuildCustomizableBottomToolbar()
+        }
+        if alwaysShowClock != prefs.playerAlwaysShowClock {
+            startClockTimerIfNeeded()
+        }
+        refreshFavoriteButtonAppearance()
+    }
+
+    private func makeStreamFeatureProfile(for urlString: String) -> StreamFeatureProfile {
+        let ep = currentEpisode()
+        let epName = ep?.name ?? ""
+        let origName = ep?.originalFileName ?? ""
+        let epDescriptor = origName.isEmpty ? epName : "\(epName) \(origName)"
+        return StreamFeatureProfile(
+            url: urlString,
+            episodeName: epDescriptor,
+            lineName: currentLine()?.name ?? "",
+            videoTitle: effectiveDisplayTitle(),
+            videoRemarks: context.video.remarks,
+            subtitleUrl: ep?.subtitleUrls.first ?? "",
+            isLive: context.isLive
+        )
     }
 
     private func buildAdaptivePlan(
         for urlString: String,
+        tierOverride: IosDecoderTier? = nil,
         preferredModeOverride: IosPlaybackEngineMode? = nil
     ) -> AdaptivePlaybackPlan {
-        let preferred = preferredModeOverride ?? storage.preferences().iosEngineMode
+        let prefs = storage.preferences()
         let hardware = DeviceHardwareProfile.current(
             maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
         )
-        let stream = StreamFeatureProfile(
-            url: urlString,
-            episodeName: currentEpisode()?.name ?? "",
-            lineName: currentLine()?.name ?? "",
-            videoTitle: effectiveDisplayTitle(),
-            videoRemarks: context.video.remarks,
-            subtitleUrl: "",
-            isLive: context.isLive
-        )
-        return AdaptivePlaybackAutoTuner.buildPlan(
-            preferredMode: preferred,
+        let stream = makeStreamFeatureProfile(for: urlString)
+        let decision = StreamQualityAutoRouter.route(
             stream: stream,
+            headers: currentResolvedHeaders,
+            probe: nil,
             hardware: hardware,
+            preferredTierOverride: tierOverride ?? prefs.preferredDecoderTier,
+            preferredMode: preferredModeOverride ?? prefs.iosEngineMode,
             preferredToneMapping: hdrToneMapping,
             vocalLoudness: vocalLoudness,
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
         )
+        return decision.adaptivePlan
     }
 
     private func handleThermalOrPowerStateChanged() {
         let streamRef = currentOriginalStreamURL.isEmpty
             ? (currentResolvedURL?.absoluteString ?? (context.demoPreviewMode ? "demo://cinema_4k_dv.m3u8" : ""))
             : currentOriginalStreamURL
-        let prevDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
-        let updatedPlan = buildAdaptivePlan(for: streamRef, preferredModeOverride: activeEngineMode)
+        let updatedPlan = buildAdaptivePlan(for: streamRef, tierOverride: activeDecoderTier)
         activeAdaptivePlan = updatedPlan
         if activeEngineMode == .mpv && !context.demoPreviewMode {
             mpvMetalView.applyAdaptivePlan(updatedPlan)
         }
         updateSpecBadgesUI()
-        if !prevDowngrade && updatedPlan.thermalDowngradeActive {
-            showToast("检测到设备升温/低电量，已自动切换温控降载模式")
-        }
-    }
-
-    private func selectInitialEngine(for urlString: String) -> IosPlaybackEngineMode {
-        let preferred = storage.preferences().iosEngineMode
-        let plan = buildAdaptivePlan(for: urlString, preferredModeOverride: preferred)
-        activeAdaptivePlan = plan
-        updateSpecBadgesUI()
-
-        if preferred == .mpv && plan.engine == .avplayer && !MarcoMpvMetalView.isRuntimeAvailable {
-            showToast(MarcoMpvMetalView.lightSimulatorFallbackMessage)
-        }
-        return plan.engine
     }
 
     private func startPlayback(
@@ -2112,12 +2782,15 @@ public final class CinemaPlayerViewController: UIViewController,
         startPositionMs: Int64
     ) {
         activeEngineMode = engine
+        playbackSession.attachStage(to: videoSurfaceHostView)
+        playbackSession.configureActiveEngineVisibility(engine)
+
         let streamRef = currentOriginalStreamURL.isEmpty ? url.absoluteString : currentOriginalStreamURL
         let plan: AdaptivePlaybackPlan
-        if let existing = activeAdaptivePlan, existing.engine == engine {
+        if let existing = activeAdaptivePlan, existing.engine == engine, existing.decoderTier == activeDecoderTier {
             plan = existing
         } else {
-            plan = buildAdaptivePlan(for: streamRef, preferredModeOverride: engine)
+            plan = buildAdaptivePlan(for: streamRef, tierOverride: activeDecoderTier)
             activeAdaptivePlan = plan
         }
         updateEngineBadge(animated: false)
@@ -2128,8 +2801,6 @@ public final class CinemaPlayerViewController: UIViewController,
         switch engine {
         case .avplayer:
             mpvMetalView.stop()
-            mpvMetalView.isHidden = true
-            avLayerView.isHidden = false
             avLayerView.setAspectMode(aspectMode)
             avEngine.setRate(currentRate)
             avEngine.setVocalLoudness(vocalLoudness)
@@ -2148,8 +2819,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         case .mpv:
             avEngine.stop()
-            avLayerView.isHidden = true
-            mpvMetalView.isHidden = false
+            mpvMetalView.applyDecoderTier(activeDecoderTier)
             mpvMetalView.setAspectMode(aspectMode)
             mpvMetalView.setRate(currentRate)
             mpvMetalView.setVocalLoudness(vocalLoudness)
@@ -2163,15 +2833,204 @@ public final class CinemaPlayerViewController: UIViewController,
                 adaptivePlan: plan
             )
         }
+        syncStateToSharedSession()
         rebuildMenus()
     }
 
-    // MARK: - One-Tap Dual-Engine Hot Switch (AVPlayer <-> libmpv)
+    /// Silent zero-toast escalation along the 4-tier ladder (< 80ms transition, NEVER emits user toast).
+    private func attemptSilentTierEscalation(fromPositionMs: Int64, failureReason: String) -> Bool {
+        guard !isDismissing, !context.demoPreviewMode, !isEscalatingSilently else { return false }
 
-    @objc private func handleEngineHotSwitchTapped() {
+        if fallbackEscalator == nil {
+            fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
+        }
+        let originalUrlObj = URL(string: currentOriginalStreamURL) ?? currentResolvedURL
+        let allowProxyWash: Bool = {
+            guard let url = originalUrlObj,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https"
+            else {
+                return false
+            }
+            return !Self.isLoopbackHost(url.host)
+        }()
+
+        guard var escalator = fallbackEscalator,
+              let step = escalator.escalateAfterFailure(
+                  mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
+                  allowProxyWash: allowProxyWash
+              )
+        else {
+            return false
+        }
+
+        fallbackEscalator = escalator
+        activeDecoderTier = step.nextTier
+        let carryPosMs = max(currentPositionMs, fromPositionMs)
+        let streamRef = currentOriginalStreamURL.isEmpty
+            ? (currentResolvedURL?.absoluteString ?? "")
+            : currentOriginalStreamURL
+        activeAdaptivePlan = buildAdaptivePlan(for: streamRef, tierOverride: step.nextTier)
+
+        if step.nextTier == .avPlayerProxyWash, let rawUrl = originalUrlObj {
+            isEscalatingSilently = true
+            let headersCopy = currentResolvedHeaders
+            let prefs = storage.preferences()
+            let adHosts = storage.mergedConfig().ads
+            Task { [weak self] in
+                guard let self = self else { return }
+                if let oldSid = self.activeHeaderProxySessionId {
+                    self.headerProxy.revokeSession(oldSid)
+                    self.activeHeaderProxySessionId = nil
+                }
+                let nextUrl: URL
+                if let (sid, proxied) = try? await self.headerProxy.registerStreamWithId(
+                    url: rawUrl,
+                    headers: headersCopy,
+                    isLive: self.context.isLive,
+                    stripHlsAds: prefs.hlsAdStripEnabled,
+                    adHosts: adHosts
+                ) {
+                    self.activeHeaderProxySessionId = sid
+                    nextUrl = proxied
+                } else {
+                    nextUrl = rawUrl
+                }
+                await MainActor.run {
+                    guard !self.isDismissing else { return }
+                    self.isEscalatingSilently = false
+                    self.currentResolvedURL = nextUrl
+                    self.updateEngineBadge(animated: false)
+                    self.startPlayback(
+                        on: .avplayer,
+                        url: nextUrl,
+                        headers: headersCopy,
+                        startPositionMs: carryPosMs
+                    )
+                }
+            }
+            return true
+        }
+
+        // Immediate < 80ms silent escalation into libmpv Metal Hardware (Tier 3) or Multi-Core Software (Tier 4)
+        let targetUrl: URL? = {
+            if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
+                return currentResolvedURL
+            }
+            if let orig = URL(string: currentOriginalStreamURL), !currentOriginalStreamURL.isEmpty {
+                return orig
+            }
+            return currentResolvedURL
+        }()
+        guard let playable = targetUrl else { return false }
+
+        currentResolvedURL = playable
+        mpvMetalView.applyDecoderTier(step.nextTier)
+        updateEngineBadge(animated: false)
+        startPlayback(
+            on: step.nextTier.engineMode,
+            url: playable,
+            headers: currentResolvedHeaders,
+            startPositionMs: carryPosMs
+        )
+        return true
+    }
+
+    // MARK: - 4-Tier Manual Decoder Selector & Engine Hot-Switch
+
+    private func applyManualDecoderTier(_ selectedTier: IosDecoderTier?) {
         MarcoHaptics.selection()
-        let target: IosPlaybackEngineMode = (activeEngineMode == .avplayer) ? .mpv : .avplayer
-        hotSwitchEngine(to: target, persistPreference: true, reason: nil)
+        if let tier = selectedTier, tier.engineMode == .mpv && !MarcoMpvMetalView.isRuntimeAvailable {
+            showToast(MarcoMpvMetalView.lightSimulatorFallbackMessage)
+            return
+        }
+
+        storage.updatePreferences { prefs in
+            prefs.preferredDecoderTier = selectedTier
+            if let tier = selectedTier {
+                prefs.iosEngineMode = tier.engineMode
+            } else {
+                prefs.iosEngineMode = .avplayer
+            }
+        }
+
+        let streamRef = currentOriginalStreamURL.isEmpty
+            ? (currentResolvedURL?.absoluteString ?? (context.demoPreviewMode ? "demo://cinema_4k_dv.m3u8" : ""))
+            : currentOriginalStreamURL
+
+        if let explicitTier = selectedTier {
+            activeDecoderTier = explicitTier
+            fallbackEscalator = SilentFallbackEscalator(initialTier: explicitTier)
+            activeAdaptivePlan = buildAdaptivePlan(for: streamRef, tierOverride: explicitTier)
+            if context.demoPreviewMode {
+                activeEngineMode = explicitTier.engineMode
+                updateEngineBadge(animated: true)
+                rebuildMenus()
+                return
+            }
+            if explicitTier == .avPlayerProxyWash {
+                let carryPos = currentPositionMs
+                let rawUrl = URL(string: currentOriginalStreamURL) ?? currentResolvedURL
+                if let rawUrl = rawUrl,
+                   let scheme = rawUrl.scheme?.lowercased(),
+                   (scheme == "http" || scheme == "https"),
+                   !Self.isLoopbackHost(rawUrl.host)
+                {
+                    let headersCopy = currentResolvedHeaders
+                    let prefs = storage.preferences()
+                    let adHosts = storage.mergedConfig().ads
+                    Task { [weak self] in
+                        guard let self = self else { return }
+                        if let oldSid = self.activeHeaderProxySessionId {
+                            self.headerProxy.revokeSession(oldSid)
+                            self.activeHeaderProxySessionId = nil
+                        }
+                        if let (sid, proxied) = try? await self.headerProxy.registerStreamWithId(
+                            url: rawUrl,
+                            headers: headersCopy,
+                            isLive: self.context.isLive,
+                            stripHlsAds: prefs.hlsAdStripEnabled,
+                            adHosts: adHosts
+                        ) {
+                            self.activeHeaderProxySessionId = sid
+                            await MainActor.run {
+                                self.currentResolvedURL = proxied
+                                self.updateEngineBadge(animated: true)
+                                self.startPlayback(on: .avplayer, url: proxied, headers: headersCopy, startPositionMs: carryPos)
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+            hotSwitchEngine(to: explicitTier.engineMode, persistPreference: false, reason: nil)
+        } else {
+            // Re-run intelligent automatic 4-tier routing
+            if context.demoPreviewMode {
+                activeDecoderTier = .avPlayerHardware
+                activeEngineMode = .avplayer
+                activeAdaptivePlan = buildAdaptivePlan(for: streamRef, tierOverride: nil)
+                updateEngineBadge(animated: true)
+                rebuildMenus()
+                return
+            }
+            guard let url = currentResolvedURL else { return }
+            let carryPos = currentPositionMs
+            let orig = currentOriginalStreamURL
+            let hdrs = currentResolvedHeaders
+            let badge = currentResolutionBadge
+            resolveTask?.cancel()
+            resolveTask = Task { [weak self] in
+                await self?.routeAndStartResolvedStream(
+                    resolvedURL: url,
+                    originalUrlStr: orig,
+                    headers: hdrs,
+                    badge: badge,
+                    resolvedPlayback: self?.playbackSession.currentResolvedPlayback,
+                    startPositionMs: carryPos
+                )
+            }
+        }
     }
 
     private func hotSwitchEngine(
@@ -2191,21 +3050,28 @@ public final class CinemaPlayerViewController: UIViewController,
             storage.updatePreferences { $0.iosEngineMode = target }
         }
 
+        if target == .avplayer && activeDecoderTier.engineMode != .avplayer {
+            activeDecoderTier = .avPlayerHardware
+        } else if target == .mpv && activeDecoderTier.engineMode != .mpv {
+            activeDecoderTier = .mpvMetalHardware
+        }
+
         let streamRef = currentOriginalStreamURL.isEmpty
             ? (currentResolvedURL?.absoluteString ?? (context.demoPreviewMode ? "demo://cinema_4k_dv.m3u8" : ""))
             : currentOriginalStreamURL
-        activeAdaptivePlan = buildAdaptivePlan(for: streamRef, preferredModeOverride: target)
+        activeAdaptivePlan = buildAdaptivePlan(for: streamRef, tierOverride: activeDecoderTier)
 
         if context.demoPreviewMode {
             activeEngineMode = target
             updateEngineBadge(animated: true)
-            showToast(target == .mpv ? "已热切换至 libmpv Metal 渲染引擎" : "已热切换至 Apple 原生 AVPlayer")
+            rebuildMenus()
             return
         }
 
         guard let url = currentResolvedURL else {
             activeEngineMode = target
             updateEngineBadge(animated: true)
+            rebuildMenus()
             return
         }
 
@@ -2230,14 +3096,16 @@ public final class CinemaPlayerViewController: UIViewController,
             pausePlayback()
         }
 
-        let message = reason ?? (target == .mpv
-            ? "已无缝切换至 libmpv · \(Self.formatTime(ms: exactPositionMs))"
-            : "已无缝切换至 AVPlayer · \(Self.formatTime(ms: exactPositionMs))")
-        showToast(message)
+        if let reason = reason, !reason.isEmpty {
+            showToast(reason)
+        }
     }
 
     private func updateEngineBadge(animated: Bool) {
         updateSpecBadgesUI()
+        if let engineBtn = vodToolbarButtonsById["engine"] {
+            engineBtn.setContent(title: activeDecoderTier.shortLabel, symbolName: "play.rectangle.fill")
+        }
         if animated, let iconView = strategyBadgeButton.imageView {
             MarcoSymbols.bounce(iconView)
         }
@@ -2256,6 +3124,7 @@ public final class CinemaPlayerViewController: UIViewController,
         currentDurationMs = demoSimulatedDurationMs
         currentBufferedMs = min(demoSimulatedDurationMs, demoSimulatedPosMs + 240_000)
         isPlaying = true
+        activeDecoderTier = .avPlayerHardware
         syncPlayPauseButtons(playing: true)
 
         // Seed verified real-spec demo MediaTrackSpec so Simulator QA verifies spec badge rendering.
@@ -2276,15 +3145,17 @@ public final class CinemaPlayerViewController: UIViewController,
         )
         activeAdaptivePlan = buildAdaptivePlan(
             for: "demo://cinema_4k_dv.m3u8",
-            preferredModeOverride: activeEngineMode
+            tierOverride: activeDecoderTier
         )
         updateSpecBadgesUI()
+        updateStageLayoutForPresentationMode(force: true)
 
         demoBackdropView.configure(
             title: effectiveDisplayTitle(),
             subtitle: effectiveDisplaySubtitle(),
-            engineBadge: activeAdaptivePlan?.strategyBadge ?? (activeEngineMode == .mpv ? "libmpv Metal" : "AVPlayer HDR")
+            engineBadge: activeAdaptivePlan?.strategyBadge ?? activeDecoderTier.shortLabel
         )
+        portraitAmbientGlowView.setDominantColor(UIColor(hue: 0.60, saturation: 0.56, brightness: 0.28, alpha: 1.0), animated: false)
         updateScrubberUI()
 
         if !context.isLive {
@@ -2295,7 +3166,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 DanmuComment(id: "demo_2", timeMs: baseMs + 500, mode: .top, colorRgb: 0xFFE066, text: "前方高能名场面预警"),
                 DanmuComment(id: "demo_3", timeMs: baseMs + 900, mode: .scroll, colorRgb: 0x74C0FC, text: "120Hz ProMotion 弹幕丝滑无卡顿"),
                 DanmuComment(id: "demo_4", timeMs: baseMs + 1400, mode: .scroll, colorRgb: 0xFFFFFF, text: "Apple TV+ 级别的观影质感"),
-                DanmuComment(id: "demo_5", timeMs: baseMs + 2100, mode: .scroll, colorRgb: 0xB2F2BB, text: "一键切换 AVPlayer / libmpv 双引擎太稳了"),
+                DanmuComment(id: "demo_5", timeMs: baseMs + 2100, mode: .scroll, colorRgb: 0xB2F2BB, text: "四档解码内核静默智能匹配太稳了"),
                 DanmuComment(id: "demo_6", timeMs: baseMs + 2800, mode: .bottom, colorRgb: 0xFFD8A8, text: "配乐响起的瞬间鸡皮疙瘩起来了"),
                 DanmuComment(id: "demo_7", timeMs: baseMs + 3500, mode: .scroll, colorRgb: 0xFFFFFF, text: "iPad 键盘快捷键支持好评"),
             ]
@@ -2303,7 +3174,7 @@ public final class CinemaPlayerViewController: UIViewController,
             danmakuView.load(comments: sampleComments)
             danmakuView.updatePlaybackTime(ms: demoSimulatedPosMs, isPlaying: true)
             danmakuView.sendLocalPreviewDanmaku("影院模式已就绪 · 120Hz 硬件合成弹幕", colorRgb: 0xFFFFFF, mode: .scroll)
-            danmakuView.sendLocalPreviewDanmaku("双引擎随时热切换", colorRgb: 0x74C0FC, mode: .scroll)
+            danmakuView.sendLocalPreviewDanmaku("四档静默解码已就绪", colorRgb: 0x74C0FC, mode: .scroll)
         } else {
             danmakuView.isDanmakuEnabled = false
             danmakuView.clear()
@@ -2390,7 +3261,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func applyPlaybackRate(_ rate: Float, persist: Bool) {
         let clamped = max(0.5, min(rate, 3.0))
         currentRate = clamped
-        speedButton.setContent(title: Self.formatRate(clamped), symbolName: "speedometer")
+        vodToolbarButtonsById["speed"]?.setContent(title: Self.formatRate(clamped), symbolName: "speedometer")
         if !context.demoPreviewMode {
             if activeEngineMode == .avplayer {
                 avEngine.setRate(clamped)
@@ -2452,6 +3323,10 @@ public final class CinemaPlayerViewController: UIViewController,
             currentDurationMs = durationMs
         }
         currentBufferedMs = max(0, bufferedMs)
+
+        playbackSession.currentPositionMs = currentPositionMs
+        playbackSession.currentDurationMs = currentDurationMs
+        playbackSession.currentBufferedMs = currentBufferedMs
 
         if !isScrubbing {
             updateScrubberUI()
@@ -2783,6 +3658,7 @@ public final class CinemaPlayerViewController: UIViewController,
         ) { [weak self] image in
             guard let self = self, let img = image else { return }
             self.loadedPosterImage = img
+            self.portraitAmbientGlowView.updateFromImage(img, animated: true)
             self.avEngine.updateNowPlayingMetadata(
                 title: self.effectiveDisplayTitle(),
                 subtitle: self.effectiveDisplaySubtitle(),
@@ -2792,12 +3668,130 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
-    // MARK: - HUD Actions & Menus
+    // MARK: - Modular HUD Actions & Menus (Xcode 16 Type-Checker Safe)
 
     private func rebuildMenus() {
-        // 1. Speed menu (VOD only)
+        // Top-right unified Cast menu (AirPlay 2 + DLNA)
+        topCastButton.menu = makeUnifiedCastMenu()
+
+        // Row 2 strategy pill -> 4-tier manual decoder selector + Auto
+        strategyBadgeButton.menu = makeDecoderTierMenu()
+
+        // Aspect menu for Live TV bar
+        let aspectMenu = makeAspectMenu()
+        liveAspectButton.menu = aspectMenu
+        liveAspectButton.setContent(title: aspectMode.displayTitle, symbolName: "slider.horizontal.3")
+
+        if context.isLive {
+            configureLiveLinesMenu()
+            return
+        }
+
+        // Bind menus & live labels onto each active dynamic VOD bottom toolbar button
+        if let speedBtn = vodToolbarButtonsById["speed"] {
+            speedBtn.menu = makeSpeedMenu()
+            speedBtn.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
+        }
+
+        if let vodLinesBtn = vodToolbarButtonsById["lines"] {
+            vodLinesBtn.menu = makeVodLinesMenu()
+            let lineTitle = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            vodLinesBtn.setContent(
+                title: lineTitle.isEmpty ? "线路" : lineTitle,
+                symbolName: "square.3.stack.3d"
+            )
+            vodLinesBtn.isHidden = false
+        }
+
+        if let engineBtn = vodToolbarButtonsById["engine"] {
+            engineBtn.menu = makeDecoderTierMenu()
+            engineBtn.setContent(title: activeDecoderTier.shortLabel, symbolName: "play.rectangle.fill")
+        }
+
+        if let danmuSubBtn = vodToolbarButtonsById["danmu_subtitle"] {
+            danmuSubBtn.menu = makeDanmuSubtitleMenu()
+            let on = danmakuView.isDanmakuEnabled
+            danmuSubBtn.setContent(
+                title: on ? "弹幕/字幕" : "弹幕关",
+                symbolName: "captions.bubble.fill"
+            )
+        }
+
+        if let aspectBtn = vodToolbarButtonsById["aspect"] {
+            aspectBtn.menu = aspectMenu
+            aspectBtn.setContent(title: aspectMode.displayTitle, symbolName: "slider.horizontal.3")
+        }
+
+        if let fsBtn = vodToolbarButtonsById["fullscreen"] {
+            let isPortrait = (presentationMode == .portraitCinema)
+            fsBtn.setContent(
+                title: isPortrait ? "横屏全屏" : "竖屏影院",
+                symbolName: isPortrait ? "arrow.up.left.and.arrow.down.right" : "rectangle.portrait"
+            )
+        }
+
+        if let audioBtn = vodToolbarButtonsById["audio"] {
+            audioBtn.menu = makeAudioTrackMenu()
+        }
+
+        if let skipBtn = vodToolbarButtonsById["skip_intro_outro"] {
+            skipBtn.menu = makeSkipMenu()
+        }
+
+        if let loudnessBtn = vodToolbarButtonsById["loudness"] {
+            loudnessBtn.menu = makeLoudnessMenu()
+            loudnessBtn.setContent(
+                title: vocalLoudness == .off ? "人声响度" : vocalLoudness.labelZh,
+                symbolName: "waveform.path.ecg"
+            )
+        }
+
+        if let animeBtn = vodToolbarButtonsById["anime4k"] {
+            animeBtn.setContent(
+                title: anime4kEnabled ? "超分 开" : "超分画质",
+                symbolName: "wand.and.stars"
+            )
+        }
+
+        if let sleepBtn = vodToolbarButtonsById["sleep_timer"] {
+            sleepBtn.menu = makeSleepMenu()
+            sleepBtn.setContent(
+                title: sleepTimerMode.isActive ? "定时 开" : "定时关闭",
+                symbolName: "moon.zzz.fill"
+            )
+        }
+
+        if let pipBtn = vodToolbarButtonsById["pip"] {
+            let isPip = avEngine.state.isPipActive
+            pipBtn.setContent(title: isPip ? "退出画中画" : "画中画", symbolName: "pip")
+        }
+
+        if let moreBtn = vodToolbarButtonsById["more"] {
+            moreBtn.menu = makeMoreMenu()
+        }
+    }
+
+    private func makeUnifiedCastMenu() -> UIMenu {
+        let airplayAction = UIAction(
+            title: "AirPlay 2 隔空播放",
+            image: MarcoSymbols.image("airplayvideo", pointSize: 14)
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            MarcoHaptics.selection()
+            self.avEngine.presentAirPlayPicker(from: self.view)
+        }
+        let dlnaAction = UIAction(
+            title: "DLNA / 电视投屏",
+            image: MarcoSymbols.image("tv.and.hifispeaker.fill", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleDlnaCastTapped()
+        }
+        return UIMenu(title: "投屏播放", children: [airplayAction, dlnaAction])
+    }
+
+    private func makeSpeedMenu() -> UIMenu {
         let rates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
-        let speedActions = rates.map { rate in
+        let actions = rates.map { rate in
             UIAction(
                 title: Self.formatRate(rate),
                 state: abs(currentRate - rate) < 0.01 ? .on : .off
@@ -2805,77 +3799,127 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.applyPlaybackRate(rate, persist: true)
             }
         }
-        speedButton.menu = UIMenu(title: "播放倍速", children: speedActions)
-        speedButton.setContent(title: Self.formatRate(currentRate), symbolName: "speedometer")
+        return UIMenu(title: "播放倍速", children: actions)
+    }
 
-        // 2. Lines / Live Multi-Source switcher menu
-        if context.isLive {
-            let multiLines = lines.count > 1
-            let epStreams = lines.first?.episodes ?? []
-            if multiLines {
-                linesButton.isHidden = false
-                let lineActions = lines.enumerated().map { idx, line in
-                    UIAction(
-                        title: line.name.isEmpty ? "线路 \(idx + 1)" : line.name,
-                        state: idx == currentLineIndex ? .on : .off
-                    ) { [weak self] _ in
-                        self?.switchToLine(index: idx)
-                    }
-                }
-                linesButton.menu = UIMenu(title: "多线秒切", children: lineActions)
-                linesButton.setContent(
-                    title: "线路 \(currentLineIndex + 1)/\(lines.count)",
-                    symbolName: "arrow.triangle.branch"
-                )
-            } else if epStreams.count > 1 {
-                linesButton.isHidden = false
-                let streamActions = epStreams.enumerated().map { idx, ep in
-                    let label = ep.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "线路 \(idx + 1)"
-                        : ep.name
-                    return UIAction(
-                        title: label,
-                        state: idx == currentEpisodeIndex ? .on : .off
-                    ) { [weak self] _ in
-                        guard let self = self, idx != self.currentEpisodeIndex else { return }
-                        self.showToast("多线秒切：\(label)")
-                        self.switchToEpisode(index: idx, startPositionMs: 0)
-                    }
-                }
-                linesButton.menu = UIMenu(title: "多线秒切", children: streamActions)
-                linesButton.setContent(
-                    title: "线路 \(currentEpisodeIndex + 1)/\(epStreams.count)",
-                    symbolName: "arrow.triangle.branch"
-                )
-            } else {
-                linesButton.isHidden = true
+    private func makeVodLinesMenu() -> UIMenu {
+        guard !lines.isEmpty else {
+            let emptyAction = UIAction(title: "当前仅有一条默认线路", attributes: .disabled) { _ in }
+            return UIMenu(title: "播放线路", children: [emptyAction])
+        }
+        let actions = lines.enumerated().map { idx, line in
+            UIAction(
+                title: "\(line.name) (\(line.episodes.count))",
+                state: idx == currentLineIndex ? .on : .off
+            ) { [weak self] _ in
+                self?.switchToLine(index: idx)
             }
-        } else if lines.count > 1 {
+        }
+        return UIMenu(title: "切换播放线路", children: actions)
+    }
+
+    private func configureLiveLinesMenu() {
+        let multiLines = lines.count > 1
+        let epStreams = lines.first?.episodes ?? []
+        if multiLines {
             linesButton.isHidden = false
             let lineActions = lines.enumerated().map { idx, line in
                 UIAction(
-                    title: "\(line.name) (\(line.episodes.count))",
+                    title: line.name.isEmpty ? "线路 \(idx + 1)" : line.name,
                     state: idx == currentLineIndex ? .on : .off
                 ) { [weak self] _ in
                     self?.switchToLine(index: idx)
                 }
             }
-            linesButton.menu = UIMenu(title: "切换播放线路", children: lineActions)
-            linesButton.setContent(title: currentLine()?.name ?? "线路", symbolName: "arrow.triangle.branch")
+            linesButton.menu = UIMenu(title: "多线秒切", children: lineActions)
+            linesButton.setContent(
+                title: "线路 \(currentLineIndex + 1)/\(lines.count)",
+                symbolName: "square.3.stack.3d"
+            )
+        } else if epStreams.count > 1 {
+            linesButton.isHidden = false
+            let streamActions = epStreams.enumerated().map { idx, ep in
+                let label = ep.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "线路 \(idx + 1)"
+                    : ep.name
+                return UIAction(
+                    title: label,
+                    state: idx == currentEpisodeIndex ? .on : .off
+                ) { [weak self] _ in
+                    guard let self = self, idx != self.currentEpisodeIndex else { return }
+                    self.showToast("多线秒切：\(label)")
+                    self.switchToEpisode(index: idx, startPositionMs: 0)
+                }
+            }
+            linesButton.menu = UIMenu(title: "多线秒切", children: streamActions)
+            linesButton.setContent(
+                title: "线路 \(currentEpisodeIndex + 1)/\(epStreams.count)",
+                symbolName: "square.3.stack.3d"
+            )
         } else {
             linesButton.isHidden = true
         }
+    }
 
-        // 3. Audio & Subtitle tracks menu
-        var trackSubmenus: [UIMenuElement] = []
-        if !audioTracks.isEmpty {
-            let audioActions = audioTracks.map { track in
-                UIAction(title: track.displayLabel, state: track.isSelected ? .on : .off) { [weak self] _ in
-                    self?.selectAudioTrack(track.id)
+    private func makeDecoderTierMenu() -> UIMenu {
+        let preferredTier = storage.preferences().preferredDecoderTier
+        var actions: [UIMenuElement] = [
+            UIAction(
+                title: "智能自动匹配（当前：\(activeDecoderTier.shortLabel)）",
+                image: MarcoSymbols.image("play.rectangle.fill", pointSize: 14),
+                state: preferredTier == nil ? .on : .off
+            ) { [weak self] _ in
+                self?.applyManualDecoderTier(nil)
+            },
+        ]
+
+        let tierSpecs: [(tier: IosDecoderTier, symbol: String)] = [
+            (.avPlayerHardware, "tv"),
+            (.avPlayerProxyWash, "arrow.clockwise"),
+            (.mpvMetalHardware, "cpu"),
+            (.mpvMultiCoreSoftware, "cpu"),
+        ]
+        for item in tierSpecs {
+            let isSelected = (preferredTier == item.tier)
+            actions.append(
+                UIAction(
+                    title: item.tier.title,
+                    image: MarcoSymbols.image(item.symbol, pointSize: 14),
+                    state: isSelected ? .on : .off
+                ) { [weak self] _ in
+                    self?.applyManualDecoderTier(item.tier)
                 }
-            }
-            trackSubmenus.append(UIMenu(title: "音轨", options: .displayInline, children: audioActions))
+            )
         }
+        return UIMenu(
+            title: "解码引擎（四档切换）",
+            image: MarcoSymbols.image("play.rectangle.fill", pointSize: 14),
+            children: actions
+        )
+    }
+
+    private func makeAudioTrackMenu() -> UIMenu {
+        if audioTracks.isEmpty {
+            let defaultAction = UIAction(title: "默认音轨", state: .on) { _ in }
+            return UIMenu(
+                title: "音轨选择",
+                image: MarcoSymbols.image("speaker.wave.2.fill", pointSize: 14),
+                children: [defaultAction]
+            )
+        }
+        let actions = audioTracks.map { track in
+            UIAction(title: track.displayLabel, state: track.isSelected ? .on : .off) { [weak self] _ in
+                self?.selectAudioTrack(track.id)
+            }
+        }
+        return UIMenu(
+            title: "音轨选择",
+            image: MarcoSymbols.image("speaker.wave.2.fill", pointSize: 14),
+            children: actions
+        )
+    }
+
+    private func makeSubtitleTrackMenu() -> UIMenu {
         var subActions: [UIMenuElement] = [
             UIAction(
                 title: "关闭字幕",
@@ -2891,10 +3935,30 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
             )
         }
-        trackSubmenus.append(UIMenu(title: "字幕", options: .displayInline, children: subActions))
-        tracksButton.menu = UIMenu(title: "音轨与字幕", children: trackSubmenus)
+        return UIMenu(title: "字幕轨", options: .displayInline, children: subActions)
+    }
 
-        // 4. Aspect ratio menu (shared by More menu & Live action bar)
+    private func makeDanmuSubtitleMenu() -> UIMenu {
+        let danmuOn = danmakuView.isDanmakuEnabled
+        let toggleAction = UIAction(
+            title: danmuOn ? "关闭弹幕" : "开启弹幕",
+            image: MarcoSymbols.image("captions.bubble.fill", pointSize: 14),
+            state: danmuOn ? .on : .off
+        ) { [weak self] _ in
+            self?.handleDanmakuToggleTapped()
+        }
+        let settingsAction = UIAction(
+            title: "弹幕显示设置",
+            image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleDanmakuSettingsTapped()
+        }
+        let danmuSection = UIMenu(title: "弹幕", options: .displayInline, children: [toggleAction, settingsAction])
+        let subtitleSection = makeSubtitleTrackMenu()
+        return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection])
+    }
+
+    private func makeAspectMenu() -> UIMenu {
         let aspectActions = MarcoVideoAspectMode.allCases.map { mode in
             UIAction(
                 title: mode.displayTitle,
@@ -2904,49 +3968,111 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.applyAspectMode(mode)
             }
         }
-        let aspectMenu = UIMenu(
+        return UIMenu(
             title: "画面比例",
-            image: MarcoSymbols.image("aspectratio", pointSize: 14),
+            image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14),
             children: aspectActions
         )
-        liveAspectButton.menu = UIMenu(title: "画面比例", children: aspectActions)
-        liveAspectButton.setContent(title: aspectMode.displayTitle, symbolName: "aspectratio")
+    }
 
-        // 5. Engine hot-switch & DLNA Cast inside More menu
-        let nextEngineTarget: IosPlaybackEngineMode = (activeEngineMode == .avplayer) ? .mpv : .avplayer
-        let engineSwitchAction = UIAction(
-            title: nextEngineTarget == .mpv ? "切换至 libmpv 全能解码" : "切换至 Apple 原生 AVPlayer",
-            image: MarcoSymbols.image(nextEngineTarget == .mpv ? "cpu" : "tv", pointSize: 14)
-        ) { [weak self] _ in
-            self?.handleEngineHotSwitchTapped()
-        }
-
-        let dlnaCastAction = UIAction(
-            title: "DLNA / 电视投屏",
-            image: MarcoSymbols.image("tv.and.hifispeaker.fill", pointSize: 14)
-        ) { [weak self] _ in
-            self?.handleDlnaCastTapped()
-        }
-
-        let vocalMenu = UIMenu(
-            title: "影院人声增强",
-            image: MarcoSymbols.image("waveform", pointSize: 14),
-            children: VocalLoudnessPreset.allCases.map { preset in
-                UIAction(title: preset.labelZh, state: vocalLoudness == preset ? .on : .off) { [weak self] _ in
-                    self?.applyVocalLoudness(preset)
-                }
+    private func makeLoudnessMenu() -> UIMenu {
+        let actions = VocalLoudnessPreset.allCases.map { preset in
+            UIAction(title: preset.labelZh, state: vocalLoudness == preset ? .on : .off) { [weak self] _ in
+                self?.applyVocalLoudness(preset)
             }
+        }
+        return UIMenu(
+            title: "影院人声增强",
+            image: MarcoSymbols.image("waveform.path.ecg", pointSize: 14),
+            children: actions
         )
+    }
 
-        let hdrMenu = UIMenu(
+    private func makeHdrMenu() -> UIMenu {
+        let actions = IosHdrToneMappingMode.allCases.map { mode in
+            UIAction(title: mode.labelZh, state: hdrToneMapping == mode ? .on : .off) { [weak self] _ in
+                self?.applyHdrToneMapping(mode)
+            }
+        }
+        return UIMenu(
             title: "HDR 色调映射",
             image: MarcoSymbols.image("tv", pointSize: 14),
-            children: IosHdrToneMappingMode.allCases.map { mode in
-                UIAction(title: mode.labelZh, state: hdrToneMapping == mode ? .on : .off) { [weak self] _ in
-                    self?.applyHdrToneMapping(mode)
-                }
-            }
+            children: actions
         )
+    }
+
+    private func makeSleepMenu() -> UIMenu {
+        let actions: [UIAction] = [
+            UIAction(title: "关闭", state: sleepTimerMode == .off ? .on : .off) { [weak self] _ in
+                self?.configureSleepTimer(.off)
+            },
+            UIAction(title: "15 分钟后") { [weak self] _ in
+                self?.configureSleepTimer(.countdown(remainingSeconds: 15 * 60))
+            },
+            UIAction(title: "30 分钟后") { [weak self] _ in
+                self?.configureSleepTimer(.countdown(remainingSeconds: 30 * 60))
+            },
+            UIAction(title: "60 分钟后") { [weak self] _ in
+                self?.configureSleepTimer(.countdown(remainingSeconds: 60 * 60))
+            },
+            UIAction(title: "播完本集", state: sleepTimerMode == .endOfEpisode ? .on : .off) { [weak self] _ in
+                self?.configureSleepTimer(.endOfEpisode)
+            },
+        ]
+        return UIMenu(
+            title: "睡眠定时",
+            image: MarcoSymbols.image("moon.zzz.fill", pointSize: 14),
+            children: actions
+        )
+    }
+
+    private func makeSkipMenu() -> UIMenu {
+        let skip = effectiveSkipSeconds()
+        let actions: [UIAction] = [
+            UIAction(title: "将当前位置设为片头（当前 \(skip.intro)s）") { [weak self] _ in
+                guard let self = self else { return }
+                let sec = min(600, max(0, Int(self.currentPositionMs / 1000)))
+                self.saveSkipRecord(intro: sec, outro: nil)
+                self.showToast("已设置跳过片头：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
+                self.rebuildMenus()
+            },
+            UIAction(title: "将剩余时长设为片尾（当前 \(skip.outro)s）") { [weak self] _ in
+                guard let self = self else { return }
+                let rem = self.currentDurationMs > self.currentPositionMs
+                    ? Int((self.currentDurationMs - self.currentPositionMs) / 1000)
+                    : 0
+                let sec = min(600, max(0, rem))
+                self.saveSkipRecord(intro: nil, outro: sec)
+                self.showToast("已设置跳过片尾：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
+                self.rebuildMenus()
+            },
+            UIAction(title: "清除本片跳过设置", attributes: .destructive) { [weak self] _ in
+                self?.clearSkipRecord()
+                self?.showToast("已清除本片跳过设置")
+                self?.rebuildMenus()
+            },
+        ]
+        return UIMenu(
+            title: "片头 / 片尾跳过",
+            image: MarcoSymbols.image("forward.end.alt.fill", pointSize: 14),
+            children: actions
+        )
+    }
+
+    private func makeMoreMenu() -> UIMenu {
+        let customizeAction = UIAction(
+            title: "自定义播放器工具栏",
+            image: MarcoSymbols.image("slider.horizontal.3", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleOpenToolbarCustomizerTapped()
+        }
+
+        let pipAction = UIAction(
+            title: avEngine.state.isPipActive ? "退出画中画" : "画中画小窗",
+            image: MarcoSymbols.image("pip", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handlePipTapped()
+        }
 
         let anime4kAction = UIAction(
             title: anime4kEnabled ? "关闭 Anime4K 超分" : "开启 Anime4K 轻量超分",
@@ -2956,72 +4082,29 @@ public final class CinemaPlayerViewController: UIViewController,
             self?.toggleAnime4k()
         }
 
-        let sleepMenu = UIMenu(
-            title: "睡眠定时",
-            image: MarcoSymbols.image("moon.zzz", pointSize: 14),
-            children: [
-                UIAction(title: "关闭", state: sleepTimerMode == .off ? .on : .off) { [weak self] _ in
-                    self?.configureSleepTimer(.off)
-                },
-                UIAction(title: "15 分钟后") { [weak self] _ in
-                    self?.configureSleepTimer(.countdown(remainingSeconds: 15 * 60))
-                },
-                UIAction(title: "30 分钟后") { [weak self] _ in
-                    self?.configureSleepTimer(.countdown(remainingSeconds: 30 * 60))
-                },
-                UIAction(title: "60 分钟后") { [weak self] _ in
-                    self?.configureSleepTimer(.countdown(remainingSeconds: 60 * 60))
-                },
-                UIAction(title: "播完本集", state: sleepTimerMode == .endOfEpisode ? .on : .off) { [weak self] _ in
-                    self?.configureSleepTimer(.endOfEpisode)
-                },
-            ]
-        )
-
-        var moreChildren: [UIMenuElement] = [
-            engineSwitchAction,
-            dlnaCastAction,
-            aspectMenu,
-            anime4kAction,
-            vocalMenu,
-            hdrMenu,
-            sleepMenu,
-        ]
-
-        if !context.isLive {
-            let skip = effectiveSkipSeconds()
-            let skipMenu = UIMenu(
-                title: "片头 / 片尾跳过",
-                image: MarcoSymbols.image("forward.frame", pointSize: 14),
-                children: [
-                    UIAction(title: "将当前位置设为片头（当前 \(skip.intro)s）") { [weak self] _ in
-                        guard let self = self else { return }
-                        let sec = min(600, max(0, Int(self.currentPositionMs / 1000)))
-                        self.saveSkipRecord(intro: sec, outro: nil)
-                        self.showToast("已设置跳过片头：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
-                        self.rebuildMenus()
-                    },
-                    UIAction(title: "将剩余时长设为片尾（当前 \(skip.outro)s）") { [weak self] _ in
-                        guard let self = self else { return }
-                        let rem = self.currentDurationMs > self.currentPositionMs
-                            ? Int((self.currentDurationMs - self.currentPositionMs) / 1000)
-                            : 0
-                        let sec = min(600, max(0, rem))
-                        self.saveSkipRecord(intro: nil, outro: sec)
-                        self.showToast("已设置跳过片尾：\(sec) 秒" + (self.context.isPrivate ? "（仅本次内存生效）" : ""))
-                        self.rebuildMenus()
-                    },
-                    UIAction(title: "清除本片跳过设置", attributes: .destructive) { [weak self] _ in
-                        self?.clearSkipRecord()
-                        self?.showToast("已清除本片跳过设置")
-                        self?.rebuildMenus()
-                    },
-                ]
-            )
-            moreChildren.append(skipMenu)
+        let danmakuSettingsAction = UIAction(
+            title: "弹幕显示设置",
+            image: MarcoSymbols.image("captions.bubble.fill", pointSize: 14)
+        ) { [weak self] _ in
+            self?.handleDanmakuSettingsTapped()
         }
 
-        moreMenuButton.menu = UIMenu(title: "影院设置", children: moreChildren)
+        var children: [UIMenuElement] = [
+            customizeAction,
+            pipAction,
+            makeDecoderTierMenu(),
+            makeAudioTrackMenu(),
+            makeAspectMenu(),
+            anime4kAction,
+            makeLoudnessMenu(),
+            makeHdrMenu(),
+            makeSleepMenu(),
+            danmakuSettingsAction,
+        ]
+        if !context.isLive {
+            children.append(makeSkipMenu())
+        }
+        return UIMenu(title: "更多播放设置", children: children)
     }
 
     private func selectAudioTrack(_ id: String?) {
@@ -3222,8 +4305,164 @@ public final class CinemaPlayerViewController: UIViewController,
         isDismissing = true
         persistWatchHistoryIfAllowed(force: true)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
+
+        let canReturnToMiniDetail = !context.isLive && (onReturnToMiniDetail != nil || !context.demoPreviewMode)
+        if canReturnToMiniDetail {
+            shouldPreserveSharedSessionOnDismiss = true
+            syncStateToSharedSession()
+            cleanupLocalChromeWithoutStoppingSession()
+
+            if !context.demoPreviewMode && UIDevice.current.userInterfaceIdiom == .phone && view.bounds.width > view.bounds.height {
+                preferredOrientationMask = .portrait
+                requestDeviceOrientation(.portrait)
+            }
+
+            let presentingVC = self.presentingViewController
+            let sessionToReturn = self.playbackSession
+            let returnHandler = self.onReturnToMiniDetail
+            let fallbackSite = self.context.site
+            let fallbackVideo = self.context.video
+
+            dismiss(animated: !context.demoPreviewMode) {
+                if let returnHandler = returnHandler {
+                    returnHandler(sessionToReturn)
+                } else if let presenter = presentingVC, let site = fallbackSite {
+                    let nav: UINavigationController? = {
+                        if let coord = presenter as? RootNavigationCoordinator {
+                            return coord.currentActiveNavigationController()
+                        }
+                        if let coord = presenter.marcoRootCoordinator {
+                            return coord.currentActiveNavigationController()
+                        }
+                        if let directNav = presenter as? UINavigationController {
+                            return directNav
+                        }
+                        if let tab = presenter as? UITabBarController {
+                            return tab.selectedViewController as? UINavigationController
+                        }
+                        return presenter.navigationController
+                    }()
+                    if let nav = nav {
+                        let detailVC = VideoDetailViewController(
+                            store: AppStateStore.shared,
+                            site: site,
+                            video: fallbackVideo,
+                            existingSharedSession: sessionToReturn
+                        )
+                        nav.pushViewController(detailVC, animated: true)
+                    } else {
+                        sessionToReturn.teardown()
+                    }
+                } else {
+                    sessionToReturn.teardown()
+                }
+            }
+            return
+        }
+
+        shouldPreserveSharedSessionOnDismiss = false
         teardownAllResources()
         dismiss(animated: true)
+    }
+
+    private func currentFavoriteSiteKey() -> String {
+        context.site?.key ?? "direct"
+    }
+
+    private func refreshFavoriteButtonAppearance() {
+        let isFav = storage.isFavorite(site: currentFavoriteSiteKey(), id: context.video.id)
+        topFavoriteButton.setSymbol(isFav ? "heart.fill" : "heart", pointSize: 15)
+        topFavoriteButton.tintColor = isFav ? UIColor(red: 1.0, green: 0.32, blue: 0.44, alpha: 1.0) : .white
+        topFavoriteButton.accessibilityLabel = isFav ? "取消收藏" : "收藏"
+    }
+
+    @objc private func handleTopDownloadTapped() {
+        MarcoHaptics.selection()
+        if context.isLive {
+            showToast("直播频道暂不支持离线缓存")
+            return
+        }
+        if context.isPrivate || context.site?.isEffectivelyPrivate == true {
+            showToast(DownloadManager.privacyBlockedMessage)
+            return
+        }
+        if context.demoPreviewMode {
+            showToast("演示模式已模拟加入离线下载队列")
+            return
+        }
+        guard let site = context.site, let line = currentLine(), let ep = currentEpisode() else {
+            showToast("当前片源暂无可离线缓存的剧集")
+            return
+        }
+        let targetVideo = context.video
+        let task = DownloadTask(
+            id: "\(site.key)_\(targetVideo.id)_\(line.id)_\(currentEpisodeIndex)",
+            siteKey: site.key,
+            siteName: site.name,
+            siteApi: site.api,
+            siteType: site.type,
+            videoId: targetVideo.id,
+            title: targetVideo.title,
+            poster: targetVideo.poster,
+            lineName: line.name,
+            episodeName: ep.name,
+            episodeIndex: currentEpisodeIndex,
+            sourceUrl: ep.url,
+            headers: ep.headers,
+            sourceSite: site,
+            isPrivate: site.isEffectivelyPrivate,
+            subscriptionId: site.subscriptionId
+        )
+        let manager = AppStateStore.shared.downloadManager
+        Task { [weak self] in
+            let res = await manager.enqueue(task)
+            await MainActor.run {
+                if res.status == .failed {
+                    self?.showToast("加入离线缓存失败，请稍后重试")
+                } else {
+                    self?.showToast("已加入离线缓存：\(ep.name)")
+                }
+            }
+        }
+    }
+
+    @objc private func handleTopFavoriteTapped() {
+        MarcoHaptics.light()
+        if let iv = topFavoriteButton.imageView {
+            MarcoSymbols.bounce(iv)
+        }
+        let siteKey = currentFavoriteSiteKey()
+        let nowFav = storage.toggleFavorite(
+            site: siteKey,
+            video: context.video,
+            isPrivateSpace: context.isPrivate
+        )
+        if context.isPrivate {
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        } else {
+            AppStateStore.shared.notifyMutatedPublicData()
+        }
+        refreshFavoriteButtonAppearance()
+        if let window = view.window {
+            FavoritePostcardFlightOverlay.play(
+                in: window,
+                video: context.video,
+                posterImage: loadedPosterImage,
+                isFavorite: nowFav
+            )
+        }
+    }
+
+    private func resolveNonLoopbackCastURL() -> URL? {
+        let rawOriginal = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let origUrl = URL(string: rawOriginal),
+           let scheme = origUrl.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           !Self.isLoopbackHost(origUrl.host)
+        {
+            return origUrl
+        }
+        return currentResolvedURL
     }
 
     @objc private func handlePlayPauseTapped() {
@@ -3244,6 +4483,34 @@ public final class CinemaPlayerViewController: UIViewController,
     @objc private func handleNextEpisodeTapped() {
         MarcoHaptics.light()
         advanceToNextEpisode(autoTriggered: false)
+    }
+
+    @objc private func handleToolbarAnime4kTapped() {
+        MarcoHaptics.selection()
+        toggleAnime4k()
+    }
+
+    @objc private func handleTogglePresentationModeTapped() {
+        MarcoHaptics.light()
+        let nextMode: CinemaPresentationMode = (presentationMode == .portraitCinema)
+            ? .landscapeCinema
+            : .portraitCinema
+        setPresentationMode(nextMode, animated: true)
+    }
+
+    @objc private func handlePortraitToLandscapeTapped() {
+        MarcoHaptics.light()
+        setPresentationMode(.landscapeCinema, animated: true)
+    }
+
+    @objc private func handleOpenToolbarCustomizerTapped() {
+        MarcoHaptics.selection()
+        PlayerToolbarCustomizerViewController.presentSheet(
+            from: self,
+            store: AppStateStore.shared
+        ) { [weak self] _ in
+            self?.rebuildCustomizableBottomToolbar()
+        }
     }
 
     @objc private func handlePipTapped() {
@@ -3272,7 +4539,7 @@ public final class CinemaPlayerViewController: UIViewController,
         MarcoHaptics.selection()
         let sheet = CinemaDlnaCastSheetController(
             castService: castService,
-            mediaURL: currentResolvedURL,
+            mediaURL: resolveNonLoopbackCastURL(),
             mediaTitle: effectiveDisplayTitle()
         )
         MarcoModalPresenter.present(
@@ -3281,7 +4548,7 @@ public final class CinemaPlayerViewController: UIViewController,
             options: MarcoModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 460, height: 520),
-                sourceView: castButton.isHidden ? moreMenuButton : castButton,
+                sourceView: topCastButton,
                 wrapInNavigationController: true
             )
         )
@@ -3311,7 +4578,7 @@ public final class CinemaPlayerViewController: UIViewController,
             options: MarcoModalOptions(
                 detents: [.medium, .large],
                 preferredFormSheetSize: CGSize(width: 480, height: 540),
-                sourceView: episodesButton,
+                sourceView: vodToolbarButtonsById["episodes"] ?? bottomBarSurface,
                 wrapInNavigationController: true
             )
         )
@@ -3324,6 +4591,7 @@ public final class CinemaPlayerViewController: UIViewController,
         danmuSettings.enabled = nextEnabled
         storage.saveDanmuSettings(danmuSettings)
         refreshDanmakuButtonAppearance()
+        rebuildMenus()
         if nextEnabled && !context.demoPreviewMode {
             fetchDanmakuForCurrentEpisode()
         }
@@ -3341,6 +4609,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.danmakuView.isDanmakuEnabled = updated.enabled
                 self.storage.saveDanmuSettings(updated)
                 self.refreshDanmakuButtonAppearance()
+                self.rebuildMenus()
             }
         )
         MarcoModalPresenter.present(
@@ -3349,7 +4618,7 @@ public final class CinemaPlayerViewController: UIViewController,
             options: MarcoModalOptions(
                 detents: [.medium],
                 preferredFormSheetSize: CGSize(width: 420, height: 460),
-                sourceView: danmakuSettingsButton,
+                sourceView: vodToolbarButtonsById["danmu_subtitle"] ?? vodToolbarButtonsById["more"] ?? bottomBarSurface,
                 wrapInNavigationController: true
             )
         )
@@ -3371,23 +4640,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleOrientationToggleTapped() {
         MarcoHaptics.light()
+        if !context.isLive {
+            handleTogglePresentationModeTapped()
+            return
+        }
         let isCurrentlyLandscape = view.bounds.width > view.bounds.height
         let targetMask: UIInterfaceOrientationMask = isCurrentlyLandscape ? .portrait : .landscapeRight
         preferredOrientationMask = targetMask
-
-        if #available(iOS 16.0, *) {
-            setNeedsUpdateOfSupportedInterfaceOrientations()
-            if let windowScene = view.window?.windowScene {
-                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
-                windowScene.requestGeometryUpdate(prefs) { _ in }
-            }
-        } else {
-            let value = isCurrentlyLandscape
-                ? UIInterfaceOrientation.portrait.rawValue
-                : UIInterfaceOrientation.landscapeRight.rawValue
-            UIDevice.current.setValue(value, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
-        }
+        requestDeviceOrientation(targetMask)
     }
 
     @objc private func handleToggleRemainingTimeDisplay() {
@@ -3417,11 +4677,44 @@ public final class CinemaPlayerViewController: UIViewController,
         showToast("暂无其他备用线路")
     }
 
-    // MARK: - Scrubber Handlers
+    // MARK: - Precision Scrubber Handlers (Thumb Halo + Floating Time Preview Bubble)
+
+    private func updateScrubberPreviewOverlay(targetMs: Int64) {
+        let trackRect = progressSlider.trackRect(forBounds: progressSlider.bounds)
+        let thumbRect = progressSlider.thumbRect(
+            forBounds: progressSlider.bounds,
+            trackRect: trackRect,
+            value: progressSlider.value
+        )
+        let thumbMidX = thumbRect.midX
+        scrubThumbHaloCenterXConstraint?.constant = thumbMidX
+        scrubPreviewCenterXConstraint?.constant = thumbMidX
+
+        let deltaMs = targetMs - scrubStartPositionMs
+        let sign = deltaMs >= 0 ? "+" : "-"
+        scrubPreviewLabel.text = "\(Self.formatTime(ms: targetMs)) (\(sign)\(Self.formatTime(ms: abs(deltaMs))))"
+        scrubberContainer.layoutIfNeeded()
+        hudContainerView.layoutIfNeeded()
+    }
 
     @objc private func handleScrubberTouchDown() {
         isScrubbing = true
+        scrubStartPositionMs = currentPositionMs
         cancelHudAutoHide()
+        guard currentDurationMs > 0 else { return }
+
+        let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
+        updateScrubberPreviewOverlay(targetMs: targetMs)
+        scrubThumbHaloView.isHidden = false
+        scrubPreviewBubble.isHidden = false
+        scrubThumbHaloView.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        scrubPreviewBubble.transform = CGAffineTransform(translationX: 0, y: 6).scaledBy(x: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.scrubThumbHaloView.alpha = 1
+            self.scrubThumbHaloView.transform = .identity
+            self.scrubPreviewBubble.alpha = 1
+            self.scrubPreviewBubble.transform = .identity
+        }
     }
 
     @objc private func handleScrubberValueChanged() {
@@ -3430,12 +4723,20 @@ public final class CinemaPlayerViewController: UIViewController,
         elapsedTimeLabel.text = Self.formatTime(ms: targetMs)
         let remMs = max(0, currentDurationMs - targetMs)
         remainingTimeLabel.text = showRemainingTime ? "-\(Self.formatTime(ms: remMs))" : Self.formatTime(ms: currentDurationMs)
-        showGestureHud(symbol: "clock.arrow.circlepath", text: Self.formatTime(ms: targetMs), progress: progressSlider.value)
+        updateScrubberPreviewOverlay(targetMs: targetMs)
     }
 
     @objc private func handleScrubberTouchUp() {
         isScrubbing = false
-        hideGestureHud()
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
+            self.scrubThumbHaloView.alpha = 0
+            self.scrubPreviewBubble.alpha = 0
+        }) { _ in
+            if !self.isScrubbing {
+                self.scrubThumbHaloView.isHidden = true
+                self.scrubPreviewBubble.isHidden = true
+            }
+        }
         guard currentDurationMs > 0 else { return }
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
         seekToPosition(ms: targetMs)
@@ -3743,19 +5044,17 @@ public final class CinemaPlayerViewController: UIViewController,
             fpsSpecBadgePill.isHidden = true
         }
 
-        // 7. Intelligent Strategy Pill (tappable for instant engine hot-switch)
-        let strategyText: String
+        // 7. 4-Tier Intelligent Decoder Strategy Pill (tap opens 4-tier manual selector menu)
         let isThermalDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
+        let strategyText: String
         if let plan = activeAdaptivePlan, !plan.strategyBadge.isEmpty {
             strategyText = plan.strategyBadge
         } else {
-            strategyText = activeEngineMode == .mpv
-                ? (context.isLive ? "智能·直播MPV" : "智能·MPV")
-                : (context.isLive ? "智能·直播AV" : "智能·AV硬解")
+            strategyText = isThermalDowngrade ? "温控·\(activeDecoderTier.shortLabel)" : activeDecoderTier.shortLabel
         }
         let strategySymbol = isThermalDowngrade
             ? "flame.fill"
-            : (activeEngineMode == .mpv ? "cpu" : "tv")
+            : (activeDecoderTier.engineMode == .mpv ? "cpu" : "tv")
         strategyBadgeButton.configure(
             title: strategyText,
             symbolName: strategySymbol,
@@ -3815,15 +5114,18 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func refreshDanmakuButtonAppearance() {
         let on = danmakuView.isDanmakuEnabled
-        danmakuToggleButton.setContent(
-            title: on ? "弹幕开" : "弹幕关",
-            symbolName: on ? "captions.bubble.fill" : "captions.bubble"
+        vodToolbarButtonsById["danmu_subtitle"]?.setContent(
+            title: on ? "弹幕/字幕" : "弹幕关",
+            symbolName: "captions.bubble.fill"
         )
     }
 
     private func refreshEpisodeNavigationVisibility() {
         let epCount = currentLine()?.episodes.count ?? 0
-        episodesButton.isHidden = context.isLive || epCount <= 1
+        if let epBtn = vodToolbarButtonsById["episodes"] {
+            epBtn.isEnabled = epCount > 0
+            epBtn.alpha = epCount > 0 ? 1.0 : 0.55
+        }
         nextEpisodeButton.isHidden = context.isLive || !hasNextEpisode()
     }
 
@@ -3856,7 +5158,6 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer?.invalidate()
         clockUpdateTimer = nil
         alwaysShowClock = storage.preferences().playerAlwaysShowClock
-        clockLabel.isHidden = !alwaysShowClock || isCompactHudWidth
         alwaysClockSurface.isHidden = !alwaysShowClock
         alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
         guard alwaysShowClock else { return }
@@ -3867,9 +5168,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func updateClockText() {
-        let text = Self.clockFormatter.string(from: Date())
-        clockLabel.text = text
-        alwaysClockLabel.text = text
+        alwaysClockLabel.text = Self.clockFormatter.string(from: Date())
     }
 
     // MARK: - MarcoAvPlayerEngineDelegate
@@ -3892,10 +5191,13 @@ public final class CinemaPlayerViewController: UIViewController,
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
         guard activeEngineMode == .avplayer else { return }
         isPlaying = state.isPlaying
+        playbackSession.isPlaying = state.isPlaying
         syncPlayPauseButtons(playing: state.isPlaying)
         danmakuView.setPaused(!state.isPlaying)
         if state.trackSpec != currentTrackSpec && (state.trackSpec.width > 0 || state.trackSpec.height > 0 || state.trackSpec.videoCodec != nil) {
             currentTrackSpec = state.trackSpec
+            playbackSession.activeTrackSpec = state.trackSpec
+            updateStageLayoutForPresentationMode()
         }
         updateSpecBadgesUI()
         if state.isPlaying {
@@ -3906,7 +5208,10 @@ public final class CinemaPlayerViewController: UIViewController,
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec) {
         guard activeEngineMode == .avplayer else { return }
         currentTrackSpec = spec
+        playbackSession.activeTrackSpec = spec
+        _ = playbackSession.refreshNaturalVideoSize()
         updateSpecBadgesUI()
+        updateStageLayoutForPresentationMode()
     }
 
     public func avPlayerEngine(
@@ -3917,6 +5222,8 @@ public final class CinemaPlayerViewController: UIViewController,
         guard activeEngineMode == .avplayer else { return }
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
+        playbackSession.audioTracks = audioTracks
+        playbackSession.subtitleTracks = subtitleTracks
         rebuildMenus()
     }
 
@@ -3939,7 +5246,11 @@ public final class CinemaPlayerViewController: UIViewController,
         phase: String,
         error: String?
     ) {
-        pipButton.setSymbol(isActive ? "pip.exit" : "pip.enter", pointSize: 14)
+        vodToolbarButtonsById["pip"]?.setContent(
+            title: isActive ? "退出画中画" : "画中画",
+            symbolName: isActive ? "pip.exit" : "pip"
+        )
+        rebuildMenus()
         if isActive {
             subtitleBackdropView.isHidden = true
         }
@@ -3967,17 +5278,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
         guard activeEngineMode == .avplayer else { return }
-        if MarcoMpvMetalView.isRuntimeAvailable && !hasFallbackOccurredForCurrentLoad {
-            hasFallbackOccurredForCurrentLoad = true
-            currentPositionMs = max(currentPositionMs, positionMs)
-            hotSwitchEngine(
-                to: .mpv,
-                persistPreference: false,
-                reason: "AVPlayer 无法解码，已自动切换至 libmpv"
-            )
-        } else {
-            attemptLateSniffOrShowError(reason: reason)
+        // Silent 4-tier escalation (< 80ms, ZERO user-facing toast)
+        if attemptSilentTierEscalation(fromPositionMs: max(currentPositionMs, positionMs), failureReason: reason) {
+            return
         }
+        attemptLateSniffOrShowError(reason: reason)
     }
 
     public func avPlayerEngineDidRequestNextTrack(_ engine: MarcoAvPlayerEngine) {
@@ -4021,6 +5326,7 @@ public final class CinemaPlayerViewController: UIViewController,
     ) {
         guard activeEngineMode == .mpv else { return }
         self.isPlaying = isPlaying
+        playbackSession.isPlaying = isPlaying
         syncPlayPauseButtons(playing: isPlaying)
         danmakuView.setPaused(!isPlaying)
         if isPlaying {
@@ -4032,13 +5338,26 @@ public final class CinemaPlayerViewController: UIViewController,
         guard activeEngineMode == .mpv else { return }
         audioTracks = snapshot.audioTracks
         subtitleTracks = snapshot.subtitleTracks
+        playbackSession.audioTracks = snapshot.audioTracks
+        playbackSession.subtitleTracks = snapshot.subtitleTracks
         rebuildMenus()
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
         guard activeEngineMode == .mpv else { return }
         currentTrackSpec = spec
+        playbackSession.activeTrackSpec = spec
+        _ = playbackSession.refreshNaturalVideoSize()
         updateSpecBadgesUI()
+        updateStageLayoutForPresentationMode()
+    }
+
+    public func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize) {
+        guard activeEngineMode == .mpv else { return }
+        if size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1 {
+            playbackSession.naturalVideoSize = size
+            updateStageLayoutForPresentationMode()
+        }
     }
 
     public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
@@ -4053,11 +5372,15 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
         guard activeEngineMode == .mpv else { return }
+        // Silent Tier 3 -> Tier 4 multi-core software escalation (ZERO toast)
+        if attemptSilentTierEscalation(fromPositionMs: currentPositionMs, failureReason: message) {
+            return
+        }
         attemptLateSniffOrShowError(reason: message)
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
-        showToast(reason)
+        activeDecoderTier = .avPlayerHardware
         if let url = currentResolvedURL {
             startPlayback(
                 on: .avplayer,
@@ -4071,22 +5394,12 @@ public final class CinemaPlayerViewController: UIViewController,
     // MARK: - Cleanup & Formatters
 
     private func revokeActiveProxyLeases() {
-        activeOfflineHlsLease?.close()
-        activeOfflineHlsLease = nil
-        if let sid = activeHeaderProxySessionId {
-            headerProxy.revokeSession(sid)
-            activeHeaderProxySessionId = nil
-        }
-        if let rid = activeRangeProxyResourceId {
-            activeRangeProxyResourceId = nil
-            let proxy = rangeProxy
-            Task {
-                await proxy.revokeResource(rid)
-            }
-        }
+        playbackSession.revokeActiveProxyLeases()
     }
 
-    private func teardownAllResources() {
+    /// Cleans up local VC timers/tasks/observers without stopping the shared playback kernel,
+    /// enabling zero-black-screen return to `VideoDetailViewController`'s upper mini-player.
+    private func cleanupLocalChromeWithoutStoppingSession() {
         resolveTask?.cancel()
         resolveTask = nil
         danmuTask?.cancel()
@@ -4117,11 +5430,18 @@ public final class CinemaPlayerViewController: UIViewController,
 
         livePulseBadgeView.stopPulse()
         danmakuView.clear()
-        avEngine.stop()
-        mpvMetalView.destroy()
-        revokeActiveProxyLeases()
-        headerProxy.stop()
-        rangeProxy.stop()
+
+        if avEngine.delegate === self {
+            avEngine.delegate = nil
+        }
+        if mpvMetalView.delegate === self {
+            mpvMetalView.delegate = nil
+        }
+    }
+
+    private func teardownAllResources() {
+        cleanupLocalChromeWithoutStoppingSession()
+        playbackSession.teardown()
     }
 
     private static func formatTime(ms: Int64) -> String {
