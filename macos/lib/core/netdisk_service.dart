@@ -347,7 +347,7 @@ class NetdiskService {
   }
 
   static String statusLabel(StorageService storage, String driveKey) {
-    if (isLoggedIn(storage, driveKey)) return '已登录 · 可同步至全部片源';
+    if (isLoggedIn(storage, driveKey)) return '已登录+启用中';
     final info = NetdiskDriveInfo.byKey(driveKey);
     return info.supportsQr ? '未登录 · 支持扫码/网页/Cookie' : '未配置 · 点击进入配置';
   }

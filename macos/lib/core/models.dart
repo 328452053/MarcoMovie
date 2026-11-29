@@ -294,7 +294,10 @@ class CmsSite {
 
   bool get isScriptOrJarApi {
     final lower = api.trim().toLowerCase().split('?').first;
-    return isRemoteScriptSource || lower.startsWith('csp_') ||
+    return isRemoteScriptSource ||
+        isPythonSource ||
+        lower.startsWith('csp_') ||
+        lower.startsWith('hipy_') ||
         lower.endsWith('.js') ||
         lower.endsWith('.mjs') ||
         lower.endsWith('.jar') ||
@@ -320,13 +323,9 @@ class CmsSite {
 
   bool get isDrpySource {
     final lowerApi = api.trim().toLowerCase();
-    final path = lowerApi.split(RegExp(r'[?#]')).first;
     return api == 'csp_LocalRule.js' ||
         lowerApi == 'csp_drpy' ||
-        lowerApi == 'csp_drpy2' ||
-        path.endsWith('/drpy2.min.js') ||
-        path.endsWith('/drpy.min.js') ||
-        path.endsWith('/drpy2.js');
+        lowerApi == 'csp_drpy2';
   }
 
   bool get isPythonSource {

@@ -109,11 +109,6 @@ class DesktopPythonBridge implements PythonSourceChannel {
         '$appDir${sep}data${sep}python${sep}bin${sep}python3',
         '$contentsDir${sep}Frameworks${sep}python${sep}bin${sep}python3',
         '$contentsDir${sep}Resources${sep}python${sep}bin${sep}python3',
-        '/opt/homebrew/bin/python3',
-        '/usr/local/bin/python3',
-        '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
-        '/Library/Developer/CommandLineTools/usr/bin/python3',
-        '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',
       ];
       for (final candidate in macCandidates) {
         if (File(candidate).existsSync()) return candidate;
