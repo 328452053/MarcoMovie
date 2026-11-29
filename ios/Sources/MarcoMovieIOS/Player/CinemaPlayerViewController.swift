@@ -253,10 +253,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private var stageTopConstraint: NSLayoutConstraint?
     private var stageHeightConstraint: NSLayoutConstraint?
     private let portraitSubtitleDanmakuDeck = UIView()
+    private var portraitDeckConstraints: [NSLayoutConstraint] = []
     private let portraitToLandscapeButton = CinemaHudPillButton(
         title: "横屏全屏",
         symbolName: "arrow.up.left.and.arrow.down.right"
     )
+    private var portraitBelowStageButtonConstraints: [NSLayoutConstraint] = []
+    private var portraitOverlayButtonConstraints: [NSLayoutConstraint] = []
     private var lastAppliedPortraitStageSignature: String = ""
 
     private let gestureOverlayView = UIView()
@@ -823,11 +826,17 @@ public final class CinemaPlayerViewController: UIViewController,
 
             stageTopConstraint?.constant = clampedTop
             stageHeightConstraint?.constant = stageHeight
+            NSLayoutConstraint.deactivate(portraitOverlayButtonConstraints)
+            NSLayoutConstraint.activate(portraitDeckConstraints)
+            NSLayoutConstraint.activate(portraitBelowStageButtonConstraints)
             portraitSubtitleDanmakuDeck.isHidden = false
             portraitToLandscapeButton.isHidden = false
             stageContainer.layer.borderWidth = 0.5
             stageContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         } else {
+            NSLayoutConstraint.deactivate(portraitDeckConstraints)
+            NSLayoutConstraint.deactivate(portraitBelowStageButtonConstraints)
+            NSLayoutConstraint.activate(portraitOverlayButtonConstraints)
             stageTopConstraint?.constant = 0
             stageHeightConstraint?.constant = bounds.height
             portraitSubtitleDanmakuDeck.isHidden = true
@@ -1045,12 +1054,19 @@ public final class CinemaPlayerViewController: UIViewController,
         buildFloatingOverlays()
 
         // Portrait Subtitle/Danmaku Deck sits strictly between stage bottom and bottom HUD bar
-        NSLayoutConstraint.activate([
+        // (activated ONLY in Portrait Cinema horizontal-video mode so Landscape Cinema bottomBarSurface is never pushed off-screen)
+        let deckBottomEqual = portraitSubtitleDanmakuDeck.bottomAnchor.constraint(
+            equalTo: bottomBarSurface.topAnchor,
+            constant: -8
+        )
+        deckBottomEqual.priority = .defaultHigh
+        portraitDeckConstraints = [
             portraitSubtitleDanmakuDeck.topAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: 46),
             portraitSubtitleDanmakuDeck.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             portraitSubtitleDanmakuDeck.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            portraitSubtitleDanmakuDeck.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -8),
-        ])
+            deckBottomEqual,
+            portraitSubtitleDanmakuDeck.bottomAnchor.constraint(lessThanOrEqualTo: bottomBarSurface.topAnchor, constant: -8),
+        ]
 
         // Prominent "横屏全屏" Liquid Glass button docked cleanly below 16:9 stage in Portrait Cinema
         portraitToLandscapeButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1059,10 +1075,15 @@ public final class CinemaPlayerViewController: UIViewController,
         portraitToLandscapeButton.isHidden = (presentationMode != .portraitCinema)
         portraitToLandscapeButton.addTarget(self, action: #selector(handlePortraitToLandscapeTapped), for: .touchUpInside)
         hudContainerView.addSubview(portraitToLandscapeButton)
-        NSLayoutConstraint.activate([
+        portraitBelowStageButtonConstraints = [
             portraitToLandscapeButton.topAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: 10),
             portraitToLandscapeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-        ])
+        ]
+        portraitOverlayButtonConstraints = [
+            portraitToLandscapeButton.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -12),
+            portraitToLandscapeButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+        ]
+        NSLayoutConstraint.activate(portraitOverlayButtonConstraints)
 
         danmakuView.isHidden = context.isLive
         reparentSubtitleAndDanmakuForPresentationMode(isPortraitHorizontalStage: false)
@@ -5719,6 +5740,8 @@ private final class CinemaDemoBackdropView: UIView {
     private let vignetteLayer = CAGradientLayer()
     private let badgeSurface = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 14)
     private let badgeLabel = UILabel()
+    private var badgeCompactTopConstraint: NSLayoutConstraint?
+    private var badgeFullscreenBottomConstraint: NSLayoutConstraint?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -5749,13 +5772,17 @@ private final class CinemaDemoBackdropView: UIView {
         badgeLabel.textColor = UIColor.white.withAlphaComponent(0.88)
         badgeSurface.contentView.addSubview(badgeLabel)
         addSubview(badgeSurface)
+        let compactTop = badgeSurface.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+        let fullscreenBottom = badgeSurface.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -124)
+        badgeCompactTopConstraint = compactTop
+        badgeFullscreenBottomConstraint = fullscreenBottom
         NSLayoutConstraint.activate([
             badgeLabel.topAnchor.constraint(equalTo: badgeSurface.contentView.topAnchor, constant: 6),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeSurface.contentView.bottomAnchor, constant: -6),
             badgeLabel.leadingAnchor.constraint(equalTo: badgeSurface.contentView.leadingAnchor, constant: 12),
             badgeLabel.trailingAnchor.constraint(equalTo: badgeSurface.contentView.trailingAnchor, constant: -12),
-            badgeSurface.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            badgeSurface.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 96),
+            badgeSurface.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            fullscreenBottom,
         ])
     }
 
@@ -5777,6 +5804,16 @@ private final class CinemaDemoBackdropView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let isCompactStage = bounds.height > 1 && bounds.height < 340
+        if badgeCompactTopConstraint?.isActive != isCompactStage {
+            if isCompactStage {
+                badgeFullscreenBottomConstraint?.isActive = false
+                badgeCompactTopConstraint?.isActive = true
+            } else {
+                badgeCompactTopConstraint?.isActive = false
+                badgeFullscreenBottomConstraint?.isActive = true
+            }
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         vignetteLayer.frame = bounds

@@ -3930,9 +3930,17 @@ public final class CuratedPosterWallViewController: UIViewController,
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             let demo = SimulatorDemoFixtures.videos
+            let chronicleDemoYears = ["2025", "2014", "2003", "1994", "2024", "2018", "2008", "1999", "2023", "2011"]
             for (idx, spec) in CuratedDiscoveryService.modules.enumerated() where Self.ordinaryTopicSet.contains(spec.id) {
                 let shift = idx % max(demo.count, 1)
-                let rotated = Array(demo.dropFirst(shift) + demo.prefix(shift))
+                var rotated = Array(demo.dropFirst(shift) + demo.prefix(shift))
+                if spec.id == "douban_top" {
+                    rotated = rotated.enumerated().map { itemIdx, video in
+                        var copy = video
+                        copy.year = chronicleDemoYears[itemIdx % chronicleDemoYears.count]
+                        return copy
+                    }
+                }
                 videosByPreset[spec.id] = rotated
             }
             if let initId = initialPresetId, let injected = injectedVideos, !injected.isEmpty {
@@ -4120,7 +4128,7 @@ public final class CuratedPosterWallViewController: UIViewController,
                 grouped[era, default: []].append((rank: idx + 1, video: video))
             }
             let availableEras = Self.chronicleEraOrder.filter { !(grouped[$0] ?? []).isEmpty }
-            activeChronicleEras = availableEras.isEmpty ? ["2020s"] : availableEras
+            activeChronicleEras = availableEras.count > 1 ? availableEras : Self.chronicleEraOrder
             if activeChronicleEraIndex >= activeChronicleEras.count {
                 activeChronicleEraIndex = 0
             }
