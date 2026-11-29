@@ -2282,8 +2282,12 @@ class CmsParser {
 
   static String _cleanPosterUrl(String raw) {
     var cleaned = raw.trim();
-    final atIdx = cleaned.indexOf(RegExp(r'@(?:Referer|User-Agent)=', caseSensitive: false));
+    String inlineHeaderSuffix = '';
+    final atIdx = cleaned.indexOf(
+      RegExp(r'@(?:Referer|User-Agent|Cookie)=', caseSensitive: false),
+    );
     if (atIdx > 0) {
+      inlineHeaderSuffix = cleaned.substring(atIdx).trim();
       cleaned = cleaned.substring(0, atIdx).trim();
     }
     if (cleaned.startsWith('//')) {
@@ -2292,7 +2296,9 @@ class CmsParser {
     if (isBrokenPosterUrl(cleaned)) {
       return '';
     }
-    return upgradePosterUrlToHd(cleaned);
+    final upgraded = upgradePosterUrlToHd(cleaned);
+    if (upgraded.isEmpty) return '';
+    return inlineHeaderSuffix.isEmpty ? upgraded : '$upgraded$inlineHeaderSuffix';
   }
   static CmsListing _parseXmlListing(String xml) {
     int page = 1;

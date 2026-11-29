@@ -46,6 +46,7 @@ import 'spider_plugin_registry.dart';
 import 'storage_service.dart';
 import 'subscription_refresh_service.dart';
 import 'subtitle_layout.dart';
+import '../ui/poster_image.dart' show PosterLoader;
 
 typedef MacosCoreEventSink = void Function(String eventJson);
 typedef MacosCuratedModuleLoader = Future<List<CmsVideo>> Function(
@@ -59,6 +60,15 @@ typedef MacosPackageInfoLoader = Future<({String version, String buildNumber})>
     Function();
 typedef MacosDownloadsDirResolver = Future<Directory> Function();
 typedef MacosRevealInFinderFn = Future<bool> Function(File file);
+typedef MacosPosterBytesResolver = Future<Uint8List?> Function({
+  required String url,
+  required String title,
+  required String year,
+  required String videoId,
+  required String siteKey,
+  required bool preferHd,
+  required bool isLandscape,
+});
 
 class _RpcException implements Exception {
   final String code;
@@ -143,6 +153,7 @@ class MacosHeadlessCoreBridge {
   final MacosPackageInfoLoader? _packageInfoLoader;
   final MacosDownloadsDirResolver? _downloadsDirResolver;
   final MacosRevealInFinderFn? _revealInFinderFn;
+  final MacosPosterBytesResolver? _posterBytesResolver;
   final http.Client? _updateHttpClient;
   final Duration downloadEventThrottle;
 
@@ -195,6 +206,7 @@ class MacosHeadlessCoreBridge {
     MacosPackageInfoLoader? packageInfoLoader,
     MacosDownloadsDirResolver? downloadsDirResolver,
     MacosRevealInFinderFn? revealInFinderFn,
+    MacosPosterBytesResolver? posterBytesResolver,
     http.Client? updateHttpClient,
     this.downloadEventThrottle = const Duration(milliseconds: 400),
   })  : _prefs = prefs,
@@ -210,6 +222,7 @@ class MacosHeadlessCoreBridge {
         _packageInfoLoader = packageInfoLoader,
         _downloadsDirResolver = downloadsDirResolver,
         _revealInFinderFn = revealInFinderFn,
+        _posterBytesResolver = posterBytesResolver,
         _updateHttpClient = updateHttpClient {
     _netdiskService =
         netdiskService ?? NetdiskService(quarkAccounts: storage.quarkAccounts);
@@ -245,6 +258,7 @@ class MacosHeadlessCoreBridge {
     MacosPackageInfoLoader? packageInfoLoader,
     MacosDownloadsDirResolver? downloadsDirResolver,
     MacosRevealInFinderFn? revealInFinderFn,
+    MacosPosterBytesResolver? posterBytesResolver,
     http.Client? updateHttpClient,
     Duration downloadEventThrottle = const Duration(milliseconds: 400),
     bool bindChannel = true,
@@ -268,6 +282,7 @@ class MacosHeadlessCoreBridge {
       packageInfoLoader: packageInfoLoader,
       downloadsDirResolver: downloadsDirResolver,
       revealInFinderFn: revealInFinderFn,
+      posterBytesResolver: posterBytesResolver,
       updateHttpClient: updateHttpClient,
       downloadEventThrottle: downloadEventThrottle,
     );
@@ -619,6 +634,10 @@ class MacosHeadlessCoreBridge {
         return _rpcRemoveSearchKeyword(args);
       case 'fetchCastAvatars':
         return _rpcFetchCastAvatars(args);
+      case 'resolvePoster':
+        return _rpcResolvePoster(args);
+      case 'resolveHeroBackdrop':
+        return _rpcResolveHeroBackdrop(args);
       case 'searchScrapeCandidates':
         return _rpcSearchScrapeCandidates(args);
       case 'saveScrapeOverride':
@@ -1748,6 +1767,246 @@ class MacosHeadlessCoreBridge {
           },
       ],
     };
+  }
+
+  Future<Directory> _nativePosterCacheDir() async {
+    final dir = Directory(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}marco_native_poster_v1',
+    );
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  Future<File> _writePosterCacheBytes(File target, Uint8List bytes) async {
+    final tmp = File(
+      '${target.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
+    await tmp.writeAsBytes(bytes, flush: true);
+    try {
+      await tmp.rename(target.path);
+      return target;
+    } catch (_) {
+      if (await target.exists()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+        return target;
+      }
+      return tmp;
+    }
+  }
+
+  Future<Map<String, dynamic>> _rpcResolvePoster(
+    Map<String, dynamic> args,
+  ) async {
+    final rawUrl = _str(args, 'url').trim();
+    final rawTitle = _str(args, 'title').trim();
+    final rawYear = _str(args, 'year').trim();
+    final videoId = _str(args, 'videoId').trim();
+    final siteKey = _str(args, 'siteKey').trim();
+    final preferHd = _bool(args, 'preferHd', false);
+
+    SeriesScrapeOverride? ov;
+    if (siteKey.isNotEmpty && videoId.isNotEmpty) {
+      ov = storage.getSeriesScrapeOverride(
+        siteKey,
+        videoId,
+        isPrivate: _isSitePrivate(siteKey),
+      );
+    }
+    final effectiveUrl =
+        (ov != null && ov.posterUrl.trim().isNotEmpty) ? ov.posterUrl.trim() : rawUrl;
+    final effectiveTitle = (ov != null && ov.matchedTitle.trim().isNotEmpty)
+        ? ov.matchedTitle.trim()
+        : rawTitle;
+    final effectiveYear = (ov != null && ov.matchedYear.trim().isNotEmpty)
+        ? ov.matchedYear.trim()
+        : rawYear;
+
+    if (effectiveUrl.isEmpty && effectiveTitle.isEmpty) {
+      return const <String, dynamic>{'filePath': ''};
+    }
+
+    final digest = sha256
+        .convert(
+          utf8.encode(
+            'poster|$effectiveUrl|$effectiveTitle|$effectiveYear|$preferHd',
+          ),
+        )
+        .toString()
+        .substring(0, 32);
+    final cacheDir = await _nativePosterCacheDir();
+    final cachedFile = File(
+      '${cacheDir.path}${Platform.pathSeparator}$digest.img',
+    );
+    try {
+      if (await cachedFile.exists() && await cachedFile.length() > 128) {
+        return <String, dynamic>{'filePath': cachedFile.path};
+      }
+    } catch (_) {}
+
+    Uint8List? bytes;
+    if (_posterBytesResolver != null) {
+      bytes = await _posterBytesResolver(
+        url: effectiveUrl,
+        title: effectiveTitle,
+        year: effectiveYear,
+        videoId: videoId,
+        siteKey: siteKey,
+        preferHd: preferHd,
+        isLandscape: false,
+      );
+    } else {
+      if (preferHd && effectiveTitle.isNotEmpty) {
+        try {
+          bytes = await PosterLoader.loadHdByTitle(
+            effectiveTitle,
+            rawUrl: effectiveUrl,
+            year: effectiveYear,
+          );
+        } catch (_) {}
+      }
+      if (bytes == null || bytes.isEmpty) {
+        try {
+          bytes = await PosterLoader.load(
+            effectiveUrl,
+            title: effectiveTitle,
+            year: effectiveYear,
+          );
+        } catch (_) {}
+      }
+      if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
+        try {
+          bytes = await PosterLoader.loadHdByTitle(
+            effectiveTitle,
+            rawUrl: effectiveUrl,
+            year: effectiveYear,
+          );
+        } catch (_) {}
+      }
+    }
+
+    if (bytes == null || bytes.length <= 128) {
+      return const <String, dynamic>{'filePath': ''};
+    }
+    final saved = await _writePosterCacheBytes(cachedFile, bytes);
+    return <String, dynamic>{'filePath': saved.path};
+  }
+
+  Future<Map<String, dynamic>> _rpcResolveHeroBackdrop(
+    Map<String, dynamic> args,
+  ) async {
+    final rawUrl = _str(args, 'url').trim();
+    final rawTitle = _str(args, 'title').trim();
+    final rawYear = _str(args, 'year').trim();
+    final videoId = _str(args, 'videoId').trim();
+    final siteKey = _str(args, 'siteKey').trim();
+
+    SeriesScrapeOverride? ov;
+    if (siteKey.isNotEmpty && videoId.isNotEmpty) {
+      ov = storage.getSeriesScrapeOverride(
+        siteKey,
+        videoId,
+        isPrivate: _isSitePrivate(siteKey),
+      );
+    }
+    final effectiveTitle = (ov != null && ov.matchedTitle.trim().isNotEmpty)
+        ? ov.matchedTitle.trim()
+        : rawTitle;
+    final effectiveYear = (ov != null && ov.matchedYear.trim().isNotEmpty)
+        ? ov.matchedYear.trim()
+        : rawYear;
+    final effectivePoster =
+        (ov != null && ov.posterUrl.trim().isNotEmpty) ? ov.posterUrl.trim() : rawUrl;
+    String preferredBackdrop = ov?.backdropUrl.trim() ?? '';
+    if (preferredBackdrop.isEmpty && videoId.isNotEmpty) {
+      final curatedBackdrop = CuratedDiscoveryService.backdropFor(
+        CmsVideo(id: videoId, title: effectiveTitle, poster: ''),
+      );
+      if (curatedBackdrop.isNotEmpty) {
+        preferredBackdrop = curatedBackdrop;
+      }
+    }
+    final preferredDoubanId =
+        (ov != null && ov.source == 'douban') ? ov.subjectId.trim() : '';
+
+    if (effectiveTitle.isEmpty &&
+        preferredBackdrop.isEmpty &&
+        effectivePoster.isEmpty) {
+      return const <String, dynamic>{'filePath': ''};
+    }
+
+    final digest = sha256
+        .convert(
+          utf8.encode(
+            'hero|$preferredBackdrop|$preferredDoubanId|$effectivePoster|$effectiveTitle|$effectiveYear',
+          ),
+        )
+        .toString()
+        .substring(0, 32);
+    final cacheDir = await _nativePosterCacheDir();
+    final cachedFile = File(
+      '${cacheDir.path}${Platform.pathSeparator}hero_$digest.img',
+    );
+    try {
+      if (await cachedFile.exists() && await cachedFile.length() > 128) {
+        return <String, dynamic>{'filePath': cachedFile.path};
+      }
+    } catch (_) {}
+
+    Uint8List? bytes;
+    if (_posterBytesResolver != null) {
+      bytes = await _posterBytesResolver(
+        url: preferredBackdrop.isNotEmpty ? preferredBackdrop : effectivePoster,
+        title: effectiveTitle,
+        year: effectiveYear,
+        videoId: videoId,
+        siteKey: siteKey,
+        preferHd: true,
+        isLandscape: true,
+      );
+    } else {
+      if (effectiveTitle.isNotEmpty || preferredBackdrop.isNotEmpty) {
+        try {
+          bytes = await PosterLoader.loadLandscapeByTitle(
+            effectiveTitle,
+            year: effectiveYear,
+            fallbackUrl: effectivePoster,
+            preferredBackdropUrl: preferredBackdrop,
+            preferredDoubanId: preferredDoubanId,
+            preferredDoubanIsTv: ov?.isTv ?? true,
+          );
+        } catch (_) {}
+      }
+      if ((bytes == null || bytes.isEmpty) && effectiveTitle.isNotEmpty) {
+        try {
+          bytes = await PosterLoader.loadHdByTitle(
+            effectiveTitle,
+            rawUrl: effectivePoster,
+            year: effectiveYear,
+            strictHero: true,
+          );
+        } catch (_) {}
+      }
+      if ((bytes == null || bytes.isEmpty) &&
+          (effectivePoster.isNotEmpty || effectiveTitle.isNotEmpty)) {
+        try {
+          bytes = await PosterLoader.load(
+            effectivePoster,
+            title: effectiveTitle,
+            year: effectiveYear,
+          );
+        } catch (_) {}
+      }
+    }
+
+    if (bytes == null || bytes.length <= 128) {
+      return const <String, dynamic>{'filePath': ''};
+    }
+    final saved = await _writePosterCacheBytes(cachedFile, bytes);
+    return <String, dynamic>{'filePath': saved.path};
   }
 
   Future<Map<String, dynamic>> _rpcSearchScrapeCandidates(
@@ -4011,6 +4270,21 @@ class MacosHeadlessCoreBridge {
       await storage.clearCachedSiteHomes();
       _embyHeaderCache.clear();
     }
+    if (scope == 'poster' || scope == 'all') {
+      for (final sub in const [
+        'marco_native_poster_v1',
+        'marco_poster_cache_v6',
+      ]) {
+        try {
+          final d = Directory(
+            '${Directory.systemTemp.path}${Platform.pathSeparator}$sub',
+          );
+          if (await d.exists()) {
+            await d.delete(recursive: true);
+          }
+        } catch (_) {}
+      }
+    }
     if (scope == 'search' || scope == 'all') {
       await storage.clearSearchHistory(forPrivate: _privateUnlocked);
     }
@@ -4365,7 +4639,37 @@ class MacosHeadlessCoreBridge {
         return const <String, String>{};
       }
     }
-    return const <String, String>{};
+    final out = <String, String>{};
+    String cleanUrl = poster.trim();
+    for (final marker in const ['@Referer=', '@User-Agent=', '@Cookie=']) {
+      final idx = cleanUrl.indexOf(marker);
+      if (idx > 0) {
+        final tail = cleanUrl.substring(idx);
+        cleanUrl = cleanUrl.substring(0, idx).trim();
+        for (final token
+            in RegExp(r'@(Referer|User-Agent|Cookie)=([^@]+)').allMatches(tail)) {
+          final k = token.group(1)?.trim() ?? '';
+          final v = token.group(2)?.trim() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) {
+            out[k] = v;
+          }
+        }
+        break;
+      }
+    }
+    final uri = Uri.tryParse(cleanUrl);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.endsWith('doubanio.com') || host.endsWith('douban.com')) {
+      out.putIfAbsent('Referer', () => 'https://movie.douban.com/');
+      out.putIfAbsent('Cookie', () => 'bid=MarcoMacOS11');
+    } else if (host.endsWith('hdslb.com') ||
+        host.endsWith('bilibili.com') ||
+        host.endsWith('biliimg.com')) {
+      out.putIfAbsent('Referer', () => 'https://www.bilibili.com/');
+    } else if (host.endsWith('sinaimg.cn') || host.endsWith('weibo.cn')) {
+      out.putIfAbsent('Referer', () => 'https://weibo.com/');
+    }
+    return out;
   }
 
   CmsEpisode _parseEpisode(Map<String, dynamic> map) {

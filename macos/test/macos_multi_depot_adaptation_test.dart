@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -483,6 +484,162 @@ void main() {
             .map((e) => (e['payload'] as Map<String, dynamic>)['siteName'])
             .toSet();
         expect(batchSiteNames, containsAll(<String>['主力秒播', '南风秒播']));
+      },
+    );
+
+    test(
+      'resolvePoster, resolveHeroBackdrop, and Douban/TVBox @Referer posterHeaders work end-to-end',
+      () async {
+        int resolverCalls = 0;
+        final fakeJpegBytes = Uint8List.fromList(<int>[
+          0xFF,
+          0xD8,
+          0xFF,
+          0xE0,
+          ...List<int>.filled(512, 0x42),
+          0xFF,
+          0xD9,
+        ]);
+
+        final client = CmsClient(
+          client: MockClient((req) async {
+            if (req.url.host == 'vod-poster.example') {
+              return http.Response.bytes(
+                utf8.encode(
+                  jsonEncode({
+                    'class': [
+                      {'type_id': 1, 'type_name': '剧集'},
+                    ],
+                    'list': [
+                      {
+                        'vod_id': 101,
+                        'vod_name': '漫长的季节',
+                        'vod_pic':
+                            'https://img3.doubanio.com/view/photo/s_ratio_poster/public/p28912345.jpg',
+                        'vod_remarks': '全12集',
+                      },
+                      {
+                        'vod_id': 102,
+                        'vod_name': '繁花',
+                        'vod_pic':
+                            'https://pic.example/fanhua.jpg@Referer=https://origin.example/@User-Agent=MozillaTest/1.0',
+                        'vod_remarks': '4K',
+                      },
+                    ],
+                  }),
+                ),
+                200,
+              );
+            }
+            return http.Response('not found', 404);
+          }),
+        );
+
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = await StorageService.init(
+          fileStore: InMemoryStorageFileStore(),
+          secureStore: InMemorySecureCredentialStore(),
+        );
+        final bridge = await MacosHeadlessCoreBridge.start(
+          storage: storage,
+          client: client,
+          prefs: prefs,
+          bindChannel: false,
+          posterBytesResolver: ({
+            required url,
+            required title,
+            required year,
+            required videoId,
+            required siteKey,
+            required preferHd,
+            required isLandscape,
+          }) async {
+            resolverCalls++;
+            expect(title, isNotEmpty);
+            return fakeJpegBytes;
+          },
+        );
+        addTearDown(() async {
+          await bridge.dispose();
+        });
+
+        final importRes = await _invokeRpc(bridge, 'importConfig', {
+          'rawText': jsonEncode({
+            'sites': [
+              {
+                'key': 'poster_vod',
+                'name': '海报测试源',
+                'type': 1,
+                'api': 'https://vod-poster.example/api.php/provide/vod',
+              },
+            ],
+          }),
+        });
+        expect(importRes['ok'], isTrue, reason: '${importRes['error']}');
+
+        // 1. Verify fetchHome populates Douban Referer/Cookie & TVBox @Referer posterHeaders
+        final homeEnv = await _invokeRpc(bridge, 'fetchHome', {
+          'siteKey': 'poster_vod',
+          'forceRefresh': true,
+        });
+        expect(homeEnv['ok'], isTrue, reason: '${homeEnv['error']}');
+        final homeData = homeEnv['data'] as Map<String, dynamic>;
+        final videos = ((homeData['listing'] as Map<String, dynamic>)['videos']
+                as List)
+            .cast<Map<String, dynamic>>();
+        expect(videos, hasLength(2));
+        final doubanHeaders =
+            (videos[0]['posterHeaders'] as Map).cast<String, dynamic>();
+        expect(doubanHeaders['Referer'], 'https://movie.douban.com/');
+        expect(doubanHeaders['Cookie'], startsWith('bid='));
+
+        final tvboxHeaders =
+            (videos[1]['posterHeaders'] as Map).cast<String, dynamic>();
+        expect(tvboxHeaders['Referer'], 'https://origin.example/');
+        expect(tvboxHeaders['User-Agent'], 'MozillaTest/1.0');
+
+        // Clear any prior cached poster files before testing disk cache hit
+        await _invokeRpc(bridge, 'cacheClear', {'scope': 'poster'});
+
+        // 2. Verify empty-URL Curated seed poster resolves via title & caches to disk
+        final p1 = await _invokeRpc(bridge, 'resolvePoster', {
+          'url': '',
+          'title': '漫长的季节',
+          'year': '2023',
+          'videoId': 'curated:cn:1',
+          'preferHd': true,
+        });
+        expect(p1['ok'], isTrue);
+        final path1 = (p1['data'] as Map<String, dynamic>)['filePath'] as String;
+        expect(path1, isNotEmpty);
+        expect(File(path1).existsSync(), isTrue);
+        expect(resolverCalls, 1);
+
+        // Second call hits deterministic disk cache without re-running resolver
+        final p2 = await _invokeRpc(bridge, 'resolvePoster', {
+          'url': '',
+          'title': '漫长的季节',
+          'year': '2023',
+          'videoId': 'curated:cn:1',
+          'preferHd': true,
+        });
+        expect((p2['data'] as Map<String, dynamic>)['filePath'], path1);
+        expect(resolverCalls, 1);
+
+        // 3. Verify 16:9 Hero Backdrop resolution
+        final heroEnv = await _invokeRpc(bridge, 'resolveHeroBackdrop', {
+          'url': '',
+          'title': '沙丘2',
+          'year': '2024',
+          'videoId': 'curated:rt:1',
+        });
+        expect(heroEnv['ok'], isTrue);
+        final heroPath =
+            (heroEnv['data'] as Map<String, dynamic>)['filePath'] as String;
+        expect(heroPath, isNotEmpty);
+        expect(heroPath, contains('hero_'));
+        expect(File(heroPath).existsSync(), isTrue);
       },
     );
   });

@@ -583,7 +583,7 @@ enum MarcoMenuBarInstaller {
 extension MainFlutterWindow {
   private static let marcoWindowFrameDefaultsKey = "marco_macos_window_frame_v1"
   private static let marcoMinWindowSize = NSSize(width: 720, height: 520)
-  private static let marcoDefaultWindowSize = NSSize(width: 1280, height: 760)
+  private static let marcoDefaultWindowSize = NSSize(width: 1360, height: 840)
   private static let marcoMinVisibleWidth: CGFloat = 180
   private static let marcoMinVisibleHeight: CGFloat = 80
   private static let marcoDisplayChangedNotification = Notification.Name("MarcoMovieDisplayChanged")
@@ -812,11 +812,10 @@ extension MainFlutterWindow {
 
   func marcoEnsureWindowChromeVisible() {
     self.minSize = Self.marcoMinWindowSize
-    let isPlaying = MarcoAppStore.shared?.activePlaybackRequest != nil
-    self.toolbarStyle = .unified
+    self.toolbar = nil
     self.titleVisibility = .hidden
-    self.titlebarAppearsTransparent = isPlaying
-    self.toolbar?.isVisible = !isPlaying
+    self.titlebarAppearsTransparent = true
+    self.isMovableByWindowBackground = false
     self.styleMask.insert(.fullSizeContentView)
     if !self.styleMask.contains(.fullScreen) {
       self.standardWindowButton(.closeButton)?.isHidden = false

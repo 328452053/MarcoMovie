@@ -167,70 +167,411 @@ final class MarcoCoreBridge {
 
 // MARK: - Cached Async Poster Image Loader
 
+private struct MarcoBridgePosterFileRes: Decodable {
+  let filePath: String
+}
+
 @MainActor
 final class MarcoPosterImageCache {
   static let shared = MarcoPosterImageCache()
   private let cache = NSCache<NSString, NSImage>()
+  private let colorCache = NSCache<NSString, NSColor>()
   private var inflight: [String: Task<NSImage?, Never>] = [:]
+  private let doubanBidCookie: String = {
+    let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+    var s = "bid="
+    for i in 0..<11 {
+      s.append(chars[(i * 7 + 13) % chars.count])
+    }
+    return s
+  }()
 
   private init() {
-    cache.countLimit = 400
-    cache.totalCostLimit = 128 * 1024 * 1024
+    cache.countLimit = 520
+    cache.totalCostLimit = 192 * 1024 * 1024
+    colorCache.countLimit = 520
   }
 
-  func cachedImage(for urlString: String) -> NSImage? {
-    cache.object(forKey: urlString as NSString)
+  func cacheKey(
+    urlString: String,
+    title: String = "",
+    year: String = "",
+    preferHd: Bool = false,
+    isLandscape: Bool = false
+  ) -> String {
+    let u = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
+    let mode = isLandscape ? "L" : (preferHd ? "H" : "P")
+    return "\(mode)|\(u)|\(t)|\(y)"
+  }
+
+  func cachedImage(
+    for urlString: String,
+    title: String = "",
+    year: String = "",
+    preferHd: Bool = false,
+    isLandscape: Bool = false
+  ) -> NSImage? {
+    let key = cacheKey(
+      urlString: urlString,
+      title: title,
+      year: year,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    )
+    if let hit = cache.object(forKey: key as NSString) {
+      return hit
+    }
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty && !isLandscape {
+      let plainKey = cacheKey(urlString: trimmed)
+      if let hit = cache.object(forKey: plainKey as NSString) {
+        return hit
+      }
+    }
+    return nil
   }
 
   func clear() {
     cache.removeAllObjects()
+    colorCache.removeAllObjects()
     for task in inflight.values {
       task.cancel()
     }
     inflight.removeAll()
   }
 
-  func load(urlString: String, headers: [String: String] = [:]) async -> NSImage? {
-    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
-    if let hit = cachedImage(for: trimmed) {
-      return hit
+  /// Extracts a vibrant atmospheric cinema color from a decoded poster/backdrop
+  /// for dynamic Hero & Detail ambient lighting.
+  func dominantColor(for key: String, image: NSImage) -> NSColor {
+    if let cached = colorCache.object(forKey: key as NSString) {
+      return cached
     }
-    if let existing = inflight[trimmed] {
-      return await existing.value
+    let fallback = NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.36, alpha: 1.0)
+    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return fallback
     }
-    let task = Task<NSImage?, Never> {
-      var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
-      request.setValue(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
-        forHTTPHeaderField: "User-Agent"
-      )
-      for (k, v) in headers {
-        request.setValue(v, forHTTPHeaderField: k)
+    let side = 8
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    let rendered = pixels.withUnsafeMutableBytes { ptr -> Bool in
+      guard let base = ptr.baseAddress,
+            let ctx = CGContext(
+              data: base,
+              width: side,
+              height: side,
+              bitsPerComponent: 8,
+              bytesPerRow: side * 4,
+              space: colorSpace,
+              bitmapInfo: bitmapInfo
+            ) else {
+        return false
       }
-      do {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-          return nil
+      ctx.interpolationQuality = .medium
+      ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+      return true
+    }
+    guard rendered else { return fallback }
+
+    var weightedR: CGFloat = 0
+    var weightedG: CGFloat = 0
+    var weightedB: CGFloat = 0
+    var totalWeight: CGFloat = 0
+
+    for idx in stride(from: 0, to: pixels.count, by: 4) {
+      let a = CGFloat(pixels[idx + 3]) / 255.0
+      if a < 0.2 { continue }
+      let r = CGFloat(pixels[idx]) / 255.0
+      let g = CGFloat(pixels[idx + 1]) / 255.0
+      let b = CGFloat(pixels[idx + 2]) / 255.0
+      let maxC = max(r, max(g, b))
+      let minC = min(r, min(g, b))
+      let sat = maxC > 0.01 ? (maxC - minC) / maxC : 0
+      let luma = 0.299 * r + 0.587 * g + 0.114 * b
+      // Favor rich mid-tone saturated cinema hues over pure black/white borders
+      let lumaBias: CGFloat = (luma > 0.08 && luma < 0.88) ? 1.0 : 0.22
+      let weight = (0.25 + sat * 1.85) * lumaBias * a
+      weightedR += r * weight
+      weightedG += g * weight
+      weightedB += b * weight
+      totalWeight += weight
+    }
+
+    guard totalWeight > 0.001 else { return fallback }
+    let baseColor = NSColor(
+      calibratedRed: weightedR / totalWeight,
+      green: weightedG / totalWeight,
+      blue: weightedB / totalWeight,
+      alpha: 1.0
+    )
+    var h: CGFloat = 0
+    var s: CGFloat = 0
+    var br: CGFloat = 0
+    var al: CGFloat = 1
+    baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
+    let tuned = NSColor(
+      calibratedHue: h,
+      saturation: min(0.86, max(0.38, s * 1.24)),
+      brightness: min(0.68, max(0.34, br * 1.08)),
+      alpha: 1.0
+    )
+    colorCache.setObject(tuned, forKey: key as NSString)
+    return tuned
+  }
+
+  private func sanitizeAndUpgradeRequest(
+    rawUrl: String,
+    extraHeaders: [String: String]
+  ) -> (url: URL, headers: [String: String])? {
+    var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return nil }
+    if clean.hasPrefix("//") {
+      clean = "https:" + clean
+    }
+    let lowerPrefix = clean.lowercased()
+    if lowerPrefix.hasPrefix("catpaw://") || lowerPrefix.hasPrefix("emby://") {
+      return nil
+    }
+
+    var mergedHeaders = extraHeaders
+    // Strip TVBox inline @Referer=... / @User-Agent=... / @Cookie=... or |Referer=... suffixes
+    for marker in ["@Referer=", "@referer=", "@User-Agent=", "@user-agent=", "@Cookie=", "@cookie=", "|Referer=", "|User-Agent="] {
+      if let range = clean.range(of: marker) {
+        let tail = String(clean[range.lowerBound...])
+        clean = String(clean[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTail = tail.replacingOccurrences(of: "|", with: "@")
+        let parts = normalizedTail.components(separatedBy: "@").filter { !$0.isEmpty }
+        for part in parts {
+          if let eq = part.firstIndex(of: "=") {
+            let k = String(part[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = String(part[part.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !k.isEmpty && !v.isEmpty {
+              mergedHeaders[k] = v
+            }
+          }
         }
-        guard let image = NSImage(data: data), image.isValid else { return nil }
-        return image
-      } catch {
+        break
+      }
+    }
+
+    // Upgrade known domestic CDNs to crisp HTTPS HD
+    if clean.contains("doubanio.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      clean = clean
+        .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "://img9.doubanio.com/", with: "://img3.doubanio.com/")
+      if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
+        clean = String(clean.dropLast(5)) + ".jpg"
+      }
+    } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      if let atIdx = clean.range(of: "@") {
+        let suffix = clean[atIdx.lowerBound...]
+        if suffix.contains("w_") || suffix.contains("h_") || suffix.hasSuffix(".webp") || suffix.hasSuffix(".jpg") {
+          clean = String(clean[..<atIdx.lowerBound])
+        }
+      }
+    }
+
+    let resolvedUrl: URL? = URL(string: clean) ?? {
+      if let encoded = clean.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) {
+        return URL(string: encoded)
+      }
+      return nil
+    }()
+    guard let url = resolvedUrl,
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" else {
+      return nil
+    }
+
+    let host = url.host?.lowercased() ?? ""
+    if host.hasSuffix("doubanio.com") || host.hasSuffix("douban.com") {
+      if mergedHeaders["Referer"] == nil {
+        mergedHeaders["Referer"] = "https://movie.douban.com/"
+      }
+      if mergedHeaders["Cookie"] == nil {
+        mergedHeaders["Cookie"] = doubanBidCookie
+      }
+    } else if host.hasSuffix("hdslb.com") || host.hasSuffix("bilibili.com") || host.hasSuffix("biliimg.com") {
+      if mergedHeaders["Referer"] == nil {
+        mergedHeaders["Referer"] = "https://www.bilibili.com/"
+      }
+    } else if host.hasSuffix("sinaimg.cn") || host.hasSuffix("weibo.cn") {
+      if mergedHeaders["Referer"] == nil {
+        mergedHeaders["Referer"] = "https://weibo.com/"
+      }
+    } else if mergedHeaders["Referer"] == nil, !host.isEmpty {
+      mergedHeaders["Referer"] = "\(scheme)://\(host)/"
+    }
+
+    return (url, mergedHeaders)
+  }
+
+  private func fetchDirectNetworkImage(url: URL, headers: [String: String]) async -> NSImage? {
+    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8)
+    request.setValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+      forHTTPHeaderField: "User-Agent"
+    )
+    request.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
+    for (k, v) in headers {
+      request.setValue(v, forHTTPHeaderField: k)
+    }
+    do {
+      let (data, response) = try await URLSession.shared.data(for: request)
+      if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
         return nil
       }
+      guard data.count > 256, let image = NSImage(data: data), image.isValid else { return nil }
+      if image.size.width < 48 || image.size.height < 48 {
+        return nil
+      }
+      return image
+    } catch {
+      return nil
     }
-    inflight[trimmed] = task
+  }
+
+  private func fetchViaHeadlessCore(
+    urlString: String,
+    title: String,
+    year: String,
+    videoId: String,
+    siteKey: String,
+    preferHd: Bool,
+    isLandscape: Bool
+  ) async -> NSImage? {
+    let rpcMethod = isLandscape ? "resolveHeroBackdrop" : "resolvePoster"
+    let params: [String: Any] = [
+      "url": urlString,
+      "title": title,
+      "year": year,
+      "videoId": videoId,
+      "siteKey": siteKey,
+      "preferHd": preferHd,
+    ]
+    for attempt in 0..<2 {
+      guard let store = MarcoAppStore.shared else {
+        try? await Task.sleep(nanoseconds: 220_000_000)
+        continue
+      }
+      if attempt == 0 && !store.isBootstrapped {
+        try? await Task.sleep(nanoseconds: 180_000_000)
+      }
+      if let res: MarcoBridgePosterFileRes = try? await store.bridge.call(rpcMethod, params: params) {
+        let path = res.filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !path.isEmpty, let img = NSImage(contentsOfFile: path), img.isValid {
+          return img
+        }
+      }
+      if store.isBootstrapped {
+        break
+      }
+    }
+    return nil
+  }
+
+  func load(
+    urlString: String,
+    headers: [String: String] = [:],
+    title: String = "",
+    year: String = "",
+    videoId: String = "",
+    siteKey: String = "",
+    preferHd: Bool = false,
+    isLandscape: Bool = false
+  ) async -> NSImage? {
+    let trimmedUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedUrl.isEmpty || !trimmedTitle.isEmpty else { return nil }
+
+    let key = cacheKey(
+      urlString: trimmedUrl,
+      title: trimmedTitle,
+      year: trimmedYear,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    )
+    if let hit = cachedImage(
+      for: trimmedUrl,
+      title: trimmedTitle,
+      year: trimmedYear,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    ) {
+      return hit
+    }
+    if let existing = inflight[key] {
+      return await existing.value
+    }
+
+    let task = Task<NSImage?, Never> {
+      if isLandscape {
+        if let landscapeImg = await fetchViaHeadlessCore(
+          urlString: trimmedUrl,
+          title: trimmedTitle,
+          year: trimmedYear,
+          videoId: videoId,
+          siteKey: siteKey,
+          preferHd: true,
+          isLandscape: true
+        ) {
+          return landscapeImg
+        }
+        if let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
+           let fallbackImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
+          return fallbackImg
+        }
+        return nil
+      }
+
+      if !preferHd,
+         let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
+         let directImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
+        return directImg
+      }
+
+      if let coreImg = await fetchViaHeadlessCore(
+        urlString: trimmedUrl,
+        title: trimmedTitle,
+        year: trimmedYear,
+        videoId: videoId,
+        siteKey: siteKey,
+        preferHd: preferHd,
+        isLandscape: false
+      ) {
+        return coreImg
+      }
+
+      if preferHd,
+         let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
+         let fallbackImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
+        return fallbackImg
+      }
+      return nil
+    }
+
+    inflight[key] = task
     let result = await task.value
-    inflight[trimmed] = nil
+    inflight[key] = nil
     if let img = result {
       let rawBytes = Double(img.size.width) * Double(img.size.height) * 4.0
       let clampedBytes: Int
       if rawBytes.isFinite && rawBytes >= 1.0 && rawBytes < Double(Int.max) {
-        clampedBytes = Int(min(rawBytes, Double(128 * 1024 * 1024)))
+        clampedBytes = Int(min(rawBytes, Double(192 * 1024 * 1024)))
       } else {
         clampedBytes = 1
       }
-      cache.setObject(img, forKey: trimmed as NSString, cost: max(1, clampedBytes))
+      cache.setObject(img, forKey: key as NSString, cost: max(1, clampedBytes))
     }
     return result
   }

@@ -85,9 +85,11 @@ class MainFlutterWindow: NSWindow {
 
     self.isRestorable = false
     self.title = "Marco Movie"
-    self.toolbarStyle = .unified
+    self.toolbar = nil
     self.titleVisibility = .hidden
-    self.titlebarAppearsTransparent = false
+    self.titlebarAppearsTransparent = true
+    self.isMovableByWindowBackground = false
+    self.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.045, blue: 0.065, alpha: 1.0)
     self.styleMask.insert(.fullSizeContentView)
     self.minSize = NSSize(width: 720, height: 520)
     self.marcoRestoreInitialFrame()

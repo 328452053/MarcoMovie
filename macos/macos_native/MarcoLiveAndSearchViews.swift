@@ -6,11 +6,12 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Live TV View
+// MARK: - Spatial Glass Live TV View
 
 @MainActor
 struct MarcoLiveView: View {
   @ObservedObject var store: MarcoAppStore
+  @Namespace private var liveGroupNamespace
 
   @State private var selectedGroupName: String = ""
   @State private var channelFilter: String = ""
@@ -41,40 +42,13 @@ struct MarcoLiveView: View {
     }
   }
 
-  private var hideUnreachableBinding: Binding<Bool> {
-    Binding<Bool>(
-      get: { store.settings.liveHideUnreachable },
-      set: { newValue in
-        Task { await store.updateSettings(["liveHideUnreachable": newValue]) }
-      }
-    )
-  }
-
-  private var liveSourcePickerBinding: Binding<String> {
-    Binding<String>(
-      get: {
-        if store.lives.contains(where: { $0.id == store.selectedLiveSourceId }) {
-          return store.selectedLiveSourceId
-        }
-        return store.lives.first?.id ?? ""
-      },
-      set: { newId in
-        guard newId != store.selectedLiveSourceId else { return }
-        store.selectedLiveSourceId = newId
-        selectedGroupName = ""
-        Task { await store.loadLiveGroups(sourceId: newId, forceRefresh: false) }
-      }
-    )
-  }
-
   var body: some View {
-    VStack(spacing: 0) {
-      topControlStrip
-      Divider()
+    VStack(spacing: 12) {
+      floatingLiveControlDeck
+        .padding(.top, MarcoCinemaMetrics.topBarClearance)
 
       if !store.liveGroups.isEmpty {
         groupPillBar
-        Divider()
       }
 
       channelContentArea
@@ -90,40 +64,71 @@ struct MarcoLiveView: View {
     }
   }
 
-  // MARK: - Top Control Strip
+  // MARK: - Floating Spatial Glass Control Deck
 
-  private var topControlStrip: some View {
-    HStack(spacing: 12) {
+  private var floatingLiveControlDeck: some View {
+    HStack(spacing: 10) {
       if !store.lives.isEmpty {
-        Picker("直播源", selection: liveSourcePickerBinding) {
+        Menu {
           ForEach(store.lives) { source in
-            Text(source.name.isEmpty ? source.id : source.name).tag(source.id)
+            let isCurrent = source.id == (currentLiveSource?.id ?? "")
+            Button {
+              guard source.id != store.selectedLiveSourceId else { return }
+              store.selectedLiveSourceId = source.id
+              selectedGroupName = ""
+              Task { await store.loadLiveGroups(sourceId: source.id, forceRefresh: false) }
+            } label: {
+              let label = source.name.isEmpty ? source.id : source.name
+              if isCurrent {
+                Label(label, systemImage: "checkmark")
+              } else {
+                Text(label)
+              }
+            }
           }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(Color.cyan)
+            Text(currentLiveSource?.name ?? "直播源")
+              .font(.system(size: 12.5, weight: .semibold))
+              .lineLimit(1)
+              .frame(maxWidth: 168, alignment: .leading)
+            Image(systemName: "chevron.down")
+              .font(.system(size: 8.5, weight: .bold))
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 14)
+          .frame(height: 34)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
         }
-        .labelsHidden()
-        .frame(minWidth: 160, maxWidth: 230)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
 
         if let currentSource = currentLiveSource, currentSource.isStandalone {
-          Button(role: .destructive) {
+          Button {
             Task { await store.deleteStandaloneLive(id: currentSource.id) }
           } label: {
             Image(systemName: "trash")
+              .font(.system(size: 12))
+              .foregroundStyle(Color.red.opacity(0.9))
+              .frame(width: 34, height: 34)
+              .background(.ultraThinMaterial, in: Circle())
+              .overlay(Circle().strokeBorder(Color.red.opacity(0.28), lineWidth: 0.8))
           }
-          .buttonStyle(.bordered)
-          .controlSize(.regular)
+          .buttonStyle(.plain)
           .help("删除独立直播源")
         }
-      } else {
-        Text("暂无直播源")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
       }
 
-      HStack(spacing: 6) {
+      HStack(spacing: 7) {
         Image(systemName: "magnifyingglass")
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
-        TextField("筛选频道名称…", text: $channelFilter)
+        TextField("搜索电视台或分组…", text: $channelFilter)
           .textFieldStyle(.plain)
           .font(.system(size: 13))
         if !channelFilter.isEmpty {
@@ -136,17 +141,10 @@ struct MarcoLiveView: View {
           .buttonStyle(.plain)
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
-      .frame(minWidth: 160, maxWidth: 240)
-      .background(
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .fill(Color(nsColor: .textBackgroundColor))
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .stroke(Color.primary.opacity(0.1), lineWidth: 0.8)
-      )
+      .padding(.horizontal, 14)
+      .frame(minWidth: 180, maxWidth: 250, minHeight: 34, maxHeight: 34)
+      .background(.ultraThinMaterial, in: Capsule())
+      .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
 
       Spacer(minLength: 8)
 
@@ -158,43 +156,77 @@ struct MarcoLiveView: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
         }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(.ultraThinMaterial, in: Capsule())
       }
 
       Button {
         Task { await store.probeCurrentLiveSource() }
       } label: {
-        Label(
-          store.isProbingLive ? "停止测速" : "测速",
-          systemImage: store.isProbingLive ? "stop.circle" : "speedometer"
-        )
+        HStack(spacing: 5) {
+          Image(systemName: store.isProbingLive ? "stop.circle.fill" : "speedometer")
+            .font(.system(size: 12, weight: .semibold))
+          Text(store.isProbingLive ? "停止测速" : "频道测速")
+            .font(.system(size: 12.5, weight: .medium))
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.15), lineWidth: 0.8))
       }
-      .buttonStyle(.bordered)
-      .controlSize(.regular)
+      .buttonStyle(.plain)
       .disabled(store.lives.isEmpty || store.liveGroups.isEmpty)
 
-      Toggle("隐藏失效", isOn: hideUnreachableBinding)
-        .toggleStyle(.checkbox)
-        .font(.system(size: 12.5))
+      Button {
+        let nextVal = !store.settings.liveHideUnreachable
+        Task { await store.updateSettings(["liveHideUnreachable": nextVal]) }
+      } label: {
+        HStack(spacing: 5) {
+          Image(systemName: store.settings.liveHideUnreachable ? "eye.slash.fill" : "eye")
+            .font(.system(size: 11.5, weight: .semibold))
+          Text("隐藏失效")
+            .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(store.settings.liveHideUnreachable ? Color.cyan : Color.secondary)
+        .padding(.horizontal, 13)
+        .frame(height: 34)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+          Capsule()
+            .strokeBorder(
+              store.settings.liveHideUnreachable ? Color.cyan.opacity(0.42) : Color.white.opacity(0.14),
+              lineWidth: 0.8
+            )
+        )
+      }
+      .buttonStyle(.plain)
 
       Button {
         showImportLiveSheet = true
       } label: {
-        Label("导入独立直播源", systemImage: "plus.circle")
+        HStack(spacing: 6) {
+          Image(systemName: "plus")
+            .font(.system(size: 11.5, weight: .bold))
+          Text("导入直播源")
+            .font(.system(size: 12.5, weight: .semibold))
+        }
+        .foregroundStyle(.black)
+        .padding(.horizontal, 16)
+        .frame(height: 34)
+        .background(Color.white, in: Capsule())
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.regular)
+      .buttonStyle(.plain)
     }
-    .padding(.horizontal, 20)
-    .padding(.vertical, 12)
-    .background(Color(nsColor: .controlBackgroundColor).opacity(0.42))
+    .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
   }
 
   // MARK: - Group Pills
 
   private var groupPillBar: some View {
     ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        groupPillButton(title: "全部", count: allChannelsFlat.count, groupKey: "")
+      HStack(spacing: 7) {
+        groupPillButton(title: "全部频道", count: allChannelsFlat.count, groupKey: "")
         ForEach(store.liveGroups) { group in
           groupPillButton(
             title: group.name.isEmpty ? "未分组" : group.name,
@@ -203,30 +235,41 @@ struct MarcoLiveView: View {
           )
         }
       }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 10)
+      .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+      .padding(.vertical, 4)
     }
+    .scrollClipDisabled()
   }
 
   private func groupPillButton(title: String, count: Int, groupKey: String) -> some View {
     let isSelected = selectedGroupName == groupKey
     return Button {
-      selectedGroupName = groupKey
+      withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+        selectedGroupName = groupKey
+      }
     } label: {
       HStack(spacing: 5) {
         Text(title)
-          .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+          .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
         Text("\(count)")
-          .font(.system(size: 10.5, weight: .medium, design: .rounded))
-          .opacity(isSelected ? 0.9 : 0.65)
+          .font(.system(size: 10.5, weight: .bold, design: .rounded))
+          .opacity(isSelected ? 0.85 : 0.60)
       }
-      .foregroundStyle(isSelected ? Color.white : Color.primary)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 5.5)
-      .background(
-        Capsule()
-          .fill(isSelected ? Color.accentColor : Color.primary.opacity(0.06))
-      )
+      .foregroundStyle(isSelected ? Color.black : Color.primary)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 7)
+      .background {
+        if isSelected {
+          Capsule()
+            .fill(Color.white)
+            .shadow(color: .black.opacity(0.20), radius: 6, y: 2)
+            .matchedGeometryEffect(id: "marcoActiveLiveGroup", in: liveGroupNamespace)
+        } else {
+          Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+        }
+      }
     }
     .buttonStyle(.plain)
   }
@@ -241,7 +284,7 @@ struct MarcoLiveView: View {
         MarcoEmptyStateCard(
           symbol: "dot.radiowaves.left.and.right",
           title: "尚未配置电视直播源",
-          message: "您可以通过导入配置源自动带入直播列表，或直接导入独立的 M3U / TXT 直播源文件。",
+          message: "您可以通过导入多仓/单仓订阅自动带入直播列表，或直接导入独立的 M3U / TXT 直播源文件。",
           actionTitle: "导入独立直播源"
         ) {
           showImportLiveSheet = true
@@ -277,7 +320,7 @@ struct MarcoLiveView: View {
           symbol: "tv.slash",
           title: "没有符合条件的频道",
           message: channelFilter.isEmpty
-            ? "当前分组暂无可用频道，可尝试取消勾选「隐藏失效」或切换其他直播源。"
+            ? "当前分组暂无可用频道，可尝试关闭「隐藏失效」或切换其他直播源。"
             : "未找到包含「\(channelFilter)」的频道。",
           actionTitle: channelFilter.isEmpty ? nil : "清除筛选"
         ) {
@@ -287,10 +330,10 @@ struct MarcoLiveView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      ScrollView {
+      ScrollView(.vertical, showsIndicators: false) {
         LazyVGrid(
-          columns: [GridItem(.adaptive(minimum: 220, maximum: 290), spacing: 14)],
-          spacing: 14
+          columns: [GridItem(.adaptive(minimum: 232, maximum: 300), spacing: 16)],
+          spacing: 16
         ) {
           ForEach(Array(visibleChannels.enumerated()), id: \.offset) { idx, channel in
             MarcoLiveChannelCard(
@@ -301,8 +344,9 @@ struct MarcoLiveView: View {
             )
           }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
+        .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+        .padding(.top, 8)
+        .padding(.bottom, 42)
       }
     }
   }
@@ -340,7 +384,7 @@ struct MarcoLiveView: View {
   }
 }
 
-// MARK: - Live Channel Card
+// MARK: - Spatial Glass Live Channel Card
 
 @MainActor
 private struct MarcoLiveChannelCard: View {
@@ -361,7 +405,7 @@ private struct MarcoLiveChannelCard: View {
   private var healthColor: Color {
     switch channel.health.lowercased() {
     case "fast": return .green
-    case "smooth": return .blue
+    case "smooth": return .cyan
     case "slow": return .orange
     case "unreachable": return .red
     default: return .secondary.opacity(0.45)
@@ -394,30 +438,30 @@ private struct MarcoLiveChannelCard: View {
   }
 
   var body: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: 13) {
       ZStack {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .fill(Color.accentColor.opacity(0.12))
-          .frame(width: 44, height: 44)
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .fill(Color.white.opacity(0.07))
+          .frame(width: 46, height: 46)
 
         if !channel.logo.isEmpty {
           MarcoPosterImageView(
             urlString: channel.logo,
-            cornerRadius: 10,
+            cornerRadius: 11,
             contentMode: .fit,
             placeholderSymbol: "tv"
           )
-          .frame(width: 44, height: 44)
+          .frame(width: 46, height: 46)
         } else {
           Text(stationInitial)
             .font(.system(size: 16, weight: .bold, design: .rounded))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(Color.cyan)
         }
       }
 
       VStack(alignment: .leading, spacing: 4) {
         Text(channel.name.isEmpty ? "未命名频道" : channel.name)
-          .font(.system(size: 13.5, weight: .semibold))
+          .font(.system(size: 14, weight: .semibold))
           .foregroundStyle(.primary)
           .lineLimit(1)
 
@@ -432,22 +476,22 @@ private struct MarcoLiveChannelCard: View {
           let totalStreams = max(channel.streams.count, channel.urls.count)
           if totalStreams > 0 {
             Text("\(totalStreams) 路")
-              .font(.system(size: 10.5, weight: .medium))
+              .font(.system(size: 10, weight: .semibold))
               .foregroundStyle(.secondary)
               .padding(.horizontal, 6)
               .padding(.vertical, 1.5)
-              .background(Color.primary.opacity(0.06), in: Capsule())
+              .background(Color.primary.opacity(0.08), in: Capsule())
           }
         }
       }
 
       Spacer(minLength: 4)
 
-      VStack(alignment: .trailing, spacing: 4) {
+      VStack(alignment: .trailing, spacing: 5) {
         HStack(spacing: 4) {
           Circle()
             .fill(healthColor)
-            .frame(width: 7, height: 7)
+            .frame(width: 6.5, height: 6.5)
           if !healthLabel.isEmpty {
             Text(healthLabel)
               .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -455,26 +499,33 @@ private struct MarcoLiveChannelCard: View {
           }
         }
         Image(systemName: "play.fill")
-          .font(.system(size: 10))
-          .foregroundStyle(isHovered ? Color.accentColor : Color.secondary.opacity(0.4))
+          .font(.system(size: 10.5, weight: .bold))
+          .foregroundStyle(isHovered ? Color.primary : Color.secondary.opacity(0.40))
       }
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
-    .background(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(isHovered ? 0.96 : 0.7))
-    )
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .stroke(
-          isHovered ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08),
-          lineWidth: isHovered ? 1.2 : 0.8
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(
+          Color.white.opacity(isHovered ? 0.36 : 0.12),
+          lineWidth: isHovered ? 1.1 : 0.8
         )
     )
+    .shadow(
+      color: .black.opacity(isHovered ? 0.30 : 0.12),
+      radius: isHovered ? 14 : 5,
+      y: isHovered ? 8 : 3
+    )
+    .scaleEffect(isHovered ? 1.022 : 1.0)
+    .offset(y: isHovered ? -3 : 0)
+    .zIndex(isHovered ? 15 : 0)
     .contentShape(Rectangle())
     .onHover { hovering in
-      isHovered = hovering
+      withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+        isHovered = hovering
+      }
     }
     .onTapGesture {
       onPlayStream(0)
@@ -499,7 +550,6 @@ private struct MarcoLiveChannelCard: View {
         }
       }
     }
-    .animation(.easeOut(duration: 0.14), value: isHovered)
   }
 }
 
@@ -647,11 +697,12 @@ private struct MarcoImportStandaloneLiveSheet: View {
   }
 }
 
-// MARK: - Global Search View
+// MARK: - Spotlight-Caliber Spatial Glass Global Search View
 
 @MainActor
 struct MarcoSearchView: View {
   @ObservedObject var store: MarcoAppStore
+  @Namespace private var searchSiteNamespace
 
   @State private var inputText: String = ""
   @State private var groupBySite: Bool = false
@@ -673,9 +724,10 @@ struct MarcoSearchView: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      searchHeaderBar
-      Divider()
+    VStack(spacing: 12) {
+      floatingSearchDeck
+        .padding(.top, MarcoCinemaMetrics.topBarClearance)
+
       searchResultsArea
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -695,19 +747,19 @@ struct MarcoSearchView: View {
     }
   }
 
-  // MARK: - Search Header
+  // MARK: - Floating Spotlight Search Deck
 
-  private var searchHeaderBar: some View {
-    VStack(alignment: .leading, spacing: 12) {
+  private var floatingSearchDeck: some View {
+    VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 10) {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
           Image(systemName: "magnifyingglass")
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(.secondary)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(isSearchFieldFocused ? Color.cyan : Color.secondary)
 
-          TextField("跨全站片源搜索影片、剧集、演员…", text: $inputText)
+          TextField("跨全站多仓片源检索电影、剧集、动漫、演员…", text: $inputText)
             .textFieldStyle(.plain)
-            .font(.system(size: 14.5))
+            .font(.system(size: 15, weight: .medium))
             .focused($isSearchFieldFocused)
             .onSubmit {
               submitSearch()
@@ -721,53 +773,66 @@ struct MarcoSearchView: View {
               store.searchBatches = []
             } label: {
               Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 14))
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
             .help("清空搜索词")
           }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color(nsColor: .textBackgroundColor))
-        )
+        .padding(.horizontal, 18)
+        .frame(height: 44)
+        .background(.ultraThinMaterial, in: Capsule())
         .overlay(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .stroke(
-              isSearchFieldFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.12),
-              lineWidth: isSearchFieldFocused ? 1.4 : 0.9
+          Capsule()
+            .strokeBorder(
+              Color.white.opacity(isSearchFieldFocused ? 0.36 : 0.16),
+              lineWidth: isSearchFieldFocused ? 1.15 : 0.85
             )
         )
+        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
 
         Button {
           submitSearch()
         } label: {
           Text("搜索")
-            .frame(minWidth: 52)
+            .font(.system(size: 13.5, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 22)
+            .frame(height: 44)
+            .background(
+              inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? Color.white.opacity(0.45)
+                : Color.white,
+              in: Capsule()
+            )
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
+        .buttonStyle(.plain)
         .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
         if store.isSearching {
-          HStack(spacing: 8) {
-            ProgressView()
-              .controlSize(.small)
-            Button("停止") {
-              Task { await store.cancelGlobalSearch() }
+          Button {
+            Task { await store.cancelGlobalSearch() }
+          } label: {
+            HStack(spacing: 6) {
+              ProgressView()
+                .controlSize(.small)
+              Text("停止")
+                .font(.system(size: 12.5, weight: .semibold))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
           }
+          .buttonStyle(.plain)
         }
       }
 
       if !store.searchHistory.isEmpty {
         HStack(spacing: 8) {
-          Text("搜索历史")
-            .font(.caption.weight(.medium))
+          Text("最近搜索")
+            .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(.secondary)
 
           ScrollView(.horizontal, showsIndicators: false) {
@@ -778,23 +843,28 @@ struct MarcoSearchView: View {
                   Task { await store.startGlobalSearch(term) }
                 } label: {
                   Text(term)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
               }
             }
+            .padding(.vertical, 2)
           }
+          .scrollClipDisabled()
 
-          Button("清空历史") {
+          Button {
             Task { await store.clearSearchHistory() }
+          } label: {
+            Text("清空")
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(.secondary)
           }
-          .buttonStyle(.borderless)
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          .buttonStyle(.plain)
         }
       }
 
@@ -815,42 +885,64 @@ struct MarcoSearchView: View {
                 )
               }
             }
+            .padding(.vertical, 2)
           }
+          .scrollClipDisabled()
 
-          Picker("展示方式", selection: $groupBySite) {
-            Text("统一网格").tag(false)
-            Text("按源分组").tag(true)
+          HStack(spacing: 4) {
+            ForEach([(false, "统一网格"), (true, "按源分组")], id: \.0) { mode, label in
+              let isSelected = groupBySite == mode
+              Button {
+                groupBySite = mode
+              } label: {
+                Text(label)
+                  .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                  .foregroundStyle(isSelected ? Color.black : Color.secondary)
+                  .padding(.horizontal, 11)
+                  .frame(height: 26)
+                  .background(isSelected ? Color.white : Color.clear, in: Capsule())
+              }
+              .buttonStyle(.plain)
+            }
           }
-          .pickerStyle(.segmented)
-          .labelsHidden()
-          .frame(width: 152)
+          .padding(3)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
         }
       }
     }
-    .padding(.horizontal, 24)
-    .padding(.vertical, 14)
-    .background(Color(nsColor: .controlBackgroundColor).opacity(0.4))
+    .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
   }
 
   private func siteFilterPill(title: String, count: Int, siteKey: String) -> some View {
     let isSelected = store.searchSelectedSiteKey == siteKey
     return Button {
-      store.searchSelectedSiteKey = siteKey
+      withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+        store.searchSelectedSiteKey = siteKey
+      }
     } label: {
       HStack(spacing: 5) {
         Text(title)
-          .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+          .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
         Text("\(count)")
-          .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-          .opacity(isSelected ? 0.9 : 0.65)
+          .font(.system(size: 10.5, weight: .bold, design: .rounded))
+          .opacity(isSelected ? 0.85 : 0.60)
       }
-      .foregroundStyle(isSelected ? Color.white : Color.primary)
-      .padding(.horizontal, 11)
-      .padding(.vertical, 5)
-      .background(
-        Capsule()
-          .fill(isSelected ? Color.accentColor : Color.primary.opacity(0.07))
-      )
+      .foregroundStyle(isSelected ? Color.black : Color.primary)
+      .padding(.horizontal, 13)
+      .padding(.vertical, 6.5)
+      .background {
+        if isSelected {
+          Capsule()
+            .fill(Color.white)
+            .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+            .matchedGeometryEffect(id: "marcoActiveSearchSite", in: searchSiteNamespace)
+        } else {
+          Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+        }
+      }
     }
     .buttonStyle(.plain)
   }
@@ -878,8 +970,8 @@ struct MarcoSearchView: View {
         Spacer()
         MarcoEmptyStateCard(
           symbol: "sparkle.magnifyingglass",
-          title: "输入关键词开始全局聚合搜索",
-          message: "Marco Movie 会并行向已启用的 \(store.sites.filter { $0.searchable && $0.supported }.count) 个可搜索片源实时拉取匹配结果。"
+          title: "输入关键词开启全网并行聚合搜索",
+          message: "Marco Movie 将并发请求已启用的 \(store.sites.filter { $0.searchable && $0.supported }.count) 个片源，实时汇总 4K 网盘与直连线路。"
         )
         Spacer()
       }
@@ -897,32 +989,32 @@ struct MarcoSearchView: View {
         MarcoEmptyStateCard(
           symbol: "doc.text.magnifyingglass",
           title: "未找到「\(store.searchQuery)」的相关影片",
-          message: "请尝试使用更简洁的关键词、原名或别名，或在订阅管理中启用更多片源。"
+          message: "建议尝试精简片名关键词，或在右上角「多仓」合并更多子仓片源后再试。"
         )
         Spacer()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      ScrollView {
+      ScrollView(.vertical, showsIndicators: false) {
         if groupBySite && store.searchSelectedSiteKey.isEmpty {
-          LazyVStack(alignment: .leading, spacing: 26) {
+          LazyVStack(alignment: .leading, spacing: 30) {
             ForEach(filteredBatches) { batch in
-              VStack(alignment: .leading, spacing: 12) {
+              VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                   Text(batch.siteName.isEmpty ? batch.siteKey : batch.siteName)
-                    .font(.title3.weight(.bold))
+                    .font(.system(size: 19, weight: .bold))
                   Text("\(batch.videos.count) 条结果")
-                    .font(.caption.weight(.medium))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2.5)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(.ultraThinMaterial, in: Capsule())
                   Spacer()
                 }
 
                 LazyVGrid(
                   columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
-                  spacing: 16
+                  spacing: 24
                 ) {
                   ForEach(Array(batch.videos.enumerated()), id: \.offset) { _, video in
                     MarcoVideoCardView(store: store, video: video, showSiteBadge: false)
@@ -931,12 +1023,13 @@ struct MarcoSearchView: View {
               }
             }
           }
-          .padding(.horizontal, 24)
-          .padding(.vertical, 20)
+          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+          .padding(.top, 12)
+          .padding(.bottom, 42)
         } else {
           LazyVGrid(
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
-            spacing: 18
+            spacing: 24
           ) {
             ForEach(Array(flattenedVideos.enumerated()), id: \.offset) { _, video in
               MarcoVideoCardView(
@@ -946,8 +1039,9 @@ struct MarcoSearchView: View {
               )
             }
           }
-          .padding(.horizontal, 24)
-          .padding(.vertical, 20)
+          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+          .padding(.top, 12)
+          .padding(.bottom, 42)
         }
       }
     }

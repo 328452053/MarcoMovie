@@ -240,7 +240,9 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "MarcoMenuBarInstaller.install(",
             "CAOpenGLLayer",
             "CVDisplayLink",
-            "NavigationSplitView",
+            "MarcoCinemaTopBar",
+            ".scrollClipDisabled()",
+            "self.titlebarAppearsTransparent = true",
             "toolbarStyle = .preference",
             "MarcoAboutWindowController",
         ):
@@ -382,8 +384,11 @@ class PrepareMacosRunnerTests(unittest.TestCase):
 
         self.assertGreaterEqual(total_view_structs, 39)
 
-        # Pure native shell + standalone Preferences & About windows + native Menu bar
-        self.assertIn("NavigationSplitView", all_swift["MarcoNativeShellView.swift"])
+        # Pure native sidebar-less Spatial Cinema shell + standalone Preferences & About windows + native Menu bar
+        self.assertNotIn("NavigationSplitView", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoCinemaTopBar", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn(".onContinuousHover", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn(".scrollClipDisabled()", all_swift["MarcoDiscoverAndCatalogViews.swift"])
         self.assertIn(".interactiveDismissDisabled(true)", all_swift["MarcoNativeShellView.swift"])
         self.assertIn(".interactiveDismissDisabled(true)", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("复制官方账号名", all_swift["MarcoAuxiliarySheets.swift"])
@@ -397,9 +402,11 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("clearScrapeOverride", all_swift["MarcoDetailAndLibraryViews.swift"])
         self.assertIn("nonisolated func cookiesDidChange", all_swift["MarcoWebAuthAndSniffer.swift"])
 
-        # Bidirectional core JSON bridge
+        # Bidirectional core JSON bridge + HD poster & landscape backdrop resolution
         self.assertIn("marco_movie/native_core", all_swift["MarcoCoreBridge.swift"])
         self.assertIn('"onCoreEvent"', all_swift["MarcoCoreBridge.swift"])
+        self.assertIn('"resolvePoster"', all_swift["MarcoCoreBridge.swift"])
+        self.assertIn('"resolveHeroBackdrop"', all_swift["MarcoCoreBridge.swift"])
 
         # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + AVPlayerView fallback
         self.assertIn("CAOpenGLLayer", all_swift["MarcoLibmpvBridge.swift"])
