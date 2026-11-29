@@ -106,7 +106,7 @@ private final class PosterSessionDelegate: NSObject, URLSessionDelegate, URLSess
 /// - `data:image/...` Base64 Data URL and `file://` local cover image support
 /// - Silent Douban metadata backfill by `(title, year)` when poster URLs are missing or dead
 /// - Built-in procedural studio poster generator (zero broken gray boxes, zero fake inset borders)
-public final class PosterImageLoader {
+public final class PosterImageLoader: @unchecked Sendable {
     public static let shared = PosterImageLoader()
 
     private static let diskDirectoryName = "marco_ios_poster_cache"
@@ -1715,7 +1715,7 @@ public final class PosterImageLoader {
         guard var image = decoded, image.size.width > 0, image.size.height > 0 else {
             return nil
         }
-        if #available(iOS 15.0, *), let prepared = image.byPreparingForDisplay() {
+        if #available(iOS 15.0, *), let prepared = image.preparingForDisplay() {
             image = prepared
         }
         return image

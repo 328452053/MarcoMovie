@@ -244,7 +244,7 @@ final class NativeRefactorCoreTests: XCTestCase {
             "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2886.jpg"
         )
         XCTAssertEqual(
-            parsed[0].backdrop,
+            CuratedDiscoveryService.backdropFor(parsed[0]),
             "https://img3.doubanio.com/view/photo/l/public/p9999.jpg"
         )
     }

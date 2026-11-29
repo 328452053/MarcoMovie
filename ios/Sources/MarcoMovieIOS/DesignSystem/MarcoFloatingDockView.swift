@@ -694,9 +694,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         anchorBtn.tintColor = .clear
         anchorBtn.alpha = 0.02
         anchorBtn.isAccessibilityElement = false
-        if #available(iOS 16.0, *) {
-            anchorBtn.preferredMenuElementOrder = .fixed
-        }
+        anchorBtn.preferredMenuElementOrder = .fixed
         anchorBtn.menu = menu
         anchorBtn.showsMenuAsPrimaryAction = true
         anchorBtn.onMenuEnded = { [weak self, weak anchorBtn] in
