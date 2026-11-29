@@ -403,7 +403,7 @@ final class NetdiskQrBubble {
             RemoteInputServer.FieldSpec spec =
                     new RemoteInputServer.FieldSpec(
                             session.driveLabel + " 凭据配置",
-                            "粘贴 " + session.driveLabel + " Cookie 或 Token，提交后自动同步至全部片源",
+                            "粘贴 " + session.driveLabel + " Cookie 或 Token。提交后仅保存，可在网盘账号页手动同步。",
                             "",
                             true,
                             false,
@@ -429,7 +429,7 @@ final class NetdiskQrBubble {
                                                     a.toast("凭据格式无效（请粘贴完整 Cookie 或 Token）");
                                                     return;
                                                 }
-                                                completeWithSuccess(session);
+                                                completeWithSuccess(session, true);
                                             }));
             session.lanInputServer = server;
             String url = server.address(ip);
@@ -600,6 +600,10 @@ final class NetdiskQrBubble {
     }
 
     private static void completeWithSuccess(final ActiveSession session) {
+        completeWithSuccess(session, false);
+    }
+
+    private static void completeWithSuccess(final ActiveSession session, boolean directEntry) {
         if (session == null || session.completed || session.closing) return;
         session.completed = true;
         if (session.pollTask != null) {
@@ -618,7 +622,6 @@ final class NetdiskQrBubble {
             if (!session.driveKey.isEmpty()) {
                 AccountPanel.markDriveLoggedIn(a, session.driveKey, true);
             }
-            NetdiskCookieSync.syncAllSourcesAsync(a, session.driveKey, false);
             if (session.statusView != null) {
                 session.statusView.setText("✓ 扫码成功");
                 session.statusView.setTextColor(0xff34d399);
@@ -626,7 +629,10 @@ final class NetdiskQrBubble {
             if (session.onLoginSuccess != null) {
                 session.onLoginSuccess.run();
             }
-            a.toast(session.driveLabel + " 扫码成功 · 已自动同步至全部片源");
+            a.toast(
+                    directEntry
+                            ? session.driveLabel + " 凭据已保存，可手动同步到全部源"
+                            : session.driveLabel + " 扫码成功");
         }
         mainHandler()
                 .postDelayed(

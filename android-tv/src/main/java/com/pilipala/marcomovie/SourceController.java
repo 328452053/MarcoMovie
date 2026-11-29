@@ -193,7 +193,6 @@ final class SourceController {
                             && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
                         ensureProxy(a, snapshot);
                     }
-                    NetdiskCookieSync.prepareSiteBeforeInit(a, s);
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
                     if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
@@ -3244,7 +3243,6 @@ final class SourceController {
         a.closeEngines();
         a.config = c;
         a.configOrigin = targetOrigin;
-        NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
         if (!isLocalFile && !incomingIsEffectiveRuntime) {
             CloudSyncDialog.onSubscriptionSaved(a, targetOrigin, c.raw);
         }

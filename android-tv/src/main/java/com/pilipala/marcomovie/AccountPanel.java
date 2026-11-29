@@ -210,7 +210,6 @@ final class AccountPanel {
         final MainActivity a = MainActivity.activeActivity;
         final Runnable refresh = activePageRefresh;
         if (a != null && !a.isFinishing()) {
-            NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
             if (refresh != null) {
                 a.ui.post(refresh);
             }
@@ -264,9 +263,7 @@ final class AccountPanel {
             }
             ed.apply();
         }
-        if (loggedIn) {
-            NetdiskCookieSync.syncAllSourcesAsync(a, key, false);
-        } else if (!hasNonEmptyCookieFile(a, key)) {
+        if (!loggedIn && !hasNonEmptyCookieFile(a, key)) {
             NetdiskCookieSync.clearDriveFromVault(a, key);
         }
         Runnable refresh = activePageRefresh;
@@ -1085,8 +1082,7 @@ final class AccountPanel {
                                     a.ensureStoragePermissionForNetdisk(
                                             () -> {
                                                 if ("syncAllSources".equals(action)) {
-                                                    NetdiskCookieSync.syncAllSourcesAsync(
-                                                            a, null, true);
+                                                    NetdiskCookieSync.confirmSyncAllSources(a);
                                                     return;
                                                 }
                                                 PluginDialogStyler.clearDirectDriveForward();
@@ -1698,7 +1694,6 @@ final class AccountPanel {
                                     ? panel.findViewWithTag("account-drive:quark")
                                     : panel.findViewWithTag("account-storage-permission");
                     if (first != null) first.requestFocus();
-                    NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
                     if (activeSiteRef[0] != null) {
                         loadEmbedCategory.load("", "");
                     }

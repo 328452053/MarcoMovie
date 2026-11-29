@@ -1330,9 +1330,6 @@ public final class MainActivity extends Activity {
             AppLog.w("MainActivity", "load saved config failed", e);
             config = null;
         }
-        if (isTvDevice()) {
-            NetdiskCookieSync.syncAllSourcesAsync(this, null, false);
-        }
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);
         if (isTvDevice()) {
@@ -3405,7 +3402,6 @@ public final class MainActivity extends Activity {
         if (config != null) {
             SourcePicker.applyEdits(this, config, configOrigin);
         }
-        NetdiskCookieSync.syncAllSourcesAsync(this, null, false);
         String nextSiteKey = built.resolvedCurrentSiteKey;
         if (prefs != null) {
             prefs.edit()

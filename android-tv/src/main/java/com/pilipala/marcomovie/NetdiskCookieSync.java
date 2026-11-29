@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.os.Environment;
 
@@ -22,12 +23,14 @@ import java.util.Map;
 /**
  * Cross-source netdisk credential vault & synchronizer for Android TV.
  *
- * <p>Harvests scanned cookies/refresh tokens from any spider storage location (loose {@code TV/}
+ * <p>Only after the user confirms sharing, harvests cookies/refresh tokens from spider storage
+ * (loose {@code TV/}
  * text files, unified JSON files such as {@code tokenm.json}/{@code pan_config.json}/{@code
  * wex.json}/{@code config.json}, and spider-owned {@code SharedPreferences}), persists them into a
  * global vault ({@code marco_netdisk_vault}), and mirrors them across every added source, spider
  * storage flavor, QuickJS per-site storage, and in-memory {@link Cms.Site#ext} JSON payloads so
- * users only need to scan a QR code once.
+ * users can deliberately share one login across sources. Startup and source initialization must
+ * not call this synchronizer: two sources may intentionally use different accounts.
  */
 final class NetdiskCookieSync {
     static final String VAULT_PREF_NAME = "marco_netdisk_vault";
@@ -52,19 +55,14 @@ final class NetdiskCookieSync {
     };
 
     private static final Object SYNC_LOCK = new Object();
-    private static volatile boolean initialProcessSyncDone;
 
-    static final class SyncSummary {
+    private static final class SyncSummary {
         final int driveCount;
         final int sourceCount;
-        final boolean vaultUpdated;
-        final int filesWritten;
 
-        SyncSummary(int driveCount, int sourceCount, boolean vaultUpdated, int filesWritten) {
+        SyncSummary(int driveCount, int sourceCount) {
             this.driveCount = driveCount;
             this.sourceCount = sourceCount;
-            this.vaultUpdated = vaultUpdated;
-            this.filesWritten = filesWritten;
         }
     }
 
@@ -361,8 +359,12 @@ final class NetdiskCookieSync {
 
     /** Harvests newest valid credentials per drive from all loose files, JSONs & XML prefs. */
     static Map<String, String> harvestDirectorySet(List<File> searchDirs, List<File> prefXmlFiles) {
+        return harvestDirectorySet(searchDirs, prefXmlFiles, new LinkedHashMap<>());
+    }
+
+    private static Map<String, String> harvestDirectorySet(
+            List<File> searchDirs, List<File> prefXmlFiles, Map<String, Long> bestMtime) {
         Map<String, String> best = new LinkedHashMap<>();
-        Map<String, Long> bestMtime = new LinkedHashMap<>();
 
         if (searchDirs != null) {
             for (File dir : searchDirs) {
@@ -1103,13 +1105,14 @@ final class NetdiskCookieSync {
         }
     }
 
-    static SyncSummary syncAllSources(Context ctx, Cms.Config config) {
-        if (ctx == null) return new SyncSummary(0, 0, false, 0);
+    private static SyncSummary syncAllSources(Context ctx, Cms.Config config) {
+        if (ctx == null) return new SyncSummary(0, 0);
         Context app = ctx.getApplicationContext();
         synchronized (SYNC_LOCK) {
             List<File> harvestDirs = buildHarvestDirs(app);
             List<File> spiderXmls = listSpiderPrefXmlFiles(app);
-            Map<String, String> diskBest = harvestDirectorySet(harvestDirs, spiderXmls);
+            Map<String, Long> diskTimes = new LinkedHashMap<>();
+            Map<String, String> diskBest = harvestDirectorySet(harvestDirs, spiderXmls, diskTimes);
 
             SharedPreferences vaultSp =
                     app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
@@ -1121,7 +1124,11 @@ final class NetdiskCookieSync {
                 String stored = vaultSp.getString(KEY_CRED_PREFIX + drive, "");
                 long storedTs = vaultSp.getLong(KEY_TS_PREFIX + drive, 0L);
                 String diskVal = diskBest.get(drive);
-                if (isValidCredentialForDrive(drive, diskVal)) {
+                Long diskTs = diskTimes.get(drive);
+                if (isValidCredentialForDrive(drive, stored)
+                        && (diskTs == null || storedTs >= diskTs)) {
+                    vault.put(drive, stored.trim());
+                } else if (isValidCredentialForDrive(drive, diskVal)) {
                     if (!diskVal.equals(stored)) {
                         vaultEd.putString(KEY_CRED_PREFIX + drive, diskVal);
                         vaultEd.putLong(
@@ -1130,8 +1137,6 @@ final class NetdiskCookieSync {
                         vaultChanged = true;
                     }
                     vault.put(drive, diskVal);
-                } else if (isValidCredentialForDrive(drive, stored)) {
-                    vault.put(drive, stored.trim());
                 }
             }
             if (vaultChanged) {
@@ -1140,16 +1145,11 @@ final class NetdiskCookieSync {
 
             if (vault.isEmpty()) {
                 int siteCount = (config != null && config.sites != null) ? config.sites.size() : 0;
-                return new SyncSummary(0, siteCount, false, 0);
+                return new SyncSummary(0, siteCount);
             }
 
-            int filesWritten =
-                    mirrorVaultToDirectories(
-                            vault,
-                            buildPrimaryTvDirs(app),
-                            buildSecondaryWriteDirs(app),
-                            harvestDirs);
-            initialProcessSyncDone = true;
+            mirrorVaultToDirectories(
+                    vault, buildPrimaryTvDirs(app), buildSecondaryWriteDirs(app), harvestDirs);
             mirrorToExistingSpiderSharedPrefs(app, spiderXmls, vault);
             mirrorToQuickJsSites(app, config, vault);
 
@@ -1163,108 +1163,77 @@ final class NetdiskCookieSync {
             }
 
             int siteCount = (config != null && config.sites != null) ? config.sites.size() : 0;
-            return new SyncSummary(vault.size(), siteCount, vaultChanged, filesWritten);
+            return new SyncSummary(vault.size(), siteCount);
         }
     }
 
-    static void prepareSiteBeforeInit(MainActivity a, Cms.Site site) {
-        if (a == null || site == null) return;
-        try {
-            Map<String, String> vault = readVaultMap(a);
-            if (vault.isEmpty() || !initialProcessSyncDone) {
-                syncAllSources(a, a.config);
-                vault = readVaultMap(a);
-            }
-            if (!vault.isEmpty()) {
-                site.ext =
-                        rewriteSiteExtForRuntime(
-                                site.ext, site.name, site.api, vault, ProxyAddress.port);
-                if (JsEngine.eligible(site)) {
-                    Cms.Config one = new Cms.Config();
-                    one.sites.add(site);
-                    mirrorToQuickJsSites(a.getApplicationContext(), one, vault);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+    static void confirmSyncAllSources(MainActivity a) {
+        if (a == null || a.isFinishing()) return;
+        Cms.Config confirmedConfig = a.config;
+        new AppDialog.Builder(a)
+                .setTitle("同步网盘登录到全部源？")
+                .setMessage("每家网盘会选用一个已保存的登录，并可能覆盖其他片源原有的不同账号。" + "如果你想保留各片源的账号，请取消。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(
+                        "确认同步", (dialog, which) -> syncAllSourcesAsync(a, confirmedConfig))
+                .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE)
+                .show();
     }
 
-    static void syncAllSourcesAsync(
-            final MainActivity a, final String priorityDriveKey, final boolean showUserToast) {
+    private static void syncAllSourcesAsync(MainActivity a, Cms.Config confirmedConfig) {
         if (a == null || a.isFinishing() || a.worker == null) return;
         try {
             a.worker.execute(
                     () -> {
                         try {
-                            if (priorityDriveKey != null && !priorityDriveKey.trim().isEmpty()) {
-                                String dk = priorityDriveKey.trim().toLowerCase(Locale.ROOT);
-                                Map<String, String> quick =
-                                        harvestDirectorySet(
-                                                buildHarvestDirs(a), listSpiderPrefXmlFiles(a));
-                                String picked = quick.get(dk);
-                                if (isValidCredentialForDrive(dk, picked)) {
-                                    a.getApplicationContext()
-                                            .getSharedPreferences(
-                                                    VAULT_PREF_NAME, Context.MODE_PRIVATE)
-                                            .edit()
-                                            .putString(KEY_CRED_PREFIX + dk, picked)
-                                            .putLong(KEY_TS_PREFIX + dk, System.currentTimeMillis())
-                                            .apply();
-                                }
+                            if (a.isFinishing() || a.config != confirmedConfig) {
+                                a.ui.post(() -> a.toast("片源配置已切换，请重新确认同步"));
+                                return;
                             }
-
-                            if (ProxyAddress.port <= 0 && a.config != null) {
+                            if (ProxyAddress.port <= 0 && confirmedConfig != null) {
                                 try {
-                                    SourceController.ensureProxy(a, a.config);
+                                    SourceController.ensureProxy(a, confirmedConfig);
                                 } catch (Throwable ignored) {
                                 }
                             }
-                            final SyncSummary summary = syncAllSources(a, a.config);
+                            final SyncSummary summary = syncAllSources(a, confirmedConfig);
                             final Map<String, String> vault = readVaultMap(a);
                             for (String drive : vault.keySet()) {
                                 AccountPanel.promoteGlobalVaultLogin(a, drive);
                             }
 
-                            int evictedCount = 0;
-                            if (summary.driveCount > 0
-                                    && (summary.vaultUpdated
-                                            || summary.filesWritten > 0
-                                            || showUserToast)) {
-                                evictedCount = SourceController.evictIdleVodEnginesForCookieSync(a);
-                            }
-                            final int finalEvicted = evictedCount;
+                            final int evictedCount =
+                                    summary.driveCount > 0
+                                            ? SourceController.evictIdleVodEnginesForCookieSync(a)
+                                            : 0;
                             a.ui.post(
                                     () -> {
                                         if (a.isFinishing()) return;
                                         AccountPanel.notifyLiveRefreshIfShowing();
-                                        if (showUserToast) {
-                                            if (summary.driveCount <= 0) {
-                                                a.toast("暂无已登录网盘 Cookie，请先点击任一网盘扫码登录");
-                                            } else {
-                                                a.toast(
-                                                        "已将 "
-                                                                + summary.driveCount
-                                                                + " 个网盘凭据同步至全部 "
-                                                                + summary.sourceCount
-                                                                + " 个片源"
-                                                                + (finalEvicted > 0
-                                                                        ? "（已刷新 "
-                                                                                + finalEvicted
-                                                                                + " 个缓存引擎）"
-                                                                        : ""));
-                                            }
+                                        if (summary.driveCount <= 0) {
+                                            a.toast("暂无已登录网盘 Cookie，请先点击任一网盘扫码登录");
+                                        } else {
+                                            a.toast(
+                                                    "已将 "
+                                                            + summary.driveCount
+                                                            + " 个网盘凭据同步至全部 "
+                                                            + summary.sourceCount
+                                                            + " 个片源"
+                                                            + (evictedCount > 0
+                                                                    ? "（已刷新 "
+                                                                            + evictedCount
+                                                                            + " 个缓存引擎）"
+                                                                    : ""));
                                         }
                                     });
                         } catch (Throwable err) {
                             AppLog.w("NetdiskCookieSync", "Cross-source cookie sync failed", err);
-                            if (showUserToast) {
-                                a.ui.post(
-                                        () -> {
-                                            if (!a.isFinishing()) {
-                                                a.toast("同步失败：" + a.message(err));
-                                            }
-                                        });
-                            }
+                            a.ui.post(
+                                    () -> {
+                                        if (!a.isFinishing()) {
+                                            a.toast("同步失败：" + a.message(err));
+                                        }
+                                    });
                         }
                     });
         } catch (Throwable ignored) {
@@ -1284,7 +1253,6 @@ final class NetdiskCookieSync {
                     .putLong(KEY_TS_PREFIX + dk, System.currentTimeMillis())
                     .apply();
             AccountPanel.markDriveLoggedIn(a, dk, true);
-            syncAllSourcesAsync(a, dk, false);
             return true;
         } catch (Throwable ignored) {
             return false;
