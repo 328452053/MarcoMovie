@@ -505,21 +505,24 @@ private struct MarcoLiveChannelCard: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 12)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(Color.primary.opacity(isHovered ? 0.105 : 0.055))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.36 : 0.12),
+          Color.white.opacity(isHovered ? 0.34 : 0.11),
           lineWidth: isHovered ? 1.1 : 0.8
         )
     )
     .shadow(
-      color: .black.opacity(isHovered ? 0.30 : 0.12),
-      radius: isHovered ? 14 : 5,
-      y: isHovered ? 8 : 3
+      color: .black.opacity(isHovered ? 0.26 : 0.10),
+      radius: isHovered ? 12 : 4,
+      y: isHovered ? 6 : 2
     )
-    .scaleEffect(isHovered ? 1.022 : 1.0)
-    .offset(y: isHovered ? -3 : 0)
+    .scaleEffect(isHovered ? 1.02 : 1.0)
+    .offset(y: isHovered ? -2.5 : 0)
     .zIndex(isHovered ? 15 : 0)
     .contentShape(Rectangle())
     .onHover { hovering in

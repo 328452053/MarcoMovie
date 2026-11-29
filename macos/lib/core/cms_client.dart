@@ -11,6 +11,7 @@ import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app_log.dart';
 import 'cms_parser.dart';
+import 'curated_discovery.dart';
 import 'csp_bridge.dart';
 import 'csp_rule_engines.dart';
 import 'live_catalog_parser.dart';
@@ -1402,8 +1403,16 @@ class CmsClient {
       extension = local['ext'] ?? '';
       rawExtension = extension is String ? extension : jsonEncode(extension);
     } else {
+      if (site.isPythonSource && !site.isHttpApi) {
+        final extTrim = site.ext.trim();
+        if (extTrim.startsWith('http://') || extTrim.startsWith('https://')) {
+          entry = extTrim;
+          extension = '';
+          rawExtension = '';
+        }
+      }
       modules[entry] = await _getText(entry, headers: site.headers);
-      try { extension = jsonDecode(site.ext); } on FormatException { /* Plain-text extension. */ }
+      try { extension = jsonDecode(rawExtension); } on FormatException { /* Plain-text extension. */ }
     }
     if (site.isPythonSource || CmsParser.looksLikePythonScript(modules[entry]!)) {
       if (_pythonHost.enabled) {
@@ -1983,10 +1992,14 @@ class CmsClient {
     String normTitleOf(String raw) =>
         raw.trim().toLowerCase().replaceAll(RegExp(r'[\s·:：,，.。!！?？\-_—()（）\[\]【】《》]+'), '');
 
+    final isCuratedSource = CuratedDiscoveryService.isCuratedSite(source) ||
+        source.api.trim().isEmpty;
+
     CmsVideo? fetchedDetail;
     Object? deadShareError;
     StackTrace? deadShareStack;
-    final canTrySameSiteSibling = !CspBridge.isDoubanSite(source) &&
+    final canTrySameSiteSibling = !isCuratedSource &&
+        !CspBridge.isDoubanSite(source) &&
         source.searchable &&
         !CspBridge.isMyDriveSite(source) &&
         (CspBridge.isPanOrNetdiskSite(source) ||
@@ -1996,7 +2009,9 @@ class CmsClient {
         isGenericPlaceholderVodId(item.id) &&
         item.lines.every((l) => l.episodes.isEmpty);
 
-    if (skipUpfrontGenericDetail) {
+    if (isCuratedSource) {
+      fetchedDetail = item;
+    } else if (skipUpfrontGenericDetail) {
       deadShareError = FormatException(
         '原片源「${source.name}」的影片标识无效（${item.id}）',
       );
@@ -2030,7 +2045,7 @@ class CmsClient {
       }
     }
 
-    if (!CspBridge.isDoubanSite(source)) {
+    if (!isCuratedSource && !CspBridge.isDoubanSite(source)) {
       if (canTrySameSiteSibling &&
           (deadShareError != null ||
               fetchedDetail == null ||
@@ -2151,7 +2166,8 @@ class CmsClient {
     if (title.isEmpty) return (source, detail);
     final normTitle = normTitleOf(title);
     final filtered = candidates.where((s) => s.key != source.key &&
-        s.isEffectivelyPrivate == source.isEffectivelyPrivate && s.searchable &&
+        (isCuratedSource || s.isEffectivelyPrivate == source.isEffectivelyPrivate) &&
+        s.searchable &&
         s.canBrowse && !CspBridge.isDoubanSite(s) && !CspBridge.isMyDriveSite(s) &&
         (_usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway || CspBridge.usesWoggNetdiskAdapter(s) || !CspBridge.canHandleSite(s) || CspBridge.backendsForSite(s).isNotEmpty ||
           CspRuleEngines.supports(s) || CspBridge.isBiliSite(s) ||
@@ -2175,8 +2191,32 @@ class CmsClient {
         final cmp = sitePriority(a.$2).compareTo(sitePriority(b.$2));
         return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
       });
-    final sites = indexed.map((e) => e.$2).take(12).toList();
-    if (sites.isEmpty) return (source, detail);
+    final sites = indexed.map((e) => e.$2).take(14).toList();
+    if (sites.isEmpty) {
+      if (isCuratedSource) {
+        return (
+          source,
+          CmsVideo(
+            id: detail.id,
+            title: detail.title,
+            poster: detail.poster,
+            remarks: detail.remarks,
+            year: detail.year,
+            area: detail.area,
+            actor: detail.actor,
+            description: detail.description,
+            tag: detail.tag,
+            doubanScore: detail.doubanScore,
+            rtScore: detail.rtScore,
+            lines: const [],
+            sourceWarnings: [
+              '当前尚未添加可搜索的片源，无法拉取《${detail.title}》的播放线路；请先点击右上角「+」导入片源或多仓订阅。',
+            ],
+          ),
+        );
+      }
+      return (source, detail);
+    }
 
     Future<(CmsSite, CmsVideo)?> match(CmsSite site) async {
       try {
@@ -2189,36 +2229,45 @@ class CmsClient {
                     v.title.trim() != title &&
                     normTitleOf(v.title) == normTitle)
                 .toList();
-        for (final found in [...exactMatches, ...normMatches]) {
+        final fuzzyMatches = isCuratedSource
+            ? results.videos
+                .where((v) =>
+                    !exactMatches.contains(v) &&
+                    !normMatches.contains(v) &&
+                    CuratedDiscoveryService.titleMatchScore(title, v.title) >= 60)
+                .toList()
+            : const <CmsVideo>[];
+        for (final found in [...exactMatches, ...normMatches, ...fuzzyMatches].take(4)) {
           if (detail.year.isNotEmpty && found.year.isNotEmpty && found.year != detail.year) continue;
           final video = await fetchDetail(site, found);
           if (detail.year.isNotEmpty && video.year.isNotEmpty && video.year != detail.year) continue;
           final videoTitle = video.title.trim();
           final titleMatches = videoTitle == title ||
-              (normTitle.isNotEmpty && normTitleOf(videoTitle) == normTitle);
+              (normTitle.isNotEmpty && normTitleOf(videoTitle) == normTitle) ||
+              (isCuratedSource &&
+                  CuratedDiscoveryService.titleMatchScore(title, videoTitle) >= 60);
           final hasPlayable = video.lines.any((l) => l.episodes.any((e) =>
               e.isDirectPlayable ||
               e.needsSourceResolution ||
               (CspRuleEngines.supports(site) && e.url.startsWith('http'))));
           if (titleMatches && hasPlayable) {
-            final enriched = (video.doubanScore == null && detail.doubanScore != null) ||
-                    (video.rtScore == null && detail.rtScore != null)
-                ? CmsVideo(
-                    id: video.id,
-                    title: video.title,
-                    poster: video.poster,
-                    remarks: video.remarks,
-                    year: video.year,
-                    area: video.area,
-                    actor: video.actor,
-                    description: video.description,
-                    tag: video.tag,
-                    doubanScore: video.doubanScore ?? detail.doubanScore,
-                    rtScore: video.rtScore ?? detail.rtScore,
-                    lines: video.lines,
-                    sourceWarnings: video.sourceWarnings,
-                  )
-                : video;
+            final enriched = CmsVideo(
+              id: video.id,
+              title: video.title.isNotEmpty ? video.title : detail.title,
+              poster: video.poster.isNotEmpty ? video.poster : detail.poster,
+              remarks: video.remarks.isNotEmpty ? video.remarks : detail.remarks,
+              year: video.year.isNotEmpty ? video.year : detail.year,
+              area: video.area.isNotEmpty ? video.area : detail.area,
+              actor: video.actor.isNotEmpty ? video.actor : detail.actor,
+              description: video.description.isNotEmpty
+                  ? video.description
+                  : detail.description,
+              tag: video.tag.isNotEmpty ? video.tag : detail.tag,
+              doubanScore: video.doubanScore ?? detail.doubanScore,
+              rtScore: video.rtScore ?? detail.rtScore,
+              lines: video.lines,
+              sourceWarnings: video.sourceWarnings,
+            );
             return (site, enriched);
           }
         }
@@ -2280,7 +2329,30 @@ class CmsClient {
       if (parentAbort?.isCompleted == true) {
         throw StateError('片源加载已取消');
       }
-      return matched ?? (source, detail);
+      if (matched != null) return matched;
+      if (isCuratedSource) {
+        return (
+          source,
+          CmsVideo(
+            id: detail.id,
+            title: detail.title,
+            poster: detail.poster,
+            remarks: detail.remarks,
+            year: detail.year,
+            area: detail.area,
+            actor: detail.actor,
+            description: detail.description,
+            tag: detail.tag,
+            doubanScore: detail.doubanScore,
+            rtScore: detail.rtScore,
+            lines: const [],
+            sourceWarnings: [
+              '已在已添加的 ${sites.length} 个片源中搜索，暂未找到《${detail.title}》的可用播放线路；可点击上方「跨源搜索」或切换多仓子仓后重试。',
+            ],
+          ),
+        );
+      }
+      return (source, detail);
     } finally {
       cancelRemaining();
       if (parentSub != null) {

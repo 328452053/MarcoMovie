@@ -695,6 +695,61 @@ struct MarcoCastMember: Codable, Identifiable, Hashable {
   }
 }
 
+struct MarcoEpisodeMeta: Codable, Identifiable, Hashable {
+  let episodeNumber: Int
+  let title: String
+  let summary: String
+  let coverUrl: String
+
+  var id: Int { episodeNumber }
+
+  init(
+    episodeNumber: Int = 0,
+    title: String = "",
+    summary: String = "",
+    coverUrl: String = ""
+  ) {
+    self.episodeNumber = episodeNumber
+    self.title = title
+    self.summary = summary
+    self.coverUrl = coverUrl
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.episodeNumber = c.decodeInt(.episodeNumber)
+    self.title = c.decodeString(.title)
+    self.summary = c.decodeString(.summary)
+    self.coverUrl = c.decodeString(.coverUrl)
+  }
+}
+
+struct MarcoNetdiskSyncResult: Decodable {
+  let syncedDriveCount: Int
+  let syncedSubscriptionCount: Int
+  let syncedDepotCount: Int
+  let syncedSiteCount: Int
+  let message: String
+  let netdiskStatus: [MarcoNetdiskDriveStatus]
+  let driveOrder: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case syncedDriveCount, syncedSubscriptionCount, syncedDepotCount, syncedSiteCount
+    case message, netdiskStatus, driveOrder
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.syncedDriveCount = c.decodeInt(.syncedDriveCount)
+    self.syncedSubscriptionCount = c.decodeInt(.syncedSubscriptionCount)
+    self.syncedDepotCount = c.decodeInt(.syncedDepotCount)
+    self.syncedSiteCount = c.decodeInt(.syncedSiteCount)
+    self.message = c.decodeString(.message)
+    self.netdiskStatus = (try? c.decodeIfPresent([MarcoNetdiskDriveStatus].self, forKey: .netdiskStatus)) ?? []
+    self.driveOrder = (try? c.decodeIfPresent([String].self, forKey: .driveOrder)) ?? []
+  }
+}
+
 // MARK: - Favorites, History, Downloads
 
 struct MarcoFavorite: Codable, Identifiable, Hashable {

@@ -239,8 +239,19 @@ void main() {
       expect(snap['appVersion'], '0.6.3');
       expect(snap['buildNumber'], '75');
       expect(snap['officialNoticeAckVersion'], '');
-      expect(snap['driveOrder'], ['quark', 'uc', 'baidu', 'ali']);
-      expect((snap['netdiskStatus'] as List).length, 4);
+      expect(snap['driveOrder'], [
+        'quark',
+        'uc',
+        'baidu',
+        'ali',
+        'pan115',
+        'thunder',
+        'tianyi',
+        'guangya',
+        'yidong',
+        'pikpak',
+      ]);
+      expect((snap['netdiskStatus'] as List).length, 10);
 
       // Verify all 26 MarcoSettings keys match MarcoNativeModels.swift verbatim.
       final settings = snap['settings'] as Map<String, dynamic>;

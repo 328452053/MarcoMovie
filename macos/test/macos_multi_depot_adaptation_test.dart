@@ -55,6 +55,14 @@ Future<Map<String, dynamic>> _invokeRpc(
   return jsonDecode(raw) as Map<String, dynamic>;
 }
 
+Future<StorageService> _makeStorage() async {
+  SharedPreferences.setMockInitialValues(<String, Object>{});
+  return StorageService.init(
+    fileStore: InMemoryStorageFileStore(),
+    secureStore: InMemorySecureCredentialStore(),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -640,6 +648,215 @@ void main() {
         expect(heroPath, isNotEmpty);
         expect(heroPath, contains('hero_'));
         expect(File(heroPath).existsSync(), isTrue);
+      },
+    );
+
+    test(
+      'curated recommendation click resolves against user sources and never crashes with empty host URI',
+      () async {
+        final storage = await _makeStorage();
+        final prefs = await SharedPreferences.getInstance();
+
+        final client = CmsClient(
+          client: MockClient((req) async {
+            if (req.url.host == 'vod-curated.example') {
+              final ac = req.url.queryParameters['ac'] ?? '';
+              final wd = req.url.queryParameters['wd'] ?? '';
+              if (wd.contains('漫长的季节')) {
+                return http.Response.bytes(
+                  utf8.encode(
+                    jsonEncode({
+                      'code': 1,
+                      'list': [
+                        {
+                          'vod_id': '8899',
+                          'vod_name': '漫长的季节',
+                          'vod_year': '2023',
+                          'vod_pic': 'https://img.example/longseason.jpg',
+                        },
+                      ],
+                    }),
+                  ),
+                  200,
+                );
+              }
+              if (ac == 'detail' && req.url.queryParameters['ids'] == '8899') {
+                return http.Response.bytes(
+                  utf8.encode(
+                    jsonEncode({
+                      'code': 1,
+                      'list': [
+                        {
+                          'vod_id': '8899',
+                          'vod_name': '漫长的季节',
+                          'vod_year': '2023',
+                          'vod_pic': 'https://img.example/longseason.jpg',
+                          'vod_play_from': '蓝光线路',
+                          'vod_play_url': '第1集\$https://cdn.example/ls-1.m3u8#第2集\$https://cdn.example/ls-2.m3u8',
+                        },
+                      ],
+                    }),
+                  ),
+                  200,
+                );
+              }
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({'code': 1, 'list': []})),
+                200,
+              );
+            }
+            return http.Response('Not Found', 404);
+          }),
+        );
+
+        final bridge = await MacosHeadlessCoreBridge.start(
+          storage: storage,
+          client: client,
+          prefs: prefs,
+          bindChannel: false,
+        );
+        addTearDown(() async => bridge.dispose());
+
+        await _invokeRpc(bridge, 'importConfig', {
+          'rawText': jsonEncode({
+            'sites': [
+              {
+                'key': 'curated_test_vod',
+                'name': '极速资源',
+                'type': 1,
+                'api': 'https://vod-curated.example/api.php/provide/vod',
+              },
+            ],
+          }),
+        });
+
+        // 1. Clicking curated recommendation whose title exists in user's source resolves playable lines!
+        final hitEnv = await _invokeRpc(bridge, 'fetchDetail', {
+          'siteKey': '__curated_discovery__',
+          'videoId': 'curated:cn_hot:37813694',
+          'title': '漫长的季节',
+          'poster': 'https://img.example/poster.jpg',
+          'remarks': '豆瓣 9.4',
+          'resolveCurated': true,
+        });
+        expect(hitEnv['ok'], isTrue, reason: '${hitEnv['error']}');
+        final hitData = hitEnv['data'] as Map<String, dynamic>;
+        expect(hitData['siteKey'], 'curated_test_vod');
+        final hitVideo = hitData['video'] as Map<String, dynamic>;
+        final lines = (hitVideo['lines'] as List).cast<Map<String, dynamic>>();
+        expect(lines, isNotEmpty);
+        expect((lines.first['episodes'] as List).length, 2);
+
+        // 2. Clicking curated recommendation NOT present in any user source returns clean warning (no URI exception!)
+        final missEnv = await _invokeRpc(bridge, 'fetchDetail', {
+          'siteKey': '__curated_discovery__',
+          'videoId': 'curated:cn_hot:99999999',
+          'title': '不存在的冷门电影XYZ',
+          'poster': '',
+          'remarks': '豆瓣 8.0',
+          'resolveCurated': true,
+        });
+        expect(missEnv['ok'], isTrue, reason: '${missEnv['error']}');
+        final missVideo = (missEnv['data'] as Map<String, dynamic>)['video'] as Map<String, dynamic>;
+        expect((missVideo['lines'] as List), isEmpty);
+        expect((missVideo['sourceWarnings'] as List), isNotEmpty);
+      },
+    );
+
+    test(
+      'expanded 10 cloud drives save credentials and netdiskSyncToAllSources syncs into source & multi-depot config centers',
+      () async {
+        final storage = await _makeStorage();
+        final prefs = await SharedPreferences.getInstance();
+        final client = CmsClient(
+          client: MockClient((req) async => http.Response('Not Found', 404)),
+        );
+        final bridge = await MacosHeadlessCoreBridge.start(
+          storage: storage,
+          client: client,
+          prefs: prefs,
+          bindChannel: false,
+        );
+        addTearDown(() async => bridge.dispose());
+
+        await _invokeRpc(bridge, 'importConfig', {
+          'rawText': jsonEncode({
+            'sites': [
+              {
+                'key': 'cfg_center',
+                'name': '配置中心',
+                'type': 3,
+                'api': 'csp_Config',
+                'ext': '{}',
+              },
+              {
+                'key': 'py_spider',
+                'name': 'Python 极速源',
+                'type': 3,
+                'api': 'https://scripts.example/spiders/movie.py',
+                'ext': jsonEncode({'pan115_cookie': '', 'guangya_cookie': ''}),
+              },
+              {
+                'key': 'hipy_spider',
+                'name': 'HiPy 扩展源',
+                'type': 3,
+                'api': 'csp_hipy',
+                'ext': 'https://scripts.example/hipy/demo.py',
+              },
+            ],
+          }),
+        });
+
+        // Verify .py & hipy sources are recognized as supported Python sources
+        final cfg = storage.loadSavedConfig()!;
+        final pySite = cfg.sites.firstWhere((s) => s.key == 'py_spider');
+        final hipySite = cfg.sites.firstWhere((s) => s.key == 'hipy_spider');
+        expect(pySite.isPythonSource, isTrue);
+        expect(pySite.supported, isTrue);
+        expect(hipySite.isPythonSource, isTrue);
+        expect(hipySite.supported, isTrue);
+
+        // Save credentials for newly added drives: 115, Thunder, Tianyi, Guangya, Yidong, PikPak
+        for (final entry in {
+          'pan115': 'UID=1001_A; CID=2002_B; SEID=3003_C',
+          'thunder': 'sessionid=thunder_demo_cookie_123456',
+          'tianyi': 'COOKIE_LOGIN_USER=tianyi_demo_token_987654',
+          'guangya': 'gy_token=guangya_demo_cookie_555555',
+          'yidong': 'Authorization=Bearer_yidong_demo_777777',
+          'pikpak': 'pikpak_refresh_token_demo_888888',
+        }.entries) {
+          final saveEnv = await _invokeRpc(bridge, 'netdiskSaveCredential', {
+            'drive': entry.key,
+            'credential': entry.value,
+          });
+          expect(saveEnv['ok'], isTrue, reason: '${entry.key}: ${saveEnv['error']}');
+        }
+
+        final statusEnv = await _invokeRpc(bridge, 'netdiskGetStatus', {});
+        final statuses = ((statusEnv['data'] as Map<String, dynamic>)['netdiskStatus'] as List)
+            .cast<Map<String, dynamic>>();
+        expect(statuses.length, 10);
+        expect(statuses.where((s) => s['loggedIn'] == true).length, 6);
+
+        // Execute one-click sync to all sources & multi-depot config centers
+        final syncEnv = await _invokeRpc(bridge, 'netdiskSyncToAllSources', {});
+        expect(syncEnv['ok'], isTrue, reason: '${syncEnv['error']}');
+        final syncData = syncEnv['data'] as Map<String, dynamic>;
+        expect(syncData['syncedDriveCount'], 6);
+        expect(syncData['syncedSubscriptionCount'], greaterThanOrEqualTo(1));
+
+        // Verify cookies were actually injected into stored subscription config center & python site ext!
+        final updatedSubs = storage.getSubscriptions();
+        final decodedRaw = jsonDecode(updatedSubs.first.rawContent) as Map<String, dynamic>;
+        final commonCfg = decodedRaw['commonConfig'] as Map<String, dynamic>;
+        expect(commonCfg['pan115_cookie'], 'UID=1001_A; CID=2002_B; SEID=3003_C');
+        expect(commonCfg['guangya_cookie'], 'gy_token=guangya_demo_cookie_555555');
+        expect(commonCfg['thunder_cookie'], 'sessionid=thunder_demo_cookie_123456');
+
+        final rawSites = (decodedRaw['sites'] as List).cast<Map<String, dynamic>>();
+        final patchedPyExt = jsonDecode(rawSites[1]['ext'] as String) as Map<String, dynamic>;
+        expect(patchedPyExt['pan115_cookie'], 'UID=1001_A; CID=2002_B; SEID=3003_C');
+        expect(patchedPyExt['guangya_cookie'], 'gy_token=guangya_demo_cookie_555555');
       },
     );
   });

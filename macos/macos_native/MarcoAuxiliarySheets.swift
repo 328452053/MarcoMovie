@@ -704,44 +704,16 @@ struct MarcoSubscriptionManagerSheet: View {
   }
 }
 
-// MARK: - 4. Netdisk Account & QR Center Sheet
+// MARK: - 4. Modern Card-Grid 4K Netdisk Center Sheet (10 Drives + One-Click Source Sync)
 
 @MainActor
 struct MarcoNetdiskCenterSheet: View {
   @ObservedObject var store: MarcoAppStore
-  var initialDrive: String = "quark"
+  var initialDrive: String = ""
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.colorScheme) private var colorScheme
 
-  private struct DriveDescriptor: Identifiable {
-    let id: String
-    let name: String
-    let credentialPlaceholder: String
-  }
-
-  private let drives: [DriveDescriptor] = [
-    DriveDescriptor(
-      id: "quark",
-      name: "夸克网盘",
-      credentialPlaceholder: "粘贴夸克网盘 Cookie（如 __pus=...; __puus=...）"
-    ),
-    DriveDescriptor(
-      id: "uc",
-      name: "UC 网盘",
-      credentialPlaceholder: "粘贴 UC 网盘 Cookie"
-    ),
-    DriveDescriptor(
-      id: "baidu",
-      name: "百度网盘",
-      credentialPlaceholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）"
-    ),
-    DriveDescriptor(
-      id: "ali",
-      name: "阿里云盘",
-      credentialPlaceholder: "粘贴阿里云盘 Refresh Token 或 Token JSON"
-    ),
-  ]
-
-  @State private var selectedDrive = "quark"
+  @State private var selectedDrive: String? = nil
   @State private var qrSession: MarcoNetdiskQrSession?
   @State private var qrImage: NSImage?
   @State private var qrStatusText = ""
@@ -749,15 +721,14 @@ struct MarcoNetdiskCenterSheet: View {
   @State private var qrPollTask: Task<Void, Never>?
   @State private var pollingDrive: String?
   @State private var manualCredential = ""
+  @State private var customPortalUrl = ""
   @State private var isSavingCredential = false
+  @State private var showPriorityOrder = false
 
-  private var currentDescriptor: DriveDescriptor {
-    drives.first(where: { $0.id == selectedDrive }) ?? drives[0]
-  }
+  private let drives = MarcoCloudDriveCardMeta.all
 
-  private var currentStatus: MarcoNetdiskDriveStatus {
-    store.netdiskStatus.first(where: { $0.drive == selectedDrive })
-      ?? MarcoNetdiskDriveStatus(drive: selectedDrive, name: currentDescriptor.name, loggedIn: false, hint: "")
+  private var loggedInCount: Int {
+    store.netdiskStatus.filter(\.loggedIn).count
   }
 
   private var effectiveDriveOrder: [String] {
@@ -768,46 +739,139 @@ struct MarcoNetdiskCenterSheet: View {
     return result
   }
 
+  private func statusForDrive(_ id: String) -> MarcoNetdiskDriveStatus {
+    store.netdiskStatus.first(where: { $0.drive == id })
+      ?? MarcoNetdiskDriveStatus(
+        drive: id,
+        name: MarcoCloudDriveCardMeta.meta(for: id).name,
+        loggedIn: false,
+        hint: ""
+      )
+  }
+
   var body: some View {
     VStack(spacing: 0) {
-      HStack {
-        Label("4K 网盘账号与扫码登录", systemImage: "externaldrive.badge.icloud")
-          .font(.headline)
+      // Top Spatial Header
+      HStack(spacing: 12) {
+        if let activeId = selectedDrive {
+          let meta = MarcoCloudDriveCardMeta.meta(for: activeId)
+          Button {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+              selectedDrive = nil
+            }
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "chevron.left")
+                .font(.system(size: 11.5, weight: .bold))
+              Text("全部网盘")
+                .font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+          }
+          .buttonStyle(.plain)
+
+          HStack(spacing: 8) {
+            Image(systemName: meta.symbol)
+              .font(.system(size: 15, weight: .semibold))
+              .foregroundStyle(meta.accent)
+            Text("\(meta.name) · 账号配置")
+              .font(.system(size: 16, weight: .bold))
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+              Image(systemName: "externaldrive.badge.icloud")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.cyan)
+              Text("4K 网盘中心")
+                .font(.system(size: 17, weight: .bold))
+              Text("\(loggedInCount) / \(drives.count) 已配置")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(loggedInCount > 0 ? Color.green : Color.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background((loggedInCount > 0 ? Color.green : Color.primary).opacity(0.12), in: Capsule())
+            }
+            Text("选择任意网盘卡片进入配置，或一键将全部网盘 Cookie 同步至所有已添加片源与多仓子仓的配置中心")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+          }
+        }
+
         Spacer()
+
+        Button {
+          Task { _ = await store.syncNetdiskToAllSources() }
+        } label: {
+          HStack(spacing: 6) {
+            if store.isSyncingNetdisk {
+              ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.72)
+            } else {
+              Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
+                .font(.system(size: 12, weight: .bold))
+            }
+            Text(store.isSyncingNetdisk ? "同步中…" : "一键同步至全部片源")
+              .font(.system(size: 12, weight: .bold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 14)
+          .frame(height: 32)
+          .background(
+            LinearGradient(
+              colors: [Color(red: 0.16, green: 0.54, blue: 0.98), Color(red: 0.36, green: 0.38, blue: 0.96)],
+              startPoint: .leading,
+              endPoint: .trailing
+            ),
+            in: Capsule()
+          )
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isSyncingNetdisk)
+
         Button {
           dismiss()
         } label: {
           Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 18))
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
       }
-      .padding(18)
+      .padding(.horizontal, 20)
+      .padding(.vertical, 16)
 
-      Divider()
+      Divider().opacity(0.6)
 
-      HStack(spacing: 0) {
-        driveSidebar
-          .frame(width: 170)
-
-        Divider()
-
-        ScrollView {
-          VStack(alignment: .leading, spacing: 18) {
-            selectedDriveStatusCard
-            qrLoginSection
-            webAuthSection
-            manualCredentialSection
-            drivePrioritySection
-          }
-          .padding(20)
+      if !store.lastNetdiskSyncMessage.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "checkmark.seal.fill")
+            .foregroundStyle(Color.green)
+          Text(store.lastNetdiskSyncMessage)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+          Spacer()
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(Color.green.opacity(0.11))
       }
 
-      Divider()
+      if let activeId = selectedDrive {
+        driveDetailConfigView(driveId: activeId)
+      } else {
+        driveCardsOverview
+      }
+
+      Divider().opacity(0.6)
 
       HStack {
-        Text("网盘凭据仅保存在本机，不会上传至第三方服务器。")
+        Text("所有网盘 Cookie / Token 仅加密保存在本机，同步时仅写入本机片源与多仓配置中心。")
           .font(.caption)
           .foregroundStyle(.secondary)
         Spacer()
@@ -816,11 +880,12 @@ struct MarcoNetdiskCenterSheet: View {
         }
         .keyboardShortcut(.defaultAction)
       }
-      .padding(16)
+      .padding(.horizontal, 18)
+      .padding(.vertical, 13)
     }
-    .frame(width: 720, height: 600)
+    .frame(width: 820, height: 640)
     .onAppear {
-      if drives.contains(where: { $0.id == initialDrive }) {
+      if !initialDrive.isEmpty && drives.contains(where: { $0.id == initialDrive }) {
         selectedDrive = initialDrive
       }
     }
@@ -830,98 +895,155 @@ struct MarcoNetdiskCenterSheet: View {
       qrImage = nil
       qrStatusText = ""
       manualCredential = ""
+      customPortalUrl = ""
     }
     .onDisappear {
       stopQrPolling()
     }
   }
 
-  private var driveSidebar: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      ForEach(drives) { drive in
-        let isSelected = selectedDrive == drive.id
-        let loggedIn = store.netdiskStatus.first(where: { $0.drive == drive.id })?.loggedIn == true
-        Button {
-          selectedDrive = drive.id
-        } label: {
-          HStack(spacing: 8) {
-            Circle()
-              .fill(loggedIn ? Color.green : Color.secondary.opacity(0.35))
-              .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(drive.name)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-              Text(loggedIn ? "已登录" : "未登录")
-                .font(.system(size: 10.5))
-                .foregroundStyle(isSelected ? Color.white.opacity(0.82) : Color.secondary)
+  // MARK: - Card-Grid Overview of All 10 Cloud Drives
+
+  private var driveCardsOverview: some View {
+    ScrollView(.vertical, showsIndicators: true) {
+      VStack(alignment: .leading, spacing: 20) {
+        LazyVGrid(
+          columns: [
+            GridItem(.flexible(), spacing: 14),
+            GridItem(.flexible(), spacing: 14),
+            GridItem(.flexible(), spacing: 14),
+          ],
+          spacing: 14
+        ) {
+          ForEach(drives) { meta in
+            MarcoCloudDriveTileCard(meta: meta, status: statusForDrive(meta.id)) {
+              withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                selectedDrive = meta.id
+              }
             }
-            Spacer(minLength: 0)
           }
-          .padding(.horizontal, 12)
-          .padding(.vertical, 9)
-          .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(isSelected ? Color.accentColor : Color.clear)
-          )
         }
-        .buttonStyle(.plain)
-      }
-      Spacer()
-    }
-    .padding(12)
-    .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
-  }
 
-  private var selectedDriveStatusCard: some View {
-    HStack(spacing: 12) {
-      Circle()
-        .fill(currentStatus.loggedIn ? Color.green : Color.secondary.opacity(0.4))
-        .frame(width: 10, height: 10)
+        // Collapsible Drive Priority Ordering Panel
+        VStack(alignment: .leading, spacing: 10) {
+          Button {
+            withAnimation(.easeInOut(duration: 0.20)) {
+              showPriorityOrder.toggle()
+            }
+          } label: {
+            HStack {
+              Label("网盘解析优先级排序", systemImage: "arrow.up.arrow.down")
+                .font(.system(size: 13.5, weight: .semibold))
+              Spacer()
+              Text(showPriorityOrder ? "收起" : "调整顺序")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Image(systemName: showPriorityOrder ? "chevron.up" : "chevron.down")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
 
-      VStack(alignment: .leading, spacing: 2) {
-        Text(currentDescriptor.name)
-          .font(.headline)
-        Text(
-          currentStatus.loggedIn
-            ? (currentStatus.hint.isEmpty ? "当前账号已登录，可直接解析 4K 分享资源" : "已登录：\(currentStatus.hint)")
-            : "尚未登录，请使用下方扫码、内置浏览器或手动 Cookie 登录"
+          if showPriorityOrder {
+            drivePriorityRows
+          }
+        }
+        .padding(14)
+        .background(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.04))
         )
-        .font(.caption)
-        .foregroundStyle(.secondary)
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
       }
-
-      Spacer()
-
-      if currentStatus.loggedIn {
-        Button(role: .destructive) {
-          Task { await store.clearNetdiskCredential(drive: selectedDrive) }
-        } label: {
-          Text("退出登录")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-      }
+      .padding(20)
     }
-    .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
-    )
   }
 
-  private var qrLoginSection: some View {
+  // MARK: - Drill-Down Single Drive Configuration View
+
+  private func driveDetailConfigView(driveId: String) -> some View {
+    let meta = MarcoCloudDriveCardMeta.meta(for: driveId)
+    let st = statusForDrive(driveId)
+
+    return ScrollView(.vertical, showsIndicators: true) {
+      VStack(alignment: .leading, spacing: 16) {
+        // Status Banner Card
+        HStack(spacing: 14) {
+          ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .fill(meta.accent.opacity(0.18))
+              .frame(width: 46, height: 46)
+            Image(systemName: meta.symbol)
+              .font(.system(size: 20, weight: .semibold))
+              .foregroundStyle(meta.accent)
+          }
+
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+              Text(meta.name)
+                .font(.system(size: 16, weight: .bold))
+              Text(st.loggedIn ? "已授权连接" : "尚未配置")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(st.loggedIn ? Color.green : Color.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background((st.loggedIn ? Color.green : Color.primary).opacity(0.12), in: Capsule())
+            }
+            Text(
+              st.loggedIn
+                ? (st.hint.isEmpty ? "凭据已生效，点击右上角「一键同步至全部片源」即可推送至全部源与多仓子仓。" : st.hint)
+                : "可通过下方扫码、内置浏览器或手动粘贴 Cookie / Token 完成授权。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+
+          Spacer()
+
+          if st.loggedIn {
+            Button(role: .destructive) {
+              Task { await store.clearNetdiskCredential(drive: driveId) }
+            } label: {
+              Text("清除凭据")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+          }
+        }
+        .padding(16)
+        .background(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.045))
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(st.loggedIn ? meta.accent.opacity(0.42) : Color.primary.opacity(0.08), lineWidth: 0.9)
+        )
+
+        if meta.supportsQr {
+          qrLoginSection(driveId: driveId, meta: meta)
+        }
+
+        webAuthSection(driveId: driveId, meta: meta)
+        manualCredentialSection(driveId: driveId, meta: meta)
+      }
+      .padding(20)
+    }
+  }
+
+  private func qrLoginSection(driveId: String, meta: MarcoCloudDriveCardMeta) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Label("手机扫码登录", systemImage: "qrcode")
+        Label("手机 App 扫码登录", systemImage: "qrcode")
           .font(.subheadline.weight(.semibold))
         Spacer()
         Button {
-          requestQrCode()
+          requestQrCode(for: driveId)
         } label: {
           if isLoadingQr {
             ProgressView().controlSize(.small)
@@ -941,14 +1063,14 @@ struct MarcoNetdiskCenterSheet: View {
             .resizable()
             .frame(width: 164, height: 164)
             .padding(8)
-            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-              RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.1), lineWidth: 0.8)
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.10), lineWidth: 0.8)
             )
 
           VStack(alignment: .leading, spacing: 8) {
-            Text("请使用手机端 \(currentDescriptor.name) App 扫描左侧二维码")
+            Text("请使用手机端 \(meta.name) App 扫描左侧二维码")
               .font(.callout.weight(.medium))
             if !qrStatusText.isEmpty {
               HStack(spacing: 6) {
@@ -978,151 +1100,180 @@ struct MarcoNetdiskCenterSheet: View {
     }
     .padding(14)
     .background(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.04))
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
         .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
     )
   }
 
-  private var webAuthSection: some View {
-    HStack(spacing: 12) {
-      VStack(alignment: .leading, spacing: 3) {
-        Label("内置 macOS 浏览器授权", systemImage: "safari")
-          .font(.subheadline.weight(.semibold))
-        Text("在独立安全窗口中登录网页版 \(currentDescriptor.name)，登录完成后自动捕获凭据。")
+  private func webAuthSection(driveId: String, meta: MarcoCloudDriveCardMeta) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 3) {
+          Label("内置 macOS 浏览器授权", systemImage: "safari")
+            .font(.subheadline.weight(.semibold))
+          Text(
+            meta.supportsQr
+              ? "在独立安全窗口中登录网页版 \(meta.name)，登录完成后自动捕获凭据。"
+              : "输入 \(meta.name) 官方网页登录地址后，在内置浏览器中登录并点击顶部「提取 Cookie」即可自动导入。"
+          )
           .font(.caption)
           .foregroundStyle(.secondary)
-      }
-      Spacer()
-      Button("使用内置浏览器登录") {
-        let drive = selectedDrive
-        let urlString = MarcoNetdiskWebAuthWindow.defaultAuthUrl(for: drive)
-        MarcoNetdiskWebAuthWindow.present(drive: drive, urlString: urlString) { cred in
-          guard let rawCred = cred else { return }
-          let trimmed = rawCred.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !trimmed.isEmpty else { return }
-          Task { @MainActor in
-            _ = await store.saveNetdiskCredential(drive: drive, credential: trimmed)
+        }
+        Spacer()
+        if meta.supportsQr {
+          Button("使用内置浏览器登录") {
+            let urlString = MarcoNetdiskWebAuthWindow.defaultAuthUrl(for: driveId)
+            launchWebAuth(driveId: driveId, urlString: urlString)
           }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.regular)
         }
       }
-      .buttonStyle(.borderedProminent)
-      .controlSize(.regular)
+
+      if !meta.supportsQr {
+        HStack(spacing: 8) {
+          TextField("输入 \(meta.name) 网页端登录地址（https://…）", text: $customPortalUrl)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 12))
+
+          Button("打开网页提取 Cookie") {
+            var target = customPortalUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !target.isEmpty && !target.lowercased().hasPrefix("http") {
+              target = "https://" + target
+            }
+            guard !target.isEmpty else { return }
+            launchWebAuth(driveId: driveId, urlString: target)
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+          .disabled(customPortalUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
     }
     .padding(14)
     .background(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.04))
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
         .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
     )
   }
 
-  private var manualCredentialSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label("手动导入 Cookie / Token", systemImage: "key.horizontal")
+  private func launchWebAuth(driveId: String, urlString: String) {
+    MarcoNetdiskWebAuthWindow.present(drive: driveId, urlString: urlString) { cred in
+      guard let rawCred = cred else { return }
+      let trimmed = rawCred.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return }
+      Task { @MainActor in
+        let ok = await store.saveNetdiskCredential(drive: driveId, credential: trimmed)
+        if ok {
+          _ = await store.syncNetdiskToAllSources()
+        }
+      }
+    }
+  }
+
+  private func manualCredentialSection(driveId: String, meta: MarcoCloudDriveCardMeta) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label("手动粘贴 Cookie / Token", systemImage: "key.horizontal")
         .font(.subheadline.weight(.semibold))
 
       TextEditor(text: $manualCredential)
         .font(.system(size: 12, design: .monospaced))
-        .frame(height: 76)
+        .frame(height: 82)
         .overlay(
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .stroke(Color.primary.opacity(0.14), lineWidth: 0.8)
         )
 
-      HStack {
-        Text(currentDescriptor.credentialPlaceholder)
+      HStack(spacing: 10) {
+        Text(meta.placeholder)
           .font(.caption)
           .foregroundStyle(.secondary)
           .lineLimit(1)
         Spacer()
         Button {
-          saveManualCredential()
+          saveManualCredential(for: driveId, syncImmediately: false)
         } label: {
           if isSavingCredential {
             ProgressView().controlSize(.small)
           } else {
-            Text("保存凭据")
+            Text("仅保存")
           }
         }
         .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isSavingCredential || manualCredential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        Button {
+          saveManualCredential(for: driveId, syncImmediately: true)
+        } label: {
+          Text("保存并同步全部片源")
+        }
+        .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .disabled(isSavingCredential || manualCredential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
     }
     .padding(14)
     .background(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .fill(Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.04))
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
         .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
     )
   }
 
-  private var drivePrioritySection: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label("网盘解析优先级", systemImage: "arrow.up.arrow.down")
-        .font(.subheadline.weight(.semibold))
-      Text("当同一部影片存在多个网盘线路时，按以下顺序优先解析播放。")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-
-      let order = effectiveDriveOrder
-      VStack(spacing: 6) {
-        ForEach(Array(order.enumerated()), id: \.element) { idx, driveId in
-          let title = drives.first(where: { $0.id == driveId })?.name ?? driveId
-          HStack {
-            Text("\(idx + 1).")
-              .font(.caption.monospacedDigit().weight(.semibold))
-              .foregroundStyle(.secondary)
-              .frame(width: 20, alignment: .leading)
-            Text(title)
-              .font(.system(size: 13, weight: .medium))
-            Spacer()
-            Button {
-              moveDrive(at: idx, delta: -1)
-            } label: {
-              Image(systemName: "chevron.up")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(idx == 0)
-
-            Button {
-              moveDrive(at: idx, delta: 1)
-            } label: {
-              Image(systemName: "chevron.down")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .disabled(idx >= order.count - 1)
+  private var drivePriorityRows: some View {
+    let order = effectiveDriveOrder
+    return VStack(spacing: 6) {
+      ForEach(Array(order.enumerated()), id: \.element) { idx, driveId in
+        let meta = MarcoCloudDriveCardMeta.meta(for: driveId)
+        HStack {
+          Text("\(idx + 1).")
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 24, alignment: .leading)
+          Image(systemName: meta.symbol)
+            .font(.system(size: 12))
+            .foregroundStyle(meta.accent)
+          Text(meta.name)
+            .font(.system(size: 13, weight: .medium))
+          Spacer()
+          Button {
+            moveDrive(at: idx, delta: -1)
+          } label: {
+            Image(systemName: "chevron.up")
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 6)
-          .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(Color.primary.opacity(0.04))
-          )
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(idx == 0)
+
+          Button {
+            moveDrive(at: idx, delta: 1)
+          } label: {
+            Image(systemName: "chevron.down")
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.mini)
+          .disabled(idx >= order.count - 1)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.primary.opacity(0.04))
+        )
       }
     }
-    .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 11, style: .continuous)
-        .stroke(Color.primary.opacity(0.08), lineWidth: 0.8)
-    )
   }
 
   private func moveDrive(at index: Int, delta: Int) {
@@ -1133,29 +1284,30 @@ struct MarcoNetdiskCenterSheet: View {
     Task { await store.setDriveOrder(list) }
   }
 
-  private func saveManualCredential() {
+  private func saveManualCredential(for driveId: String, syncImmediately: Bool) {
     let trimmed = manualCredential.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
     isSavingCredential = true
-    let drive = selectedDrive
     Task {
-      let ok = await store.saveNetdiskCredential(drive: drive, credential: trimmed)
-      isSavingCredential = false
+      let ok = await store.saveNetdiskCredential(drive: driveId, credential: trimmed)
       if ok {
         manualCredential = ""
+        if syncImmediately {
+          _ = await store.syncNetdiskToAllSources()
+        }
       }
+      isSavingCredential = false
     }
   }
 
-  private func requestQrCode() {
+  private func requestQrCode(for driveId: String) {
     stopQrPolling()
     isLoadingQr = true
     qrStatusText = "正在生成二维码…"
-    let drive = selectedDrive
     Task {
       do {
-        let session = try await store.startNetdiskQr(drive: drive)
-        guard drive == selectedDrive else {
+        let session = try await store.startNetdiskQr(drive: driveId)
+        guard driveId == selectedDrive else {
           isLoadingQr = false
           return
         }
@@ -1163,7 +1315,7 @@ struct MarcoNetdiskCenterSheet: View {
         qrImage = decodeQrImage(session: session)
         qrStatusText = session.statusText.isEmpty ? "等待手机扫码…" : session.statusText
         isLoadingQr = false
-        startPolling(drive: drive, sessionJson: session.sessionJson)
+        startPolling(drive: driveId, sessionJson: session.sessionJson)
       } catch {
         isLoadingQr = false
         qrStatusText = "获取二维码失败：\(error.localizedDescription)"
@@ -1241,7 +1393,7 @@ struct MarcoNetdiskCenterSheet: View {
   }
 
   private func stopQrPolling() {
-    let driveToAbort = pollingDrive ?? qrSession?.drive ?? selectedDrive
+    let driveToAbort = pollingDrive ?? qrSession?.drive ?? selectedDrive ?? ""
     let shouldAbort = pollingDrive != nil || qrPollTask != nil || qrSession != nil
     pollingDrive = nil
     qrPollTask?.cancel()

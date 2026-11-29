@@ -303,10 +303,14 @@ class CmsSite {
 
   bool get isJavaScriptSource {
     final path = api.toLowerCase().split(RegExp(r'[?#]')).first;
+    final extPath = ext.trim().toLowerCase().split(RegExp(r'[?#]')).first;
     return api == 'csp_LocalScript.js' ||
-        (type == 3 &&
+        ((type == 3 || type == -1) &&
             isHttpApi &&
-            (path.endsWith('.js') || path.endsWith('.mjs')));
+            (path.endsWith('.js') || path.endsWith('.mjs'))) ||
+        (type == 3 &&
+            api.toLowerCase().contains('drpy') &&
+            (extPath.endsWith('.js') || extPath.endsWith('.mjs')));
   }
 
   /// TVBox type 3 declares a script, even when a gateway hides its extension.
@@ -314,13 +318,34 @@ class CmsSite {
   bool get isRemoteScriptSource => type == 3 && isHttpApi &&
       Uri.tryParse(api)?.path.toLowerCase().endsWith('.jar') != true;
 
-  bool get isDrpySource => api == 'csp_LocalRule.js' || api.toLowerCase() == 'csp_drpy';
+  bool get isDrpySource {
+    final lowerApi = api.trim().toLowerCase();
+    final path = lowerApi.split(RegExp(r'[?#]')).first;
+    return api == 'csp_LocalRule.js' ||
+        lowerApi == 'csp_drpy' ||
+        lowerApi == 'csp_drpy2' ||
+        path.endsWith('/drpy2.min.js') ||
+        path.endsWith('/drpy.min.js') ||
+        path.endsWith('/drpy2.js');
+  }
 
-  bool get isPythonSource =>
-      api == 'csp_LocalScript.py' ||
-      (type == 3 &&
-          isHttpApi &&
-          Uri.tryParse(api)?.path.toLowerCase().endsWith('.py') == true);
+  bool get isPythonSource {
+    final lowerApi = api.trim().toLowerCase();
+    final apiPath = lowerApi.split(RegExp(r'[?#]')).first;
+    final extPath = ext.trim().toLowerCase().split(RegExp(r'[?#]')).first;
+    if (api == 'csp_LocalScript.py') return true;
+    if (isHttpApi && apiPath.endsWith('.py')) {
+      return type == 3 || type == 4 || type == -1;
+    }
+    if (type == 3 &&
+        (lowerApi.startsWith('csp_hipy') ||
+            lowerApi.startsWith('hipy_') ||
+            lowerApi == 'csp_python') &&
+        extPath.endsWith('.py')) {
+      return true;
+    }
+    return false;
+  }
 
   /// Supports standard JSON/XML CMS (`type` 0 or 1), remote HTTP spider endpoints (`type` 4),
   /// M3U/TXT VOD playlists (`m3u_vod://`), and TVBox `csp_*` / `.js` spider sites via `CspBridge`.

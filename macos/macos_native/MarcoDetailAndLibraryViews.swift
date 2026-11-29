@@ -15,11 +15,16 @@ struct MarcoDetailView: View {
   @State private var selectedLineIndex: Int = 0
   @State private var isDescending: Bool = false
   @State private var episodeFilter: String = ""
+  @State private var episodeJumpText: String = ""
+  @State private var selectedEpisodeGroupIndex: Int = 0
+  @State private var highlightedEpisodeOriginalIndex: Int? = nil
+  @State private var useCompactEpisodeGrid: Bool = false
   @State private var isSynopsisExpanded: Bool = false
   @State private var showBatchDownloadSheet: Bool = false
   @State private var showScrapeSheet: Bool = false
-  @State private var detailAmbientColor: Color = Color(red: 0.16, green: 0.22, blue: 0.38)
   @State private var primaryHovered = false
+
+  private let episodeGroupSize: Int = 20
 
   private var payload: MarcoDetailPayload? {
     store.detailPayload
@@ -61,16 +66,46 @@ struct MarcoDetailView: View {
     return lines[idx]
   }
 
+  private var episodeRangeGroups: [(id: Int, label: String, range: Range<Int>)] {
+    guard let line = activeLine, line.episodes.count > episodeGroupSize else { return [] }
+    let total = line.episodes.count
+    var groups: [(id: Int, label: String, range: Range<Int>)] = []
+    var start = 0
+    var idx = 0
+    while start < total {
+      let end = min(start + episodeGroupSize, total)
+      groups.append((id: idx, label: "\(start + 1)-\(end)", range: start..<end))
+      start = end
+      idx += 1
+    }
+    return groups
+  }
+
   private var displayedEpisodes: [(originalIndex: Int, episode: MarcoEpisode)] {
     guard let line = activeLine else { return [] }
     let indexed = line.episodes.enumerated().map { (originalIndex: $0.offset, episode: $0.element) }
-    let ordered = isDescending ? Array(indexed.reversed()) : indexed
     let query = episodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !query.isEmpty else { return ordered }
-    return ordered.filter { pair in
-      pair.episode.name.lowercased().contains(query)
-        || String(pair.originalIndex + 1).contains(query)
+    if !query.isEmpty {
+      let filtered = indexed.filter { pair in
+        let epNum = pair.originalIndex + 1
+        let meta = store.detailEpisodeMeta[epNum]
+        return pair.episode.name.lowercased().contains(query)
+          || String(epNum).contains(query)
+          || (meta?.title.lowercased().contains(query) ?? false)
+          || (meta?.summary.lowercased().contains(query) ?? false)
+      }
+      return isDescending ? Array(filtered.reversed()) : filtered
     }
+
+    let groups = episodeRangeGroups
+    let scoped: [(originalIndex: Int, episode: MarcoEpisode)]
+    if !groups.isEmpty && selectedEpisodeGroupIndex >= 0 && selectedEpisodeGroupIndex < groups.count {
+      let range = groups[selectedEpisodeGroupIndex].range
+      scoped = Array(indexed[range])
+    } else {
+      scoped = indexed
+    }
+    return isDescending ? Array(scoped.reversed()) : scoped
   }
 
   var body: some View {
@@ -106,22 +141,8 @@ struct MarcoDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        ScrollView(.vertical, showsIndicators: false) {
-          ZStack(alignment: .top) {
-            RadialGradient(
-              colors: [
-                detailAmbientColor.opacity(0.36),
-                detailAmbientColor.opacity(0.10),
-                Color.clear,
-              ],
-              center: .top,
-              startRadius: 30,
-              endRadius: 780
-            )
-            .frame(height: 820)
-            .allowsHitTesting(false)
-            .animation(.easeInOut(duration: 0.55), value: detailAmbientColor)
-
+        ScrollViewReader { scrollProxy in
+          ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 30) {
               fullBleedDetailHeroStage
 
@@ -129,10 +150,10 @@ struct MarcoDetailView: View {
                 castStripSection
               }
 
-              episodesSection
+              episodesSection(scrollProxy: scrollProxy)
                 .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
             }
-            .padding(.bottom, 52)
+            .padding(.bottom, 56)
           }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -144,11 +165,17 @@ struct MarcoDetailView: View {
       syncLineSelectionWithHistory()
     }
     .onChange(of: store.detailPayload?.video.id) { _, _ in
+      selectedEpisodeGroupIndex = 0
+      highlightedEpisodeOriginalIndex = nil
       if store.detailPayload == nil {
         selectedLineIndex = 0
       } else {
         syncLineSelectionWithHistory()
       }
+    }
+    .onChange(of: selectedLineIndex) { _, _ in
+      selectedEpisodeGroupIndex = 0
+      highlightedEpisodeOriginalIndex = nil
     }
     .sheet(isPresented: $showBatchDownloadSheet) {
       MarcoBatchDownloadSheet(
@@ -168,13 +195,23 @@ struct MarcoDetailView: View {
     }
   }
 
-  // MARK: - Full-Bleed Atmospheric Detail Hero Stage
+  // MARK: - Full-Bleed Atmospheric Detail Hero Stage (Shifted Below Top Bar, Never Cropped)
 
   private var fullBleedDetailHeroStage: some View {
     let video = effectiveVideo
     let history = payload?.history
 
     return ZStack(alignment: .bottomLeading) {
+      LinearGradient(
+        colors: [
+          store.ambientGlowColor.opacity(0.42),
+          Color.black.opacity(0.60),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+      .allowsHitTesting(false)
+
       MarcoPosterImageView(
         urlString: video.poster,
         headers: video.posterHeaders,
@@ -185,17 +222,33 @@ struct MarcoDetailView: View {
         preferHd: true,
         isLandscape: true,
         cornerRadius: 0,
+        alignment: .top,
+        smartHeroFraming: true,
         onDominantColor: { col in
-          detailAmbientColor = col
+          store.updateAmbientGlow(col)
         }
+      )
+      .padding(.top, 64)
+      .mask(
+        LinearGradient(
+          stops: [
+            .init(color: .clear, location: 0.0),
+            .init(color: .black.opacity(0.75), location: 0.14),
+            .init(color: .black, location: 0.24),
+            .init(color: .black, location: 0.88),
+            .init(color: .clear, location: 1.0),
+          ],
+          startPoint: .top,
+          endPoint: .bottom
+        )
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       LinearGradient(
         colors: [
-          Color.black.opacity(0.86),
-          Color.black.opacity(0.64),
-          Color.black.opacity(0.36),
+          Color.black.opacity(0.84),
+          Color.black.opacity(0.60),
+          Color.black.opacity(0.32),
         ],
         startPoint: .leading,
         endPoint: .trailing
@@ -204,9 +257,9 @@ struct MarcoDetailView: View {
 
       LinearGradient(
         colors: [
-          Color.black.opacity(0.48),
-          Color.black.opacity(0.24),
-          Color.black.opacity(0.76),
+          Color.black.opacity(0.36),
+          Color.black.opacity(0.18),
+          Color.black.opacity(0.72),
           canvasBottomColor,
         ],
         startPoint: .top,
@@ -223,9 +276,12 @@ struct MarcoDetailView: View {
           videoId: video.id,
           siteKey: effectiveSiteKey,
           preferHd: true,
-          cornerRadius: 16
+          cornerRadius: 16,
+          onDominantColor: { col in
+            store.updateAmbientGlow(col)
+          }
         )
-        .frame(width: 196, height: 286)
+        .frame(width: 204, height: 296)
         .overlay(
           RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(
@@ -511,15 +567,15 @@ struct MarcoDetailView: View {
     }
   }
 
-  // MARK: - Play Lines & Episodes Grid
+  // MARK: - Rich Apple TV+ / Infuse-Style Play Lines & Episodes Panel
 
-  private var episodesSection: some View {
+  private func episodesSection(scrollProxy: ScrollViewProxy) -> some View {
     let lines = effectiveVideo.lines
 
-    return VStack(alignment: .leading, spacing: 16) {
-      HStack(alignment: .center, spacing: 12) {
+    return VStack(alignment: .leading, spacing: 18) {
+      HStack(alignment: .center, spacing: 10) {
         Text("播放线路与选集")
-          .font(.system(size: 20, weight: .bold))
+          .font(.system(size: 21, weight: .bold))
 
         if let line = activeLine {
           Text("共 \(line.episodes.count) 集")
@@ -527,16 +583,56 @@ struct MarcoDetailView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+
+        if store.isLoadingEpisodeMeta {
+          HStack(spacing: 5) {
+            ProgressView()
+              .controlSize(.mini)
+            Text("同步分集剧情…")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+          }
         }
 
         Spacer()
 
+        // Numeric Episode Quick Jump (# N)
+        if let line = activeLine, line.episodes.count > 1 {
+          HStack(spacing: 5) {
+            Text("#")
+              .font(.system(size: 12, weight: .bold, design: .monospaced))
+              .foregroundStyle(Color.cyan)
+            TextField("定位集数", text: $episodeJumpText)
+              .textFieldStyle(.plain)
+              .font(.system(size: 12, design: .monospaced))
+              .frame(width: 62)
+              .onSubmit {
+                performNumericEpisodeJump(scrollProxy: scrollProxy)
+              }
+            Button {
+              performNumericEpisodeJump(scrollProxy: scrollProxy)
+            } label: {
+              Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(episodeJumpText.isEmpty ? Color.secondary : Color.cyan)
+            }
+            .buttonStyle(.plain)
+            .help("快速定位至指定集数")
+          }
+          .padding(.horizontal, 11)
+          .frame(height: 32)
+          .background(Color.primary.opacity(0.075), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+        }
+
+        // Keyword Filter
         HStack(spacing: 6) {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)
-          TextField("筛选集数…", text: $episodeFilter)
+          TextField("搜索集数或剧情…", text: $episodeFilter)
             .textFieldStyle(.plain)
             .font(.system(size: 12.5))
           if !episodeFilter.isEmpty {
@@ -550,9 +646,39 @@ struct MarcoDetailView: View {
           }
         }
         .padding(.horizontal, 12)
-        .frame(width: 168, height: 32)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+        .frame(width: 176, height: 32)
+        .background(Color.primary.opacity(0.075), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+
+        // Rich Card View / Compact Number Grid Toggle
+        HStack(spacing: 2) {
+          Button {
+            withAnimation(.easeInOut(duration: 0.18)) { useCompactEpisodeGrid = false }
+          } label: {
+            Image(systemName: "rectangle.grid.1x2")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(!useCompactEpisodeGrid ? Color.black : Color.secondary)
+              .frame(width: 30, height: 26)
+              .background(!useCompactEpisodeGrid ? Color.white : Color.clear, in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .help("分集图文卡片视图")
+
+          Button {
+            withAnimation(.easeInOut(duration: 0.18)) { useCompactEpisodeGrid = true }
+          } label: {
+            Image(systemName: "square.grid.3x3")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(useCompactEpisodeGrid ? Color.black : Color.secondary)
+              .frame(width: 30, height: 26)
+              .background(useCompactEpisodeGrid ? Color.white : Color.clear, in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .help("数字标号网格视图")
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.075), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
 
         Button {
           isDescending.toggle()
@@ -565,8 +691,8 @@ struct MarcoDetailView: View {
           }
           .padding(.horizontal, 12)
           .frame(height: 32)
-          .background(.ultraThinMaterial, in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+          .background(Color.primary.opacity(0.075), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
@@ -583,6 +709,7 @@ struct MarcoDetailView: View {
         }
         .padding(.vertical, 16)
       } else {
+        // Play Lines Selector Rail
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {
             ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
@@ -616,8 +743,8 @@ struct MarcoDetailView: View {
                       .matchedGeometryEffect(id: "marcoDetailActiveLine", in: detailLineNamespace)
                   } else {
                     Capsule()
-                      .fill(.ultraThinMaterial)
-                      .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                      .fill(Color.primary.opacity(0.075))
+                      .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
                   }
                 }
               }
@@ -628,31 +755,166 @@ struct MarcoDetailView: View {
         }
         .scrollClipDisabled()
 
+        // Automatic Range Grouping Tabs (e.g. 第 1-20 集 / 第 21-40 集 / 全部)
+        let groups = episodeRangeGroups
+        if !groups.isEmpty && episodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+              ForEach(groups, id: \.id) { grp in
+                let isSelected = selectedEpisodeGroupIndex == grp.id
+                Button {
+                  withAnimation(.easeInOut(duration: 0.18)) {
+                    selectedEpisodeGroupIndex = grp.id
+                  }
+                } label: {
+                  Text("第 \(grp.label) 集")
+                    .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
+                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 6)
+                    .background(
+                      isSelected ? Color.accentColor : Color.primary.opacity(0.07),
+                      in: Capsule()
+                    )
+                    .overlay(
+                      Capsule().strokeBorder(
+                        isSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.08),
+                        lineWidth: 0.8
+                      )
+                    )
+                }
+                .buttonStyle(.plain)
+              }
+
+              let showAllSelected = selectedEpisodeGroupIndex == -1
+              Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                  selectedEpisodeGroupIndex = -1
+                }
+              } label: {
+                Text("全部 (\(activeLine?.episodes.count ?? 0))")
+                  .font(.system(size: 12, weight: showAllSelected ? .bold : .medium, design: .rounded))
+                  .foregroundStyle(showAllSelected ? Color.white : Color.secondary)
+                  .padding(.horizontal, 13)
+                  .padding(.vertical, 6)
+                  .background(
+                    showAllSelected ? Color.accentColor : Color.primary.opacity(0.07),
+                    in: Capsule()
+                  )
+              }
+              .buttonStyle(.plain)
+            }
+            .padding(.vertical, 2)
+          }
+          .scrollClipDisabled()
+        }
+
         if let line = activeLine {
           if displayedEpisodes.isEmpty {
             Text("未找到匹配「\(episodeFilter)」的剧集")
               .font(.subheadline)
               .foregroundStyle(.secondary)
               .padding(.vertical, 20)
-          } else {
+          } else if useCompactEpisodeGrid {
             LazyVGrid(
-              columns: [GridItem(.adaptive(minimum: 124, maximum: 196), spacing: 12)],
+              columns: [GridItem(.adaptive(minimum: 112, maximum: 168), spacing: 12)],
               spacing: 12
             ) {
               ForEach(displayedEpisodes, id: \.originalIndex) { pair in
+                let epNum = pair.originalIndex + 1
+                let meta = store.detailEpisodeMeta[epNum]
                 let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
-                MarcoEpisodeButton(
-                  title: pair.episode.name.isEmpty ? "第 \(pair.originalIndex + 1) 集" : pair.episode.name,
-                  isResumed: isResumed
-                ) {
-                  let resumeMs = isResumed ? effectiveResumeMs(for: payload?.history) : 0
-                  launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
-                }
+                let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+                MarcoEpisodeCompactTile(
+                  episodeNumber: epNum,
+                  episode: pair.episode,
+                  meta: meta,
+                  fallbackPoster: effectiveVideo.poster,
+                  videoTitle: effectiveVideo.title,
+                  lineName: line.name,
+                  isResumed: isResumed,
+                  isHighlighted: isHighlighted,
+                  onPlay: {
+                    let resumeMs = isResumed ? effectiveResumeMs(for: payload?.history) : 0
+                    launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
+                  },
+                  onDownload: {
+                    Task {
+                      await store.enqueueDownloads(
+                        siteKey: effectiveSiteKey,
+                        video: effectiveVideo,
+                        lineName: line.name,
+                        episodes: [(index: pair.originalIndex, episode: pair.episode)]
+                      )
+                    }
+                  }
+                )
+                .id("ep_\(pair.originalIndex)")
               }
             }
             .padding(.top, 4)
+          } else {
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 16)],
+              spacing: 16
+            ) {
+              ForEach(displayedEpisodes, id: \.originalIndex) { pair in
+                let epNum = pair.originalIndex + 1
+                let meta = store.detailEpisodeMeta[epNum]
+                let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
+                let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+                MarcoEpisodeRichCard(
+                  episodeNumber: epNum,
+                  episode: pair.episode,
+                  meta: meta,
+                  fallbackPoster: effectiveVideo.poster,
+                  fallbackHeaders: effectiveVideo.posterHeaders,
+                  videoTitle: effectiveVideo.title,
+                  lineName: line.name,
+                  isResumed: isResumed,
+                  isHighlighted: isHighlighted,
+                  onPlay: {
+                    let resumeMs = isResumed ? effectiveResumeMs(for: payload?.history) : 0
+                    launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
+                  },
+                  onDownload: {
+                    Task {
+                      await store.enqueueDownloads(
+                        siteKey: effectiveSiteKey,
+                        video: effectiveVideo,
+                        lineName: line.name,
+                        episodes: [(index: pair.originalIndex, episode: pair.episode)]
+                      )
+                    }
+                  }
+                )
+                .id("ep_\(pair.originalIndex)")
+              }
+            }
+            .padding(.top, 6)
           }
         }
+      }
+    }
+  }
+
+  private func performNumericEpisodeJump(scrollProxy: ScrollViewProxy) {
+    guard let line = activeLine, !line.episodes.isEmpty else { return }
+    let digits = episodeJumpText.filter(\.isNumber)
+    guard let targetNumber = Int(digits), targetNumber >= 1 else { return }
+    let clampedIndex = min(max(0, targetNumber - 1), line.episodes.count - 1)
+    episodeFilter = ""
+    let groups = episodeRangeGroups
+    if !groups.isEmpty {
+      let groupIdx = clampedIndex / episodeGroupSize
+      if groupIdx < groups.count {
+        selectedEpisodeGroupIndex = groupIdx
+      }
+    }
+    highlightedEpisodeOriginalIndex = clampedIndex
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+      withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+        scrollProxy.scrollTo("ep_\(clampedIndex)", anchor: .center)
       }
     }
   }
@@ -679,6 +941,9 @@ struct MarcoDetailView: View {
        !hist.line.isEmpty,
        let matchedIdx = lines.firstIndex(where: { $0.name == hist.line }) {
       selectedLineIndex = matchedIdx
+      if lines[matchedIdx].episodes.count > episodeGroupSize {
+        selectedEpisodeGroupIndex = max(0, hist.index / episodeGroupSize)
+      }
       return
     }
     selectedLineIndex = min(max(0, detail.recommendedLineIndex), max(0, lines.count - 1))
@@ -762,58 +1027,437 @@ private struct MarcoDetailGlassActionPill: View {
   }
 }
 
-@MainActor
-private struct MarcoEpisodeButton: View {
-  let title: String
-  let isResumed: Bool
-  let action: () -> Void
+// MARK: - Rich Episode Card (16:9 Still + Number Badge + Real Title + Synopsis + Mini-Window Popover)
 
+@MainActor
+private struct MarcoEpisodeRichCard: View {
+  let episodeNumber: Int
+  let episode: MarcoEpisode
+  let meta: MarcoEpisodeMeta?
+  let fallbackPoster: String
+  let fallbackHeaders: [String: String]
+  let videoTitle: String
+  let lineName: String
+  let isResumed: Bool
+  let isHighlighted: Bool
+  let onPlay: () -> Void
+  let onDownload: () -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
+  @State private var showMiniPreview = false
+
+  private var displayTitle: String {
+    let baseName = episode.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let realTitle = meta?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !realTitle.isEmpty {
+      if realTitle.contains("第\(episodeNumber)集") {
+        return realTitle
+      }
+      return "第 \(episodeNumber) 集 · \(realTitle)"
+    }
+    return baseName.isEmpty ? "第 \(episodeNumber) 集" : baseName
+  }
+
+  private var displaySummary: String {
+    let sum = meta?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !sum.isEmpty { return sum }
+    if !episode.originalFileName.isEmpty {
+      return episode.originalFileName
+    }
+    return "\(lineName.isEmpty ? "高清播放线路" : lineName) · 点击立即播放，或点击右侧图标小窗查看分集详情"
+  }
+
+  private var stillUrl: String {
+    let cover = meta?.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return cover.isEmpty ? fallbackPoster : cover
+  }
 
   var body: some View {
-    Button(action: action) {
-      HStack(spacing: 6) {
-        if isResumed {
-          Image(systemName: "play.fill")
-            .font(.system(size: 9.5, weight: .bold))
-            .foregroundStyle(Color.cyan)
+    HStack(spacing: 14) {
+      // 16:9 Episode Still Thumbnail with Numeric Locator Badge
+      ZStack(alignment: .topLeading) {
+        MarcoPosterImageView(
+          urlString: stillUrl,
+          headers: stillUrl == fallbackPoster ? fallbackHeaders : [:],
+          title: videoTitle,
+          isLandscape: true,
+          cornerRadius: 10
+        )
+        .frame(width: 140, height: 84)
+
+        LinearGradient(
+          colors: [Color.black.opacity(0.42), Color.clear, Color.black.opacity(0.45)],
+          startPoint: .top,
+          endPoint: .bottom
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .allowsHitTesting(false)
+
+        HStack(spacing: 4) {
+          Text(String(format: "%02d", episodeNumber))
+            .font(.system(size: 11, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+              isResumed ? Color.cyan : Color.black.opacity(0.68),
+              in: Capsule()
+            )
+
+          if isResumed {
+            Text("续播")
+              .font(.system(size: 9.5, weight: .bold))
+              .foregroundStyle(.black)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2.5)
+              .background(Color.cyan, in: Capsule())
+          }
         }
-        Text(title)
-          .font(.system(size: 12.5, weight: isResumed ? .semibold : .medium))
-          .lineLimit(1)
+        .padding(7)
+
+        if isHovered {
+          ZStack {
+            Circle()
+              .fill(Color.black.opacity(0.62))
+              .frame(width: 34, height: 34)
+              .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9))
+            Image(systemName: "play.fill")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundStyle(.white)
+              .offset(x: 1)
+          }
+          .frame(width: 140, height: 84)
+        }
       }
-      .foregroundStyle(isResumed ? Color.cyan : Color.primary)
-      .frame(maxWidth: .infinity)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 10)
-      .background(
-        RoundedRectangle(cornerRadius: 11, style: .continuous)
-          .fill(.ultraThinMaterial)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 11, style: .continuous)
-          .strokeBorder(
-            isResumed
-              ? Color.cyan.opacity(0.65)
-              : Color.white.opacity(isHovered ? 0.36 : 0.12),
-            lineWidth: isHovered || isResumed ? 1.1 : 0.8
-          )
-      )
-      .shadow(
-        color: .black.opacity(isHovered ? 0.28 : 0.10),
-        radius: isHovered ? 10 : 4,
-        y: isHovered ? 5 : 2
-      )
-      .scaleEffect(isHovered ? 1.025 : 1.0)
-      .offset(y: isHovered ? -2 : 0)
+      .frame(width: 140, height: 84)
+
+      // Text Metadata Block + Mini-Window Preview Trigger
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .top, spacing: 6) {
+          Text(displayTitle)
+            .font(.system(size: 13.5, weight: .bold))
+            .foregroundStyle(isResumed ? Color.cyan : Color.primary)
+            .lineLimit(1)
+
+          Spacer(minLength: 4)
+
+          Button {
+            showMiniPreview.toggle()
+          } label: {
+            Image(systemName: "rectangle.and.text.magnifyingglass")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundStyle(showMiniPreview ? Color.accentColor : Color.secondary)
+              .frame(width: 24, height: 24)
+              .background(Color.primary.opacity(0.08), in: Circle())
+          }
+          .buttonStyle(.plain)
+          .help("小窗查看本集剧情与详情")
+          .popover(isPresented: $showMiniPreview, arrowEdge: .top) {
+            MarcoEpisodeMiniPreviewPopover(
+              episodeNumber: episodeNumber,
+              title: displayTitle,
+              summary: displaySummary,
+              stillUrl: stillUrl,
+              stillHeaders: stillUrl == fallbackPoster ? fallbackHeaders : [:],
+              videoTitle: videoTitle,
+              lineName: lineName,
+              cloudProvider: episode.cloudProvider,
+              onPlay: {
+                showMiniPreview = false
+                onPlay()
+              },
+              onDownload: {
+                showMiniPreview = false
+                onDownload()
+              }
+            )
+          }
+        }
+
+        Text(displaySummary)
+          .font(.system(size: 11.5))
+          .foregroundStyle(.secondary)
+          .lineSpacing(2)
+          .lineLimit(2)
+          .frame(maxWidth: .infinity, alignment: .leading)
+
+        HStack(spacing: 8) {
+          if !episode.cloudProvider.isEmpty {
+            Label(episode.cloudProvider.uppercased(), systemImage: "icloud.fill")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(Color.cyan)
+          } else {
+            Text(episode.name.isEmpty ? "第 \(episodeNumber) 集" : episode.name)
+              .font(.system(size: 10.5, weight: .medium))
+              .foregroundStyle(.tertiary)
+              .lineLimit(1)
+          }
+          Spacer()
+          if isHovered {
+            Text("点击播放")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(Color.cyan)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .buttonStyle(.plain)
-    .zIndex(isHovered ? 10 : 0)
+    .padding(12)
+    .background(
+      RoundedRectangle(cornerRadius: 15, style: .continuous)
+        .fill(
+          colorScheme == .dark
+            ? Color.white.opacity(isHovered || isHighlighted ? 0.105 : 0.06)
+            : Color.black.opacity(isHovered || isHighlighted ? 0.08 : 0.04)
+        )
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 15, style: .continuous)
+        .strokeBorder(
+          isHighlighted
+            ? Color.accentColor
+            : (isResumed ? Color.cyan.opacity(0.65) : Color.white.opacity(isHovered ? 0.34 : 0.11)),
+          lineWidth: isHighlighted ? 1.6 : (isHovered || isResumed ? 1.1 : 0.8)
+        )
+    )
+    .shadow(
+      color: .black.opacity(isHovered ? 0.24 : 0.08),
+      radius: isHovered ? 12 : 4,
+      y: isHovered ? 6 : 2
+    )
+    .scaleEffect(isHovered ? 1.015 : 1.0)
+    .offset(y: isHovered ? -2 : 0)
+    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
     .onHover { hovering in
-      withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
+      withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
         isHovered = hovering
       }
     }
+    .onTapGesture {
+      onPlay()
+    }
+  }
+}
+
+@MainActor
+private struct MarcoEpisodeCompactTile: View {
+  let episodeNumber: Int
+  let episode: MarcoEpisode
+  let meta: MarcoEpisodeMeta?
+  let fallbackPoster: String
+  let videoTitle: String
+  let lineName: String
+  let isResumed: Bool
+  let isHighlighted: Bool
+  let onPlay: () -> Void
+  let onDownload: () -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isHovered = false
+  @State private var showMiniPreview = false
+
+  private var displayTitle: String {
+    let realTitle = meta?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !realTitle.isEmpty { return "第 \(episodeNumber) 集 · \(realTitle)" }
+    return episode.name.isEmpty ? "第 \(episodeNumber) 集" : episode.name
+  }
+
+  private var displaySummary: String {
+    let sum = meta?.summary.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return sum.isEmpty ? "\(lineName) · 第 \(episodeNumber) 集" : sum
+  }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Text(String(format: "%02d", episodeNumber))
+        .font(.system(size: 12.5, weight: .heavy, design: .rounded))
+        .foregroundStyle(isResumed ? Color.black : Color.cyan)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+          isResumed ? Color.cyan : Color.cyan.opacity(0.14),
+          in: Capsule()
+        )
+
+      Text(episode.name.isEmpty ? "第 \(episodeNumber) 集" : episode.name)
+        .font(.system(size: 12.5, weight: isResumed ? .semibold : .medium))
+        .foregroundStyle(isResumed ? Color.cyan : Color.primary)
+        .lineLimit(1)
+
+      Spacer(minLength: 2)
+
+      Button {
+        showMiniPreview.toggle()
+      } label: {
+        Image(systemName: "info.circle")
+          .font(.system(size: 11.5))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+      .help("小窗查看剧情")
+      .popover(isPresented: $showMiniPreview, arrowEdge: .top) {
+        MarcoEpisodeMiniPreviewPopover(
+          episodeNumber: episodeNumber,
+          title: displayTitle,
+          summary: displaySummary,
+          stillUrl: (meta?.coverUrl.isEmpty == false) ? (meta?.coverUrl ?? fallbackPoster) : fallbackPoster,
+          stillHeaders: [:],
+          videoTitle: videoTitle,
+          lineName: lineName,
+          cloudProvider: episode.cloudProvider,
+          onPlay: {
+            showMiniPreview = false
+            onPlay()
+          },
+          onDownload: {
+            showMiniPreview = false
+            onDownload()
+          }
+        )
+      }
+    }
+    .padding(.horizontal, 12)
+    .frame(height: 46)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(
+          colorScheme == .dark
+            ? Color.white.opacity(isHovered || isHighlighted ? 0.11 : 0.06)
+            : Color.black.opacity(isHovered || isHighlighted ? 0.08 : 0.04)
+        )
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .strokeBorder(
+          isHighlighted
+            ? Color.accentColor
+            : (isResumed ? Color.cyan.opacity(0.65) : Color.white.opacity(isHovered ? 0.34 : 0.11)),
+          lineWidth: isHighlighted ? 1.5 : 0.9
+        )
+    )
+    .scaleEffect(isHovered ? 1.025 : 1.0)
+    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .onHover { hovering in
+      withAnimation(.spring(response: 0.20, dampingFraction: 0.80)) {
+        isHovered = hovering
+      }
+    }
+    .onTapGesture {
+      onPlay()
+    }
+  }
+}
+
+@MainActor
+private struct MarcoEpisodeMiniPreviewPopover: View {
+  let episodeNumber: Int
+  let title: String
+  let summary: String
+  let stillUrl: String
+  let stillHeaders: [String: String]
+  let videoTitle: String
+  let lineName: String
+  let cloudProvider: String
+  let onPlay: () -> Void
+  let onDownload: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      ZStack(alignment: .bottomLeading) {
+        MarcoPosterImageView(
+          urlString: stillUrl,
+          headers: stillHeaders,
+          title: videoTitle,
+          isLandscape: true,
+          cornerRadius: 12
+        )
+        .frame(height: 186)
+
+        LinearGradient(
+          colors: [.clear, .black.opacity(0.75)],
+          startPoint: .center,
+          endPoint: .bottom
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .allowsHitTesting(false)
+
+        HStack(spacing: 8) {
+          Text("EP \(String(format: "%02d", episodeNumber))")
+            .font(.system(size: 11, weight: .heavy, design: .rounded))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.white, in: Capsule())
+
+          if !lineName.isEmpty {
+            Text(lineName)
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.white.opacity(0.92))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Color.black.opacity(0.55), in: Capsule())
+          }
+
+          if !cloudProvider.isEmpty {
+            Label(cloudProvider.uppercased(), systemImage: "icloud.fill")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(.cyan)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Color.black.opacity(0.55), in: Capsule())
+          }
+        }
+        .padding(10)
+      }
+
+      VStack(alignment: .leading, spacing: 6) {
+        Text(title)
+          .font(.system(size: 15, weight: .bold))
+          .foregroundStyle(.primary)
+
+        ScrollView(.vertical, showsIndicators: true) {
+          Text(summary)
+            .font(.system(size: 13))
+            .lineSpacing(3.5)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 110)
+      }
+
+      HStack(spacing: 10) {
+        Button(action: onPlay) {
+          HStack(spacing: 6) {
+            Image(systemName: "play.fill")
+              .font(.system(size: 11.5, weight: .bold))
+            Text("立即播放本集")
+              .font(.system(size: 13, weight: .bold))
+          }
+          .foregroundStyle(.white)
+          .frame(maxWidth: .infinity)
+          .frame(height: 36)
+          .background(Color.accentColor, in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        Button(action: onDownload) {
+          HStack(spacing: 5) {
+            Image(systemName: "arrow.down.circle")
+              .font(.system(size: 12, weight: .semibold))
+            Text("缓存")
+              .font(.system(size: 12.5, weight: .semibold))
+          }
+          .foregroundStyle(.primary)
+          .padding(.horizontal, 14)
+          .frame(height: 36)
+          .background(Color.primary.opacity(0.09), in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .padding(16)
+    .frame(width: 360)
   }
 }
 
@@ -1390,16 +2034,16 @@ private struct MarcoFavoriteCardView: View {
             Spacer()
             ZStack {
               Circle()
-                .fill(.ultraThinMaterial)
+                .fill(Color.black.opacity(0.60))
                 .frame(width: 34, height: 34)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.38), lineWidth: 0.9))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.42), lineWidth: 0.9))
               Image(systemName: "play.fill")
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.white)
                 .offset(x: 1)
             }
             .opacity(isHovered ? 1 : 0)
-            .scaleEffect(isHovered ? 1 : 0.72)
+            .scaleEffect(isHovered ? 1 : 0.78)
           }
         }
         .padding(9)
@@ -1409,24 +2053,17 @@ private struct MarcoFavoriteCardView: View {
       .overlay(
         RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous)
           .strokeBorder(
-            LinearGradient(
-              colors: [
-                Color.white.opacity(isHovered ? 0.42 : 0.15),
-                Color.white.opacity(isHovered ? 0.12 : 0.04),
-              ],
-              startPoint: .topLeading,
-              endPoint: .bottomTrailing
-            ),
+            Color.white.opacity(isHovered ? 0.38 : 0.12),
             lineWidth: isHovered ? 1.15 : 0.8
           )
       )
       .shadow(
-        color: .black.opacity(isHovered ? 0.48 : 0.24),
-        radius: isHovered ? 20 : 8,
-        y: isHovered ? 13 : 5
+        color: .black.opacity(isHovered ? 0.44 : 0.22),
+        radius: isHovered ? 18 : 7,
+        y: isHovered ? 11 : 4
       )
-      .scaleEffect(isHovered ? 1.052 : 1.0)
-      .offset(y: isHovered ? -7 : 0)
+      .scaleEffect(isHovered ? 1.048 : 1.0)
+      .offset(y: isHovered ? -6 : 0)
 
       VStack(alignment: .leading, spacing: 3) {
         Text(favorite.title.isEmpty ? "未命名影片" : favorite.title)
@@ -1445,8 +2082,11 @@ private struct MarcoFavoriteCardView: View {
     .zIndex(isHovered ? 25 : 0)
     .contentShape(Rectangle())
     .onHover { hovering in
-      withAnimation(.spring(response: 0.28, dampingFraction: 0.77)) {
+      withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
         isHovered = hovering
+      }
+      if hovering {
+        store.updateAmbientGlowFromPoster(urlString: favorite.poster, title: favorite.title)
       }
     }
     .onTapGesture {
@@ -1714,22 +2354,25 @@ private struct MarcoHistoryRowView: View {
           .font(.system(size: 12.5))
           .foregroundStyle(.secondary)
           .frame(width: 34, height: 34)
-          .background(.ultraThinMaterial, in: Circle())
-          .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+          .background(Color.primary.opacity(0.08), in: Circle())
+          .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8))
       }
       .buttonStyle(.plain)
       .help("删除此条观看记录")
     }
     .padding(14)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(Color.primary.opacity(isHovered ? 0.10 : 0.055))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.34 : 0.12),
+          Color.white.opacity(isHovered ? 0.30 : 0.10),
           lineWidth: isHovered ? 1.05 : 0.8
         )
     )
-    .shadow(color: .black.opacity(isHovered ? 0.26 : 0.10), radius: isHovered ? 14 : 5, y: isHovered ? 7 : 2)
+    .shadow(color: .black.opacity(isHovered ? 0.22 : 0.08), radius: isHovered ? 12 : 4, y: isHovered ? 6 : 2)
     .offset(y: isHovered ? -2 : 0)
     .contentShape(Rectangle())
     .onHover { hovering in
@@ -1970,7 +2613,7 @@ private struct MarcoDownloadTaskRow: View {
             Image(systemName: "folder")
               .font(.system(size: 12.5))
               .frame(width: 32, height: 32)
-              .background(.ultraThinMaterial, in: Circle())
+              .background(Color.primary.opacity(0.08), in: Circle())
           }
           .buttonStyle(.plain)
           .help("在访达中显示文件")
@@ -1982,7 +2625,7 @@ private struct MarcoDownloadTaskRow: View {
               .font(.system(size: 12, weight: .medium))
               .padding(.horizontal, 12)
               .frame(height: 32)
-              .background(.ultraThinMaterial, in: Capsule())
+              .background(Color.primary.opacity(0.08), in: Capsule())
           }
           .buttonStyle(.plain)
         } else {
@@ -1993,7 +2636,7 @@ private struct MarcoDownloadTaskRow: View {
               .font(.system(size: 12, weight: .medium))
               .padding(.horizontal, 12)
               .frame(height: 32)
-              .background(.ultraThinMaterial, in: Capsule())
+              .background(Color.primary.opacity(0.08), in: Capsule())
           }
           .buttonStyle(.plain)
         }
@@ -2005,17 +2648,20 @@ private struct MarcoDownloadTaskRow: View {
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
             .frame(width: 32, height: 32)
-            .background(.ultraThinMaterial, in: Circle())
+            .background(Color.primary.opacity(0.08), in: Circle())
         }
         .buttonStyle(.plain)
         .help("删除下载任务")
       }
     }
     .padding(14)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(Color.primary.opacity(isHovered ? 0.10 : 0.055))
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.12), lineWidth: 0.85)
+        .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.10), lineWidth: 0.85)
     )
     .onHover { isHovered = $0 }
   }
@@ -2039,21 +2685,126 @@ private struct MarcoDownloadTaskRow: View {
   }
 }
 
-// MARK: - Spatial Glass 4K Netdisk & Quark Owned Drive Browser
+// MARK: - Spatial Glass 4K Netdisk Card Hub & Quark Owned Drive Browser
+
+struct MarcoCloudDriveCardMeta: Identifiable {
+  let id: String
+  let name: String
+  let subtitle: String
+  let symbol: String
+  let accent: Color
+  let supportsQr: Bool
+  let placeholder: String
+
+  static let all: [MarcoCloudDriveCardMeta] = [
+    MarcoCloudDriveCardMeta(
+      id: "quark",
+      name: "夸克网盘",
+      subtitle: "扫码 · 网页 · Cookie · 个人片库",
+      symbol: "sparkles.tv",
+      accent: Color(red: 0.26, green: 0.56, blue: 0.98),
+      supportsQr: true,
+      placeholder: "粘贴夸克网盘 Cookie（如 __pus=...; __puus=...）"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "uc",
+      name: "UC 网盘",
+      subtitle: "扫码 · 网页 · Cookie",
+      symbol: "cloud.fill",
+      accent: Color(red: 0.98, green: 0.56, blue: 0.18),
+      supportsQr: true,
+      placeholder: "粘贴 UC 网盘 Cookie（含 __pus / __puus）"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "baidu",
+      name: "百度网盘",
+      subtitle: "扫码 · 网页 · BDUSS Cookie",
+      symbol: "externaldrive.badge.icloud",
+      accent: Color(red: 0.18, green: 0.48, blue: 0.96),
+      supportsQr: true,
+      placeholder: "粘贴百度网盘 Cookie（含 BDUSS / STOKEN）"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "ali",
+      name: "阿里云盘",
+      subtitle: "扫码 · 网页 · Refresh Token",
+      symbol: "bolt.horizontal.icloud.fill",
+      accent: Color(red: 0.48, green: 0.36, blue: 0.96),
+      supportsQr: true,
+      placeholder: "粘贴阿里云盘 Refresh Token 或 Token JSON"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "pan115",
+      name: "115 网盘",
+      subtitle: "UID / CID / SEID Cookie",
+      symbol: "opticaldiscdrive.fill",
+      accent: Color(red: 0.16, green: 0.68, blue: 0.88),
+      supportsQr: false,
+      placeholder: "粘贴 115 网盘 Cookie（包含 UID=...; CID=...; SEID=...）"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "thunder",
+      name: "迅雷云盘",
+      subtitle: "迅雷云盘 Cookie / Token",
+      symbol: "bolt.circle.fill",
+      accent: Color(red: 0.20, green: 0.62, blue: 0.98),
+      supportsQr: false,
+      placeholder: "粘贴迅雷云盘 Cookie 或 Authorization Token"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "tianyi",
+      name: "天翼云盘",
+      subtitle: "天翼 189 Cookie / 会话",
+      symbol: "antenna.radiowaves.left.and.right",
+      accent: Color(red: 0.92, green: 0.36, blue: 0.34),
+      supportsQr: false,
+      placeholder: "粘贴天翼云盘 COOKIE_LOGIN_USER 或完整 Cookie"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "guangya",
+      name: "光鸭网盘",
+      subtitle: "光鸭 / 夸父系 Cookie / Token",
+      symbol: "sun.max.fill",
+      accent: Color(red: 0.98, green: 0.72, blue: 0.22),
+      supportsQr: false,
+      placeholder: "粘贴光鸭网盘 Cookie 或授权 Token"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "yidong",
+      name: "移动云盘",
+      subtitle: "和彩云 / 139 Authorization",
+      symbol: "globe.asia.australia.fill",
+      accent: Color(red: 0.14, green: 0.74, blue: 0.56),
+      supportsQr: false,
+      placeholder: "粘贴中国移动云盘 Authorization Token 或 Cookie"
+    ),
+    MarcoCloudDriveCardMeta(
+      id: "pikpak",
+      name: "PikPak",
+      subtitle: "Refresh Token / Cookie",
+      symbol: "shippingbox.circle.fill",
+      accent: Color(red: 0.34, green: 0.52, blue: 0.98),
+      supportsQr: false,
+      placeholder: "粘贴 PikPak Refresh Token 或 Cookie"
+    ),
+  ]
+
+  static func meta(for id: String) -> MarcoCloudDriveCardMeta {
+    all.first(where: { $0.id == id }) ?? all[0]
+  }
+}
 
 @MainActor
 struct MarcoNetdiskLibraryView: View {
   @ObservedObject var store: MarcoAppStore
-
-  private let defaultDrives: [(drive: String, name: String)] = [
-    ("quark", "夸克网盘"),
-    ("uc", "UC 网盘"),
-    ("baidu", "百度网盘"),
-    ("ali", "阿里云盘"),
-  ]
+  @Environment(\.colorScheme) private var colorScheme
 
   private var quarkLoggedIn: Bool {
     store.netdiskStatus.first(where: { $0.drive == "quark" })?.loggedIn == true
+  }
+
+  private var loggedInCount: Int {
+    store.netdiskStatus.filter(\.loggedIn).count
   }
 
   private func statusForDrive(_ drive: String, fallbackName: String) -> MarcoNetdiskDriveStatus {
@@ -2062,9 +2813,12 @@ struct MarcoNetdiskLibraryView: View {
   }
 
   var body: some View {
-    VStack(spacing: 14) {
-      driveStatusDeck
-      quarkOwnedBrowserSection
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(alignment: .leading, spacing: 22) {
+        driveStatusDeck
+        quarkOwnedBrowserSection
+      }
+      .padding(.bottom, 48)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .task {
@@ -2075,67 +2829,105 @@ struct MarcoNetdiskLibraryView: View {
   }
 
   private var driveStatusDeck: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        VStack(alignment: .leading, spacing: 3) {
-          Text("我的 4K 云盘")
-            .font(.system(size: 22, weight: .bold))
-          Text("支持扫码、内置浏览器与手动 Cookie 授权，直连夸克个人网盘原画直放")
+    VStack(alignment: .leading, spacing: 16) {
+      HStack(alignment: .center, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 8) {
+            Text("4K 网盘中心")
+              .font(.system(size: 22, weight: .bold))
+            Text("\(loggedInCount) / \(MarcoCloudDriveCardMeta.all.count) 已配置")
+              .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+              .foregroundStyle(loggedInCount > 0 ? Color.green : Color.secondary)
+              .padding(.horizontal, 10)
+              .padding(.vertical, 3.5)
+              .background(
+                (loggedInCount > 0 ? Color.green : Color.primary).opacity(0.12),
+                in: Capsule()
+              )
+          }
+          Text("点击任意网盘卡片进入独立配置；配置完成后可一键同步 Cookie 到所有片源与多仓子仓的配置中心")
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
         }
+
         Spacer()
+
         Button {
-          store.showNetdiskSheet = true
+          Task { _ = await store.syncNetdiskToAllSources() }
+        } label: {
+          HStack(spacing: 7) {
+            if store.isSyncingNetdisk {
+              ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.75)
+            } else {
+              Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
+                .font(.system(size: 13, weight: .bold))
+            }
+            Text(store.isSyncingNetdisk ? "同步中…" : "一键同步 Cookie 到全部片源")
+              .font(.system(size: 12.5, weight: .bold))
+          }
+          .foregroundStyle(.white)
+          .padding(.horizontal, 16)
+          .frame(height: 36)
+          .background(
+            LinearGradient(
+              colors: [Color(red: 0.16, green: 0.54, blue: 0.98), Color(red: 0.36, green: 0.38, blue: 0.96)],
+              startPoint: .leading,
+              endPoint: .trailing
+            ),
+            in: Capsule()
+          )
+          .shadow(color: Color.blue.opacity(0.28), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isSyncingNetdisk)
+
+        Button {
+          store.openNetdiskCenter()
         } label: {
           HStack(spacing: 6) {
-            Image(systemName: "qrcode.viewfinder")
-              .font(.system(size: 12.5, weight: .bold))
-            Text("账号与扫码管理")
-              .font(.system(size: 13, weight: .semibold))
+            Image(systemName: "slider.horizontal.3")
+              .font(.system(size: 12, weight: .semibold))
+            Text("优先级与管理")
+              .font(.system(size: 12.5, weight: .semibold))
           }
-          .foregroundStyle(.black)
-          .padding(.horizontal, 18)
+          .foregroundStyle(.primary)
+          .padding(.horizontal, 15)
           .frame(height: 36)
-          .background(Color.white, in: Capsule())
+          .background(Color.primary.opacity(0.08), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
 
-      HStack(spacing: 12) {
-        ForEach(defaultDrives, id: \.drive) { item in
-          let st = statusForDrive(item.drive, fallbackName: item.name)
-          Button {
-            store.showNetdiskSheet = true
-          } label: {
-            HStack(spacing: 10) {
-              Circle()
-                .fill(st.loggedIn ? Color.green : Color.secondary.opacity(0.45))
-                .frame(width: 8, height: 8)
-              VStack(alignment: .leading, spacing: 2) {
-                Text(st.name.isEmpty ? item.name : st.name)
-                  .font(.system(size: 13, weight: .semibold))
-                  .foregroundStyle(.primary)
-                Text(st.loggedIn ? (st.hint.isEmpty ? "已授权连接" : st.hint) : "点击连接账号")
-                  .font(.system(size: 11))
-                  .foregroundStyle(st.loggedIn ? Color.green : Color.secondary)
-                  .lineLimit(1)
-              }
-              Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-              RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                  st.loggedIn ? Color.green.opacity(0.38) : Color.white.opacity(0.12),
-                  lineWidth: 0.9
-                )
-            )
+      if !store.lastNetdiskSyncMessage.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "checkmark.seal.fill")
+            .foregroundStyle(Color.green)
+          Text(store.lastNetdiskSyncMessage)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+          Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.green.opacity(0.32), lineWidth: 0.8)
+        )
+      }
+
+      LazyVGrid(
+        columns: [GridItem(.adaptive(minimum: 208, maximum: 268), spacing: 14)],
+        spacing: 14
+      ) {
+        ForEach(MarcoCloudDriveCardMeta.all) { item in
+          let st = statusForDrive(item.id, fallbackName: item.name)
+          MarcoCloudDriveTileCard(meta: item, status: st) {
+            store.openNetdiskCenter(drive: item.id)
           }
-          .buttonStyle(.plain)
         }
       }
     }
@@ -2145,55 +2937,12 @@ struct MarcoNetdiskLibraryView: View {
 
   @ViewBuilder
   private var quarkOwnedBrowserSection: some View {
-    if !quarkLoggedIn {
-      VStack {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("夸克个人云盘片库")
+          .font(.system(size: 18, weight: .bold))
         Spacer()
-        MarcoEmptyStateCard(
-          symbol: "externaldrive.badge.icloud",
-          title: "登录夸克网盘以浏览个人片库",
-          message: "授权夸克账号后，可直接在此按目录浏览个人网盘视频并享受 4K 原画秒播。",
-          actionTitle: "立即扫码登录夸克"
-        ) {
-          store.showNetdiskSheet = true
-        }
-        Spacer()
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      VStack(spacing: 10) {
-        HStack(spacing: 8) {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-              ForEach(Array(store.quarkFolderStack.enumerated()), id: \.offset) { idx, entry in
-                if idx > 0 {
-                  Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                }
-                Button {
-                  if idx < store.quarkFolderStack.count {
-                    store.quarkFolderStack = Array(store.quarkFolderStack.prefix(idx + 1))
-                  }
-                  Task { await store.loadQuarkOwnedFolder(folderId: entry.id) }
-                } label: {
-                  Text(entry.name)
-                    .font(.system(size: 12.5, weight: idx == store.quarkFolderStack.count - 1 ? .semibold : .regular))
-                    .foregroundStyle(idx == store.quarkFolderStack.count - 1 ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                      Capsule()
-                        .fill(idx == store.quarkFolderStack.count - 1 ? Color.primary.opacity(0.10) : Color.clear)
-                    )
-                }
-                .buttonStyle(.plain)
-              }
-            }
-          }
-          .scrollClipDisabled()
-
-          Spacer()
-
+        if quarkLoggedIn {
           Button {
             let currentId = store.quarkFolderStack.last?.id ?? "0"
             Task { await store.loadQuarkOwnedFolder(folderId: currentId) }
@@ -2206,16 +2955,62 @@ struct MarcoNetdiskLibraryView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+            .background(Color.primary.opacity(0.08), in: Capsule())
           }
           .buttonStyle(.plain)
           .disabled(store.isLoadingQuarkFiles)
         }
+      }
+      .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+
+      if !quarkLoggedIn {
+        HStack {
+          Spacer()
+          MarcoEmptyStateCard(
+            symbol: "externaldrive.badge.icloud",
+            title: "登录夸克网盘以浏览个人片库",
+            message: "点击上方「夸克网盘」卡片完成扫码或 Cookie 授权后，即可直连个人目录享受 4K 原画秒播。",
+            actionTitle: "配置夸克网盘"
+          ) {
+            store.openNetdiskCenter(drive: "quark")
+          }
+          Spacer()
+        }
+        .padding(.vertical, 16)
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 4) {
+            ForEach(Array(store.quarkFolderStack.enumerated()), id: \.offset) { idx, entry in
+              if idx > 0 {
+                Image(systemName: "chevron.right")
+                  .font(.caption2)
+                  .foregroundStyle(.tertiary)
+              }
+              Button {
+                if idx < store.quarkFolderStack.count {
+                  store.quarkFolderStack = Array(store.quarkFolderStack.prefix(idx + 1))
+                }
+                Task { await store.loadQuarkOwnedFolder(folderId: entry.id) }
+              } label: {
+                Text(entry.name)
+                  .font(.system(size: 12.5, weight: idx == store.quarkFolderStack.count - 1 ? .semibold : .regular))
+                  .foregroundStyle(idx == store.quarkFolderStack.count - 1 ? Color.primary : Color.secondary)
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 5)
+                  .background(
+                    Capsule()
+                      .fill(idx == store.quarkFolderStack.count - 1 ? Color.primary.opacity(0.10) : Color.clear)
+                  )
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .scrollClipDisabled()
         .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
 
         if let err = store.quarkError, !err.isEmpty {
-          VStack {
+          HStack {
             Spacer()
             MarcoEmptyStateCard(
               symbol: "exclamationmark.triangle",
@@ -2228,16 +3023,16 @@ struct MarcoNetdiskLibraryView: View {
             }
             Spacer()
           }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .padding(.vertical, 16)
         } else if store.isLoadingQuarkFiles && store.quarkFiles.isEmpty {
-          VStack {
+          HStack {
             Spacer()
             ProgressView("正在加载夸克云盘目录…")
+              .padding(.vertical, 32)
             Spacer()
           }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if store.quarkFiles.isEmpty {
-          VStack {
+          HStack {
             Spacer()
             MarcoEmptyStateCard(
               symbol: "folder",
@@ -2246,24 +3041,116 @@ struct MarcoNetdiskLibraryView: View {
             )
             Spacer()
           }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .padding(.vertical, 16)
         } else {
-          ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 8) {
-              ForEach(store.quarkFiles) { item in
-                MarcoQuarkFileRow(item: item) {
-                  if item.isFolder {
-                    Task { await store.loadQuarkOwnedFolder(folderId: item.id, folderName: item.name) }
-                  } else if item.isVideo {
-                    store.playQuarkOwnedFile(item)
-                  }
+          LazyVStack(spacing: 8) {
+            ForEach(store.quarkFiles) { item in
+              MarcoQuarkFileRow(item: item) {
+                if item.isFolder {
+                  Task { await store.loadQuarkOwnedFolder(folderId: item.id, folderName: item.name) }
+                } else if item.isVideo {
+                  store.playQuarkOwnedFile(item)
                 }
               }
             }
-            .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-            .padding(.bottom, 42)
           }
+          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
         }
+      }
+    }
+  }
+}
+
+@MainActor
+struct MarcoCloudDriveTileCard: View {
+  let meta: MarcoCloudDriveCardMeta
+  let status: MarcoNetdiskDriveStatus
+  let onTap: () -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: onTap) {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack(alignment: .top) {
+          ZStack {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+              .fill(meta.accent.opacity(0.18))
+              .frame(width: 40, height: 40)
+            Image(systemName: meta.symbol)
+              .font(.system(size: 17, weight: .semibold))
+              .foregroundStyle(meta.accent)
+          }
+
+          Spacer()
+
+          HStack(spacing: 5) {
+            Circle()
+              .fill(status.loggedIn ? Color.green : Color.secondary.opacity(0.45))
+              .frame(width: 7, height: 7)
+            Text(status.loggedIn ? "已授权" : "未配置")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(status.loggedIn ? Color.green : Color.secondary)
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 3.5)
+          .background(
+            (status.loggedIn ? Color.green : Color.primary).opacity(status.loggedIn ? 0.14 : 0.06),
+            in: Capsule()
+          )
+        }
+
+        VStack(alignment: .leading, spacing: 3) {
+          Text(meta.name)
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(.primary)
+          Text(meta.subtitle)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+
+        HStack {
+          Text(status.loggedIn ? "点击管理凭据与同步" : "进入配置 Cookie / 登录")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(status.loggedIn ? meta.accent : Color.secondary)
+          Spacer()
+          Image(systemName: "chevron.right")
+            .font(.system(size: 10.5, weight: .bold))
+            .foregroundStyle(.tertiary)
+        }
+      }
+      .padding(14)
+      .background(
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered ? 0.105 : 0.06)
+              : Color.black.opacity(isHovered ? 0.08 : 0.04)
+          )
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .strokeBorder(
+            status.loggedIn
+              ? meta.accent.opacity(isHovered ? 0.65 : 0.36)
+              : Color.white.opacity(isHovered ? 0.32 : 0.11),
+            lineWidth: isHovered ? 1.15 : 0.85
+          )
+      )
+      .shadow(
+        color: (status.loggedIn ? meta.accent : Color.black).opacity(isHovered ? 0.22 : 0.08),
+        radius: isHovered ? 14 : 5,
+        y: isHovered ? 7 : 2
+      )
+      .scaleEffect(isHovered ? 1.022 : 1.0)
+      .offset(y: isHovered ? -3 : 0)
+    }
+    .buttonStyle(.plain)
+    .onHover { hovering in
+      withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+        isHovered = hovering
       }
     }
   }
@@ -2274,6 +3161,7 @@ private struct MarcoQuarkFileRow: View {
   let item: MarcoQuarkFileItem
   let onActivate: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
 
   var body: some View {
@@ -2330,11 +3218,18 @@ private struct MarcoQuarkFileRow: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 11)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .background(
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .fill(
+          colorScheme == .dark
+            ? Color.white.opacity(isHovered ? 0.10 : 0.055)
+            : Color.black.opacity(isHovered ? 0.08 : 0.04)
+        )
+    )
     .overlay(
       RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.34 : 0.11),
+          Color.white.opacity(isHovered ? 0.30 : 0.10),
           lineWidth: isHovered ? 1.0 : 0.8
         )
     )

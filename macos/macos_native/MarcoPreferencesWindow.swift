@@ -1268,7 +1268,7 @@ struct MarcoNetdiskPreferencesPane: View {
   @State private var showLocalNetdiskSheet = false
   @State private var selectedQrDrive = "quark"
 
-  private static let defaultDrives = ["quark", "uc", "baidu", "ali"]
+  private static let defaultDrives = MarcoCloudDriveCardMeta.all.map(\.id)
 
   private var orderedDriveKeys: [String] {
     var list = store.driveOrder.filter { Self.defaultDrives.contains($0) }
@@ -1286,28 +1286,16 @@ struct MarcoNetdiskPreferencesPane: View {
       drive: key,
       name: Self.displayName(for: key),
       loggedIn: false,
-      hint: "未登录"
+      hint: "未配置"
     )
   }
 
   private static func displayName(for key: String) -> String {
-    switch key {
-    case "quark": return "夸克网盘"
-    case "uc": return "UC 网盘"
-    case "baidu": return "百度网盘"
-    case "ali": return "阿里云盘"
-    default: return key
-    }
+    MarcoCloudDriveCardMeta.meta(for: key).name
   }
 
   private static func symbolName(for key: String) -> String {
-    switch key {
-    case "quark": return "cloud.fill"
-    case "uc": return "externaldrive.fill.badge.icloud"
-    case "baidu": return "tray.full.fill"
-    case "ali": return "icloud.and.arrow.down.fill"
-    default: return "icloud"
-    }
+    MarcoCloudDriveCardMeta.meta(for: key).symbol
   }
 
   private func moveDrive(at index: Int, delta: Int) {
@@ -1323,27 +1311,55 @@ struct MarcoNetdiskPreferencesPane: View {
     MarcoNetdiskWebAuthWindow.present(drive: driveKey, urlString: url) { credential in
       guard let cred = credential, !cred.isEmpty else { return }
       Task { @MainActor in
-        _ = await store.saveNetdiskCredential(drive: driveKey, credential: cred)
+        let ok = await store.saveNetdiskCredential(drive: driveKey, credential: cred)
+        if ok {
+          _ = await store.syncNetdiskToAllSources()
+        }
       }
     }
   }
 
   var body: some View {
     Form {
-      Section("4K 网盘账号管理（已登录 \(store.loggedInNetdiskCount)/4）") {
-        ForEach(Self.defaultDrives, id: \.self) { driveKey in
+      Section("一键同步至全部片源配置中心（含多仓子仓）") {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("同步所有已配置网盘 Cookie / Token")
+              .font(.body.weight(.medium))
+            Text(
+              store.lastNetdiskSyncMessage.isEmpty
+                ? "自动将已登录的网盘凭据写入所有已添加片源、多仓子仓与本地脚本配置中心"
+                : store.lastNetdiskSyncMessage
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button {
+            Task { _ = await store.syncNetdiskToAllSources() }
+          } label: {
+            Text(store.isSyncingNetdisk ? "同步中…" : "一键同步全部源")
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(store.isSyncingNetdisk)
+        }
+      }
+
+      Section("4K 网盘账号管理（已配置 \(store.loggedInNetdiskCount)/\(Self.defaultDrives.count)）") {
+        ForEach(MarcoCloudDriveCardMeta.all) { meta in
+          let driveKey = meta.id
           let item = statusForDrive(driveKey)
           HStack(spacing: 12) {
-            Image(systemName: Self.symbolName(for: driveKey))
+            Image(systemName: meta.symbol)
               .font(.title3)
-              .foregroundStyle(item.loggedIn ? Color.accentColor : Color.secondary)
+              .foregroundStyle(item.loggedIn ? meta.accent : Color.secondary)
               .frame(width: 26)
 
             VStack(alignment: .leading, spacing: 2) {
               HStack(spacing: 6) {
-                Text(item.name.isEmpty ? Self.displayName(for: driveKey) : item.name)
+                Text(meta.name)
                   .font(.body.weight(.medium))
-                Text(item.loggedIn ? "已登录" : "未登录")
+                Text(item.loggedIn ? "已授权" : "未配置")
                   .font(.caption2.weight(.semibold))
                   .padding(.horizontal, 6)
                   .padding(.vertical, 2)
@@ -1353,30 +1369,30 @@ struct MarcoNetdiskPreferencesPane: View {
                   )
                   .foregroundStyle(item.loggedIn ? Color.green : Color.secondary)
               }
-              if !item.hint.isEmpty {
-                Text(item.hint)
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(1)
-              }
+              Text(item.hint.isEmpty ? meta.subtitle : item.hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
 
             Spacer()
 
-            Button("扫码登录") {
+            Button(meta.supportsQr ? "扫码 / 配置" : "配置 Cookie") {
               selectedQrDrive = driveKey
               showLocalNetdiskSheet = true
             }
             .controlSize(.small)
 
-            Button("网页登录") {
-              openWebAuth(for: driveKey)
+            if meta.supportsQr {
+              Button("网页登录") {
+                openWebAuth(for: driveKey)
+              }
+              .controlSize(.small)
+              .buttonStyle(.borderedProminent)
             }
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
 
             if item.loggedIn {
-              Button("退出", role: .destructive) {
+              Button("清除", role: .destructive) {
                 Task { await store.clearNetdiskCredential(drive: driveKey) }
               }
               .controlSize(.small)

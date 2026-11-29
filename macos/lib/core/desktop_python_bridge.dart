@@ -99,14 +99,27 @@ class DesktopPythonBridge implements PythonSourceChannel {
       if (file.existsSync()) return file.path;
     }
     final appDir = File(Platform.resolvedExecutable).parent.path;
+    final sep = Platform.pathSeparator;
     if (Platform.isWindows) {
-      final bundled = File('$appDir${Platform.pathSeparator}data'
-          '${Platform.pathSeparator}python${Platform.pathSeparator}python.exe');
+      final bundled = File('$appDir${sep}data${sep}python${sep}python.exe');
       if (bundled.existsSync()) return bundled.path;
+    } else if (Platform.isMacOS) {
+      final contentsDir = File(appDir).parent.path;
+      final macCandidates = <String>[
+        '$appDir${sep}data${sep}python${sep}bin${sep}python3',
+        '$contentsDir${sep}Frameworks${sep}python${sep}bin${sep}python3',
+        '$contentsDir${sep}Resources${sep}python${sep}bin${sep}python3',
+        '/opt/homebrew/bin/python3',
+        '/usr/local/bin/python3',
+        '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
+        '/Library/Developer/CommandLineTools/usr/bin/python3',
+        '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',
+      ];
+      for (final candidate in macCandidates) {
+        if (File(candidate).existsSync()) return candidate;
+      }
     } else {
-      final bundled = File('$appDir${Platform.pathSeparator}data'
-          '${Platform.pathSeparator}python${Platform.pathSeparator}bin'
-          '${Platform.pathSeparator}python3');
+      final bundled = File('$appDir${sep}data${sep}python${sep}bin${sep}python3');
       if (bundled.existsSync()) return bundled.path;
     }
     return null;
@@ -137,17 +150,19 @@ class DesktopPythonBridge implements PythonSourceChannel {
       if (packaged.existsSync()) return packaged.path;
     }
     final appDir = File(Platform.resolvedExecutable).parent.path;
+    final contentsDir = File(appDir).parent.path;
+    final sep = Platform.pathSeparator;
     final candidates = [
-      '$appDir${Platform.pathSeparator}data${Platform.pathSeparator}python'
-          '${Platform.pathSeparator}marco_host${Platform.pathSeparator}desktop_runner.py',
-      '$appDir${Platform.pathSeparator}data${Platform.pathSeparator}flutter_assets'
-          '${Platform.pathSeparator}assets${Platform.pathSeparator}python-host'
-          '${Platform.pathSeparator}desktop_runner.py',
-      '${Directory.current.path}${Platform.pathSeparator}assets'
-          '${Platform.pathSeparator}python-host${Platform.pathSeparator}desktop_runner.py',
-      '${Directory.current.path}${Platform.pathSeparator}flutter'
-          '${Platform.pathSeparator}assets${Platform.pathSeparator}python-host'
-          '${Platform.pathSeparator}desktop_runner.py',
+      '$appDir${sep}data${sep}python${sep}marco_host${sep}desktop_runner.py',
+      '$appDir${sep}data${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+      if (Platform.isMacOS) ...[
+        '$contentsDir${sep}Frameworks${sep}App.framework${sep}Resources${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+        '$contentsDir${sep}Resources${sep}flutter_assets${sep}assets${sep}python-host${sep}desktop_runner.py',
+        '$contentsDir${sep}Resources${sep}python-host${sep}desktop_runner.py',
+      ],
+      '${Directory.current.path}${sep}assets${sep}python-host${sep}desktop_runner.py',
+      '${Directory.current.path}${sep}macos${sep}assets${sep}python-host${sep}desktop_runner.py',
+      '${Directory.current.path}${sep}flutter${sep}assets${sep}python-host${sep}desktop_runner.py',
     ];
     for (final path in candidates) {
       final file = File(path);
@@ -175,11 +190,13 @@ class DesktopPythonBridge implements PythonSourceChannel {
   }) {
     final exe = resolvePythonExecutable(explicit: pythonExecutable);
     if (exe == null) {
-      return const PythonRuntimeStatus(
+      return PythonRuntimeStatus(
         ready: false,
         backend: 'unavailable',
         version: '',
-        reason: '未检测到内置 Python 3.11 运行时 (data/python/python.exe)',
+        reason: Platform.isMacOS
+            ? '未检测到 Python 3 运行时（可安装 Homebrew python3 或 Xcode CLT）'
+            : '未检测到内置 Python 3.11 运行时 (data/python/python.exe)',
       );
     }
     final runner = resolveRunnerScript(
@@ -201,7 +218,7 @@ class DesktopPythonBridge implements PythonSourceChannel {
     ).existsSync();
     return PythonRuntimeStatus(
       ready: true,
-      backend: 'cpython-3.11-desktop',
+      backend: Platform.isMacOS ? 'cpython-macos-desktop' : 'cpython-3.11-desktop',
       version: has311Dll ? '3.11' : '3.x',
       executablePath: exe,
       runnerPath: runner,
@@ -271,12 +288,27 @@ class DesktopPythonBridge implements PythonSourceChannel {
     final pyDir = File(pythonExe).parent.path;
     final sysRoot = Platform.environment['SystemRoot'];
     final winDir = Platform.environment['WINDIR'];
-    final temp = Platform.environment['TEMP'] ?? Platform.environment['TMP'];
+    final temp = Platform.environment['TEMP'] ??
+        Platform.environment['TMP'] ??
+        Platform.environment['TMPDIR'];
+    final home = Platform.environment['HOME'];
+    final sslCert = Platform.environment['SSL_CERT_FILE'];
+    final pathValue = Platform.isWindows
+        ? pyDir
+        : '$pyDir:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
     return <String, String>{
       if (sysRoot != null && sysRoot.isNotEmpty) 'SystemRoot': sysRoot,
       if (winDir != null && winDir.isNotEmpty) 'WINDIR': winDir,
-      if (temp != null && temp.isNotEmpty) ...{'TEMP': temp, 'TMP': temp},
-      'PATH': pyDir,
+      if (home != null && home.isNotEmpty) 'HOME': home,
+      if (sslCert != null && sslCert.isNotEmpty) 'SSL_CERT_FILE': sslCert,
+      if (temp != null && temp.isNotEmpty) ...{
+        'TEMP': temp,
+        'TMP': temp,
+        'TMPDIR': temp,
+      },
+      'PATH': pathValue,
+      'LANG': 'en_US.UTF-8',
+      'LC_ALL': 'en_US.UTF-8',
       'PYTHONUTF8': '1',
       'PYTHONIOENCODING': 'utf-8',
     };

@@ -46,7 +46,7 @@ import 'spider_plugin_registry.dart';
 import 'storage_service.dart';
 import 'subscription_refresh_service.dart';
 import 'subtitle_layout.dart';
-import '../ui/poster_image.dart' show PosterLoader;
+import '../ui/poster_image.dart' show EpisodeRealMeta, PosterLoader;
 
 typedef MacosCoreEventSink = void Function(String eventJson);
 typedef MacosCuratedModuleLoader = Future<List<CmsVideo>> Function(
@@ -638,6 +638,8 @@ class MacosHeadlessCoreBridge {
         return _rpcResolvePoster(args);
       case 'resolveHeroBackdrop':
         return _rpcResolveHeroBackdrop(args);
+      case 'fetchEpisodeMetadata':
+        return _rpcFetchEpisodeMetadata(args);
       case 'searchScrapeCandidates':
         return _rpcSearchScrapeCandidates(args);
       case 'saveScrapeOverride':
@@ -727,6 +729,8 @@ class MacosHeadlessCoreBridge {
         return _rpcNetdiskClearCredential(args);
       case 'netdiskSetOrder':
         return _rpcNetdiskSetOrder(args);
+      case 'netdiskSyncToAllSources':
+        return _rpcNetdiskSyncToAllSources();
       case 'quarkListOwned':
         return _rpcQuarkListOwned(args);
       case 'quarkResolveOwned':
@@ -982,6 +986,9 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('empty_config', '未解析到有效的配置订阅');
     }
     await storage.upsertSubscriptions(entries);
+    if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+      await storage.syncNetdiskCredentialsToAllSources();
+    }
     return _buildAppSnapshot();
   }
 
@@ -1149,6 +1156,9 @@ class MacosHeadlessCoreBridge {
       activeDepotName: updated.activeDepotName,
     );
     await storage.clearCachedSiteHomes(subscriptionId: owner.id);
+    if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+      await storage.syncNetdiskCredentialsToAllSources();
+    }
     return _buildAppSnapshot();
   }
 
@@ -1263,6 +1273,9 @@ class MacosHeadlessCoreBridge {
     }
 
     await storage.upsertSubscriptions(imported);
+    if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+      await storage.syncNetdiskCredentialsToAllSources();
+    }
     final summaryMsg = failedNames.isEmpty
         ? '已合并导入 ${imported.length} 个子仓库并自动分组'
         : '已合并 ${imported.length} 个子仓库（跳过 ${failedNames.length} 个失效仓：${failedNames.take(2).join("、")}）';
@@ -1524,7 +1537,8 @@ class MacosHeadlessCoreBridge {
     final poster = _str(args, 'poster').trim();
     final remarks = _str(args, 'remarks').trim();
     final resolveCurated = _bool(args, 'resolveCurated', false) ||
-        siteKey == CuratedDiscoveryService.sentinelSiteKey;
+        siteKey == CuratedDiscoveryService.sentinelSiteKey ||
+        videoId.startsWith('curated:');
 
     if (videoId.isEmpty && title.isEmpty) {
       throw const _RpcException('invalid_args', '缺少影片标识或标题');
@@ -2007,6 +2021,73 @@ class MacosHeadlessCoreBridge {
     }
     final saved = await _writePosterCacheBytes(cachedFile, bytes);
     return <String, dynamic>{'filePath': saved.path};
+  }
+
+  Future<Map<String, dynamic>> _rpcFetchEpisodeMetadata(
+    Map<String, dynamic> args,
+  ) async {
+    final title = _str(args, 'title').trim();
+    final year = _str(args, 'year').trim();
+    final episodeCount = _int(args, 'episodeCount', 0).clamp(0, 500);
+    if (title.isEmpty) {
+      return const <String, dynamic>{
+        'episodes': <Map<String, dynamic>>[],
+        'stills': <String>[],
+      };
+    }
+
+    Map<int, EpisodeRealMeta> metaMap = const {};
+    List<String> stills = const [];
+    await Future.wait<void>([
+      () async {
+        try {
+          metaMap = await PosterLoader.fetchSeriesEpisodeMetadata(
+            title,
+            year: year,
+          ).timeout(const Duration(seconds: 7));
+        } catch (_) {}
+      }(),
+      () async {
+        try {
+          stills = await PosterLoader.fetchSeriesEpisodeStills(
+            title,
+            year: year,
+          ).timeout(const Duration(seconds: 6));
+        } catch (_) {}
+      }(),
+    ]);
+
+    final maxNum = metaMap.keys.fold<int>(
+      episodeCount,
+      (prev, next) => next > prev ? next : prev,
+    );
+    final entries = <Map<String, dynamic>>[];
+    final numbers = <int>{...metaMap.keys};
+    if (stills.isNotEmpty && maxNum > 0) {
+      final cap = maxNum.clamp(0, 120);
+      for (var i = 1; i <= cap; i++) {
+        numbers.add(i);
+      }
+    }
+    final sortedNums = numbers.toList()..sort();
+    for (final num in sortedNums) {
+      final m = metaMap[num];
+      var cover = m?.coverUrl.trim() ?? '';
+      if (cover.isEmpty && stills.isNotEmpty) {
+        cover = stills[(num - 1) % stills.length];
+      }
+      entries.add(<String, dynamic>{
+        'episodeNumber': num,
+        'title': m?.title.trim() ?? '',
+        'summary': m?.summary.trim() ?? '',
+        'coverUrl': cover,
+      });
+    }
+
+    return <String, dynamic>{
+      'episodes': entries,
+      'stills': stills,
+    };
   }
 
   Future<Map<String, dynamic>> _rpcSearchScrapeCandidates(
@@ -3652,7 +3733,14 @@ class MacosHeadlessCoreBridge {
   String _normalizeNetdiskCredentialInput(String drive, String raw) {
     var cred = raw.trim();
     if (cred.isEmpty) return '';
-    if (drive == 'quark' || drive == 'uc' || drive == 'baidu') {
+    if (drive == 'quark' ||
+        drive == 'uc' ||
+        drive == 'baidu' ||
+        drive == 'pan115' ||
+        drive == 'thunder' ||
+        drive == 'tianyi' ||
+        drive == 'guangya' ||
+        drive == 'yidong') {
       return cred
           .replaceFirst(RegExp(r'^cookie\s*:\s*', caseSensitive: false), '')
           .trim();
@@ -3689,7 +3777,7 @@ class MacosHeadlessCoreBridge {
     if (drive.isEmpty) {
       throw const _RpcException('invalid_args', '缺少网盘类型 drive');
     }
-    if (!const {'quark', 'uc', 'baidu', 'ali'}.contains(drive)) {
+    if (!StorageService.allNetdiskDriveKeys.contains(drive)) {
       throw _RpcException('invalid_args', '不支持的网盘类型：$drive');
     }
     if (rawCredential.isEmpty) {
@@ -3736,6 +3824,17 @@ class MacosHeadlessCoreBridge {
             );
           }
           verified = normalized;
+          break;
+        case 'pan115':
+        case 'thunder':
+        case 'tianyi':
+        case 'guangya':
+        case 'yidong':
+        case 'pikpak':
+          verified = await _netdiskService.verifyWebAuthCredential(
+            drive,
+            normalized,
+          );
           break;
         default:
           throw _RpcException('invalid_args', '不支持的网盘类型：$drive');
@@ -3787,6 +3886,15 @@ class MacosHeadlessCoreBridge {
       await storage.setDriveOrder(order);
     }
     return <String, dynamic>{
+      'netdiskStatus': _serializeNetdiskStatus(),
+      'driveOrder': storage.driveOrder,
+    };
+  }
+
+  Future<Map<String, dynamic>> _rpcNetdiskSyncToAllSources() async {
+    final result = await storage.syncNetdiskCredentialsToAllSources();
+    return <String, dynamic>{
+      ...result,
       'netdiskStatus': _serializeNetdiskStatus(),
       'driveOrder': storage.driveOrder,
     };

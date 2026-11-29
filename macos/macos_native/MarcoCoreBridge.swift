@@ -242,16 +242,68 @@ final class MarcoPosterImageCache {
     inflight.removeAll()
   }
 
-  /// Extracts a vibrant atmospheric cinema color from a decoded poster/backdrop
-  /// for dynamic Hero & Detail ambient lighting.
+  func cachedDominantColor(for key: String) -> NSColor? {
+    colorCache.object(forKey: key as NSString)
+  }
+
+  /// Extracts a vibrant atmospheric cinema color off the main thread for silky 120fps scrolling.
+  func extractDominantColorAsync(for key: String, image: NSImage) async -> NSColor {
+    if let cached = colorCache.object(forKey: key as NSString) {
+      return cached
+    }
+    let fallback = NSColor(calibratedRed: 0.16, green: 0.24, blue: 0.42, alpha: 1.0)
+    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+      return fallback
+    }
+    let rgba: (r: CGFloat, g: CGFloat, b: CGFloat)? = await Task.detached(priority: .utility) {
+      Self.sampleDominantRgb(from: cgImage)
+    }.value
+    guard let rgb = rgba else {
+      return fallback
+    }
+    let baseColor = NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
+    var h: CGFloat = 0
+    var s: CGFloat = 0
+    var br: CGFloat = 0
+    var al: CGFloat = 1
+    baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
+    let tuned = NSColor(
+      calibratedHue: h,
+      saturation: min(0.84, max(0.36, s * 1.24)),
+      brightness: min(0.66, max(0.34, br * 1.08)),
+      alpha: 1.0
+    )
+    colorCache.setObject(tuned, forKey: key as NSString)
+    return tuned
+  }
+
+  /// Synchronous wrapper retained for compatibility; prefers cached color.
   func dominantColor(for key: String, image: NSImage) -> NSColor {
     if let cached = colorCache.object(forKey: key as NSString) {
       return cached
     }
-    let fallback = NSColor(calibratedRed: 0.16, green: 0.22, blue: 0.36, alpha: 1.0)
-    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    let fallback = NSColor(calibratedRed: 0.16, green: 0.24, blue: 0.42, alpha: 1.0)
+    guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+          let rgb = Self.sampleDominantRgb(from: cgImage) else {
       return fallback
     }
+    let baseColor = NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
+    var h: CGFloat = 0
+    var s: CGFloat = 0
+    var br: CGFloat = 0
+    var al: CGFloat = 1
+    baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
+    let tuned = NSColor(
+      calibratedHue: h,
+      saturation: min(0.84, max(0.36, s * 1.24)),
+      brightness: min(0.66, max(0.34, br * 1.08)),
+      alpha: 1.0
+    )
+    colorCache.setObject(tuned, forKey: key as NSString)
+    return tuned
+  }
+
+  private nonisolated static func sampleDominantRgb(from cgImage: CGImage) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
     let side = 8
     var pixels = [UInt8](repeating: 0, count: side * side * 4)
     let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -273,7 +325,7 @@ final class MarcoPosterImageCache {
       ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
       return true
     }
-    guard rendered else { return fallback }
+    guard rendered else { return nil }
 
     var weightedR: CGFloat = 0
     var weightedG: CGFloat = 0
@@ -290,7 +342,6 @@ final class MarcoPosterImageCache {
       let minC = min(r, min(g, b))
       let sat = maxC > 0.01 ? (maxC - minC) / maxC : 0
       let luma = 0.299 * r + 0.587 * g + 0.114 * b
-      // Favor rich mid-tone saturated cinema hues over pure black/white borders
       let lumaBias: CGFloat = (luma > 0.08 && luma < 0.88) ? 1.0 : 0.22
       let weight = (0.25 + sat * 1.85) * lumaBias * a
       weightedR += r * weight
@@ -299,26 +350,8 @@ final class MarcoPosterImageCache {
       totalWeight += weight
     }
 
-    guard totalWeight > 0.001 else { return fallback }
-    let baseColor = NSColor(
-      calibratedRed: weightedR / totalWeight,
-      green: weightedG / totalWeight,
-      blue: weightedB / totalWeight,
-      alpha: 1.0
-    )
-    var h: CGFloat = 0
-    var s: CGFloat = 0
-    var br: CGFloat = 0
-    var al: CGFloat = 1
-    baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
-    let tuned = NSColor(
-      calibratedHue: h,
-      saturation: min(0.86, max(0.38, s * 1.24)),
-      brightness: min(0.68, max(0.34, br * 1.08)),
-      alpha: 1.0
-    )
-    colorCache.setObject(tuned, forKey: key as NSString)
-    return tuned
+    guard totalWeight > 0.001 else { return nil }
+    return (weightedR / totalWeight, weightedG / totalWeight, weightedB / totalWeight)
   }
 
   private func sanitizeAndUpgradeRequest(
@@ -696,6 +729,11 @@ private struct MarcoBridgeScrapeCandidatesRes: Decodable {
   let candidates: [MarcoScrapeCandidate]
 }
 
+private struct MarcoBridgeEpisodeMetaRes: Decodable {
+  let episodes: [MarcoEpisodeMeta]
+  let stills: [String]?
+}
+
 // MARK: - Unified App Store
 
 @MainActor
@@ -713,6 +751,9 @@ final class MarcoAppStore: ObservableObject {
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
 
+  // Global Poster-Adaptive Ambient Glow (persists when mouse moves to blank space)
+  @Published var ambientGlowColor: Color = Color(red: 0.16, green: 0.25, blue: 0.44)
+
   // Navigation & Overlays
   @Published var selectedSection: MarcoSidebarSection = .discover
   @Published var presentedDetailTarget: DetailNavigationTarget?
@@ -723,6 +764,9 @@ final class MarcoAppStore: ObservableObject {
   @Published var showMultiDepotSheet = false
   @Published var multiDepotTargetSubId: String? = nil
   @Published var showNetdiskSheet = false
+  @Published var netdiskInitialDrive: String = ""
+  @Published var isSyncingNetdisk = false
+  @Published var lastNetdiskSyncMessage: String = ""
   @Published var showPrivacyPinSheet = false
   @Published var showUpdateSheet = false
   @Published var showAuthorContactSheet = false
@@ -748,7 +792,9 @@ final class MarcoAppStore: ObservableObject {
   @Published var downloads: [MarcoDownloadTask] = []
   @Published var searchHistory: [String] = []
   @Published var netdiskStatus: [MarcoNetdiskDriveStatus] = []
-  @Published var driveOrder: [String] = ["quark", "uc", "baidu", "ali"]
+  @Published var driveOrder: [String] = [
+    "quark", "uc", "baidu", "ali", "pan115", "thunder", "tianyi", "guangya", "yidong", "pikpak"
+  ]
   @Published var syncConfig = MarcoSyncConfig()
   @Published var danmuSettings = MarcoDanmuSettings()
   @Published var spiderStatus = MarcoSpiderStatus()
@@ -799,6 +845,8 @@ final class MarcoAppStore: ObservableObject {
   @Published var isLoadingDetail = false
   @Published var detailError: String?
   @Published var detailCast: [MarcoCastMember] = []
+  @Published var detailEpisodeMeta: [Int: MarcoEpisodeMeta] = [:]
+  @Published var isLoadingEpisodeMeta = false
 
   // Quark Owned Drive
   @Published var quarkFolderStack: [(id: String, name: String)] = [("0", "夸克网盘")]
@@ -1283,6 +1331,42 @@ final class MarcoAppStore: ObservableObject {
     Task { await loadDetail(for: target) }
   }
 
+  func updateAmbientGlow(_ color: Color) {
+    ambientGlowColor = color
+  }
+
+  func updateAmbientGlowFromPoster(
+    urlString: String,
+    title: String = "",
+    year: String = "",
+    preferHd: Bool = false,
+    isLandscape: Bool = false
+  ) {
+    let key = MarcoPosterImageCache.shared.cacheKey(
+      urlString: urlString,
+      title: title,
+      year: year,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    )
+    if let cachedCol = MarcoPosterImageCache.shared.cachedDominantColor(for: key) {
+      ambientGlowColor = Color(nsColor: cachedCol)
+      return
+    }
+    if let img = MarcoPosterImageCache.shared.cachedImage(
+      for: urlString,
+      title: title,
+      year: year,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    ) {
+      Task { @MainActor [weak self] in
+        let col = await MarcoPosterImageCache.shared.extractDominantColorAsync(for: key, image: img)
+        self?.ambientGlowColor = Color(nsColor: col)
+      }
+    }
+  }
+
   func loadDetail(for target: DetailNavigationTarget) async {
     detailLoadGen += 1
     let gen = detailLoadGen
@@ -1290,6 +1374,8 @@ final class MarcoAppStore: ObservableObject {
     detailError = nil
     detailPayload = nil
     detailCast = []
+    detailEpisodeMeta = [:]
+    isLoadingEpisodeMeta = false
     do {
       let payload: MarcoDetailPayload = try await bridge.call(
         "fetchDetail",
@@ -1299,24 +1385,62 @@ final class MarcoAppStore: ObservableObject {
           "title": target.title,
           "poster": target.poster,
           "remarks": target.remarks,
-          "resolveCurated": target.resolveCurated,
+          "resolveCurated": target.resolveCurated || target.videoId.hasPrefix("curated:"),
         ]
       )
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
       detailPayload = payload
+      isLoadingDetail = false
+
+      // Fetch cast avatars & per-episode real synopses/stills in parallel without blocking detail display
+      let resolvedTitle = payload.video.title.isEmpty ? target.title : payload.video.title
+      let resolvedYear = payload.video.year
+      let maxEpCount = payload.video.lines.map(\.episodes.count).max() ?? 0
+
       if !payload.video.actor.isEmpty {
-        if let castRes: MarcoBridgeCastRes = try? await bridge.call(
-          "fetchCastAvatars",
-          params: [
-            "title": payload.video.title,
-            "actorRaw": payload.video.actor,
-            "year": payload.video.year,
-          ]
-        ) {
-          guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
-          detailCast = castRes.cast
+        Task { @MainActor [weak self] in
+          guard let self = self else { return }
+          if let castRes: MarcoBridgeCastRes = try? await self.bridge.call(
+            "fetchCastAvatars",
+            params: [
+              "title": resolvedTitle,
+              "actorRaw": payload.video.actor,
+              "year": resolvedYear,
+            ]
+          ) {
+            guard gen == self.detailLoadGen, self.presentedDetailTarget?.id == target.id else { return }
+            self.detailCast = castRes.cast
+          }
         }
       }
+
+      if !resolvedTitle.isEmpty {
+        isLoadingEpisodeMeta = true
+        Task { @MainActor [weak self] in
+          guard let self = self else { return }
+          defer {
+            if gen == self.detailLoadGen {
+              self.isLoadingEpisodeMeta = false
+            }
+          }
+          if let metaRes: MarcoBridgeEpisodeMetaRes = try? await self.bridge.call(
+            "fetchEpisodeMetadata",
+            params: [
+              "title": resolvedTitle,
+              "year": resolvedYear,
+              "episodeCount": maxEpCount,
+            ]
+          ) {
+            guard gen == self.detailLoadGen, self.presentedDetailTarget?.id == target.id else { return }
+            var map: [Int: MarcoEpisodeMeta] = [:]
+            for item in metaRes.episodes where item.episodeNumber > 0 {
+              map[item.episodeNumber] = item
+            }
+            self.detailEpisodeMeta = map
+          }
+        }
+      }
+      return
     } catch {
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
       detailError = error.localizedDescription
@@ -2012,6 +2136,34 @@ final class MarcoAppStore: ObservableObject {
       netdiskStatus = res.netdiskStatus
       driveOrder = res.driveOrder
       showToast("已退出网盘账号")
+    }
+  }
+
+  func openNetdiskCenter(drive: String = "") {
+    netdiskInitialDrive = drive
+    showNetdiskSheet = true
+  }
+
+  func syncNetdiskToAllSources() async -> MarcoNetdiskSyncResult? {
+    guard !isSyncingNetdisk else { return nil }
+    isSyncingNetdisk = true
+    defer { isSyncingNetdisk = false }
+    do {
+      let res: MarcoNetdiskSyncResult = try await bridge.call("netdiskSyncToAllSources")
+      if !res.netdiskStatus.isEmpty {
+        netdiskStatus = res.netdiskStatus
+      }
+      if !res.driveOrder.isEmpty {
+        driveOrder = res.driveOrder
+      }
+      lastNetdiskSyncMessage = res.message
+      showToast(res.message, isError: res.syncedDriveCount == 0)
+      return res
+    } catch {
+      let msg = "同步网盘 Cookie 失败：\(error.localizedDescription)"
+      lastNetdiskSyncMessage = msg
+      showToast(msg, isError: true)
+      return nil
     }
   }
 

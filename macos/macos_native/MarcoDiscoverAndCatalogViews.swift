@@ -20,7 +20,6 @@ private struct MarcoHeroShowcaseEntry: Identifiable, Equatable {
 @MainActor
 struct MarcoDiscoverView: View {
   @ObservedObject var store: MarcoAppStore
-  @State private var heroAmbientColor: Color = Color(red: 0.16, green: 0.24, blue: 0.42)
 
   private var showcaseEntries: [MarcoHeroShowcaseEntry] {
     var result: [MarcoHeroShowcaseEntry] = []
@@ -63,52 +62,34 @@ struct MarcoDiscoverView: View {
       MarcoFirstRunWelcomeView(store: store)
     } else {
       ScrollView(.vertical, showsIndicators: false) {
-        ZStack(alignment: .top) {
-          // Ambient color bleed from active Hero artwork into the page canvas
-          RadialGradient(
-            colors: [
-              heroAmbientColor.opacity(0.32),
-              heroAmbientColor.opacity(0.10),
-              Color.clear,
-            ],
-            center: .top,
-            startRadius: 40,
-            endRadius: 760
-          )
-          .frame(height: 820)
-          .allowsHitTesting(false)
-          .animation(.easeInOut(duration: 0.65), value: heroAmbientColor)
+        LazyVStack(alignment: .leading, spacing: 26) {
+          if store.settings.showHeroBanner, !showcaseEntries.isEmpty {
+            MarcoImmersiveHeroStage(
+              store: store,
+              entries: showcaseEntries
+            )
+          } else {
+            Spacer()
+              .frame(height: MarcoCinemaMetrics.topBarClearance)
+          }
 
-          LazyVStack(alignment: .leading, spacing: 26) {
-            if store.settings.showHeroBanner, !showcaseEntries.isEmpty {
-              MarcoImmersiveHeroStage(
-                store: store,
-                entries: showcaseEntries,
-                ambientColor: $heroAmbientColor
-              )
-            } else {
-              Spacer()
-                .frame(height: MarcoCinemaMetrics.topBarClearance)
-            }
+          if store.settings.showContinueWatching && !store.history.isEmpty {
+            MarcoContinueWatchingShelf(store: store)
+          }
 
-            if store.settings.showContinueWatching && !store.history.isEmpty {
-              MarcoContinueWatchingShelf(store: store)
-            }
-
-            if store.settings.showCuratedDiscovery && !store.curatedModules.isEmpty {
-              ForEach(store.curatedModules) { module in
-                if !module.videos.isEmpty {
-                  MarcoCuratedShelfView(store: store, module: module)
-                }
+          if store.settings.showCuratedDiscovery && !store.curatedModules.isEmpty {
+            ForEach(store.curatedModules) { module in
+              if !module.videos.isEmpty {
+                MarcoCuratedShelfView(store: store, module: module)
               }
             }
-
-            activeSourceCatalogSection
-              .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-              .padding(.top, 6)
           }
-          .padding(.bottom, 48)
+
+          activeSourceCatalogSection
+            .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+            .padding(.top, 6)
         }
+        .padding(.bottom, 48)
       }
       .ignoresSafeArea(.container, edges: .top)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -235,11 +216,11 @@ struct MarcoDiscoverView: View {
 private struct MarcoImmersiveHeroStage: View {
   @ObservedObject var store: MarcoAppStore
   let entries: [MarcoHeroShowcaseEntry]
-  @Binding var ambientColor: Color
 
   @Environment(\.colorScheme) private var colorScheme
   @State private var activeIndex: Int = 0
   @State private var isHoveringStage = false
+  @State private var heroIsPortraitOnly = false
   @State private var playBtnHovered = false
   @State private var favBtnHovered = false
   @State private var searchBtnHovered = false
@@ -284,7 +265,18 @@ private struct MarcoImmersiveHeroStage: View {
 
   var body: some View {
     ZStack(alignment: .bottomLeading) {
-      // Full-bleed 16:9 HD Landscape Backdrop
+      // Soft atmospheric header backdrop above the framed artwork so the top bar blends seamlessly
+      LinearGradient(
+        colors: [
+          store.ambientGlowColor.opacity(0.45),
+          Color.black.opacity(0.60),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+      .allowsHitTesting(false)
+
+      // Shifted downward below the 64pt floating top bar so heads & key artwork are never cut off!
       MarcoPosterImageView(
         urlString: current.video.poster,
         headers: current.video.posterHeaders,
@@ -295,22 +287,41 @@ private struct MarcoImmersiveHeroStage: View {
         preferHd: true,
         isLandscape: true,
         cornerRadius: 0,
+        alignment: .top,
+        smartHeroFraming: true,
         onDominantColor: { detected in
-          ambientColor = detected
+          store.updateAmbientGlow(detected)
+        },
+        onImageAspectKnown: { isPortrait in
+          heroIsPortraitOnly = isPortrait
         }
       )
       .id(current.id)
-      .scaleEffect(isHoveringStage ? 1.035 : 1.01)
-      .animation(.easeOut(duration: 1.1), value: isHoveringStage)
-      .animation(.easeInOut(duration: 0.45), value: current.id)
+      .padding(.top, 64)
+      .mask(
+        LinearGradient(
+          stops: [
+            .init(color: .clear, location: 0.0),
+            .init(color: .black.opacity(0.75), location: 0.14),
+            .init(color: .black, location: 0.24),
+            .init(color: .black, location: 0.88),
+            .init(color: .clear, location: 1.0),
+          ],
+          startPoint: .top,
+          endPoint: .bottom
+        )
+      )
+      .scaleEffect(isHoveringStage ? 1.025 : 1.0)
+      .animation(.easeOut(duration: 0.9), value: isHoveringStage)
+      .animation(.easeInOut(duration: 0.42), value: current.id)
 
       // Multi-directional cinema lighting & canvas fade scrims
       LinearGradient(
         colors: [
           Color.black.opacity(0.84),
-          Color.black.opacity(0.54),
-          Color.black.opacity(0.18),
-          Color.black.opacity(0.28),
+          Color.black.opacity(0.50),
+          Color.black.opacity(0.14),
+          Color.black.opacity(0.24),
         ],
         startPoint: .leading,
         endPoint: .trailing
@@ -319,9 +330,9 @@ private struct MarcoImmersiveHeroStage: View {
 
       LinearGradient(
         colors: [
-          Color.black.opacity(0.42),
+          Color.black.opacity(0.32),
           Color.clear,
-          Color.black.opacity(0.55),
+          Color.black.opacity(0.52),
           canvasFadeBottomColor,
         ],
         startPoint: .top,
@@ -475,15 +486,37 @@ private struct MarcoImmersiveHeroStage: View {
 
         Spacer(minLength: 20)
 
-        if entries.count > 1 {
-          showcaseCarouselStrip
+        VStack(alignment: .trailing, spacing: 14) {
+          if heroIsPortraitOnly {
+            // When only a vertical poster exists, showcase it uncropped cleanly below the top bar
+            MarcoPosterImageView(
+              urlString: current.video.poster,
+              headers: current.video.posterHeaders,
+              title: current.video.title,
+              year: current.video.year,
+              videoId: current.video.id,
+              siteKey: current.video.siteKey,
+              preferHd: true,
+              cornerRadius: 16
+            )
+            .frame(width: 176, height: 254)
+            .overlay(
+              RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0)
+            )
+            .shadow(color: .black.opacity(0.55), radius: 24, y: 12)
+          }
+
+          if entries.count > 1 {
+            showcaseCarouselStrip
+          }
         }
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
       .padding(.top, 96)
-      .padding(.bottom, 30)
+      .padding(.bottom, 34)
     }
-    .frame(height: 500)
+    .frame(height: 560)
     .clipped()
     .onHover { isHoveringStage = $0 }
     .onReceive(rotationTimer) { _ in
@@ -695,7 +728,7 @@ private struct MarcoContinueWatchingShelf: View {
       ScrollView(.horizontal, showsIndicators: false) {
         LazyHStack(spacing: 16) {
           ForEach(Array(store.history.prefix(12).enumerated()), id: \.offset) { _, item in
-            MarcoContinueWatchingCard(item: item) {
+            MarcoContinueWatchingCard(store: store, item: item) {
               store.openDetailFromHistory(item)
             } onRemove: {
               Task { await store.removeHistoryItem(item) }
@@ -712,11 +745,14 @@ private struct MarcoContinueWatchingShelf: View {
 
 @MainActor
 private struct MarcoContinueWatchingCard: View {
+  @ObservedObject var store: MarcoAppStore
   let item: MarcoHistoryItem
   let onTap: () -> Void
   let onRemove: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
+  @State private var cardAccent: Color? = nil
 
   var body: some View {
     Button(action: onTap) {
@@ -727,13 +763,19 @@ private struct MarcoContinueWatchingCard: View {
             title: item.title,
             videoId: item.videoId,
             siteKey: item.site,
-            cornerRadius: 10
+            cornerRadius: 10,
+            onDominantColor: { detected in
+              cardAccent = detected
+              if isHovered {
+                store.updateAmbientGlow(detected)
+              }
+            }
           )
           .frame(width: 72, height: 102)
 
           if isHovered {
             Circle()
-              .fill(.ultraThinMaterial)
+              .fill(Color.black.opacity(0.62))
               .frame(width: 30, height: 30)
               .overlay(
                 Image(systemName: "play.fill")
@@ -759,22 +801,20 @@ private struct MarcoContinueWatchingCard: View {
           Spacer(minLength: 4)
 
           VStack(alignment: .leading, spacing: 5) {
-            GeometryReader { barGeo in
-              ZStack(alignment: .leading) {
-                Capsule()
-                  .fill(Color.primary.opacity(0.14))
-                Capsule()
-                  .fill(
-                    LinearGradient(
-                      colors: [Color.cyan, Color.blue],
-                      startPoint: .leading,
-                      endPoint: .trailing
-                    )
+            ZStack(alignment: .leading) {
+              Capsule()
+                .fill(Color.primary.opacity(0.14))
+              Capsule()
+                .fill(
+                  LinearGradient(
+                    colors: [Color.cyan, Color.blue],
+                    startPoint: .leading,
+                    endPoint: .trailing
                   )
-                  .frame(width: max(6, barGeo.size.width * CGFloat(item.progressFraction)))
-              }
+                )
+                .frame(width: max(6, 174 * CGFloat(item.progressFraction)))
             }
-            .frame(height: 4)
+            .frame(width: 174, height: 4)
 
             HStack(spacing: 4) {
               Text(MarcoFormatters.duration(Double(item.positionMs) / 1000.0))
@@ -791,34 +831,41 @@ private struct MarcoContinueWatchingCard: View {
       }
       .padding(12)
       .frame(width: 284, height: 126)
-      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+      .background(
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered ? 0.11 : 0.065)
+              : Color.black.opacity(isHovered ? 0.08 : 0.045)
+          )
+      )
       .overlay(
         RoundedRectangle(cornerRadius: 16, style: .continuous)
           .strokeBorder(
-            LinearGradient(
-              colors: [
-                Color.white.opacity(isHovered ? 0.38 : 0.14),
-                Color.white.opacity(isHovered ? 0.12 : 0.04),
-              ],
-              startPoint: .topLeading,
-              endPoint: .bottomTrailing
-            ),
+            Color.white.opacity(isHovered ? 0.34 : 0.12),
             lineWidth: isHovered ? 1.1 : 0.8
           )
       )
       .shadow(
-        color: .black.opacity(isHovered ? 0.38 : 0.18),
-        radius: isHovered ? 16 : 7,
-        y: isHovered ? 10 : 4
+        color: .black.opacity(isHovered ? 0.34 : 0.14),
+        radius: isHovered ? 14 : 6,
+        y: isHovered ? 8 : 3
       )
-      .scaleEffect(isHovered ? 1.035 : 1.0)
-      .offset(y: isHovered ? -5 : 0)
+      .scaleEffect(isHovered ? 1.03 : 1.0)
+      .offset(y: isHovered ? -4 : 0)
     }
     .buttonStyle(.plain)
     .zIndex(isHovered ? 20 : 0)
     .onHover { hovering in
-      withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
+      withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
         isHovered = hovering
+      }
+      if hovering {
+        if let col = cardAccent {
+          store.updateAmbientGlow(col)
+        } else {
+          store.updateAmbientGlowFromPoster(urlString: item.poster, title: item.title)
+        }
       }
     }
     .contextMenu {
@@ -845,16 +892,16 @@ private struct MarcoShelfArrowButton: View {
         .font(.system(size: 11, weight: .bold))
         .foregroundStyle(isHovered ? Color.primary : Color.secondary)
         .frame(width: 28, height: 28)
-        .background(.ultraThinMaterial, in: Circle())
+        .background(Color.primary.opacity(isHovered ? 0.14 : 0.08), in: Circle())
         .overlay(
           Circle()
-            .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.12), lineWidth: 0.8)
+            .strokeBorder(Color.white.opacity(isHovered ? 0.28 : 0.10), lineWidth: 0.8)
         )
-        .scaleEffect(isHovered ? 1.08 : 1.0)
+        .scaleEffect(isHovered ? 1.06 : 1.0)
     }
     .buttonStyle(.plain)
     .onHover { isHovered = $0 }
-    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
+    .animation(.spring(response: 0.20, dampingFraction: 0.80), value: isHovered)
   }
 }
 
@@ -871,16 +918,16 @@ private struct MarcoQuickCategoryCapsule: View {
         .foregroundStyle(isHovered ? Color.primary : Color.secondary)
         .padding(.horizontal, 14)
         .padding(.vertical, 6.5)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(Color.primary.opacity(isHovered ? 0.14 : 0.075), in: Capsule())
         .overlay(
           Capsule()
-            .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.12), lineWidth: 0.8)
+            .strokeBorder(Color.white.opacity(isHovered ? 0.28 : 0.10), lineWidth: 0.8)
         )
-        .scaleEffect(isHovered ? 1.04 : 1.0)
+        .scaleEffect(isHovered ? 1.03 : 1.0)
     }
     .buttonStyle(.plain)
     .onHover { isHovered = $0 }
-    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
+    .animation(.spring(response: 0.20, dampingFraction: 0.80), value: isHovered)
   }
 }
 
@@ -1079,8 +1126,8 @@ struct MarcoCategoriesView: View {
                         .matchedGeometryEffect(id: "marcoActiveCategoryPill", in: categoryPillNamespace)
                     } else {
                       Capsule()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+                        .fill(Color.primary.opacity(0.075))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.11), lineWidth: 0.8))
                     }
                   }
               }

@@ -107,7 +107,26 @@ class StorageService {
   static const String keyUcCookie = 'netdisk_uc_cookie';
   static const String keyBaiduCookie = 'netdisk_baidu_cookie';
   static const String keyAliToken = 'netdisk_ali_token';
+  static const String keyPan115Cookie = 'netdisk_pan115_cookie';
+  static const String keyThunderCookie = 'netdisk_thunder_cookie';
+  static const String keyTianyiCookie = 'netdisk_tianyi_cookie';
+  static const String keyGuangyaCookie = 'netdisk_guangya_cookie';
+  static const String keyYidongCookie = 'netdisk_yidong_cookie';
+  static const String keyPikpakToken = 'netdisk_pikpak_token';
+  static const String keySyncedNetdiskConfigJson = 'netdisk_synced_config_json';
   static const String keyDriveOrder = 'netdisk_drive_order';
+  static const List<String> allNetdiskDriveKeys = <String>[
+    'quark',
+    'uc',
+    'baidu',
+    'ali',
+    'pan115',
+    'thunder',
+    'tianyi',
+    'guangya',
+    'yidong',
+    'pikpak',
+  ];
   static const String keyDepots = 'saved_depots';
   static const String keyActiveDepotName = 'active_depot_name';
   static const String keySubscriptions = 'saved_subscriptions';
@@ -626,6 +645,12 @@ class StorageService {
       keyUcCookie,
       keyBaiduCookie,
       keyAliToken,
+      keyPan115Cookie,
+      keyThunderCookie,
+      keyTianyiCookie,
+      keyGuangyaCookie,
+      keyYidongCookie,
+      keyPikpakToken,
       keySpiderGatewayToken,
     ]) {
       if (_prefs.containsKey(key)) {
@@ -1063,8 +1088,22 @@ class StorageService {
       _credentialCache[keyBaiduCookie] ?? _prefs.getString(keyBaiduCookie) ?? '';
   String get aliToken =>
       _credentialCache[keyAliToken] ?? _prefs.getString(keyAliToken) ?? '';
+  String get pan115Cookie =>
+      _credentialCache[keyPan115Cookie] ?? _prefs.getString(keyPan115Cookie) ?? '';
+  String get thunderCookie =>
+      _credentialCache[keyThunderCookie] ?? _prefs.getString(keyThunderCookie) ?? '';
+  String get tianyiCookie =>
+      _credentialCache[keyTianyiCookie] ?? _prefs.getString(keyTianyiCookie) ?? '';
+  String get guangyaCookie =>
+      _credentialCache[keyGuangyaCookie] ?? _prefs.getString(keyGuangyaCookie) ?? '';
+  String get yidongCookie =>
+      _credentialCache[keyYidongCookie] ?? _prefs.getString(keyYidongCookie) ?? '';
+  String get pikpakToken =>
+      _credentialCache[keyPikpakToken] ?? _prefs.getString(keyPikpakToken) ?? '';
+  String get syncedNetdiskConfigJson =>
+      _prefs.getString(keySyncedNetdiskConfigJson) ?? '';
   List<String> get driveOrder {
-    const defaults = ['quark', 'uc', 'baidu', 'ali'];
+    const defaults = allNetdiskDriveKeys;
     final raw = _prefs.getStringList(keyDriveOrder);
     if (raw == null || raw.isEmpty) return defaults;
     final out = <String>[
@@ -3080,7 +3119,16 @@ class StorageService {
           n.contains('baidu') ||
           n.contains('阿狸') ||
           n.contains('阿里') ||
-          n.contains('ali');
+          n.contains('ali') ||
+          n.contains('115') ||
+          n.contains('迅雷') ||
+          n.contains('thunder') ||
+          n.contains('天翼') ||
+          n.contains('189') ||
+          n.contains('光鸭') ||
+          n.contains('移动') ||
+          n.contains('139') ||
+          n.contains('pikpak');
     }
     bool matchesDrive(String lineName, String drive) {
       final n = lineName.toLowerCase();
@@ -3089,6 +3137,12 @@ class StorageService {
         'uc' => n.contains('优') || RegExp(r'(^|[^a-z])uc([^a-z]|$)').hasMatch(n),
         'baidu' => n.contains('百度') || n.contains('baidu') || n.contains('嘟'),
         'ali' => n.contains('阿') || n.contains('ali'),
+        'pan115' => n.contains('115'),
+        'thunder' => n.contains('迅雷') || n.contains('thunder') || n.contains('xunlei'),
+        'tianyi' => n.contains('天翼') || n.contains('189') || n.contains('tianyi'),
+        'guangya' => n.contains('光鸭') || n.contains('guangya'),
+        'yidong' => n.contains('移动') || n.contains('139') || n.contains('yidong'),
+        'pikpak' => n.contains('pikpak'),
         _ => false,
       };
     }
@@ -3143,6 +3197,18 @@ class StorageService {
         return baiduCookie;
       case 'ali':
         return aliToken;
+      case 'pan115':
+        return pan115Cookie;
+      case 'thunder':
+        return thunderCookie;
+      case 'tianyi':
+        return tianyiCookie;
+      case 'guangya':
+        return guangyaCookie;
+      case 'yidong':
+        return yidongCookie;
+      case 'pikpak':
+        return pikpakToken;
       default:
         return '';
     }
@@ -3176,11 +3242,274 @@ class StorageService {
       case 'ali':
         await _writeSecret(keyAliToken, trimmed);
         break;
+      case 'pan115':
+        await _writeSecret(keyPan115Cookie, trimmed);
+        break;
+      case 'thunder':
+        await _writeSecret(keyThunderCookie, trimmed);
+        break;
+      case 'tianyi':
+        await _writeSecret(keyTianyiCookie, trimmed);
+        break;
+      case 'guangya':
+        await _writeSecret(keyGuangyaCookie, trimmed);
+        break;
+      case 'yidong':
+        await _writeSecret(keyYidongCookie, trimmed);
+        break;
+      case 'pikpak':
+        await _writeSecret(keyPikpakToken, trimmed);
+        break;
     }
     unawaited(CatPawHost.instance.syncNetdiskConfig());
   }
+
+  /// Collects all currently configured netdisk credentials as a clean map.
+  Map<String, String> getConfiguredNetdiskCredentials() {
+    final map = <String, String>{};
+    for (final key in allNetdiskDriveKeys) {
+      if (!isNetdiskLoggedIn(key)) continue;
+      if (key == 'quark') {
+        final cookie =
+            QuarkAccountSession.tryParseCredential(quarkCookie)?.cookie ??
+                quarkCookie.trim();
+        if (cookie.isNotEmpty) map['quark'] = cookie;
+      } else {
+        final raw = getNetdiskCred(key).trim();
+        if (raw.isNotEmpty) map[key] = raw;
+      }
+    }
+    return map;
+  }
+
+  /// Synchronizes all configured cloud drive cookies/tokens to:
+  /// 1. Local CatPaw / spider config (`wexfnwconfig.json` & all state dirs)
+  /// 2. Every saved subscription & multi-depot sub-depot config center
+  /// 3. Active merged rawConfig + runtime shared snapshot (`keySyncedNetdiskConfigJson`)
+  Future<Map<String, dynamic>> syncNetdiskCredentialsToAllSources() async {
+    final creds = getConfiguredNetdiskCredentials();
+    final syncedDriveCount = creds.length;
+
+    final flatTokens = <String, String>{
+      if ((creds['quark'] ?? '').isNotEmpty) ...{
+        'quark_cookie': creds['quark']!,
+        'quark': creds['quark']!,
+      },
+      if ((creds['uc'] ?? '').isNotEmpty) ...{
+        'uc_cookie': creds['uc']!,
+        'uc': creds['uc']!,
+      },
+      if ((creds['baidu'] ?? '').isNotEmpty) ...{
+        'baidu_cookie': creds['baidu']!,
+        'baidu': creds['baidu']!,
+      },
+      if ((creds['ali'] ?? '').isNotEmpty) ...{
+        'ali_token': creds['ali']!,
+        'token': creds['ali']!,
+        'ali': creds['ali']!,
+      },
+      if ((creds['pan115'] ?? '').isNotEmpty) ...{
+        'pan115_cookie': creds['pan115']!,
+        '115_cookie': creds['pan115']!,
+        'pan115': creds['pan115']!,
+      },
+      if ((creds['thunder'] ?? '').isNotEmpty) ...{
+        'thunder_cookie': creds['thunder']!,
+        'xunlei_cookie': creds['thunder']!,
+        'thunder': creds['thunder']!,
+      },
+      if ((creds['tianyi'] ?? '').isNotEmpty) ...{
+        'tianyi_cookie': creds['tianyi']!,
+        'cloud189_cookie': creds['tianyi']!,
+        'tianyi': creds['tianyi']!,
+      },
+      if ((creds['guangya'] ?? '').isNotEmpty) ...{
+        'guangya_cookie': creds['guangya']!,
+        'guangya': creds['guangya']!,
+      },
+      if ((creds['yidong'] ?? '').isNotEmpty) ...{
+        'yidong_cookie': creds['yidong']!,
+        '139_cookie': creds['yidong']!,
+        'yidong': creds['yidong']!,
+      },
+      if ((creds['pikpak'] ?? '').isNotEmpty) ...{
+        'pikpak_token': creds['pikpak']!,
+        'pikpak': creds['pikpak']!,
+      },
+    };
+
+    final panPayload = <String, dynamic>{
+      'pan': <String, dynamic>{
+        for (final entry in creds.entries)
+          entry.key: entry.key == 'ali' || entry.key == 'pikpak'
+              ? <String, String>{'token': entry.value}
+              : <String, String>{'cookie': entry.value},
+        'order': driveOrder,
+      },
+      ...flatTokens,
+    };
+
+    await _prefs.setString(keySyncedNetdiskConfigJson, jsonEncode(panPayload));
+    await CatPawHost.instance.syncNetdiskConfig();
+
+    int patchConfigMap(Map<String, dynamic> target) {
+      var patched = 0;
+      void mergeIntoJsonMap(Map<String, dynamic> obj, {bool forceInject = false}) {
+        bool touched = false;
+        for (final entry in flatTokens.entries) {
+          if (forceInject || obj.containsKey(entry.key)) {
+            obj[entry.key] = entry.value;
+            touched = true;
+          }
+        }
+        final existingPan = obj['pan'];
+        if (existingPan is Map) {
+          final panMap = Map<String, dynamic>.from(existingPan);
+          for (final entry in creds.entries) {
+            panMap[entry.key] = entry.key == 'ali' || entry.key == 'pikpak'
+                ? <String, String>{'token': entry.value}
+                : <String, String>{'cookie': entry.value};
+          }
+          panMap['order'] = driveOrder;
+          obj['pan'] = panMap;
+          touched = true;
+        }
+        if (touched) patched++;
+      }
+
+      if (target['commonConfig'] is Map) {
+        final cc = Map<String, dynamic>.from(target['commonConfig'] as Map);
+        mergeIntoJsonMap(cc, forceInject: true);
+        target['commonConfig'] = cc;
+      } else if (creds.isNotEmpty) {
+        target['commonConfig'] = <String, dynamic>{...flatTokens};
+        patched++;
+      }
+      if (target['pan'] is Map) {
+        mergeIntoJsonMap(target);
+      }
+
+      final sites = target['sites'];
+      if (sites is List) {
+        for (var i = 0; i < sites.length; i++) {
+          final item = sites[i];
+          if (item is! Map) continue;
+          final siteMap = Map<String, dynamic>.from(item);
+          final api = (siteMap['api'] ?? '').toString().toLowerCase();
+          final name = (siteMap['name'] ?? '').toString().toLowerCase();
+          final key = (siteMap['key'] ?? '').toString().toLowerCase();
+          final isConfigCenter = api.contains('config') ||
+              api.contains('mydrive') ||
+              api.contains('pan') ||
+              api.contains('wogg') ||
+              key.contains('config') ||
+              key.contains('mydrive') ||
+              name.contains('配置') ||
+              name.contains('网盘') ||
+              name.contains('云盘');
+          final rawExt = siteMap['ext'];
+          if (rawExt is Map) {
+            final extMap = Map<String, dynamic>.from(rawExt);
+            mergeIntoJsonMap(extMap, forceInject: isConfigCenter);
+            siteMap['ext'] = extMap;
+            sites[i] = siteMap;
+          } else if (rawExt is String && rawExt.trim().startsWith('{')) {
+            try {
+              final decoded = jsonDecode(CmsParser.stripJsonComments(rawExt));
+              if (decoded is Map) {
+                final extMap = Map<String, dynamic>.from(decoded);
+                mergeIntoJsonMap(extMap, forceInject: isConfigCenter);
+                siteMap['ext'] = jsonEncode(extMap);
+                sites[i] = siteMap;
+              }
+            } catch (_) {}
+          } else if (isConfigCenter &&
+              (rawExt == null || rawExt.toString().trim().isEmpty) &&
+              creds.isNotEmpty) {
+            siteMap['ext'] = jsonEncode(panPayload);
+            sites[i] = siteMap;
+            patched++;
+          }
+        }
+      }
+      return patched;
+    }
+
+    int syncedSubscriptions = 0;
+    int syncedDepots = 0;
+    int syncedSites = 0;
+
+    final subs = getSubscriptions();
+    if (subs.isNotEmpty) {
+      final updatedSubs = <SubscriptionEntry>[];
+      var anySubChanged = false;
+      for (final sub in subs) {
+        syncedDepots += sub.depots.length;
+        final trimmedRaw = sub.rawContent.trim();
+        if (trimmedRaw.startsWith('{')) {
+          try {
+            final decoded = jsonDecode(CmsParser.stripJsonComments(trimmedRaw));
+            if (decoded is Map) {
+              final map = Map<String, dynamic>.from(decoded);
+              final siteChanges = patchConfigMap(map);
+              final siteCount = (map['sites'] is List) ? (map['sites'] as List).length : 0;
+              syncedSites += siteChanges > 0 ? siteChanges : siteCount;
+              syncedSubscriptions++;
+              updatedSubs.add(sub.copyWith(rawContent: jsonEncode(map)));
+              anySubChanged = true;
+              continue;
+            }
+          } catch (_) {}
+        }
+        if (sub.depots.isNotEmpty || sub.siteCount > 0) {
+          syncedSubscriptions++;
+          syncedSites += sub.siteCount;
+        }
+        updatedSubs.add(sub);
+      }
+      if (anySubChanged) {
+        await saveSubscriptions(updatedSubs);
+      }
+    }
+
+    final savedDepots = getSavedDepots();
+    if (savedDepots.length > syncedDepots) {
+      syncedDepots = savedDepots.length;
+    }
+
+    final activeRaw = rawConfig.trim();
+    if (activeRaw.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(CmsParser.stripJsonComments(activeRaw));
+        if (decoded is Map) {
+          final map = Map<String, dynamic>.from(decoded);
+          final patched = patchConfigMap(map);
+          if (patched > 0) {
+            await _prefs.setString(keyRawConfig, jsonEncode(map));
+          }
+        }
+      } catch (_) {}
+    }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final message = syncedDriveCount == 0
+        ? '当前尚未登录任何网盘账号，请先在下方卡片中配置至少一个网盘 Cookie / Token。'
+        : '已将 $syncedDriveCount 个网盘凭据一键同步至 $syncedSubscriptions 个片源配置中心（覆盖 $syncedDepots 个多仓子仓与本地脚本配置）';
+
+    return <String, dynamic>{
+      'syncedDriveCount': syncedDriveCount,
+      'syncedSubscriptionCount': syncedSubscriptions,
+      'syncedDepotCount': syncedDepots,
+      'syncedSiteCount': syncedSites,
+      'syncedDrives': creds.keys.toList(growable: false),
+      'syncedAtMs': nowMs,
+      'message': message,
+    };
+  }
+
   Future<void> setDriveOrder(List<String> order) async {
     await _prefs.setStringList(keyDriveOrder, order);
+    unawaited(CatPawHost.instance.syncNetdiskConfig());
   }
   Set<String> _privateSiteKeySet() {
     if (_cachedPrivateKeys != null) return _cachedPrivateKeys!;

@@ -637,6 +637,12 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     case "ali": return "阿里云盘登录授权"
     case "quark": return "夸克网盘登录授权"
     case "uc": return "UC 网盘登录授权"
+    case "pan115": return "115 网盘网页登录"
+    case "thunder": return "迅雷云盘网页登录"
+    case "tianyi": return "天翼云盘网页登录"
+    case "guangya": return "光鸭网盘网页登录"
+    case "yidong": return "移动云盘网页登录"
+    case "pikpak": return "PikPak 网页登录"
     default: return "网盘账号授权"
     }
   }
@@ -652,7 +658,7 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     case "uc":
       return "请在下方登录 UC 网盘，登录完成后将自动同步账号凭据"
     default:
-      return "登录完成后将自动同步网盘状态并关闭窗口"
+      return "在下方网页完成登录后，点击右侧「提取 Cookie」即可保存并同步至全部片源"
     }
   }
 
@@ -684,6 +690,13 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     label.textColor = .secondaryLabelColor
     self.hintLabel = label
 
+    let captureBtn = NSButton(title: "提取 Cookie", target: self, action: #selector(captureAllCookiesTapped))
+    captureBtn.translatesAutoresizingMaskIntoConstraints = false
+    captureBtn.bezelStyle = .rounded
+    captureBtn.controlSize = .small
+    let showCaptureBtn = !["quark", "uc", "baidu", "ali"].contains(driveKey)
+    captureBtn.isHidden = !showCaptureBtn
+
     let reloadBtn = NSButton(title: "刷新", target: self, action: #selector(reloadTapped))
     reloadBtn.translatesAutoresizingMaskIntoConstraints = false
     reloadBtn.bezelStyle = .rounded
@@ -699,6 +712,7 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     separator.boxType = .separator
 
     headerBar.addSubview(label)
+    headerBar.addSubview(captureBtn)
     headerBar.addSubview(reloadBtn)
     headerBar.addSubview(closeBtn)
 
@@ -733,6 +747,7 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
     rootView.addSubview(separator)
     rootView.addSubview(wv)
 
+    let labelTrailingAnchor = showCaptureBtn ? captureBtn.leadingAnchor : reloadBtn.leadingAnchor
     NSLayoutConstraint.activate([
       headerBar.topAnchor.constraint(equalTo: rootView.topAnchor),
       headerBar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
@@ -741,13 +756,16 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
       label.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 10),
       label.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -10),
       label.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 14),
-      label.trailingAnchor.constraint(lessThanOrEqualTo: reloadBtn.leadingAnchor, constant: -10),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: labelTrailingAnchor, constant: -10),
 
       closeBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
       closeBtn.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -14),
 
       reloadBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
       reloadBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
+
+      captureBtn.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+      captureBtn.trailingAnchor.constraint(equalTo: reloadBtn.leadingAnchor, constant: -8),
 
       separator.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
       separator.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
@@ -766,6 +784,28 @@ final class MarcoNetdiskWebAuthWindow: NSObject,
 
     if let targetUrl = URL(string: initialUrlString) {
       wv.load(URLRequest(url: targetUrl))
+    }
+  }
+
+  @objc private func captureAllCookiesTapped() {
+    guard !completed, let store = dataStore?.httpCookieStore else { return }
+    store.getAllCookies { [weak self] cookies in
+      Task { @MainActor [weak self] in
+        guard let self = self, !self.completed else { return }
+        let now = Date()
+        var map: [String: String] = [:]
+        for c in cookies {
+          if c.value.isEmpty { continue }
+          if let exp = c.expiresDate, exp <= now { continue }
+          map[c.name] = c.value
+        }
+        if map.isEmpty {
+          self.hintLabel?.stringValue = "当前页面尚未检测到登录 Cookie，请完成登录后再试"
+          return
+        }
+        let header = map.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+        self.finish(with: ["type": "credential", "credential": header], closeWindow: true)
+      }
     }
   }
 

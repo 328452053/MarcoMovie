@@ -53,7 +53,7 @@ struct MarcoNativeRootView: View {
 
   var body: some View {
     ZStack(alignment: .top) {
-      MarcoCinemaCanvasBackground()
+      MarcoCinemaCanvasBackground(ambientColor: store.ambientGlowColor)
         .ignoresSafeArea()
 
       Group {
@@ -161,10 +161,11 @@ struct MarcoNativeRootView: View {
   }
 }
 
-// MARK: - Ambient Cinema Canvas Background
+// MARK: - Poster-Adaptive Ambient Cinema Canvas Background (Persistent Hover Memory)
 
 @MainActor
 struct MarcoCinemaCanvasBackground: View {
+  let ambientColor: Color
   @Environment(\.colorScheme) private var colorScheme
 
   var body: some View {
@@ -172,37 +173,82 @@ struct MarcoCinemaCanvasBackground: View {
       if colorScheme == .dark {
         LinearGradient(
           colors: [
-            Color(red: 0.038, green: 0.043, blue: 0.064),
-            Color(red: 0.052, green: 0.060, blue: 0.088),
-            Color(red: 0.034, green: 0.038, blue: 0.056),
+            Color(red: 0.036, green: 0.041, blue: 0.062),
+            Color(red: 0.046, green: 0.054, blue: 0.080),
+            Color(red: 0.030, green: 0.034, blue: 0.052),
           ],
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
+
         RadialGradient(
           colors: [
-            Color(red: 0.14, green: 0.19, blue: 0.34).opacity(0.22),
+            ambientColor.opacity(0.34),
+            ambientColor.opacity(0.14),
             Color.clear,
           ],
-          center: .top,
+          center: UnitPoint(x: 0.50, y: 0.08),
           startRadius: 20,
-          endRadius: 680
+          endRadius: 880
+        )
+
+        RadialGradient(
+          colors: [
+            ambientColor.opacity(0.20),
+            ambientColor.opacity(0.06),
+            Color.clear,
+          ],
+          center: UnitPoint(x: 0.85, y: 0.72),
+          startRadius: 30,
+          endRadius: 640
+        )
+
+        LinearGradient(
+          colors: [
+            ambientColor.opacity(0.10),
+            Color.clear,
+            ambientColor.opacity(0.08),
+          ],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
         )
       } else {
         LinearGradient(
           colors: [
-            Color(red: 0.955, green: 0.962, blue: 0.980),
-            Color(red: 0.925, green: 0.936, blue: 0.962),
+            Color(red: 0.956, green: 0.964, blue: 0.982),
+            Color(red: 0.928, green: 0.938, blue: 0.964),
           ],
           startPoint: .top,
           endPoint: .bottom
         )
+
+        RadialGradient(
+          colors: [
+            ambientColor.opacity(0.22),
+            ambientColor.opacity(0.08),
+            Color.clear,
+          ],
+          center: UnitPoint(x: 0.50, y: 0.08),
+          startRadius: 30,
+          endRadius: 820
+        )
+
+        RadialGradient(
+          colors: [
+            ambientColor.opacity(0.14),
+            Color.clear,
+          ],
+          center: UnitPoint(x: 0.82, y: 0.75),
+          startRadius: 20,
+          endRadius: 580
+        )
       }
     }
+    .animation(.easeInOut(duration: 0.65), value: ambientColor)
   }
 }
 
-// MARK: - Floating Spatial Glass Top Bar (Replaces Sidebar & NSToolbar)
+// MARK: - Floating Spatial Glass Top Bar (True Centered Pill Dock + Immersive Official Brand Logo)
 
 private enum MarcoPrimaryTopTab: String, CaseIterable, Identifiable {
   case discover
@@ -245,8 +291,10 @@ struct MarcoCinemaTopBar: View {
   @Namespace private var topTabNamespace
   @State private var logoTapCount = 0
   @State private var lastLogoTapDate: Date = .distantPast
-  @State private var brandHovered = false
   @State private var backHovered = false
+  @State private var showSitePopover = false
+  @State private var showDepotPopover = false
+  @State private var showQuickAddPopover = false
 
   private var activeTopTab: MarcoPrimaryTopTab {
     switch store.selectedSection {
@@ -266,6 +314,10 @@ struct MarcoCinemaTopBar: View {
     store.netdiskStatus.contains(where: \.loggedIn)
   }
 
+  private var useLightInk: Bool {
+    overImmersiveHero || colorScheme == .dark
+  }
+
   var body: some View {
     ZStack(alignment: .top) {
       // Seamless progressive atmospheric scrim — zero hard divider lines
@@ -274,24 +326,23 @@ struct MarcoCinemaTopBar: View {
         startPoint: .top,
         endPoint: .bottom
       )
-      .frame(height: 92)
+      .frame(height: 86)
       .allowsHitTesting(false)
 
       MarcoWindowDragRegion()
         .frame(height: MarcoCinemaMetrics.topBarHeight)
 
-      HStack(spacing: 12) {
-        leadingCluster
-
-        Spacer(minLength: 8)
+      // ZStack pins centerNavigationPillDock to exact mathematical window center
+      ZStack {
+        HStack(spacing: 12) {
+          leadingCluster
+          Spacer(minLength: 12)
+          trailingControlCluster
+        }
 
         centerNavigationPillDock
-
-        Spacer(minLength: 8)
-
-        trailingControlCluster
       }
-      .padding(.leading, isFullScreen ? 26 : 86)
+      .padding(.leading, isFullScreen ? 26 : 84)
       .padding(.trailing, 24)
       .padding(.top, isFullScreen ? 12 : 10)
       .padding(.bottom, 10)
@@ -302,27 +353,27 @@ struct MarcoCinemaTopBar: View {
   private var topScrimColors: [Color] {
     if overImmersiveHero {
       return [
-        Color.black.opacity(0.68),
-        Color.black.opacity(0.34),
+        Color.black.opacity(0.62),
+        Color.black.opacity(0.28),
         Color.clear,
       ]
     }
     if colorScheme == .dark {
       return [
-        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.92),
-        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.55),
+        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.90),
+        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.50),
         Color.clear,
       ]
     }
     return [
-      Color.white.opacity(0.90),
-      Color.white.opacity(0.55),
+      Color.white.opacity(0.88),
+      Color.white.opacity(0.52),
       Color.clear,
     ]
   }
 
   private var leadingCluster: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 10) {
       if store.presentedDetailTarget != nil {
         Button {
           store.presentedDetailTarget = nil
@@ -333,51 +384,32 @@ struct MarcoCinemaTopBar: View {
             Text("返回")
               .font(.system(size: 12.5, weight: .semibold))
           }
-          .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white : Color.primary)
+          .foregroundStyle(useLightInk ? Color.white : Color.primary)
           .padding(.horizontal, 12)
-          .frame(height: 34)
+          .frame(height: 32)
           .background(.ultraThinMaterial, in: Capsule())
           .overlay(
             Capsule()
               .strokeBorder(
                 Color.white.opacity(backHovered ? 0.36 : 0.16),
-                lineWidth: 0.9
+                lineWidth: 0.85
               )
           )
           .scaleEffect(backHovered ? 1.03 : 1.0)
         }
         .buttonStyle(.plain)
         .onHover { backHovered = $0 }
-        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: backHovered)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: backHovered)
         .help("返回上一页 (⌘[)")
       }
 
-      Button {
-        handleSecretBrandTap()
-      } label: {
-        HStack(spacing: 8) {
-          MarcoBrandLogoGlyph(size: 22)
-          Text("Marco")
-            .font(.system(size: 14, weight: .bold, design: .rounded))
-            .tracking(0.3)
-            .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white : Color.primary)
+      // Immersive non-button official brand mark + full "Marco Movie" typography
+      // ONLY triggers Privacy Space on 5 rapid taps — no button capsule or click navigation
+      MarcoImmersiveBrandWordmark(useLightInk: useLightInk, overHero: overImmersiveHero)
+        .contentShape(Rectangle())
+        .onTapGesture {
+          handleSecretBrandTap()
         }
-        .padding(.horizontal, 11)
-        .frame(height: 34)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-          Capsule()
-            .strokeBorder(
-              Color.white.opacity(brandHovered ? 0.30 : 0.14),
-              lineWidth: 0.8
-            )
-        )
-        .scaleEffect(brandHovered ? 1.02 : 1.0)
-      }
-      .buttonStyle(.plain)
-      .onHover { brandHovered = $0 }
-      .animation(.spring(response: 0.25, dampingFraction: 0.80), value: brandHovered)
-      .help("Marco Movie · 连续点击 5 次可进入隐私空间")
 
       if store.privacyStatus.unlocked {
         Button {
@@ -391,7 +423,7 @@ struct MarcoCinemaTopBar: View {
           }
           .foregroundStyle(Color(red: 0.86, green: 0.72, blue: 1.0))
           .padding(.horizontal, 10)
-          .frame(height: 30)
+          .frame(height: 28)
           .background(Color.purple.opacity(0.24), in: Capsule())
           .overlay(
             Capsule()
@@ -432,8 +464,8 @@ struct MarcoCinemaTopBar: View {
             if isSelected {
               Capsule()
                 .fill(
-                  overImmersiveHero || colorScheme == .dark
-                    ? Color.white.opacity(0.19)
+                  useLightInk
+                    ? Color.white.opacity(0.20)
                     : Color.black.opacity(0.10)
                 )
                 .overlay(
@@ -465,11 +497,11 @@ struct MarcoCinemaTopBar: View {
           lineWidth: 0.9
         )
     )
-    .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
+    .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
   }
 
   private func tabLabelColor(isSelected: Bool) -> Color {
-    if overImmersiveHero || colorScheme == .dark {
+    if useLightInk {
       return isSelected ? .white : Color.white.opacity(0.72)
     }
     return isSelected ? .primary : .secondary
@@ -498,55 +530,42 @@ struct MarcoCinemaTopBar: View {
   private var trailingControlCluster: some View {
     HStack(spacing: 7) {
       if !store.depots.isEmpty {
-        depotMenuPill
+        depotPopoverButton
       }
 
-      siteMenuPill
+      sitePopoverButton
 
       MarcoTopBarIconOrb(
         symbol: isAnyNetdiskLoggedIn ? "icloud.fill" : "icloud",
         badgeColor: isAnyNetdiskLoggedIn ? .green : nil,
-        brightForeground: overImmersiveHero || colorScheme == .dark,
+        brightForeground: useLightInk,
         tooltip: "4K 网盘授权中心"
       ) {
-        store.showNetdiskSheet = true
+        store.openNetdiskCenter()
       }
 
-      Menu {
-        Button {
-          store.showImportConfigSheet = true
-        } label: {
-          Label("导入配置 / 多仓 / 订阅…", systemImage: "link.badge.plus")
-        }
-        Button {
-          store.showEmbyConnectSheet = true
-        } label: {
-          Label("连接 Emby 媒体服务器…", systemImage: "server.rack")
-        }
-        if !store.depots.isEmpty {
-          Divider()
-          Button {
-            store.openMultiDepotManager(subscriptionId: nil)
-          } label: {
-            Label("合并多个多仓线路…", systemImage: "shippingbox")
-          }
-        }
+      Button {
+        showQuickAddPopover.toggle()
       } label: {
         MarcoTopBarIconOrbLabel(
           symbol: "plus",
           badgeColor: nil,
-          brightForeground: overImmersiveHero || colorScheme == .dark
+          brightForeground: useLightInk,
+          isHovered: showQuickAddPopover
         )
       }
-      .menuStyle(.borderlessButton)
-      .menuIndicator(.hidden)
-      .fixedSize()
+      .buttonStyle(.plain)
       .help("添加片源 / 多仓 / Emby")
+      .popover(isPresented: $showQuickAddPopover, arrowEdge: .bottom) {
+        MarcoQuickAddPopover(store: store) {
+          showQuickAddPopover = false
+        }
+      }
 
       MarcoTopBarIconOrb(
         symbol: "arrow.clockwise",
         badgeColor: nil,
-        brightForeground: overImmersiveHero || colorScheme == .dark,
+        brightForeground: useLightInk,
         tooltip: "刷新当前视图 (⌘R)"
       ) {
         MarcoMenuActionTarget.shared.refreshCurrentPage(nil)
@@ -555,7 +574,7 @@ struct MarcoCinemaTopBar: View {
       MarcoTopBarIconOrb(
         symbol: "gearshape",
         badgeColor: nil,
-        brightForeground: overImmersiveHero || colorScheme == .dark,
+        brightForeground: useLightInk,
         tooltip: "偏好设置 (⌘,)"
       ) {
         MarcoPreferencesWindowController.shared.show(store: store, pane: .general)
@@ -563,34 +582,9 @@ struct MarcoCinemaTopBar: View {
     }
   }
 
-  private var depotMenuPill: some View {
-    Menu {
-      Section("多仓线路切换") {
-        ForEach(store.depots) { depot in
-          let isCurrent = (!store.activeDepotUrl.isEmpty && depot.url == store.activeDepotUrl)
-            || (store.activeDepotUrl.isEmpty && depot.name == store.activeDepotName)
-          Button {
-            Task { await store.switchDepot(depot) }
-          } label: {
-            if isCurrent {
-              Label(depot.name, systemImage: "checkmark")
-            } else {
-              Text(depot.name)
-            }
-          }
-        }
-      }
-      Divider()
-      Button {
-        store.openMultiDepotManager(subscriptionId: nil)
-      } label: {
-        Label("搜索与合并多个子仓…", systemImage: "magnifyingglass")
-      }
-      Button {
-        store.showSubscriptionManagerSheet = true
-      } label: {
-        Label("管理订阅与仓库…", systemImage: "slider.horizontal.3")
-      }
+  private var depotPopoverButton: some View {
+    Button {
+      showDepotPopover.toggle()
     } label: {
       HStack(spacing: 5) {
         if store.isSwitchingDepot {
@@ -604,66 +598,37 @@ struct MarcoCinemaTopBar: View {
         }
         Text(store.activeDepotName.isEmpty ? "多仓" : store.activeDepotName)
           .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.92) : Color.primary)
           .lineLimit(1)
-          .frame(maxWidth: 96, alignment: .leading)
+          .frame(maxWidth: 88, alignment: .leading)
         Image(systemName: "chevron.down")
           .font(.system(size: 8.5, weight: .bold))
-          .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.55) : Color.secondary)
       }
       .padding(.horizontal, 11)
       .frame(height: 32)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
-          .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+          .strokeBorder(
+            Color.white.opacity(showDepotPopover ? 0.38 : 0.16),
+            lineWidth: 0.85
+          )
       )
     }
-    .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
-    .fixedSize()
+    .buttonStyle(.plain)
     .disabled(store.isSwitchingDepot)
     .help("切换多仓子仓库或批量合并线路")
+    .popover(isPresented: $showDepotPopover, arrowEdge: .bottom) {
+      MarcoDepotPickerPopover(store: store) {
+        showDepotPopover = false
+      }
+    }
   }
 
-  private var siteMenuPill: some View {
-    Menu {
-      if store.sites.isEmpty {
-        Text("暂无可用片源")
-      } else {
-        let grouped = Dictionary(grouping: store.sites) { site in
-          site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认分组" : site.group
-        }
-        ForEach(grouped.keys.sorted(), id: \.self) { groupName in
-          Section(groupName) {
-            ForEach(grouped[groupName] ?? []) { site in
-              Button {
-                Task { await store.selectSite(site.key) }
-              } label: {
-                let prefix = site.key == store.selectedSiteKey ? "✓ " : ""
-                let suffix = site.isEmby ? " [Emby]" : (site.supported ? "" : " [受限]")
-                Text("\(prefix)\(site.name)\(suffix)")
-              }
-            }
-          }
-        }
-      }
-      Divider()
-      Button {
-        store.showSubscriptionManagerSheet = true
-      } label: {
-        Label("管理订阅与片源排序…", systemImage: "list.bullet.rectangle")
-      }
-      Button {
-        store.showImportConfigSheet = true
-      } label: {
-        Label("导入配置源…", systemImage: "plus.circle")
-      }
-      Button {
-        store.showEmbyConnectSheet = true
-      } label: {
-        Label("连接 Emby…", systemImage: "server.rack")
-      }
+  private var sitePopoverButton: some View {
+    Button {
+      showSitePopover.toggle()
     } label: {
       HStack(spacing: 6) {
         Circle()
@@ -675,25 +640,31 @@ struct MarcoCinemaTopBar: View {
           .frame(width: 6.5, height: 6.5)
         Text(store.activeSite?.name ?? "选择片源")
           .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.92) : Color.primary)
           .lineLimit(1)
-          .frame(maxWidth: 112, alignment: .leading)
+          .frame(maxWidth: 108, alignment: .leading)
         Image(systemName: "chevron.down")
           .font(.system(size: 8.5, weight: .bold))
-          .foregroundStyle(overImmersiveHero || colorScheme == .dark ? Color.white.opacity(0.55) : Color.secondary)
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.55) : Color.secondary)
       }
       .padding(.horizontal, 11)
       .frame(height: 32)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
-          .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+          .strokeBorder(
+            Color.white.opacity(showSitePopover ? 0.38 : 0.16),
+            lineWidth: 0.85
+          )
       )
     }
-    .menuStyle(.borderlessButton)
-    .menuIndicator(.hidden)
-    .fixedSize()
-    .help("切换当前浏览片源")
+    .buttonStyle(.plain)
+    .help("切换当前浏览片源与线路")
+    .popover(isPresented: $showSitePopover, arrowEdge: .bottom) {
+      MarcoSourcePickerPopover(store: store) {
+        showSitePopover = false
+      }
+    }
   }
 
   private func handleSecretBrandTap() {
@@ -706,17 +677,579 @@ struct MarcoCinemaTopBar: View {
     lastLogoTapDate = now
     if logoTapCount >= 5 {
       logoTapCount = 0
-      store.showPrivacyPinSheet = true
-    } else if store.presentedDetailTarget != nil || store.selectedSection != .discover {
-      if logoTapCount == 1 {
-        store.presentedDetailTarget = nil
-        store.selectedSection = .discover
+      if store.privacyStatus.unlocked {
+        Task { await store.lockPrivacySpace() }
+      } else {
+        store.showPrivacyPinSheet = true
       }
     }
   }
 }
 
-// MARK: - Top Bar Glass Orbs & Brand Glyph
+// MARK: - Modern macOS Spatial Glass Source Switcher Popover
+
+@MainActor
+struct MarcoSourcePickerPopover: View {
+  @ObservedObject var store: MarcoAppStore
+  let onDismiss: () -> Void
+
+  @State private var query = ""
+  @State private var filterTab = "all"
+
+  private var filteredSites: [MarcoSite] {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return store.sites.filter { site in
+      let matchesTab: Bool
+      switch filterTab {
+      case "ok":
+        matchesTab = site.supported
+      case "script":
+        matchesTab = site.isPython || site.isDrpy || site.isCatPaw || site.type == 3
+      case "emby":
+        matchesTab = site.isEmby
+      default:
+        matchesTab = true
+      }
+      guard matchesTab else { return false }
+      guard !q.isEmpty else { return true }
+      return site.name.lowercased().contains(q)
+        || site.group.lowercased().contains(q)
+        || site.key.lowercased().contains(q)
+    }
+  }
+
+  private var groupedSites: [(group: String, items: [MarcoSite])] {
+    var order: [String] = []
+    var dict: [String: [MarcoSite]] = [:]
+    for site in filteredSites {
+      let g = site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认分组" : site.group
+      if dict[g] == nil {
+        order.append(g)
+        dict[g] = []
+      }
+      dict[g]?.append(site)
+    }
+    return order.map { ($0, dict[$0] ?? []) }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      // Header + Search + Filter Pills
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("切换浏览片源")
+              .font(.system(size: 15, weight: .bold))
+            Text("共 \(store.sites.count) 条片源线路 · 当前：\(store.activeSite?.name ?? "未选择")")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+          Spacer()
+          Text("\(filteredSites.count) 项")
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+          TextField("搜索片源名称或分组…", text: $query)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+          if !query.isEmpty {
+            Button {
+              query = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+        )
+
+        HStack(spacing: 6) {
+          ForEach(
+            [
+              ("all", "全部"),
+              ("ok", "正常可用"),
+              ("script", "Py / 脚本"),
+              ("emby", "Emby"),
+            ],
+            id: \.0
+          ) { id, label in
+            let selected = filterTab == id
+            Button {
+              withAnimation(.easeInOut(duration: 0.16)) {
+                filterTab = id
+              }
+            } label: {
+              Text(label)
+                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.80))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(
+                  selected ? Color.accentColor : Color.primary.opacity(0.07),
+                  in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+          }
+          Spacer()
+        }
+      }
+      .padding(16)
+
+      Divider().opacity(0.5)
+
+      if filteredSites.isEmpty {
+        VStack(spacing: 10) {
+          Spacer()
+          Image(systemName: "sparkle.magnifyingglass")
+            .font(.system(size: 26, weight: .light))
+            .foregroundStyle(.secondary)
+          Text(store.sites.isEmpty ? "尚未添加任何片源" : "未找到匹配的片源")
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundStyle(.secondary)
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView(.vertical, showsIndicators: true) {
+          LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(groupedSites, id: \.group) { section in
+              VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                  Text(section.group)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                  Text("\(section.items.count)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 2)
+
+                LazyVGrid(
+                  columns: [
+                    GridItem(.flexible(), spacing: 8),
+                    GridItem(.flexible(), spacing: 8),
+                  ],
+                  spacing: 8
+                ) {
+                  ForEach(section.items) { site in
+                    MarcoSourcePickerTile(
+                      site: site,
+                      isSelected: site.key == store.selectedSiteKey
+                    ) {
+                      onDismiss()
+                      Task { await store.selectSite(site.key) }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          .padding(14)
+        }
+      }
+
+      Divider().opacity(0.5)
+
+      HStack(spacing: 8) {
+        Button {
+          onDismiss()
+          store.showSubscriptionManagerSheet = true
+        } label: {
+          Label("管理订阅", systemImage: "slider.horizontal.3")
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        Button {
+          onDismiss()
+          store.showImportConfigSheet = true
+        } label: {
+          Label("导入源 / 多仓", systemImage: "plus.circle")
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+
+        Spacer()
+
+        Button {
+          onDismiss()
+          store.showEmbyConnectSheet = true
+        } label: {
+          Label("连接 Emby", systemImage: "server.rack")
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+    }
+    .frame(width: 500, height: 520)
+  }
+}
+
+@MainActor
+private struct MarcoSourcePickerTile: View {
+  let site: MarcoSite
+  let isSelected: Bool
+  let action: () -> Void
+
+  @State private var isHovered = false
+
+  private var kindTag: String? {
+    if site.isEmby { return "Emby" }
+    if site.isPython { return "Py" }
+    if site.isDrpy { return "DRPY" }
+    if site.isCatPaw { return "CatPaw" }
+    if !site.supported { return "受限" }
+    return nil
+  }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Circle()
+          .fill(site.supported ? Color.green : Color.orange)
+          .frame(width: 7, height: 7)
+
+        Text(site.name)
+          .font(.system(size: 13.5, weight: isSelected ? .bold : .medium))
+          .foregroundStyle(isSelected ? Color.white : Color.primary)
+          .lineLimit(1)
+
+        Spacer(minLength: 4)
+
+        if let tag = kindTag {
+          Text(tag)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(isSelected ? Color.white.opacity(0.92) : (site.supported ? Color.secondary : Color.orange))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+              isSelected ? Color.white.opacity(0.20) : Color.primary.opacity(0.07),
+              in: Capsule()
+            )
+        }
+
+        if isSelected {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+        }
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 40)
+      .background(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(
+            isSelected
+              ? Color.accentColor
+              : Color.primary.opacity(isHovered ? 0.11 : 0.055)
+          )
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(
+            isSelected
+              ? Color.white.opacity(0.28)
+              : Color.primary.opacity(isHovered ? 0.16 : 0.06),
+            lineWidth: 0.8
+          )
+      )
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+  }
+}
+
+// MARK: - Modern macOS Spatial Glass Multi-Depot Picker Popover
+
+@MainActor
+struct MarcoDepotPickerPopover: View {
+  @ObservedObject var store: MarcoAppStore
+  let onDismiss: () -> Void
+
+  @State private var query = ""
+
+  private var filteredDepots: [MarcoDepot] {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.isEmpty else { return store.depots }
+    return store.depots.filter {
+      $0.name.lowercased().contains(q) || $0.url.lowercased().contains(q)
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 11) {
+        HStack {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("多仓子仓库切换")
+              .font(.system(size: 15, weight: .bold))
+            Text("共 \(store.depots.count) 个子仓 · 支持一键切换或批量合并")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Image(systemName: "shippingbox.fill")
+            .font(.system(size: 16))
+            .foregroundStyle(Color.cyan)
+        }
+
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+          TextField("搜索子仓库名称…", text: $query)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+          if !query.isEmpty {
+            Button {
+              query = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+      .padding(16)
+
+      Divider().opacity(0.5)
+
+      ScrollView(.vertical, showsIndicators: true) {
+        LazyVGrid(
+          columns: [
+            GridItem(.flexible(), spacing: 8),
+            GridItem(.flexible(), spacing: 8),
+          ],
+          spacing: 8
+        ) {
+          ForEach(filteredDepots) { depot in
+            let isCurrent = (!store.activeDepotUrl.isEmpty && depot.url == store.activeDepotUrl)
+              || (store.activeDepotUrl.isEmpty && depot.name == store.activeDepotName)
+            MarcoDepotPickerTile(depot: depot, isSelected: isCurrent) {
+              onDismiss()
+              Task { await store.switchDepot(depot) }
+            }
+          }
+        }
+        .padding(14)
+      }
+
+      Divider().opacity(0.5)
+
+      HStack(spacing: 8) {
+        Button {
+          onDismiss()
+          store.openMultiDepotManager(subscriptionId: nil)
+        } label: {
+          Label("批量合并多个子仓…", systemImage: "square.stack.3d.up")
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.accentColor.opacity(0.16), in: Capsule())
+            .foregroundStyle(Color.accentColor)
+        }
+        .buttonStyle(.plain)
+
+        Spacer()
+
+        Button {
+          onDismiss()
+          store.showSubscriptionManagerSheet = true
+        } label: {
+          Label("管理订阅", systemImage: "slider.horizontal.3")
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Color.primary.opacity(0.08), in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+    }
+    .frame(width: 460, height: 460)
+  }
+}
+
+@MainActor
+private struct MarcoDepotPickerTile: View {
+  let depot: MarcoDepot
+  let isSelected: Bool
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "shippingbox")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(isSelected ? Color.white : Color.cyan)
+        Text(depot.name)
+          .font(.system(size: 13.5, weight: isSelected ? .bold : .medium))
+          .foregroundStyle(isSelected ? Color.white : Color.primary)
+          .lineLimit(1)
+        Spacer(minLength: 2)
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 40)
+      .background(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .fill(isSelected ? Color.accentColor : Color.primary.opacity(isHovered ? 0.11 : 0.055))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(
+            isSelected ? Color.white.opacity(0.28) : Color.primary.opacity(isHovered ? 0.16 : 0.06),
+            lineWidth: 0.8
+          )
+      )
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+  }
+}
+
+// MARK: - Modern macOS Quick Add Action Popover
+
+@MainActor
+struct MarcoQuickAddPopover: View {
+  @ObservedObject var store: MarcoAppStore
+  let onDismiss: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("添加与配置")
+        .font(.system(size: 13, weight: .bold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.bottom, 2)
+
+      MarcoQuickAddActionRow(
+        symbol: "link.badge.plus",
+        tint: .cyan,
+        title: "导入片源 / 多仓 / .py 脚本",
+        subtitle: "支持 JSON、多仓 dc、DRPY、Python、T4 与本地备份"
+      ) {
+        onDismiss()
+        store.showImportConfigSheet = true
+      }
+
+      MarcoQuickAddActionRow(
+        symbol: "server.rack",
+        tint: .green,
+        title: "连接 Emby 媒体服务器",
+        subtitle: "支持 HTTP/HTTPS 4K DirectPlay 与进度同步"
+      ) {
+        onDismiss()
+        store.showEmbyConnectSheet = true
+      }
+
+      MarcoQuickAddActionRow(
+        symbol: "externaldrive.badge.icloud",
+        tint: .blue,
+        title: "4K 网盘中心与一键 Cookie 同步",
+        subtitle: "支持夸克、UC、百度、阿里、115、迅雷、光鸭、天翼等"
+      ) {
+        onDismiss()
+        store.openNetdiskCenter()
+      }
+
+      if !store.depots.isEmpty {
+        MarcoQuickAddActionRow(
+          symbol: "square.stack.3d.up",
+          tint: .purple,
+          title: "合并多个多仓线路",
+          subtitle: "从已有多仓中勾选多个子仓合并分组"
+        ) {
+          onDismiss()
+          store.openMultiDepotManager(subscriptionId: nil)
+        }
+      }
+    }
+    .padding(14)
+    .frame(width: 316)
+  }
+}
+
+@MainActor
+private struct MarcoQuickAddActionRow: View {
+  let symbol: String
+  let tint: Color
+  let title: String
+  let subtitle: String
+  let action: () -> Void
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        ZStack {
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(tint.opacity(0.16))
+            .frame(width: 36, height: 36)
+          Image(systemName: symbol)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(.primary)
+          Text(subtitle)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        Spacer(minLength: 4)
+        Image(systemName: "chevron.right")
+          .font(.system(size: 10.5, weight: .semibold))
+          .foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 9)
+      .background(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(Color.primary.opacity(isHovered ? 0.09 : 0.04))
+      )
+    }
+    .buttonStyle(.plain)
+    .onHover { isHovered = $0 }
+  }
+}
+
+// MARK: - Top Bar Glass Orbs & Official Immersive Brand Wordmark
 
 @MainActor
 private struct MarcoTopBarIconOrbLabel: View {
@@ -735,11 +1268,11 @@ private struct MarcoTopBarIconOrbLabel: View {
         .overlay(
           Circle()
             .strokeBorder(
-              Color.white.opacity(isHovered ? 0.36 : 0.15),
-              lineWidth: 0.8
+              Color.white.opacity(isHovered ? 0.38 : 0.15),
+              lineWidth: 0.85
             )
         )
-        .scaleEffect(isHovered ? 1.06 : 1.0)
+        .scaleEffect(isHovered ? 1.05 : 1.0)
 
       if let badge = badgeColor {
         Circle()
@@ -777,6 +1310,51 @@ private struct MarcoTopBarIconOrb: View {
   }
 }
 
+/// Official Marco Movie brand lockup matching website & Apple theme visual identity:
+/// metallic film-ribbon mark + two-tone "Marco Movie" editorial SF Pro typography,
+/// rendered seamlessly without button capsule chrome.
+@MainActor
+struct MarcoImmersiveBrandWordmark: View {
+  let useLightInk: Bool
+  var overHero: Bool = false
+  var iconSize: CGFloat = 24
+  var fontSize: CGFloat = 16.5
+
+  private var primaryInk: Color {
+    useLightInk
+      ? Color(red: 0.973, green: 0.980, blue: 0.988) // #F8FAFC
+      : Color(red: 0.067, green: 0.067, blue: 0.078) // #111114
+  }
+
+  private var secondaryInk: Color {
+    useLightInk
+      ? Color(red: 0.847, green: 0.878, blue: 0.933) // #D8E0EE
+      : Color(red: 0.388, green: 0.388, blue: 0.424) // #63636C
+  }
+
+  var body: some View {
+    HStack(spacing: 8) {
+      MarcoBrandLogoGlyph(size: iconSize)
+        .shadow(color: .black.opacity(overHero ? 0.35 : 0.12), radius: 6, y: 2)
+
+      (
+        Text("Marco")
+          .font(.system(size: fontSize, weight: .bold, design: .default))
+          .foregroundColor(primaryInk)
+        + Text(" Movie")
+          .font(.system(size: fontSize, weight: .semibold, design: .default))
+          .foregroundColor(secondaryInk)
+      )
+      .tracking(-0.4)
+      .lineLimit(1)
+      .fixedSize()
+      .shadow(color: overHero ? Color.black.opacity(0.55) : Color.clear, radius: 8, y: 1)
+    }
+    .padding(.horizontal, 4)
+    .frame(height: 32)
+  }
+}
+
 @MainActor
 struct MarcoBrandLogoGlyph: View {
   var size: CGFloat = 24
@@ -789,22 +1367,26 @@ struct MarcoBrandLogoGlyph: View {
           .interpolation(.high)
           .scaledToFit()
           .frame(width: size, height: size)
-          .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+          .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
       } else {
         ZStack {
-          RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+          RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
             .fill(
               LinearGradient(
                 colors: [
-                  Color(red: 0.24, green: 0.56, blue: 0.98),
-                  Color(red: 0.48, green: 0.28, blue: 0.94),
+                  Color(red: 0.16, green: 0.18, blue: 0.22),
+                  Color(red: 0.11, green: 0.13, blue: 0.16),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
               )
             )
-          Image(systemName: "play.fill")
-            .font(.system(size: size * 0.44, weight: .bold))
+            .overlay(
+              RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
+            )
+          Text("M")
+            .font(.system(size: size * 0.56, weight: .heavy, design: .default))
             .foregroundStyle(.white)
         }
         .frame(width: size, height: size)
@@ -947,7 +1529,7 @@ private struct MarcoRootSheetsModifier: ViewModifier {
         MarcoMultiDepotSheet(store: store)
       }
       .sheet(isPresented: $store.showNetdiskSheet) {
-        MarcoNetdiskCenterSheet(store: store)
+        MarcoNetdiskCenterSheet(store: store, initialDrive: store.netdiskInitialDrive)
       }
       .sheet(isPresented: $store.showPrivacyPinSheet) {
         MarcoPrivacyPinSheet(store: store)
@@ -992,11 +1574,11 @@ private struct MarcoToastCapsuleView: View {
           lineWidth: 0.9
         )
     )
-    .shadow(color: .black.opacity(0.32), radius: 18, y: 8)
+    .shadow(color: .black.opacity(0.30), radius: 18, y: 8)
   }
 }
 
-// MARK: - Native HD Poster & Landscape Backdrop Image View
+// MARK: - High-FPS Native HD Poster & Hero Backdrop Image View (Zero GeometryReader Overhead)
 
 @MainActor
 struct MarcoPosterImageView: View {
@@ -1010,11 +1592,13 @@ struct MarcoPosterImageView: View {
   var isLandscape: Bool = false
   var cornerRadius: CGFloat = 12
   var contentMode: ContentMode = .fill
+  var alignment: Alignment = .center
+  var smartHeroFraming: Bool = false
   var placeholderSymbol: String? = nil
   var onDominantColor: ((Color) -> Void)? = nil
+  var onImageAspectKnown: ((Bool) -> Void)? = nil
 
   @State private var loadedImage: NSImage?
-  @State private var didFinishAttempt = false
 
   private var identityKey: String {
     MarcoPosterImageCache.shared.cacheKey(
@@ -1024,6 +1608,13 @@ struct MarcoPosterImageView: View {
       preferHd: preferHd,
       isLandscape: isLandscape
     )
+  }
+
+  private func isPortraitImage(_ img: NSImage) -> Bool {
+    let w = img.size.width
+    let h = img.size.height
+    guard w > 1, h > 1 else { return false }
+    return h > w * 1.04
   }
 
   var body: some View {
@@ -1036,24 +1627,39 @@ struct MarcoPosterImageView: View {
     )
     let activeImage = loadedImage ?? syncCached
 
-    GeometryReader { proxy in
-      ZStack {
-        posterPlaceholder(size: proxy.size)
+    ZStack {
+      posterPlaceholder
 
-        if let img = activeImage {
-          Image(nsImage: img)
-            .resizable()
-            .interpolation(.high)
-            .aspectRatio(contentMode: contentMode)
-            .frame(width: proxy.size.width, height: proxy.size.height)
+      if let img = activeImage {
+        if smartHeroFraming && isPortraitImage(img) {
+          // Never brutally zoom-crop a vertical poster across a 1400pt widescreen Hero stage:
+          // paint a lush blurred cinema atmosphere backdrop so heads & titles are never clipped.
+          Color.clear
+            .overlay {
+              Image(nsImage: img)
+                .resizable()
+                .interpolation(.medium)
+                .aspectRatio(contentMode: .fill)
+                .blur(radius: 34)
+                .scaleEffect(1.16)
+                .opacity(0.72)
+            }
             .clipped()
-            .transition(.opacity)
+        } else {
+          Color.clear
+            .overlay(alignment: alignment) {
+              Image(nsImage: img)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: contentMode)
+            }
+            .clipped()
         }
       }
-      .frame(width: proxy.size.width, height: proxy.size.height)
     }
     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     .task(id: identityKey) {
+      let key = identityKey
       if let hit = MarcoPosterImageCache.shared.cachedImage(
         for: urlString,
         title: title,
@@ -1062,16 +1668,16 @@ struct MarcoPosterImageView: View {
         isLandscape: isLandscape
       ) {
         loadedImage = hit
-        didFinishAttempt = true
+        onImageAspectKnown?(isPortraitImage(hit))
         if let cb = onDominantColor {
-          let nsCol = MarcoPosterImageCache.shared.dominantColor(for: identityKey, image: hit)
+          let nsCol = await MarcoPosterImageCache.shared.extractDominantColorAsync(for: key, image: hit)
+          guard !Task.isCancelled else { return }
           cb(Color(nsColor: nsCol))
         }
         return
       }
 
       loadedImage = nil
-      didFinishAttempt = false
       let fetched = await MarcoPosterImageCache.shared.load(
         urlString: urlString,
         headers: headers,
@@ -1083,27 +1689,27 @@ struct MarcoPosterImageView: View {
         isLandscape: isLandscape
       )
       guard !Task.isCancelled else { return }
-      withAnimation(.easeOut(duration: 0.24)) {
-        loadedImage = fetched
-        didFinishAttempt = true
-      }
-      if let img = fetched, let cb = onDominantColor {
-        let nsCol = MarcoPosterImageCache.shared.dominantColor(for: identityKey, image: img)
-        cb(Color(nsColor: nsCol))
+      loadedImage = fetched
+      if let img = fetched {
+        onImageAspectKnown?(isPortraitImage(img))
+        if let cb = onDominantColor {
+          let nsCol = await MarcoPosterImageCache.shared.extractDominantColorAsync(for: key, image: img)
+          guard !Task.isCancelled else { return }
+          cb(Color(nsColor: nsCol))
+        }
       }
     }
   }
 
-  @ViewBuilder
-  private func posterPlaceholder(size: CGSize) -> some View {
+  private var posterPlaceholder: some View {
     let seed = abs(title.hashValue ^ urlString.hashValue)
     let hueA = Double(seed % 360) / 360.0
     let hueB = Double((seed / 7 + 42) % 360) / 360.0
-    ZStack {
+    return ZStack {
       LinearGradient(
         colors: [
-          Color(hue: hueA, saturation: 0.34, brightness: 0.18),
-          Color(hue: hueB, saturation: 0.42, brightness: 0.10),
+          Color(hue: hueA, saturation: 0.32, brightness: 0.17),
+          Color(hue: hueB, saturation: 0.40, brightness: 0.10),
         ],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
@@ -1111,9 +1717,9 @@ struct MarcoPosterImageView: View {
 
       VStack(spacing: 6) {
         Image(systemName: placeholderSymbol ?? (isLandscape ? "sparkles.tv" : "film.stack"))
-          .font(.system(size: min(26, max(15, size.width * 0.14)), weight: .light))
+          .font(.system(size: isLandscape ? 24 : 20, weight: .light))
           .foregroundStyle(Color.white.opacity(0.28))
-        if placeholderSymbol == nil && !title.isEmpty && size.width >= 96 && !isLandscape {
+        if placeholderSymbol == nil && !title.isEmpty && !isLandscape {
           Text(title)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(Color.white.opacity(0.42))
@@ -1126,7 +1732,7 @@ struct MarcoPosterImageView: View {
   }
 }
 
-// MARK: - Silky Spatial Hover Poster Card (Zero Blue Border, Zero Clipping)
+// MARK: - 120fps Spatial Hover Poster Card (Zero Blue Border, Zero Clipping, Persistent Ambient Glow)
 
 @MainActor
 struct MarcoVideoCardView: View {
@@ -1137,7 +1743,7 @@ struct MarcoVideoCardView: View {
   var fixedWidth: CGFloat? = nil
 
   @State private var isHovered = false
-  @State private var hoverUnitPoint: CGPoint = .zero
+  @State private var cachedAccent: Color? = nil
 
   private var subtitleText: String {
     switch store.settings.cardSubtitleMode.lowercased() {
@@ -1182,153 +1788,103 @@ struct MarcoVideoCardView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      GeometryReader { geo in
-        ZStack {
-          MarcoPosterImageView(
-            urlString: video.poster,
-            headers: video.posterHeaders,
-            title: video.title,
-            year: video.year,
-            videoId: video.id,
-            siteKey: video.siteKey,
-            cornerRadius: MarcoCinemaMetrics.posterCornerRadius
-          )
-
-          // Bottom legibility gradient for badges & play button
-          LinearGradient(
-            colors: [
-              Color.clear,
-              Color.black.opacity(isHovered ? 0.46 : 0.22),
-            ],
-            startPoint: .center,
-            endPoint: .bottom
-          )
-          .clipShape(RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous))
-          .allowsHitTesting(false)
-
-          // Cursor-tracked specular glass sheen (tvOS / macOS Spatial Glass feel)
-          if isHovered {
-            RadialGradient(
-              colors: [
-                Color.white.opacity(0.18),
-                Color.white.opacity(0.04),
-                Color.clear,
-              ],
-              center: UnitPoint(
-                x: min(0.92, max(0.08, (hoverUnitPoint.x + 1.0) * 0.5)),
-                y: min(0.92, max(0.08, (hoverUnitPoint.y + 1.0) * 0.5))
-              ),
-              startRadius: 6,
-              endRadius: max(geo.size.width, geo.size.height) * 0.78
-            )
-            .clipShape(RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous))
-            .allowsHitTesting(false)
+      ZStack {
+        MarcoPosterImageView(
+          urlString: video.poster,
+          headers: video.posterHeaders,
+          title: video.title,
+          year: video.year,
+          videoId: video.id,
+          siteKey: video.siteKey,
+          cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
+          onDominantColor: { detected in
+            cachedAccent = detected
+            if isHovered {
+              store.updateAmbientGlow(detected)
+            }
           }
+        )
 
-          // Top & bottom floating glass badges
-          VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 6) {
-              if let score = scoreBadgeText {
-                HStack(spacing: 3) {
-                  Image(systemName: "star.fill")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.28))
-                  Text(score)
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                }
+        LinearGradient(
+          colors: [
+            Color.clear,
+            Color.clear,
+            Color.black.opacity(isHovered ? 0.44 : 0.22),
+          ],
+          startPoint: .center,
+          endPoint: .bottom
+        )
+        .clipShape(RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous))
+        .allowsHitTesting(false)
+
+        VStack(spacing: 0) {
+          HStack(alignment: .top, spacing: 6) {
+            if let score = scoreBadgeText {
+              HStack(spacing: 3) {
+                Image(systemName: "star.fill")
+                  .font(.system(size: 8.5, weight: .bold))
+                  .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.28))
+                Text(score)
+                  .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                  .foregroundStyle(.white)
+              }
+              .padding(.horizontal, 7)
+              .padding(.vertical, 3.5)
+              .background(Color.black.opacity(0.64), in: Capsule())
+              .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
+            }
+
+            Spacer(minLength: 4)
+
+            if let badge = topRightBadgeText {
+              Text(badge)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .lineLimit(1)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
-                .background(Color.black.opacity(0.62), in: Capsule())
+                .background(Color.black.opacity(0.64), in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
-              }
-
-              Spacer(minLength: 4)
-
-              if let badge = topRightBadgeText {
-                Text(badge)
-                  .font(.system(size: 9.5, weight: .semibold))
-                  .foregroundStyle(.white.opacity(0.95))
-                  .lineLimit(1)
-                  .padding(.horizontal, 7)
-                  .padding(.vertical, 3.5)
-                  .background(Color.black.opacity(0.62), in: Capsule())
-                  .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
-              }
             }
+          }
 
+          Spacer()
+
+          HStack {
             Spacer()
-
-            HStack {
-              Spacer()
-              ZStack {
-                Circle()
-                  .fill(.ultraThinMaterial)
-                  .frame(width: 34, height: 34)
-                  .overlay(Circle().strokeBorder(Color.white.opacity(0.38), lineWidth: 0.9))
-                Image(systemName: "play.fill")
-                  .font(.system(size: 12, weight: .bold))
-                  .foregroundStyle(.white)
-                  .offset(x: 1)
-              }
-              .shadow(color: .black.opacity(0.38), radius: 8, y: 4)
-              .scaleEffect(isHovered ? 1.0 : 0.72)
-              .opacity(isHovered ? 1.0 : 0.0)
+            ZStack {
+              Circle()
+                .fill(Color.black.opacity(0.58))
+                .frame(width: 34, height: 34)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.42), lineWidth: 0.9))
+              Image(systemName: "play.fill")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .offset(x: 1)
             }
-          }
-          .padding(9)
-          .allowsHitTesting(false)
-        }
-        // Subtle crisp white specular glass rim — ZERO neon blue outline!
-        .overlay(
-          RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous)
-            .strokeBorder(
-              LinearGradient(
-                colors: [
-                  Color.white.opacity(isHovered ? 0.42 : 0.15),
-                  Color.white.opacity(isHovered ? 0.12 : 0.04),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              ),
-              lineWidth: isHovered ? 1.15 : 0.8
-            )
-        )
-        .shadow(
-          color: Color.black.opacity(isHovered ? 0.50 : 0.24),
-          radius: isHovered ? 20 : 8,
-          x: 0,
-          y: isHovered ? 14 : 5
-        )
-        .scaleEffect(isHovered ? 1.055 : 1.0)
-        .offset(y: isHovered ? -7 : 0)
-        .rotation3DEffect(
-          .degrees(isHovered ? 3.2 : 0.0),
-          axis: (x: -hoverUnitPoint.y, y: hoverUnitPoint.x, z: 0),
-          perspective: 0.58
-        )
-        .onContinuousHover(coordinateSpace: .local) { phase in
-          switch phase {
-          case .active(let pt):
-            let w = max(1, geo.size.width)
-            let h = max(1, geo.size.height)
-            let nx = min(1.0, max(-1.0, ((pt.x / w) - 0.5) * 2.0))
-            let ny = min(1.0, max(-1.0, ((pt.y / h) - 0.5) * 2.0))
-            hoverUnitPoint = CGPoint(x: nx, y: ny)
-            if !isHovered {
-              withAnimation(.spring(response: 0.28, dampingFraction: 0.76)) {
-                isHovered = true
-              }
-            }
-          case .ended:
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-              isHovered = false
-              hoverUnitPoint = .zero
-            }
+            .scaleEffect(isHovered ? 1.0 : 0.78)
+            .opacity(isHovered ? 1.0 : 0.0)
           }
         }
+        .padding(9)
+        .allowsHitTesting(false)
       }
       .aspectRatio(0.70, contentMode: .fit)
+      .overlay(
+        RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous)
+          .strokeBorder(
+            Color.white.opacity(isHovered ? 0.38 : 0.12),
+            lineWidth: isHovered ? 1.15 : 0.8
+          )
+      )
+      .shadow(
+        color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.42 : 0.22),
+        radius: isHovered ? 18 : 7,
+        x: 0,
+        y: isHovered ? 12 : 4
+      )
+      .scaleEffect(isHovered ? 1.048 : 1.0)
+      .offset(y: isHovered ? -6 : 0)
 
       VStack(alignment: .leading, spacing: 3) {
         Text(video.title)
@@ -1345,11 +1901,27 @@ struct MarcoVideoCardView: View {
       }
       .padding(.horizontal, 2)
       .offset(y: isHovered ? -2 : 0)
-      .animation(.spring(response: 0.28, dampingFraction: 0.78), value: isHovered)
     }
     .frame(width: fixedWidth)
     .contentShape(Rectangle())
     .zIndex(isHovered ? 30 : 0)
+    .onHover { hovering in
+      withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+        isHovered = hovering
+      }
+      if hovering {
+        if let col = cachedAccent {
+          store.updateAmbientGlow(col)
+        } else {
+          store.updateAmbientGlowFromPoster(
+            urlString: video.poster,
+            title: video.title,
+            year: video.year
+          )
+        }
+      }
+      // Note: intentionally retain last hovered poster's ambient glow when cursor moves to empty space
+    }
     .onTapGesture {
       activateCard()
     }
@@ -1400,7 +1972,7 @@ struct MarcoEmptyStateCard: View {
     VStack(spacing: 16) {
       ZStack {
         Circle()
-          .fill(.ultraThinMaterial)
+          .fill(Color.primary.opacity(0.08))
           .frame(width: 68, height: 68)
           .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.9))
         Image(systemName: symbol)

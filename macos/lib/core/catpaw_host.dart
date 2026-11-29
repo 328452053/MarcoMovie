@@ -571,13 +571,31 @@ class CatPawHost {
           ? storage.getNetdiskCred('baidu') : '';
       final aliToken = storage.isNetdiskLoggedIn('ali')
           ? storage.getNetdiskCred('ali') : '';
+      final pan115Cookie = storage.isNetdiskLoggedIn('pan115')
+          ? storage.getNetdiskCred('pan115') : '';
+      final thunderCookie = storage.isNetdiskLoggedIn('thunder')
+          ? storage.getNetdiskCred('thunder') : '';
+      final tianyiCookie = storage.isNetdiskLoggedIn('tianyi')
+          ? storage.getNetdiskCred('tianyi') : '';
+      final guangyaCookie = storage.isNetdiskLoggedIn('guangya')
+          ? storage.getNetdiskCred('guangya') : '';
+      final yidongCookie = storage.isNetdiskLoggedIn('yidong')
+          ? storage.getNetdiskCred('yidong') : '';
+      final pikpakToken = storage.isNetdiskLoggedIn('pikpak')
+          ? storage.getNetdiskCred('pikpak') : '';
       final panOrder = storage.driveOrder;
       final cfgFile = File('${root.path}/wexfnwconfig.json');
-      if (quarkCookie.isEmpty &&
-          ucCookie.isEmpty &&
-          baiduCookie.isEmpty &&
-          aliToken.isEmpty &&
-          !await cfgFile.exists()) {
+      final hasAny = quarkCookie.isNotEmpty ||
+          ucCookie.isNotEmpty ||
+          baiduCookie.isNotEmpty ||
+          aliToken.isNotEmpty ||
+          pan115Cookie.isNotEmpty ||
+          thunderCookie.isNotEmpty ||
+          tianyiCookie.isNotEmpty ||
+          guangyaCookie.isNotEmpty ||
+          yidongCookie.isNotEmpty ||
+          pikpakToken.isNotEmpty;
+      if (!hasAny && !await cfgFile.exists()) {
         return;
       }
       final payload = jsonEncode({
@@ -586,8 +604,29 @@ class CatPawHost {
           'uc': {'cookie': ucCookie},
           'baidu': {'cookie': baiduCookie},
           'ali': {'token': aliToken},
+          'pan115': {'cookie': pan115Cookie},
+          '115': {'cookie': pan115Cookie},
+          'thunder': {'cookie': thunderCookie},
+          'xunlei': {'cookie': thunderCookie},
+          'tianyi': {'cookie': tianyiCookie},
+          'cloud189': {'cookie': tianyiCookie},
+          'guangya': {'cookie': guangyaCookie},
+          'yidong': {'cookie': yidongCookie},
+          '139': {'cookie': yidongCookie},
+          'pikpak': {'token': pikpakToken},
           'order': panOrder,
         },
+        'quark_cookie': quarkCookie,
+        'uc_cookie': ucCookie,
+        'baidu_cookie': baiduCookie,
+        'ali_token': aliToken,
+        'pan115_cookie': pan115Cookie,
+        '115_cookie': pan115Cookie,
+        'thunder_cookie': thunderCookie,
+        'tianyi_cookie': tianyiCookie,
+        'guangya_cookie': guangyaCookie,
+        'yidong_cookie': yidongCookie,
+        'pikpak_token': pikpakToken,
       });
       if (_lastSyncedPanJson == payload && await cfgFile.exists()) return;
       await _writeAtomic(cfgFile, utf8.encode('$payload\n'));
