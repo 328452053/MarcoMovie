@@ -104,11 +104,11 @@ final class NativeRefactorCoreTests: XCTestCase {
         XCTAssertTrue(upgradedHttp.hasPrefix("http://legacy.marco.test/pic/1.jpg"))
         XCTAssertTrue(upgradedHttp.contains("@Referer=http://legacy.marco.test/"))
 
-        // Known Douban CDN upgrades HTTP -> HTTPS and s_ratio_poster -> m_ratio_poster
+        // Known Douban CDN upgrades HTTP -> HTTPS and s_ratio_poster -> l_ratio_poster (HD)
         let doubanSmall = "http://img1.doubanio.com/view/photo/s_ratio_poster/public/p1234.jpg"
         XCTAssertEqual(
             CmsParser.upgradePosterUrlToHd(doubanSmall),
-            "https://img1.doubanio.com/view/photo/m_ratio_poster/public/p1234.jpg"
+            "https://img1.doubanio.com/view/photo/l_ratio_poster/public/p1234.jpg"
         )
 
         // JSON listing poster fallback: vod_pic -> pic -> cover -> vod_pic_thumb
