@@ -8,7 +8,9 @@ import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
+
 import com.pilipala.marcomovie.hud.PlayerHudPrefs;
+
 import java.io.*;
 
 /** Remote-friendly settings. Each row changes a setting consumed by the app. */
@@ -59,7 +61,10 @@ final class SettingsScreen {
         }
     }
 
-    /** Apple tvOS-style 6-category split-view settings shell backed by stable IDs in {@link TvSettingsRegistry}. */
+    /**
+     * Apple tvOS-style 6-category split-view settings shell backed by stable IDs in {@link
+     * TvSettingsRegistry}.
+     */
     static final int TV_CAT_SOURCES = TvSettingsRegistry.IDX_SOURCES;
 
     static final int TV_CAT_PLAYBACK = TvSettingsRegistry.IDX_PLAYBACK;
@@ -583,61 +588,43 @@ final class SettingsScreen {
         row.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
 
         final boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-        final android.graphics.drawable.Drawable focusedBg =
-                TvV17Surface.rounded(0xfff5f5f7, a.dp(14), 0xffffffff, a.dp(1));
-        final android.graphics.drawable.Drawable activeBg =
-                TvV17Surface.rounded(0x36ffffff, a.dp(14), 0x55ffffff, a.dp(1));
-        final android.graphics.drawable.Drawable idleBg =
-                TvV17Surface.rounded(
-                        reducedTrans ? 0xee1c212b : 0x661a1f29, a.dp(14), 0x1affffff, a.dp(1));
-        final Runnable applyVisual =
-                () -> {
-                    boolean active = (catIndex == tvSelectedCategory);
-                    boolean focused = row.hasFocus();
-                    if (focused) {
-                        if (row.getBackground() != focusedBg) row.setBackground(focusedBg);
-                        if (label.getCurrentTextColor() != 0xff101013) {
-                            label.setTextColor(0xff101013);
-                        }
-                    } else {
-                        android.graphics.drawable.Drawable targetBg = active ? activeBg : idleBg;
-                        if (row.getBackground() != targetBg) row.setBackground(targetBg);
-                        int textColor = active ? MainActivity.WHITE : 0xc8e4ebf5;
-                        if (label.getCurrentTextColor() != textColor) {
-                            label.setTextColor(textColor);
-                        }
-                    }
-                };
-        tvCategoryRefreshers.add(applyVisual);
+        final int idleFill = reducedTrans ? 0xee1c212b : 0x661a1f29;
+        final int idleStroke = 0x1affffff;
+        final int activeFill = 0x36ffffff;
+        final int activeStroke = 0x55ffffff;
+        final int focusFill = 0xfff5f5f7;
+        final int focusStroke = 0xffffffff;
+        final int strokePx = Math.max(1, a.dp(1));
+        final android.graphics.drawable.GradientDrawable rowBg =
+                TvV17Surface.rounded(idleFill, a.dp(14), idleStroke, strokePx);
+        row.setBackground(rowBg);
+        final FocusMotion.SpringHandle rowSpring =
+                FocusMotion.bindCustomSpring(
+                        a,
+                        row,
+                        1.03f,
+                        p -> {
+                            boolean active = (catIndex == tvSelectedCategory);
+                            int baseFill = active ? activeFill : idleFill;
+                            int baseStroke = active ? activeStroke : idleStroke;
+                            int baseText = active ? MainActivity.WHITE : 0xc8e4ebf5;
+                            rowBg.setColor(FocusMotion.lerpColor(baseFill, focusFill, p));
+                            rowBg.setStroke(
+                                    strokePx, FocusMotion.lerpColor(baseStroke, focusStroke, p));
+                            int textCol = FocusMotion.lerpColor(baseText, 0xff101013, p);
+                            if (label.getCurrentTextColor() != textCol) {
+                                label.setTextColor(textCol);
+                            }
+                        });
+        tvCategoryRefreshers.add(rowSpring::refresh);
         tvCategoryViews.put(catIndex, row);
-        applyVisual.run();
+        rowSpring.refresh();
         row.setOnFocusChangeListener(
                 (v, focused) -> {
-                    row.animate().cancel();
-                    if (focused) {
-                        if (catIndex != tvSelectedCategory) {
-                            switchTvCategoryInPlace(catIndex, false);
-                        }
-                        applyVisual.run();
-                        float scale = a.reduced ? 1f : 1.028f;
-                        if (a.reduced) {
-                            row.setScaleX(1f);
-                            row.setScaleY(1f);
-                        } else {
-                            row.animate()
-                                    .scaleX(scale)
-                                    .scaleY(scale)
-                                    .setDuration(70)
-                                    .setInterpolator(tvDecel())
-                                    .start();
-                        }
-                    } else {
-                        // Snap scale immediately on blur so the previous row never lingers halfway
-                        // down while the newly focused row is already bright white.
-                        row.setScaleX(1f);
-                        row.setScaleY(1f);
-                        applyVisual.run();
+                    if (focused && catIndex != tvSelectedCategory) {
+                        switchTvCategoryInPlace(catIndex, false);
                     }
+                    rowSpring.setFocused(focused);
                 });
         row.setOnClickListener(v -> switchTvCategoryInPlace(catIndex, true));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, a.dp(50));
@@ -807,13 +794,36 @@ final class SettingsScreen {
                 tv && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)
                         ? 0xee1c212b
                         : 0xbf1a1f29;
-        final android.graphics.drawable.Drawable restingBg =
+        final int strokePx = Math.max(1, a.dp(1));
+        final android.graphics.drawable.GradientDrawable rowBg =
+                tv ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, strokePx) : null;
+        row.setBackground(tv ? rowBg : a.bg(0xff222226, 14));
+        final FocusMotion.SpringHandle tvRowSpring =
                 tv
-                        ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, a.dp(1))
-                        : a.bg(0xff222226, 14);
-        final android.graphics.drawable.Drawable focusedBg =
-                tv ? TvV17Surface.rounded(0xfff5f5f7, a.dp(14), 0xffffffff, a.dp(1)) : null;
-        row.setBackground(restingBg);
+                        ? FocusMotion.bindCustomSpring(
+                                a,
+                                row,
+                                1.018f,
+                                p -> {
+                                    rowBg.setColor(FocusMotion.lerpColor(surface, 0xfff5f5f7, p));
+                                    rowBg.setStroke(
+                                            strokePx,
+                                            FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                                    titleView.setTextColor(
+                                            FocusMotion.lerpColor(
+                                                    MainActivity.WHITE, 0xff101013, p));
+                                    if (caption != null) {
+                                        caption.setTextColor(
+                                                FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    }
+                                    if (rightValue != null) {
+                                        rightValue.setTextColor(
+                                                FocusMotion.lerpColor(0xb8ebebf5, 0xff3a3a3c, p));
+                                    }
+                                    chevron.setTextColor(
+                                            FocusMotion.lerpColor(0x88ebebf5, 0xff636366, p));
+                                })
+                        : null;
         row.setOnFocusChangeListener(
                 (v, f) -> {
                     if (!tv) {
@@ -830,34 +840,7 @@ final class SettingsScreen {
                                 1.008f);
                         return;
                     }
-                    row.animate().cancel();
-                    if (f) {
-                        if (row.getBackground() != focusedBg) row.setBackground(focusedBg);
-                        titleView.setTextColor(0xff101013);
-                        if (caption != null) caption.setTextColor(0xff48484a);
-                        if (rightValue != null) rightValue.setTextColor(0xff3a3a3c);
-                        chevron.setTextColor(0xff636366);
-                        float scale = a.reduced ? 1f : 1.014f;
-                        if (a.reduced) {
-                            row.setScaleX(1f);
-                            row.setScaleY(1f);
-                        } else {
-                            row.animate()
-                                    .scaleX(scale)
-                                    .scaleY(scale)
-                                    .setDuration(70)
-                                    .setInterpolator(tvDecel())
-                                    .start();
-                        }
-                    } else {
-                        if (row.getBackground() != restingBg) row.setBackground(restingBg);
-                        titleView.setTextColor(MainActivity.WHITE);
-                        if (caption != null) caption.setTextColor(0xa8ebebf5);
-                        if (rightValue != null) rightValue.setTextColor(0xb8ebebf5);
-                        chevron.setTextColor(0x88ebebf5);
-                        row.setScaleX(1f);
-                        row.setScaleY(1f);
-                    }
+                    tvRowSpring.setFocused(f);
                 });
         if (tv) {
             a.pressFeedback(row);
@@ -1082,7 +1065,8 @@ final class SettingsScreen {
                     new AppDialog.Builder(a)
                             .setTitle("默认倍速说明")
                             .setMessage(
-                                    "电视端每次从主页或新剧集进入均默认 1.0× 原速播放；播放中调节的倍速仅在同一部剧连续选集播放时保持，返回主页或切换其他剧集后自动重置为 1.0×。")
+                                    "电视端每次从主页或新剧集进入均默认 1.0×"
+                                            + " 原速播放；播放中调节的倍速仅在同一部剧连续选集播放时保持，返回主页或切换其他剧集后自动重置为 1.0×。")
                             .setPositiveButton("知道了", null)
                             .show();
                 });
@@ -1187,7 +1171,8 @@ final class SettingsScreen {
         toggle("优先选择 AAC 音轨", Prefs.PREFER_AAC, false, null);
         link("解码组件", "查看本机已加载的音频与视频扩展", "settings-decoders", () -> open(this::decoders));
         a.paragraph(
-                "兼容音频解码仅切换音频，不强制视频软解码；AAC 优先仅在媒体包含可用 AAC 音轨时生效。以上两项用于 Media3。系统播放器支持的字幕与网络格式少于 Media3。");
+                "兼容音频解码仅切换音频，不强制视频软解码；AAC 优先仅在媒体包含可用 AAC 音轨时生效。以上两项用于 Media3。系统播放器支持的字幕与网络格式少于"
+                        + " Media3。");
     }
 
     private void openDanmuPanelFromSettings() {
@@ -1355,6 +1340,36 @@ final class SettingsScreen {
                 new String[] {"最多 5 张 · 舒展", "最多 6 张", "最多 7 张", "最多 8 张"},
                 new int[] {5, 6, 7, 8},
                 5);
+        int savedGlassPref = TvGlassTier.clampPref(a.prefs.getInt(Prefs.TV_GLASS_TIER, 0));
+        int effectiveGlass = TvGlassTier.currentTier(a);
+        link(
+                "界面毛玻璃质感",
+                TvGlassTier.tierSummaryLabel(savedGlassPref, effectiveGlass),
+                "setting-" + Prefs.TV_GLASS_TIER,
+                () -> {
+                    String[] labels =
+                            new String[] {
+                                "自动推荐（按系统版本与内存智能分级）",
+                                "影院通透玻璃（多层镜面高光与静态景深）",
+                                "平衡柔光玻璃（Android 6.0+ 全机型流畅）",
+                                "极简高对比（省电 / 低内存盒子推荐）"
+                            };
+                    new AppDialog.Builder(a)
+                            .setTitle("界面毛玻璃质感")
+                            .setMessage("为保证遥控滑动稳定 60fps，仅对导航栏、播控卡片与弹窗应用液态玻璃高光；低内存设备自动省电降级。")
+                            .setSingleChoiceItems(
+                                    labels,
+                                    savedGlassPref,
+                                    (d, n) -> {
+                                        a.prefs.edit().putInt(Prefs.TV_GLASS_TIER, n).apply();
+                                        com.pilipala.glass.GlassworkSurface.invalidateBackdrop(
+                                                a.root);
+                                        a.refresh();
+                                    })
+                            .setNegativeButton("返回", null)
+                            .show();
+                });
+        toggle("遥控焦点轻触音效", Prefs.TV_FOCUS_SOUND, true, null);
         toggle(
                 "减少透明效果",
                 Prefs.REDUCED_TRANSPARENCY,
@@ -1635,6 +1650,11 @@ final class SettingsScreen {
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing() || ticket != a.generation) return;
+                                    if (!toggleEnableOnly && NetdiskQrBubble.isArmedOrShowing()) {
+                                        PluginDialogStyler.clearDirectDriveForward();
+                                        NetdiskQrBubble.fallbackActiveToLanCookieBubble(a);
+                                        return;
+                                    }
                                     if (isMyDriveSpider) {
                                         PluginDialogStyler.armDirectDriveForward(
                                                 a, driveKey, toggleEnableOnly);
@@ -1658,6 +1678,11 @@ final class SettingsScreen {
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing() || ticket != a.generation) return;
+                                    if (!toggleEnableOnly && NetdiskQrBubble.isArmedOrShowing()) {
+                                        PluginDialogStyler.clearDirectDriveForward();
+                                        NetdiskQrBubble.fallbackActiveToLanCookieBubble(a);
+                                        return;
+                                    }
                                     if (isMyDriveSpider) {
                                         PluginDialogStyler.armDirectDriveForward(
                                                 a, driveKey, toggleEnableOnly);
@@ -2117,6 +2142,36 @@ final class SettingsScreen {
                 new String[] {"最多 5 张 · 舒展", "最多 6 张", "最多 7 张", "最多 8 张"},
                 new int[] {5, 6, 7, 8},
                 5);
+        int savedGlassPref = TvGlassTier.clampPref(a.prefs.getInt(Prefs.TV_GLASS_TIER, 0));
+        int effectiveGlass = TvGlassTier.currentTier(a);
+        link(
+                "界面毛玻璃质感",
+                TvGlassTier.tierSummaryLabel(savedGlassPref, effectiveGlass),
+                "setting-" + Prefs.TV_GLASS_TIER,
+                () -> {
+                    String[] labels =
+                            new String[] {
+                                "自动推荐（按系统版本与内存智能分级）",
+                                "影院通透玻璃（多层镜面高光与静态景深）",
+                                "平衡柔光玻璃（Android 6.0+ 全机型流畅）",
+                                "极简高对比（省电 / 低内存盒子推荐）"
+                            };
+                    new AppDialog.Builder(a)
+                            .setTitle("界面毛玻璃质感")
+                            .setMessage("为保证遥控滑动稳定 60fps，仅对导航栏、播控卡片与弹窗应用液态玻璃高光；低内存设备自动省电降级。")
+                            .setSingleChoiceItems(
+                                    labels,
+                                    savedGlassPref,
+                                    (d, n) -> {
+                                        a.prefs.edit().putInt(Prefs.TV_GLASS_TIER, n).apply();
+                                        com.pilipala.glass.GlassworkSurface.invalidateBackdrop(
+                                                a.root);
+                                        a.refresh();
+                                    })
+                            .setNegativeButton("返回", null)
+                            .show();
+                });
+        toggle("遥控焦点轻触音效", Prefs.TV_FOCUS_SOUND, true, null);
         if (!a.isTvDevice()) {
             toggle("首页推荐卡片", Prefs.SHOW_HERO_BANNER, true, null);
             toggle("海报配色柔光", Prefs.HOME_AMBIENT, true, null);
@@ -2161,37 +2216,24 @@ final class SettingsScreen {
         b.setPadding(a.dp(16), a.dp(8), a.dp(16), a.dp(8));
         final int restBg = active ? 0xff0a84ff : 0x70262c38;
         final int restStroke = active ? 0x9980c2ff : 0x26ffffff;
-        final android.graphics.drawable.Drawable restingBg =
-                TvV17Surface.rounded(restBg, a.dp(20), restStroke, a.dp(1));
-        final android.graphics.drawable.Drawable focusedBg =
-                TvV17Surface.rounded(0xfff5f5f7, a.dp(20), 0xffffffff, a.dp(1));
-        b.setBackground(restingBg);
+        final int strokePx = Math.max(1, a.dp(1));
+        final android.graphics.drawable.GradientDrawable pillBg =
+                TvV17Surface.rounded(restBg, a.dp(20), restStroke, strokePx);
+        b.setBackground(pillBg);
         b.setTextColor(MainActivity.WHITE);
-        b.setOnFocusChangeListener(
-                (v, focused) -> {
-                    b.animate().cancel();
-                    if (focused) {
-                        if (b.getBackground() != focusedBg) b.setBackground(focusedBg);
-                        b.setTextColor(0xff101013);
-                        float scale = a.reduced ? 1f : 1.035f;
-                        if (a.reduced) {
-                            b.setScaleX(1f);
-                            b.setScaleY(1f);
-                        } else {
-                            b.animate()
-                                    .scaleX(scale)
-                                    .scaleY(scale)
-                                    .setDuration(70)
-                                    .setInterpolator(tvDecel())
-                                    .start();
-                        }
-                    } else {
-                        if (b.getBackground() != restingBg) b.setBackground(restingBg);
-                        b.setTextColor(MainActivity.WHITE);
-                        b.setScaleX(1f);
-                        b.setScaleY(1f);
-                    }
-                });
+        final FocusMotion.SpringHandle pillSpring =
+                FocusMotion.bindCustomSpring(
+                        a,
+                        b,
+                        1.042f,
+                        p -> {
+                            pillBg.setColor(FocusMotion.lerpColor(restBg, 0xfff5f5f7, p));
+                            pillBg.setStroke(
+                                    strokePx, FocusMotion.lerpColor(restStroke, 0xffffffff, p));
+                            b.setTextColor(
+                                    FocusMotion.lerpColor(MainActivity.WHITE, 0xff101013, p));
+                        });
+        b.setOnFocusChangeListener((v, focused) -> pillSpring.setFocused(focused));
         return b;
     }
 
@@ -2408,39 +2450,30 @@ final class SettingsScreen {
 
         final int restBg = selected ? 0x36ffffff : 0x5512161f;
         final int restStroke = selected ? 0x9980c2ff : 0x22ffffff;
-        final android.graphics.drawable.Drawable restingBg =
-                TvV17Surface.rounded(restBg, a.dp(14), restStroke, a.dp(1));
-        final android.graphics.drawable.Drawable focusedBg =
-                TvV17Surface.rounded(0xfff5f5f7, a.dp(14), 0xffffffff, a.dp(2));
-        card.setBackground(restingBg);
+        final int idleStrokePx = Math.max(1, a.dp(1));
+        final int focusStrokePx = Math.max(2, a.dp(2));
+        final android.graphics.drawable.GradientDrawable cardBg =
+                TvV17Surface.rounded(restBg, a.dp(14), restStroke, idleStrokePx);
+        card.setBackground(cardBg);
+        final FocusMotion.SpringHandle cardSpring =
+                FocusMotion.bindCustomSpring(
+                        a,
+                        card,
+                        1.032f,
+                        p -> {
+                            cardBg.setColor(FocusMotion.lerpColor(restBg, 0xfff5f5f7, p));
+                            cardBg.setStroke(
+                                    p > 0.5f ? focusStrokePx : idleStrokePx,
+                                    FocusMotion.lerpColor(restStroke, 0xffffffff, p));
+                            titleView.setTextColor(
+                                    FocusMotion.lerpColor(MainActivity.WHITE, 0xff101013, p));
+                            subView.setTextColor(FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                        });
         card.setOnFocusChangeListener(
                 (v, focused) -> {
-                    card.animate().cancel();
-                    if (focused) {
-                        if (card.getBackground() != focusedBg) card.setBackground(focusedBg);
-                        titleView.setTextColor(0xff101013);
-                        subView.setTextColor(0xff48484a);
-                        float scale = a.reduced ? 1f : 1.03f;
-                        if (a.reduced) {
-                            card.setScaleX(1f);
-                            card.setScaleY(1f);
-                        } else {
-                            card.animate()
-                                    .scaleX(scale)
-                                    .scaleY(scale)
-                                    .setDuration(70)
-                                    .setInterpolator(tvDecel())
-                                    .start();
-                        }
-                        if (a.homeAmbient != null) {
-                            a.homeAmbient.previewCustomColors(leftColor, rightColor);
-                        }
-                    } else {
-                        if (card.getBackground() != restingBg) card.setBackground(restingBg);
-                        titleView.setTextColor(MainActivity.WHITE);
-                        subView.setTextColor(0xa8ebebf5);
-                        card.setScaleX(1f);
-                        card.setScaleY(1f);
+                    cardSpring.setFocused(focused);
+                    if (focused && a.homeAmbient != null) {
+                        a.homeAmbient.previewCustomColors(leftColor, rightColor);
                     }
                 });
         card.setOnClickListener(
@@ -2754,7 +2787,8 @@ final class SettingsScreen {
                     new AppDialog.Builder(a)
                             .setTitle("默认倍速说明")
                             .setMessage(
-                                    "电视端每次从主页或新剧集进入均默认 1.0× 原速播放；播放中调节的倍速仅在同一部剧连续选集播放时保持，返回主页或切换其他剧集后自动重置为 1.0×。")
+                                    "电视端每次从主页或新剧集进入均默认 1.0×"
+                                            + " 原速播放；播放中调节的倍速仅在同一部剧连续选集播放时保持，返回主页或切换其他剧集后自动重置为 1.0×。")
                             .setPositiveButton("知道了", null)
                             .show();
                 });
@@ -2931,7 +2965,8 @@ final class SettingsScreen {
                 new int[] {0, 1, 2, 3},
                 0);
         a.paragraph(
-                "兼容音频解码仅切换音频，不强制视频软解码；AAC 优先仅在媒体包含可用 AAC 音轨时生效，不会转换文件。以上两项用于 Media3。音效取决于电视提供的音频接口。系统播放器支持的字幕和网络格式少于 Media3；播放器中的字幕按钮可导入外部字幕。");
+                "兼容音频解码仅切换音频，不强制视频软解码；AAC 优先仅在媒体包含可用 AAC 音轨时生效，不会转换文件。以上两项用于"
+                        + " Media3。音效取决于电视提供的音频接口。系统播放器支持的字幕和网络格式少于 Media3；播放器中的字幕按钮可导入外部字幕。");
     }
 
     void showTvToolbarOrderDialog() {
@@ -3831,13 +3866,32 @@ final class SettingsScreen {
                 tv && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)
                         ? 0xee1c212b
                         : 0xbf1a1f29;
-        final android.graphics.drawable.Drawable restingBg =
+        final int strokePx = Math.max(1, a.dp(1));
+        final android.graphics.drawable.GradientDrawable rowBg =
+                tv ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, strokePx) : null;
+        row.setBackground(tv ? rowBg : a.bg(0xff222226, 14));
+        final FocusMotion.SpringHandle tvRowSpring =
                 tv
-                        ? TvV17Surface.rounded(surface, a.dp(14), 0x22ffffff, a.dp(1))
-                        : a.bg(0xff222226, 14);
-        final android.graphics.drawable.Drawable focusedBg =
-                tv ? TvV17Surface.rounded(0xfff5f5f7, a.dp(14), 0xffffffff, a.dp(1)) : null;
-        row.setBackground(restingBg);
+                        ? FocusMotion.bindCustomSpring(
+                                a,
+                                row,
+                                1.018f,
+                                p -> {
+                                    rowBg.setColor(FocusMotion.lerpColor(surface, 0xfff5f5f7, p));
+                                    rowBg.setStroke(
+                                            strokePx,
+                                            FocusMotion.lerpColor(0x22ffffff, 0xffffffff, p));
+                                    titleView.setTextColor(
+                                            FocusMotion.lerpColor(
+                                                    MainActivity.WHITE, 0xff101013, p));
+                                    if (noteView != null) {
+                                        noteView.setTextColor(
+                                                FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                    }
+                                    caption.setTextColor(
+                                            FocusMotion.lerpColor(0xa8ebebf5, 0xff48484a, p));
+                                })
+                        : null;
         row.setOnFocusChangeListener(
                 (v, f) -> {
                     if (!tv) {
@@ -3854,32 +3908,7 @@ final class SettingsScreen {
                                 1.008f);
                         return;
                     }
-                    row.animate().cancel();
-                    if (f) {
-                        if (row.getBackground() != focusedBg) row.setBackground(focusedBg);
-                        titleView.setTextColor(0xff101013);
-                        if (noteView != null) noteView.setTextColor(0xff48484a);
-                        caption.setTextColor(0xff48484a);
-                        float scale = a.reduced ? 1f : 1.014f;
-                        if (a.reduced) {
-                            row.setScaleX(1f);
-                            row.setScaleY(1f);
-                        } else {
-                            row.animate()
-                                    .scaleX(scale)
-                                    .scaleY(scale)
-                                    .setDuration(70)
-                                    .setInterpolator(tvDecel())
-                                    .start();
-                        }
-                    } else {
-                        if (row.getBackground() != restingBg) row.setBackground(restingBg);
-                        titleView.setTextColor(MainActivity.WHITE);
-                        if (noteView != null) noteView.setTextColor(0xa8ebebf5);
-                        caption.setTextColor(0xa8ebebf5);
-                        row.setScaleX(1f);
-                        row.setScaleY(1f);
-                    }
+                    tvRowSpring.setFocused(f);
                 });
         if (tv) {
             a.pressFeedback(row);
@@ -4785,6 +4814,7 @@ final class SettingsScreen {
 
     /**
      * Probes an existing export destination before any truncating write. Strictly distinguishes:
+     *
      * <ul>
      *   <li>{@link ExistingDestStatus#CONFIRMED_EMPTY}: opened cleanly and read 0 bytes.
      *   <li>{@link ExistingDestStatus#CAPTURED_EXISTING}: read {@code >0} bytes into a temporary
@@ -4838,20 +4868,18 @@ final class SettingsScreen {
     }
 
     /**
-     * Formal production export flow:
-     * 1. Streams & validates the complete new backup into a local temp file BEFORE opening target.
-     * 2. For direct local files, uses atomic temp+fsync+rename (never truncates existing file) and
-     *    updates {@link #lastSafeBackupFile(MainActivity)} only with verified restorable archives.
-     * 3. For SAF / document providers:
-     *    - Strictly distinguishes confirmed-empty new documents from unreadable/unknown existing
-     *      documents. When an existing document cannot be read to confirm safety, writes a sibling
-     *      new document if supported or ABORTS before calling {@code openForWrite()}.
-     *    - Keeps the per-export temporary destination rollback mirror completely separate from
-     *      {@code last-safe-backup.json}. Only files that pass formal restore preflight ({@link
-     *      #isRestorableBackupFile}) may ever replace {@code last-safe-backup.json}.
-     *    - On any write/flush/close failure, attempts to roll back the destination from its own
-     *      temporary rollback mirror and reports honestly whether a verified local safe copy
-     *      exists.
+     * Formal production export flow: 1. Streams & validates the complete new backup into a local
+     * temp file BEFORE opening target. 2. For direct local files, uses atomic temp+fsync+rename
+     * (never truncates existing file) and updates {@link #lastSafeBackupFile(MainActivity)} only
+     * with verified restorable archives. 3. For SAF / document providers: - Strictly distinguishes
+     * confirmed-empty new documents from unreadable/unknown existing documents. When an existing
+     * document cannot be read to confirm safety, writes a sibling new document if supported or
+     * ABORTS before calling {@code openForWrite()}. - Keeps the per-export temporary destination
+     * rollback mirror completely separate from {@code last-safe-backup.json}. Only files that pass
+     * formal restore preflight ({@link #isRestorableBackupFile}) may ever replace {@code
+     * last-safe-backup.json}. - On any write/flush/close failure, attempts to roll back the
+     * destination from its own temporary rollback mirror and reports honestly whether a verified
+     * local safe copy exists.
      */
     static BackupExportOutcome exportBackupToDestination(
             MainActivity a, BackupExportDestination dest) throws Exception {
@@ -5888,8 +5916,8 @@ final class SettingsScreen {
     /**
      * Streaming, low-memory equivalent of {@code validateBackupForRestore(readBackupJson(in),
      * tvMultiSourceCapable)} for 192 MiB TVs. Spools each {@code saved_subscriptions[i].rawContent}
-     * to a private temp file and validates subscriptions one at a time so peak heap stays under
-     * ~25 MiB even for 64 MiB archives containing CJK preferences.
+     * to a private temp file and validates subscriptions one at a time so peak heap stays under ~25
+     * MiB even for 64 MiB archives containing CJK preferences.
      */
     static BackupRestorePlan readAndValidateBackupStream(
             InputStream input, boolean tvMultiSourceCapable) throws Exception {
@@ -6022,7 +6050,8 @@ final class SettingsScreen {
                                                                                     > ConfigLibrary
                                                                                             .MAX_SUBSCRIPTION_BYTES) {
                                                                                 throw new IOException(
-                                                                                        "订阅正文超过 16 MB 限制");
+                                                                                        "订阅正文超过 16"
+                                                                                                + " MB 限制");
                                                                             }
                                                                             try (FileOutputStream
                                                                                     fos =
@@ -6632,6 +6661,7 @@ final class SettingsScreen {
      * View/UI calls).
      *
      * <p>Guarantees:
+     *
      * <ul>
      *   <li>Any failure in Phase 1 or Phase 2 (including preference {@code apply()} failure) rolls
      *       back the WAL transaction cleanly and removes ONLY unreferenced newly created files —

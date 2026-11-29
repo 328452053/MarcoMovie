@@ -2240,8 +2240,8 @@ public final class Cms {
             boolean canFallbackDirect =
                     !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(18000);
+            c.setConnectTimeout(6500);
+            c.setReadTimeout(11000);
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", effectiveUa != null ? effectiveUa : USER_AGENT);
             for (Map.Entry<String, String> e : forwarded.entrySet()) {
@@ -3132,8 +3132,8 @@ public final class Cms {
         if (!isHttp(address)) throw new IOException("此剧集不是 HTTP(S) 直连媒体，基础版不能播放");
         HttpURLConnection c = openHttpConnection(new URL(normalizeHttp(address)), false);
         c.setRequestMethod("HEAD");
-        c.setConnectTimeout(12000);
-        c.setReadTimeout(12000);
+        c.setConnectTimeout(7000);
+        c.setReadTimeout(10000);
         c.setInstanceFollowRedirects(true);
         c.setRequestProperty("User-Agent", USER_AGENT);
         for (Map.Entry<String, String> e : headers.entrySet())

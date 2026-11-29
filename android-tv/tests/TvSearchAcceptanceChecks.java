@@ -132,6 +132,44 @@ public final class TvSearchAcceptanceChecks {
                                         "android-tv/src/main/assets/search/title-phrases.txt")));
         phonetic.learn("三体");
 
+        // Polyphonic initials, mixed pinyin+initials, and subtitle-boundary suggestion precision
+        {
+            PhoneticSearchIndex polySession = phonetic.newSession(true);
+            String[] polyTitles = {
+                "长相思", "漫长的季节", "凡人修仙传", "凡人修仙传：星海飞驰", "甄嬛传", "藏海传", "爱乐之城", "重生之门", "庆余年"
+            };
+            for (String pt : polyTitles) {
+                polySession.learn(pt);
+            }
+            check(
+                    polySession.suggestTitles("cxs", 8).contains("长相思"),
+                    "polyphonic initials: cxs suggests 长相思");
+            check(
+                    polySession.suggestTitles("mcdjj", 8).contains("漫长的季节"),
+                    "polyphonic initials: mcdjj suggests 漫长的季节");
+            check(
+                    polySession.suggestTitles("frxxz", 8).contains("凡人修仙传"),
+                    "polyphonic initials: frxxz suggests 凡人修仙传");
+            check(
+                    polySession.suggestTitles("xhfc", 8).contains("凡人修仙传：星海飞驰"),
+                    "subtitle boundary initials: xhfc suggests 凡人修仙传：星海飞驰");
+            List<String> zhzSugs = polySession.suggestTitles("zhz", 8);
+            check(
+                    zhzSugs.contains("甄嬛传") && zhzSugs.contains("藏海传"),
+                    "polyphonic initials: zhz suggests both 甄嬛传 and 藏海传");
+            check(
+                    polySession.suggestTitles("ayzc", 8).contains("爱乐之城"),
+                    "polyphonic initials: ayzc suggests 爱乐之城");
+            check(
+                    polySession.suggestTitles("qingyn", 8).contains("庆余年"),
+                    "mixed pinyin+initials: qingyn suggests 庆余年");
+            check(
+                    polySession.matches("长相思", "cxs")
+                            && polySession.matches("凡人修仙传", "frxxz")
+                            && polySession.matches("庆余年", "qingyn"),
+                    "PhoneticSearchIndex.matches accepts polyphonic initials and mixed pinyin+initials");
+        }
+
         // Parse synthetic records through real Cms.listing() so alias mapping is exercised
         // end-to-end
         Map<String, Cms.Site> sitesByKey = new LinkedHashMap<>();

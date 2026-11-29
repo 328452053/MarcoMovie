@@ -7,6 +7,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.*;
 import android.widget.*;
+
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -1231,7 +1232,10 @@ final class SourcePicker {
         cachedPickerSnapshot = null;
     }
 
-    /** Precomputes the immutable PickerSnapshot off the UI thread so first open avoids scanning all sites. */
+    /**
+     * Precomputes the immutable PickerSnapshot off the UI thread so first open avoids scanning all
+     * sites.
+     */
     static void warmSnapshotAsync(final MainActivity a) {
         if (a == null || a.config == null || !a.isTvDevice() || a.worker == null) return;
         final Cms.Config cfg = a.config;
@@ -1254,8 +1258,9 @@ final class SourcePicker {
     }
 
     /**
-     * Pre-warms snapshot + lightweight PickerShell + pooled SiteViewHolders once Home settles so the
-     * user's very first "换源" open on real TV avoids cold view-tree inflation (211ms -> ~30-45ms).
+     * Pre-warms snapshot + lightweight PickerShell + pooled SiteViewHolders once Home settles so
+     * the user's very first "换源" open on real TV avoids cold view-tree inflation (211ms ->
+     * ~30-45ms).
      */
     static void prewarmForHomeIdle(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.config == null) return;
@@ -1364,10 +1369,9 @@ final class SourcePicker {
         final LinearLayout card;
         final TextView titleView;
         final TextView subView;
-        final GradientDrawable idleBg;
-        final GradientDrawable currentBg;
-        final GradientDrawable focusedBg;
-        final GradientDrawable focusedCurrentBg;
+        final GradientDrawable cardBg;
+        final int strokePx;
+        final FocusMotion.SpringHandle focusSpring;
         final boolean tv;
         SiteRow boundRow;
         String boundTitle = "";
@@ -1384,16 +1388,8 @@ final class SourcePicker {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            // On TV, skip stroked rounded-rect SDF on idle cards (solid rounded card on dark panel)
-            // so Mali-450 halves per-card SDF shader passes while keeping crisp focused/current
-            // rings.
-            idleBg =
-                    tv
-                            ? makeCardDrawable(a, 0xff1e2734, 0, 0, 10)
-                            : makeCardDrawable(a, 0xff222a36, 0xff3b4657, 1, 14);
-            currentBg = makeCardDrawable(a, 0xff16343c, 0xff49c5b6, 2, tv ? 10 : 14);
-            focusedBg = makeCardDrawable(a, 0xff2f4156, MainActivity.WHITE, 3, tv ? 10 : 14);
-            focusedCurrentBg = makeCardDrawable(a, 0xff1f4d57, MainActivity.WHITE, 3, tv ? 10 : 14);
+            strokePx = Math.max(1, a.dp(tv ? 2 : 1));
+            cardBg = makeCardDrawable(a, tv ? 0xff1e2734 : 0xff222a36, 0, 0, tv ? 10 : 14);
 
             card.setFocusable(true);
             card.setFocusableInTouchMode(tv);
@@ -1403,7 +1399,7 @@ final class SourcePicker {
                     a.dp(tv ? 16 : 12), a.dp(tv ? 11 : 9), a.dp(tv ? 16 : 12), a.dp(tv ? 11 : 9));
             card.setMinimumHeight(a.dp(tv ? 74 : 60));
             UiCompat.setDefaultFocusHighlightEnabled(card, false);
-            card.setBackground(idleBg);
+            card.setBackground(cardBg);
 
             titleView = a.text("", tv ? 16.5f : 14.5f, MainActivity.WHITE);
             titleView.setTypeface(null, Typeface.BOLD);
@@ -1420,6 +1416,35 @@ final class SourcePicker {
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
             slp.topMargin = a.dp(4);
             card.addView(subView, slp);
+
+            focusSpring =
+                    FocusMotion.bindCustomSpring(
+                            a,
+                            card,
+                            tv ? 1.018f : 1.015f,
+                            p -> {
+                                SiteRow r = boundRow;
+                                if (r == null) return;
+                                int idleFill =
+                                        r.current ? 0xff16343c : (tv ? 0xff1e2734 : 0xff222a36);
+                                int focusFill = r.current ? 0xff1f4d57 : 0xff2f4156;
+                                int idleStroke =
+                                        r.current ? 0xff49c5b6 : (tv ? 0x00000000 : 0xff3b4657);
+                                int focusStroke = MainActivity.WHITE;
+                                int idleTitle = r.available ? 0xfff1f5f9 : 0xff8b96a6;
+                                int idleSub =
+                                        r.current
+                                                ? 0xff7ce3c6
+                                                : (r.available ? 0xff9fb0c4 : 0xff7f8a99);
+                                int focusSub = r.current ? 0xffa7f3d0 : 0xffdbe7f4;
+                                cardBg.setColor(FocusMotion.lerpColor(idleFill, focusFill, p));
+                                cardBg.setStroke(
+                                        strokePx,
+                                        FocusMotion.lerpColor(idleStroke, focusStroke, p));
+                                titleView.setTextColor(
+                                        FocusMotion.lerpColor(idleTitle, MainActivity.WHITE, p));
+                                subView.setTextColor(FocusMotion.lerpColor(idleSub, focusSub, p));
+                            });
         }
 
         void applyVisualState(boolean focused) {
@@ -1427,24 +1452,8 @@ final class SourcePicker {
             if (r == null) return;
             visualInitialized = true;
             lastFocusedState = focused;
-            if (focused) {
-                card.setBackground(r.current ? focusedCurrentBg : focusedBg);
-                titleView.setTextColor(MainActivity.WHITE);
-                subView.setTextColor(r.current ? 0xffa7f3d0 : 0xffdbe7f4);
-                if (!tv) {
-                    card.setScaleX(1.015f);
-                    card.setScaleY(1.015f);
-                }
-            } else {
-                card.setBackground(r.current ? currentBg : idleBg);
-                titleView.setTextColor(r.available ? 0xfff1f5f9 : 0xff8b96a6);
-                subView.setTextColor(
-                        r.current ? 0xff7ce3c6 : (r.available ? 0xff9fb0c4 : 0xff7f8a99));
-                if (!tv) {
-                    card.setScaleX(1f);
-                    card.setScaleY(1f);
-                }
-            }
+            focusSpring.setFocused(focused);
+            focusSpring.refresh();
         }
     }
 
@@ -1574,10 +1583,9 @@ final class SourcePicker {
         final TextView metaView;
         final TextView enabledBadge;
         final TextView currentBadge;
-        final GradientDrawable idleBg;
-        final GradientDrawable currentBg;
-        final GradientDrawable focusedBg;
-        final GradientDrawable focusedCurrentBg;
+        final GradientDrawable cardBg;
+        final int strokePx;
+        final FocusMotion.SpringHandle focusSpring;
         TvMultiSourceStore.SubscriptionRecord boundRec;
         boolean boundCurrent;
 
@@ -1592,10 +1600,8 @@ final class SourcePicker {
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            idleBg = makeCardDrawable(a, 0xff202c38, 0x3854687d, 1, 14);
-            currentBg = makeCardDrawable(a, 0xff19333d, 0xff5698a6, 2, 14);
-            focusedBg = makeCardDrawable(a, 0xff35495b, MainActivity.WHITE, 3, 14);
-            focusedCurrentBg = makeCardDrawable(a, 0xff234c58, MainActivity.WHITE, 3, 14);
+            strokePx = Math.max(1, a.dp(2));
+            cardBg = makeCardDrawable(a, 0xff202c38, 0x3854687d, 1, 14);
 
             card = a.vertical();
             card.setFocusable(true);
@@ -1604,7 +1610,7 @@ final class SourcePicker {
             card.setPadding(a.dp(18), a.dp(14), a.dp(18), a.dp(14));
             card.setMinimumHeight(a.dp(tv ? 112 : 92));
             UiCompat.setDefaultFocusHighlightEnabled(card, false);
-            card.setBackground(idleBg);
+            card.setBackground(cardBg);
 
             titleView = a.text("", tv ? 18f : 15.5f, MainActivity.WHITE);
             titleView.setTypeface(null, Typeface.BOLD);
@@ -1640,18 +1646,26 @@ final class SourcePicker {
 
             card.addView(statesRow, srLp);
             wrap.addView(card, new FrameLayout.LayoutParams(-1, -2));
+
+            focusSpring =
+                    FocusMotion.bindCustomSpring(
+                            a,
+                            card,
+                            1.018f,
+                            p -> {
+                                int idleFill = boundCurrent ? 0xff19333d : 0xff202c38;
+                                int focusFill = boundCurrent ? 0xff234c58 : 0xff35495b;
+                                int idleStroke = boundCurrent ? 0xff5698a6 : 0x3854687d;
+                                cardBg.setColor(FocusMotion.lerpColor(idleFill, focusFill, p));
+                                cardBg.setStroke(
+                                        strokePx,
+                                        FocusMotion.lerpColor(idleStroke, MainActivity.WHITE, p));
+                            });
         }
 
         void applyVisualState(boolean focused) {
-            if (focused) {
-                card.setBackground(boundCurrent ? focusedCurrentBg : focusedBg);
-                card.setScaleX(1.015f);
-                card.setScaleY(1.015f);
-            } else {
-                card.setBackground(boundCurrent ? currentBg : idleBg);
-                card.setScaleX(1f);
-                card.setScaleY(1f);
-            }
+            focusSpring.setFocused(focused);
+            focusSpring.refresh();
         }
     }
 
@@ -1858,6 +1872,10 @@ final class SourcePicker {
         int prewarmedHolders;
         final Button btnManageSubs;
         final java.util.List<Button> groupPillButtons = new java.util.ArrayList<>();
+        final java.util.Map<Button, FocusMotion.SpringHandle> groupPillSprings =
+                new java.util.HashMap<>();
+        final FocusMotion.SpringHandle tabLinesSpring;
+        final FocusMotion.SpringHandle tabSubsSpring;
         final Runnable refreshTabStyles;
         final Runnable updateGroupPills;
         final Runnable bindLinesTab;
@@ -1989,15 +2007,50 @@ final class SourcePicker {
             topBar.addView(prefBtn, pfLp);
             panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
+            this.tabLinesSpring =
+                    FocusMotion.bindCustomSpring(
+                            a,
+                            tabLines,
+                            1.035f,
+                            p -> {
+                                int baseBg = currentTab == TAB_LINES ? 0xff2b5a84 : 0x28ffffff;
+                                if (!(tabLines.getBackground() instanceof GradientDrawable)) {
+                                    tabLines.setBackground(makeCardDrawable(a, baseBg, 0, 0, 12));
+                                }
+                                ((GradientDrawable) tabLines.getBackground())
+                                        .setColor(
+                                                FocusMotion.lerpColor(
+                                                        baseBg, MainActivity.WHITE, p));
+                                tabLines.setTextColor(
+                                        FocusMotion.lerpColor(
+                                                MainActivity.WHITE, MainActivity.DARK, p));
+                            });
+            this.tabSubsSpring =
+                    FocusMotion.bindCustomSpring(
+                            a,
+                            tabSubs,
+                            1.035f,
+                            p -> {
+                                int baseBg = currentTab != TAB_LINES ? 0xff2b5a84 : 0x28ffffff;
+                                if (!(tabSubs.getBackground() instanceof GradientDrawable)) {
+                                    tabSubs.setBackground(makeCardDrawable(a, baseBg, 0, 0, 12));
+                                }
+                                ((GradientDrawable) tabSubs.getBackground())
+                                        .setColor(
+                                                FocusMotion.lerpColor(
+                                                        baseBg, MainActivity.WHITE, p));
+                                tabSubs.setTextColor(
+                                        FocusMotion.lerpColor(
+                                                MainActivity.WHITE, MainActivity.DARK, p));
+                            });
             this.refreshTabStyles =
                     () -> {
-                        boolean linesActive = currentTab == TAB_LINES;
                         lastStyledTab = currentTab;
-                        applyTabPillVisual(tabLines, linesActive, tabLines.hasFocus());
-                        applyTabPillVisual(tabSubs, !linesActive, tabSubs.hasFocus());
+                        tabLinesSpring.refresh();
+                        tabSubsSpring.refresh();
                     };
-            tabLines.setOnFocusChangeListener((v, f) -> refreshTabStyles.run());
-            tabSubs.setOnFocusChangeListener((v, f) -> refreshTabStyles.run());
+            tabLines.setOnFocusChangeListener((v, f) -> tabLinesSpring.setFocused(f));
+            tabSubs.setOnFocusChangeListener((v, f) -> tabSubsSpring.setFocused(f));
             tabLines.setNextFocusRightId(tabSubs.getId());
             tabSubs.setNextFocusLeftId(tabLines.getId());
             tabSubs.setNextFocusRightId(prefBtn.getId());
@@ -2196,8 +2249,13 @@ final class SourcePicker {
             this.updateGroupPills =
                     () -> {
                         for (Button p : groupPillButtons) {
-                            boolean active = ("source-group:" + activeGroup).equals(p.getTag());
-                            applyGroupPillVisual(p, active, p.hasFocus());
+                            FocusMotion.SpringHandle sh = groupPillSprings.get(p);
+                            if (sh != null) {
+                                sh.refresh();
+                            } else {
+                                boolean active = ("source-group:" + activeGroup).equals(p.getTag());
+                                applyGroupPillVisual(p, active, p.hasFocus());
+                            }
                         }
                     };
 
@@ -2304,6 +2362,7 @@ final class SourcePicker {
                                 lastGroupSig = nextSig;
                                 grpRow.removeAllViews();
                                 groupPillButtons.clear();
+                                groupPillSprings.clear();
                                 for (int gi = 0; gi < nextSnap.filterGroups.size(); gi++) {
                                     final String grp = nextSnap.filterGroups.get(gi);
                                     int gCnt =
@@ -2321,6 +2380,36 @@ final class SourcePicker {
                                                     5,
                                                     32);
                                     pill.setId(View.generateViewId());
+                                    final FocusMotion.SpringHandle pillSpring =
+                                            FocusMotion.bindCustomSpring(
+                                                    a,
+                                                    pill,
+                                                    1.038f,
+                                                    p -> {
+                                                        boolean active =
+                                                                ("source-group:" + activeGroup)
+                                                                        .equals(pill.getTag());
+                                                        int baseBg =
+                                                                active ? 0xff2b5a84 : 0x26ffffff;
+                                                        if (!(pill.getBackground()
+                                                                instanceof GradientDrawable)) {
+                                                            pill.setBackground(
+                                                                    makeCardDrawable(
+                                                                            a, baseBg, 0, 0, 10));
+                                                        }
+                                                        ((GradientDrawable) pill.getBackground())
+                                                                .setColor(
+                                                                        FocusMotion.lerpColor(
+                                                                                baseBg,
+                                                                                MainActivity.WHITE,
+                                                                                p));
+                                                        pill.setTextColor(
+                                                                FocusMotion.lerpColor(
+                                                                        MainActivity.WHITE,
+                                                                        MainActivity.DARK,
+                                                                        p));
+                                                    });
+                                    groupPillSprings.put(pill, pillSpring);
                                     pill.setOnClickListener(
                                             v -> {
                                                 if (grp.equals(activeGroup)) return;
@@ -2342,7 +2431,7 @@ final class SourcePicker {
                                             });
                                     pill.setOnFocusChangeListener(
                                             (v, f) -> {
-                                                updateGroupPills.run();
+                                                pillSpring.setFocused(f);
                                                 if (f && grpScroll.getWidth() > 0) {
                                                     grpScroll.smoothScrollTo(
                                                             Math.max(
@@ -2362,7 +2451,7 @@ final class SourcePicker {
                                     groupPillButtons.add(pill);
                                 }
                                 if (hasBatch) {
-                                    Button batchBtn =
+                                    final Button batchBtn =
                                             createLightweightPillButton(
                                                     a,
                                                     "批量分组",
@@ -2373,6 +2462,36 @@ final class SourcePicker {
                                                     5,
                                                     32);
                                     batchBtn.setId(View.generateViewId());
+                                    final FocusMotion.SpringHandle batchSpring =
+                                            FocusMotion.bindCustomSpring(
+                                                    a,
+                                                    batchBtn,
+                                                    1.038f,
+                                                    p -> {
+                                                        if (!(batchBtn.getBackground()
+                                                                instanceof GradientDrawable)) {
+                                                            batchBtn.setBackground(
+                                                                    makeCardDrawable(
+                                                                            a,
+                                                                            0x26ffffff,
+                                                                            0,
+                                                                            0,
+                                                                            10));
+                                                        }
+                                                        ((GradientDrawable)
+                                                                        batchBtn.getBackground())
+                                                                .setColor(
+                                                                        FocusMotion.lerpColor(
+                                                                                0x26ffffff,
+                                                                                MainActivity.WHITE,
+                                                                                p));
+                                                        batchBtn.setTextColor(
+                                                                FocusMotion.lerpColor(
+                                                                        MainActivity.WHITE,
+                                                                        MainActivity.DARK,
+                                                                        p));
+                                                    });
+                                    groupPillSprings.put(batchBtn, batchSpring);
                                     batchBtn.setOnClickListener(
                                             v -> {
                                                 handingOff = true;
@@ -2380,7 +2499,7 @@ final class SourcePicker {
                                                 showBatchGroupDialog(a, a.config, activeGroup);
                                             });
                                     batchBtn.setOnFocusChangeListener(
-                                            (v, f) -> updateGroupPills.run());
+                                            (v, f) -> batchSpring.setFocused(f));
                                     LinearLayout.LayoutParams blp =
                                             new LinearLayout.LayoutParams(-2, -2);
                                     blp.leftMargin = a.dp(7);

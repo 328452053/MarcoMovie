@@ -2,6 +2,7 @@ package com.pilipala.marcomovie;
 
 import android.view.*;
 import android.widget.*;
+
 import java.util.*;
 
 final class FavoritesScreen {
@@ -65,17 +66,19 @@ final class FavoritesScreen {
                 row = a.row();
                 row.setGravity(Gravity.TOP);
                 row.setClipChildren(false);
+                row.setClipToPadding(false);
                 a.body.addView(row);
             }
             LinearLayout card = a.vertical();
             card.setPadding(a.dp(5), a.dp(5), a.dp(5), a.dp(8));
             card.setGravity(Gravity.CENTER_HORIZONTAL);
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
             card.setId(View.generateViewId());
             card.setTag("favorite:" + e.key());
             card.setFocusable(a.isTvDevice());
             card.setFocusableInTouchMode(a.isTvDevice());
             card.setClickable(true);
-            if (a.isTvDevice()) TvFocusFrame.attachCard(card, "favorites-grid");
             ImageView poster = new ImageView(a);
             poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
             poster.setBackground(a.bg(0xff29292e, 10));
@@ -102,19 +105,26 @@ final class FavoritesScreen {
                         }
                         return false;
                     });
+            if (a.isTvDevice()) {
+                TvV17PosterCard.focus(a, card, title, false, 10);
+            }
             card.setOnFocusChangeListener(
                     (v, f) -> {
-                        FocusMotion.style(
-                                a,
-                                card,
-                                f,
-                                0,
-                                0xff29292f,
-                                16,
-                                MainActivity.WHITE,
-                                MainActivity.WHITE,
-                                true,
-                                1.035f);
+                        if (a.isTvDevice()) {
+                            TvV17PosterCard.focus(a, card, title, f, 10);
+                        } else {
+                            FocusMotion.style(
+                                    a,
+                                    card,
+                                    f,
+                                    0,
+                                    0xff29292f,
+                                    16,
+                                    MainActivity.WHITE,
+                                    MainActivity.WHITE,
+                                    true,
+                                    1.035f);
+                        }
                     });
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
             size.setMargins(a.dp(4), a.dp(5), a.dp(4), a.dp(16));

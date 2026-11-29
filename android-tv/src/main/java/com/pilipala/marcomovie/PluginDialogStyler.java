@@ -29,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -70,6 +71,8 @@ final class PluginDialogStyler {
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final WeakHashMap<View, Long> AUTO_FORWARDED_AT_MS = new WeakHashMap<>();
     private static final Set<View> CAPTURED_QR_DECORS =
+            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Set<View> COMPACTED_QR_DECORS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> SCROLL_WRAPPED_CARDS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
@@ -122,17 +125,21 @@ final class PluginDialogStyler {
                 || raw.contains("摆渡")
                 || raw.contains("百度")
                 || upper.contains("BAIDU")) return "baidu";
-        if (raw.contains("阿狸")
-                || raw.contains("阿里")
+        if (raw.contains("光鸭")
                 || raw.contains("光雅")
                 || raw.contains("派克")
                 || upper.contains("PIKPAK")
-                || upper.contains("ALI")) return "ali";
+                || upper.contains("GUANGYA")) return "pikpak";
+        if (raw.contains("阿狸") || raw.contains("阿里") || upper.contains("ALI")) return "ali";
         if (raw.contains("115")) return "115";
         if (raw.contains("天翼") || raw.contains("天意") || raw.contains("189")) return "189";
         if (raw.contains("移动") || raw.contains("和彩") || raw.contains("139")) return "139";
         if (raw.contains("123")) return "123";
-        if (raw.contains("迅雷") || raw.contains("迅蕾")) return "thunder";
+        if (raw.contains("迅雷")
+                || raw.contains("迅蕾")
+                || upper.contains("THUNDER")
+                || upper.contains("XUNLEI")) return "thunder";
+        if (raw.contains("哔哩") || raw.contains("B站") || upper.contains("BILI")) return "bili";
         return null;
     }
 
@@ -202,8 +209,14 @@ final class PluginDialogStyler {
                             return;
                         }
                         boolean anyPlugin = scanAndStyleWindows(a);
+                        boolean activeSearch =
+                                a.searchScreen != null
+                                        && (a.searchScreen.coordinator != null
+                                                || a.searchScreen.retryCoordinator != null);
                         if (NetdiskQrBubble.isArmedOrShowing()) {
                             mainHandler().postDelayed(this, 180);
+                        } else if (activeSearch) {
+                            mainHandler().postDelayed(this, 300);
                         } else if (anyPlugin) {
                             mainHandler().postDelayed(this, 420);
                         } else {
@@ -212,6 +225,14 @@ final class PluginDialogStyler {
                     }
                 };
         mainHandler().postDelayed(ticker, 500);
+    }
+
+    static boolean shouldSuppressUnsolicitedSearchPluginDialog(
+            boolean searchScreenOpen,
+            boolean accountDialogShowing,
+            boolean qrBubbleActive,
+            boolean qrInputActive) {
+        return searchScreenOpen && !accountDialogShowing && !qrBubbleActive && !qrInputActive;
     }
 
     static boolean scanAndStyleWindows(final MainActivity a) {
@@ -277,10 +298,25 @@ final class PluginDialogStyler {
                 }
             }
 
+            boolean suppressForSearch =
+                    shouldSuppressUnsolicitedSearchPluginDialog(
+                            a.searchScreen != null,
+                            a.accountDialog != null && a.accountDialog.isShowing(),
+                            NetdiskQrBubble.isArmedOrShowing(),
+                            TvQrInputHelper.isActive());
+
             long now = SystemClock.uptimeMillis();
             for (int i = 0; i < pluginDecors.size(); i++) {
                 ViewGroup decor = pluginDecors.get(i);
                 ViewGroup content = pluginContents.get(i);
+                if (suppressForSearch) {
+                    clearDirectDriveForward();
+                    decor.setAlpha(0f);
+                    if (decor.isAttachedToWindow()) {
+                        dismissPluginDecor(decor, content);
+                    }
+                    continue;
+                }
                 if (AUTO_FORWARDED_DECORS.contains(decor)) {
                     decor.setAlpha(0f);
                     Long forwardedAt = AUTO_FORWARDED_AT_MS.get(decor);
@@ -338,8 +374,22 @@ final class PluginDialogStyler {
         return false;
     }
 
+    private static boolean containsListOrInput(View v, int depth) {
+        if (v == null || depth > 10) return false;
+        if (v instanceof ListView || v instanceof EditText) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsListOrInput(vg.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean looksLikeQrDialog(View v) {
         if (v == null) return false;
+        ImageView firstImg = findFirstContentImageView(v, 0);
+        if (firstImg == null) return false;
         StringBuilder sb = new StringBuilder();
         collectTexts(v, sb, 0);
         String text = sb.toString();
@@ -351,7 +401,12 @@ final class PluginDialogStyler {
                         || text.contains("APP扫")
                         || text.contains("App扫")
                         || text.contains("手机扫");
-        return hasQrHint && findFirstContentImageView(v, 0) != null;
+        if (hasQrHint) return true;
+        Drawable d = firstImg.getDrawable();
+        return d != null
+                && d.getIntrinsicWidth() >= 100
+                && d.getIntrinsicHeight() >= 100
+                && !containsListOrInput(v, 0);
     }
 
     private static void collectTexts(View v, StringBuilder sb, int depth) {
@@ -427,14 +482,30 @@ final class PluginDialogStyler {
         }
         final String targetKey = pendingForwardDriveKey;
         if (targetKey == null) {
-            return false;
+            // Retire raw spider multi-drive LoginShow panel everywhere in favor of unified cards.
+            decor.setAlpha(0f);
+            if (decor.isAttachedToWindow()) {
+                dismissPluginDecor(decor, content);
+            }
+            if (a.accountDialog == null || !a.accountDialog.isShowing()) {
+                mainHandler().post(() -> AccountPanel.show(a, null));
+            }
+            return true;
         }
         final boolean toggleOnly = pendingForwardToggleEnable;
         final View targetBtn = findDriveActionView(driveRows, targetKey, toggleOnly);
         clearDirectDriveForward();
         if (targetBtn == null) {
-            a.toast("当前片源未提供该网盘的快捷扫码入口，请在列表中选择");
-            return false;
+            decor.setAlpha(0f);
+            if (decor.isAttachedToWindow()) {
+                dismissPluginDecor(decor, content);
+            }
+            if (!toggleOnly) {
+                mainHandler().post(() -> NetdiskQrBubble.fallbackActiveToLanCookieBubble(a));
+            } else {
+                a.toast("当前配置源暂无需单独切换该网盘开关，登录即自动全局生效");
+            }
+            return true;
         }
         AUTO_FORWARDED_DECORS.add(decor);
         AUTO_FORWARDED_AT_MS.put(decor, SystemClock.uptimeMillis());
@@ -785,6 +856,9 @@ final class PluginDialogStyler {
                                     hasFocus -> {
                                         try {
                                             if (!hasFocus) watch(a);
+                                            else if (COMPACTED_QR_DECORS.contains(decor))
+                                                compactStandaloneQrDialogToSquare(
+                                                        a, decor, content);
                                             else
                                                 styleHierarchyPass(
                                                         a, decor, content, maxDialogWidth, winH);
@@ -814,8 +888,27 @@ final class PluginDialogStyler {
                                             if (lastPassUptimeMs == 0L
                                                     || now - lastPassUptimeMs >= 240L) {
                                                 lastPassUptimeMs = now;
-                                                refreshSpiderButtonStates(a, content);
-                                                recheckAsyncQrImages(a, content, winH);
+                                                if (!COMPACTED_QR_DECORS.contains(decor)) {
+                                                    refreshSpiderButtonStates(a, content);
+                                                    recheckAsyncQrImages(a, content, winH);
+                                                    if (containsQrImageView(a, content)
+                                                            || looksLikeQrDialog(content)) {
+                                                        if (NetdiskQrBubble
+                                                                .tryCapturePluginQrWindow(
+                                                                        a, decor, content)) {
+                                                            CAPTURED_QR_DECORS.add(decor);
+                                                            return true;
+                                                        }
+                                                        if (tv) {
+                                                            compactStandaloneQrDialogToSquare(
+                                                                    a, decor, content);
+                                                            return true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (COMPACTED_QR_DECORS.contains(decor)) {
+                                                return true;
                                             }
                                             View first = content.getChildAt(0);
                                             int curH = first != null ? first.getHeight() : 0;
@@ -838,8 +931,12 @@ final class PluginDialogStyler {
                                 });
             }
 
-            styleHierarchyPass(a, decor, content, maxDialogWidth, winH);
-            enforceVerticalBounds(a, decor, content, maxDialogWidth, maxDialogHeight);
+            if (tv && isQrDialog) {
+                compactStandaloneQrDialogToSquare(a, decor, content);
+            } else {
+                styleHierarchyPass(a, decor, content, maxDialogWidth, winH);
+                enforceVerticalBounds(a, decor, content, maxDialogWidth, maxDialogHeight);
+            }
             if (tv) {
                 if (firstPass) {
                     boolean isPopupDecor =
@@ -938,6 +1035,143 @@ final class PluginDialogStyler {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean isAncestorOrSelf(View ancestor, View target) {
+        if (ancestor == null || target == null) return false;
+        View cur = target;
+        while (cur != null) {
+            if (cur == ancestor) return true;
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return false;
+    }
+
+    private static void pruneNonQrSiblingsAndCenter(ViewGroup node, ImageView qrIv, int depth) {
+        if (node == null || qrIv == null || depth > 14) return;
+        node.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        node.setPadding(0, 0, 0, 0);
+        node.setMinimumWidth(0);
+        node.setMinimumHeight(0);
+        if (node instanceof LinearLayout) {
+            ((LinearLayout) node).setGravity(Gravity.CENTER);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            View child = node.getChildAt(i);
+            if (!isAncestorOrSelf(child, qrIv)) {
+                child.setVisibility(View.GONE);
+                continue;
+            }
+            if (child == qrIv) continue;
+            ViewGroup.LayoutParams clp = child.getLayoutParams();
+            if (clp != null) {
+                clp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                clp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                if (clp instanceof ViewGroup.MarginLayoutParams) {
+                    applyHorizontalMargins((ViewGroup.MarginLayoutParams) clp, 0, 0, 0, 0);
+                }
+                if (clp instanceof LinearLayout.LayoutParams) {
+                    ((LinearLayout.LayoutParams) clp).weight = 0f;
+                    ((LinearLayout.LayoutParams) clp).gravity = Gravity.CENTER;
+                } else if (clp instanceof FrameLayout.LayoutParams) {
+                    ((FrameLayout.LayoutParams) clp).gravity = Gravity.CENTER;
+                }
+                child.setLayoutParams(clp);
+            }
+            if (child instanceof ViewGroup) {
+                pruneNonQrSiblingsAndCenter((ViewGroup) child, qrIv, depth + 1);
+            }
+        }
+    }
+
+    private static void compactStandaloneQrDialogToSquare(
+            final MainActivity a, final ViewGroup decor, final ViewGroup content) {
+        if (a == null || decor == null || content == null) return;
+        ImageView qrIv = findFirstContentImageView(content, 0);
+        if (qrIv == null) return;
+        COMPACTED_QR_DECORS.add(decor);
+
+        final int squareSide = a.dp(212);
+        final int pad = a.dp(8);
+        final int qrBox = squareSide - pad * 2;
+
+        clearAncestorsUpToDecor(content, decor);
+        adjustWindowLayoutParams(a, decor, squareSide, squareSide, true);
+
+        View firstChild = content.getChildAt(0);
+        ViewGroup cardRoot = firstChild instanceof ViewGroup ? (ViewGroup) firstChild : content;
+        pruneNonQrSiblingsAndCenter(cardRoot, qrIv, 0);
+
+        ViewGroup.LayoutParams cardLp = cardRoot.getLayoutParams();
+        if (cardLp != null) {
+            cardLp.width = squareSide;
+            cardLp.height = squareSide;
+            if (cardLp instanceof ViewGroup.MarginLayoutParams) {
+                applyHorizontalMargins((ViewGroup.MarginLayoutParams) cardLp, 0, 0, 0, 0);
+            }
+            if (cardLp instanceof FrameLayout.LayoutParams) {
+                ((FrameLayout.LayoutParams) cardLp).gravity = Gravity.CENTER;
+            }
+            cardRoot.setLayoutParams(cardLp);
+        }
+
+        GradientDrawable squareBg = new GradientDrawable();
+        squareBg.setColor(0xf5191d28);
+        squareBg.setCornerRadius(a.dp(16));
+        squareBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
+        cardRoot.setBackground(squareBg);
+        cardRoot.setPadding(pad, pad, pad, pad);
+        cardRoot.setMinimumWidth(0);
+        cardRoot.setMinimumHeight(0);
+        cardRoot.setClipToPadding(true);
+        cardRoot.setClipChildren(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            cardRoot.setClipToOutline(true);
+        }
+        cardRoot.setTag("plugin-dialog-card");
+
+        qrIv.setTranslationX(0f);
+        qrIv.setTranslationY(0f);
+        ViewGroup.LayoutParams qlp = qrIv.getLayoutParams();
+        if (qlp == null) {
+            qlp = new FrameLayout.LayoutParams(qrBox, qrBox);
+        }
+        qlp.width = qrBox;
+        qlp.height = qrBox;
+        if (qlp instanceof ViewGroup.MarginLayoutParams) {
+            applyHorizontalMargins((ViewGroup.MarginLayoutParams) qlp, 0, 0, 0, 0);
+        }
+        if (qlp instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) qlp).weight = 0f;
+            ((LinearLayout.LayoutParams) qlp).gravity = Gravity.CENTER;
+        } else if (qlp instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) qlp).gravity = Gravity.CENTER;
+        }
+        qrIv.setLayoutParams(qlp);
+
+        GradientDrawable qrPad = new GradientDrawable();
+        qrPad.setShape(GradientDrawable.RECTANGLE);
+        qrPad.setCornerRadius(a.dp(11));
+        qrPad.setColor(Color.WHITE);
+        qrIv.setBackground(qrPad);
+        int innerPad = a.dp(5);
+        qrIv.setPadding(innerPad, innerPad, innerPad, innerPad);
+        qrIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+
+        cardRoot.setFocusable(true);
+        cardRoot.setFocusableInTouchMode(true);
+        cardRoot.setOnKeyListener(
+                (v, keyCode, event) -> {
+                    if ((keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)
+                            && event.getAction() == KeyEvent.ACTION_UP) {
+                        dismissPluginDecor(decor, content);
+                        return true;
+                    }
+                    return false;
+                });
+        cardRoot.post(cardRoot::requestFocus);
+        cardRoot.requestLayout();
     }
 
     private static void enforceVerticalBounds(

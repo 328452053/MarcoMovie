@@ -92,8 +92,8 @@ final class ImageLoader {
     private static java.util.concurrent.ExecutorService createDiskDecodePool() {
         java.util.concurrent.ThreadPoolExecutor pool =
                 new java.util.concurrent.ThreadPoolExecutor(
-                        2,
-                        2,
+                        3,
+                        3,
                         20L,
                         java.util.concurrent.TimeUnit.SECONDS,
                         new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
@@ -647,6 +647,19 @@ final class ImageLoader {
                                                     if (isTargetStillBound(
                                                             target, normalized, waiter)) {
                                                         target.setImageBitmap(bitmap);
+                                                        if (tv
+                                                                && !a.reduced
+                                                                && target.isAttachedToWindow()) {
+                                                            target.animate().cancel();
+                                                            target.setAlpha(0f);
+                                                            target.animate()
+                                                                    .alpha(1f)
+                                                                    .setDuration(160L)
+                                                                    .start();
+                                                        } else if (target.getAlpha() != 1f) {
+                                                            target.animate().cancel();
+                                                            target.setAlpha(1f);
+                                                        }
                                                         if (!tv) {
                                                             com.pilipala.glass.GlassworkSurface
                                                                     .invalidateBackdrop(target);
@@ -710,6 +723,8 @@ final class ImageLoader {
                 ImageDecodePolicy.cacheKey(address, initialW, initialH, initialCrop, detail);
         Bitmap immediate = a.images.get(initialKey);
         if (immediate != null && !immediate.isRecycled()) {
+            image.animate().cancel();
+            if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(immediate);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             return;
@@ -726,6 +741,8 @@ final class ImageLoader {
             preview = a.images.get(gridKey);
         }
         if (preview != null && !preview.isRecycled()) {
+            image.animate().cancel();
+            if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(preview);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             if (!detail || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
@@ -798,6 +815,8 @@ final class ImageLoader {
         final String key = ImageDecodePolicy.cacheKey(address, width, height, crop, detail);
         Bitmap cached = a.images.get(key);
         if (cached != null && !cached.isRecycled()) {
+            image.animate().cancel();
+            if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(cached);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             return;
@@ -921,6 +940,20 @@ final class ImageLoader {
                                                         if (isTargetStillBound(
                                                                 target, address, waiter)) {
                                                             target.setImageBitmap(bitmap);
+                                                            if (tv
+                                                                    && !a.reduced
+                                                                    && target
+                                                                            .isAttachedToWindow()) {
+                                                                target.animate().cancel();
+                                                                target.setAlpha(0f);
+                                                                target.animate()
+                                                                        .alpha(1f)
+                                                                        .setDuration(160L)
+                                                                        .start();
+                                                            } else if (target.getAlpha() != 1f) {
+                                                                target.animate().cancel();
+                                                                target.setAlpha(1f);
+                                                            }
                                                             if (!tv) {
                                                                 com.pilipala.glass.GlassworkSurface
                                                                         .invalidateBackdrop(target);

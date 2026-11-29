@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
@@ -1478,7 +1477,7 @@ final class PlaybackController {
     static void rememberEpisodeOnBackStack(MainActivity a, Cms.Line line, Cms.Episode episode) {
         if (a.back.isEmpty() || line == null || episode == null) return;
         MainActivity.Screen prev = a.back.peek();
-        if (prev == null) return;
+        if (prev == null || prev.home || prev.retainedSearch != null) return;
         int epIdx = line.episodes.indexOf(episode);
         if (epIdx >= 0) {
             boolean desc = a.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false);
@@ -4139,6 +4138,9 @@ final class PlaybackController {
                 || !a.current.player
                 || a.miniMode
                 || (a.playbackControls != null && a.playbackControls.dialogOpen)) return false;
+        if (a.playbackControls != null && a.playbackControls.isFirstPlayGuideShowing()) {
+            return a.playbackControls.handleFirstPlayGuideKey(event);
+        }
         int key = event.getKeyCode();
         EpisodeHoldSwitchOverlay holdOverlay =
                 a.playerChrome != null ? a.playerChrome.episodeHoldOverlay : null;

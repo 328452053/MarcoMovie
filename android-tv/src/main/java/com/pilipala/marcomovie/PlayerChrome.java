@@ -591,9 +591,9 @@ final class PlayerChrome {
             dock.setClipChildren(false);
             dock.setClipToPadding(false);
             dock.setClipToOutline(true);
-            int cardColor =
-                    a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false) ? 0xf2191b22 : 0xdc181a21;
-            dock.setBackground(modernSurface(cardColor, 19f, 0x24ffffff));
+            dock.setBackground(
+                    TvGlassTier.createLiquidCapsule(
+                            a, modernUnit(a) * 19f, TvGlassTier.currentTier(a), true));
             UiCompat.setElevation(dock, vp(a, 10));
 
             LinearLayout headerRow = a.row();
@@ -746,11 +746,9 @@ final class PlayerChrome {
                 dock.setClipChildren(false);
                 dock.setClipToPadding(false);
                 dock.setClipToOutline(true);
-                int dockBg =
-                        a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false)
-                                ? 0xf2161922
-                                : 0xcf151923;
-                dock.setBackground(modernSurface(dockBg, 24f, 0x26ffffff));
+                dock.setBackground(
+                        TvGlassTier.createLiquidCapsule(
+                                a, modernUnit(a) * 24f, TvGlassTier.currentTier(a), true));
                 UiCompat.setElevation(dock, vp(a, 10));
             } else {
                 dock.setPadding(a.dp(3), a.dp(5), a.dp(3), a.dp(5));
@@ -881,9 +879,9 @@ final class PlayerChrome {
         loadingPill.setTag("player-loading");
         loadingPill.setContentDescription("正在加载播放");
         loadingPill.setGravity(Gravity.CENTER_HORIZONTAL);
-        loadingPill.setPadding(a.dp(24), a.dp(18), a.dp(24), a.dp(16));
-        loadingPill.setBackground(chromeSurface(0xdc141822, 18, 0x30ffffff));
-        UiCompat.setElevation(loadingPill, a.dp(12));
+        loadingPill.setPadding(a.dp(28), a.dp(22), a.dp(28), a.dp(20));
+        loadingPill.setBackground(TvGlassTier.framelessLoadingScrim(a));
+        UiCompat.setElevation(loadingPill, 0);
         int logoSize = a.dp(a.isTvDevice() ? 42 : 34);
         loadingIndicatorSlot = new FrameLayout(a);
         loadingIndicatorSlot.setTag("player-loading-indicator-slot");
@@ -916,6 +914,7 @@ final class PlayerChrome {
         loadingSpeedText.setFontFeatureSettings("tnum");
         loadingSpeedText.setIncludeFontPadding(false);
         loadingSpeedText.setSingleLine(true);
+        UiCompat.setShadowLayer(loadingSpeedText, a.dp(4), 0, a.dp(1.5f), 0xcc000000);
         loadingSpeedText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         if (android.os.Build.VERSION.SDK_INT >= 19) {
             loadingSpeedText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
@@ -964,7 +963,10 @@ final class PlayerChrome {
         errorCard.setClipChildren(false);
         errorCard.setClipToPadding(false);
         errorCard.setPadding(a.dp(22), a.dp(18), a.dp(22), a.dp(16));
-        errorCard.setBackground(chromeSurface(0xf0161a24, 20, 0x40ffffff));
+        errorCard.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(22), TvGlassTier.currentTier(a))
+                        : chromeSurface(0xf0161a24, 20, 0x40ffffff));
         UiCompat.setElevation(errorCard, a.dp(14));
 
         errorTitleView = a.text("播放失败", a.isTvDevice() ? 16.5f : 15.5f, MainActivity.WHITE);

@@ -77,7 +77,8 @@ public final class TvUxOptimizationChecks {
         int tvQr1080 = PluginDialogStyler.resolveMaxQrSizePx(1080, 264, 336, true);
         check(
                 tvQr540 >= 132 && tvQr540 <= 168 && tvQr1080 >= 264 && tvQr1080 <= 336,
-                "PluginDialogStyler keeps TV QR code compact so scan dialogs never clip vertically");
+                "PluginDialogStyler keeps TV QR code compact so scan dialogs never clip"
+                        + " vertically");
 
         int maxContent = AppDialog.computeMaxContentHeight(540, 148, 56, 120);
         check(
@@ -144,7 +145,8 @@ public final class TvUxOptimizationChecks {
                         && "settings-import".equals(TvSettingsRegistry.firstRowTagForSources(false))
                         && "settings-source-manager"
                                 .equals(TvSettingsRegistry.firstRowTagForSources(true)),
-                "TvSettingsRegistry enforces first-entry Sources, return memory, and empty/configured Row-1 policy");
+                "TvSettingsRegistry enforces first-entry Sources, return memory, and"
+                        + " empty/configured Row-1 policy");
 
         List<String> visibleTags =
                 Arrays.asList("settings-history", "settings-backup", "settings-restore");
@@ -157,7 +159,8 @@ public final class TvUxOptimizationChecks {
                         && TvSettingsRegistry.resolveNearestVisibleRowIndex(
                                         visibleTags, "settings-reset", 9)
                                 == 2,
-                "TvSettingsRegistry falls back to nearest visible row when a hidden/conditional row disappears");
+                "TvSettingsRegistry falls back to nearest visible row when a hidden/conditional row"
+                        + " disappears");
 
         check(
                 HomeDock.computeTopShrinkProgress(0, 180) == 0f
@@ -195,7 +198,8 @@ public final class TvUxOptimizationChecks {
                                 android.view.KeyEvent.ACTION_UP, true, 0x20)
                         && !MainActivity.isMenuShortPress(
                                 android.view.KeyEvent.ACTION_DOWN, false, 0),
-                "MainActivity accepts both standard TV MENU taps and MiTV synthetic 0x7531 MENU taps");
+                "MainActivity accepts both standard TV MENU taps and MiTV synthetic 0x7531 MENU"
+                        + " taps");
 
         float revTop = HomeAmbient.computeScrollReveal(0, 660);
         float revStart = HomeAmbient.computeScrollReveal(60, 660);
@@ -210,7 +214,8 @@ public final class TvUxOptimizationChecks {
                         && revMid < 1f
                         && revOffHero == 1f
                         && revNoHero == 1f,
-                "HomeAmbient holds seamless base glow under feathered hero and rises smoothly to full strength on scroll");
+                "HomeAmbient holds seamless base glow under feathered hero and rises smoothly to"
+                        + " full strength on scroll");
 
         String homeAmbientSrc = readJavaSource("HomeAmbient.java");
         int scratchStart = homeAmbientSrc.indexOf("acquireTvScratchBitmap(");
@@ -221,7 +226,8 @@ public final class TvUxOptimizationChecks {
         String scratchBody = homeAmbientSrc.substring(scratchStart, scratchEnd);
         check(
                 scratchBody.contains("Bitmap.Config.ARGB_8888") && !scratchBody.contains("RGB_565"),
-                "HomeAmbient uses 32-bit ARGB_8888 scratch bitmaps instead of 16-bit RGB_565 to avoid TV Bayer diamond dithering");
+                "HomeAmbient uses 32-bit ARGB_8888 scratch bitmaps instead of 16-bit RGB_565 to"
+                        + " avoid TV Bayer diamond dithering");
     }
 
     private static void testCuratedHomeParsingAndSourceMatching() {
@@ -264,7 +270,8 @@ public final class TvUxOptimizationChecks {
         int unrelatedScore = TvCuratedHome.scoreSourceMatch(target, unrelated);
         check(
                 exactScore > 120 && exactScore > wrongSeasonScore && unrelatedScore < 0,
-                "TvCuratedHome.scoreSourceMatch prefers exact title/season/year/4K and rejects unrelated");
+                "TvCuratedHome.scoreSourceMatch prefers exact title/season/year/4K and rejects"
+                        + " unrelated");
     }
 
     private static void testOfficialLandscapePosterRankingAndDoubanParsing() {
@@ -283,7 +290,8 @@ public final class TvUxOptimizationChecks {
                         && btsScore < 0
                         && portraitScore < 0
                         && lowResScore < 0,
-                "ImmersivePoster.scoreLandscapePhoto ranks official W > R > clean 16:9 S and rejects BTS/portrait/low-res");
+                "ImmersivePoster.scoreLandscapePhoto ranks official W > R > clean 16:9 S and"
+                        + " rejects BTS/portrait/low-res");
 
         String photosJson =
                 "{\"photos\":["
@@ -297,7 +305,8 @@ public final class TvUxOptimizationChecks {
                 ranked.size() == 2
                         && ranked.get(0).contains("official_wide.jpg")
                         && ranked.get(1).contains("still.jpg"),
-                "ImmersivePoster.extractBestDoubanLandscapeUrls filters out BTS/portrait and ranks official HD poster first");
+                "ImmersivePoster.extractBestDoubanLandscapeUrls filters out BTS/portrait and ranks"
+                        + " official HD poster first");
 
         // Douban Rexxar real /credits grouped schema + seasons_count parsing
         String subjectJson =
@@ -307,10 +316,9 @@ public final class TvUxOptimizationChecks {
         String groupedCreditsJson =
                 "{\"credits\":["
                         + "{\"title\":\"导演\",\"celebrities\":[{\"name\":\"孙皓\",\"avatar\":{\"normal\":\"https://img1.doubanio.com/dir.jpg\"}}]},"
-                        + "{\"title\":\"演员\",\"celebrities\":["
-                        + "{\"name\":\"张若昀\",\"character\":\"饰 范闲\",\"avatar\":{\"normal\":\"https://img2.doubanio.com/zry.jpg\"}},"
-                        + "{\"name\":\"李沁\",\"character\":\"饰 林婉儿\",\"avatar\":{\"normal\":\"https://img3.doubanio.com/lq.jpg\"}}"
-                        + "]}]}";
+                        + "{\"title\":\"演员\",\"celebrities\":[{\"name\":\"张若昀\",\"character\":\"饰"
+                        + " 范闲\",\"avatar\":{\"normal\":\"https://img2.doubanio.com/zry.jpg\"}},{\"name\":\"李沁\",\"character\":\"饰"
+                        + " 林婉儿\",\"avatar\":{\"normal\":\"https://img3.doubanio.com/lq.jpg\"}}]}]}";
         ImmersivePoster.SubjectDetails parsed =
                 ImmersivePoster.parseDoubanSubjectJson(subjectJson, groupedCreditsJson);
         check(
@@ -320,7 +328,8 @@ public final class TvUxOptimizationChecks {
                         && "张若昀".equals(parsed.cast.get(1).name)
                         && "范闲".equals(parsed.cast.get(1).role)
                         && parsed.cast.get(1).avatarUrl.contains("zry.jpg"),
-                "parseDoubanSubjectJson parses grouped Douban credits/celebrities and seasons_count");
+                "parseDoubanSubjectJson parses grouped Douban credits/celebrities and"
+                        + " seasons_count");
 
         Cms.Video show = new Cms.Video();
         show.title = "庆余年 第二季";
@@ -332,7 +341,8 @@ public final class TvUxOptimizationChecks {
                         && badges.contains("共 2 季")
                         && badges.contains("全 36 集")
                         && line.contains("共 2 季"),
-                "buildOfficialFactBadges & formatOfficialFactLine display year, region, multi-season count, and real episode count");
+                "buildOfficialFactBadges & formatOfficialFactLine display year, region,"
+                        + " multi-season count, and real episode count");
     }
 
     private static void testContinuePlaySubtitle() {
@@ -347,7 +357,8 @@ public final class TvUxOptimizationChecks {
         check(
                 sub.startsWith("上次播放：夸克4K  ·  三体.S01E05.2160p.HDR.mkv")
                         && sub.contains("20:30 / 45:00"),
-                "formatContinuePlaySubtitle shows last played route resource name and progress beneath Play buttons");
+                "formatContinuePlaySubtitle shows last played route resource name and progress"
+                        + " beneath Play buttons");
         check(
                 "".equals(TvV17DetailScreen.formatContinuePlaySubtitle(null, "夸克4K · EP01", "")),
                 "formatContinuePlaySubtitle returns empty when not continuing playback");
@@ -384,7 +395,8 @@ public final class TvUxOptimizationChecks {
         List<String[]> replies = CastService.matchSsdpReplies(lowerSearch, "abcd-1234");
         check(
                 replies.size() == 1 && CastService.NT_RENDERER.equals(replies.get(0)[0]),
-                "CastService.matchSsdpReplies handles case-insensitive M-SEARCH and MediaRenderer:2");
+                "CastService.matchSsdpReplies handles case-insensitive M-SEARCH and"
+                        + " MediaRenderer:2");
 
         // 3. validateCastMediaUrl preserves SSRF blocks while encoding unescaped pipe/space in
         // query
@@ -395,18 +407,23 @@ public final class TvUxOptimizationChecks {
                         && pipeUrl.contains("%20")
                         && CastService.validateCastMediaUrl("http://127.0.0.1:8080/a.m3u8")
                                 .isEmpty(),
-                "CastService.validateCastMediaUrl encodes CDN query chars while keeping strict SSRF loopback block");
+                "CastService.validateCastMediaUrl encodes CDN query chars while keeping strict SSRF"
+                        + " loopback block");
 
         // 4. DlnaCastClient SSDP location parsing (accepts LAN 10.x, rejects loopback/public)
         List<String> locs =
                 DlnaCastClient.parseSsdpLocations(
                         Arrays.asList(
-                                "HTTP/1.1 200 OK\r\nLOCATION: http://10.0.2.2:49152/description.xml\r\n\r\n",
-                                "HTTP/1.1 200 OK\r\nLOCATION: http://127.0.0.1:8080/evil.xml\r\n\r\n",
-                                "HTTP/1.1 200 OK\r\nLOCATION: http://10.0.2.2:49152/description.xml\r\n\r\n"));
+                                "HTTP/1.1 200 OK\r\n"
+                                        + "LOCATION: http://10.0.2.2:49152/description.xml\r\n\r\n",
+                                "HTTP/1.1 200 OK\r\n"
+                                        + "LOCATION: http://127.0.0.1:8080/evil.xml\r\n\r\n",
+                                "HTTP/1.1 200 OK\r\n"
+                                        + "LOCATION: http://10.0.2.2:49152/description.xml\r\n\r\n"));
         check(
                 locs.size() == 1 && "http://10.0.2.2:49152/description.xml".equals(locs.get(0)),
-                "DlnaCastClient.parseSsdpLocations deduplicates valid LAN devices and drops loopback");
+                "DlnaCastClient.parseSsdpLocations deduplicates valid LAN devices and drops"
+                        + " loopback");
 
         // 5. DlnaCastClient device.xml parsing + XXE & cross-host SSRF rejection
         String devXml =
@@ -429,7 +446,8 @@ public final class TvUxOptimizationChecks {
                         && "客厅极米投影仪".equals(dev.friendlyName)
                         && "http://10.0.2.2:49152/upnp/control/AVTransport"
                                 .equals(dev.avTransportControlUrl),
-                "DlnaCastClient parses LAN MediaRenderer device.xml and resolves AVTransport controlURL");
+                "DlnaCastClient parses LAN MediaRenderer device.xml and resolves AVTransport"
+                        + " controlURL");
 
         String xxeXml = "<?xml version=\"1.0\"?><!DOCTYPE root [<!ENTITY a \"b\">]><root/>";
         check(
@@ -469,7 +487,8 @@ public final class TvUxOptimizationChecks {
                         && !crossOrigin.containsKey("User-Agent")
                         && !crossOrigin.containsKey("Range")
                         && !crossOrigin.containsKey("Accept-Encoding"),
-                "DanmakuView.sanitizeDanmakuHeaders strips cross-origin netdisk cookies, referer, UA, Range, and Accept-Encoding");
+                "DanmakuView.sanitizeDanmakuHeaders strips cross-origin netdisk cookies, referer,"
+                        + " UA, Range, and Accept-Encoding");
 
         Map<String, String> sameOrigin =
                 DanmakuView.sanitizeDanmakuHeaders(
@@ -480,7 +499,8 @@ public final class TvUxOptimizationChecks {
                 sameOrigin.containsKey("Cookie")
                         && !sameOrigin.containsKey("Range")
                         && !sameOrigin.containsKey("Accept-Encoding"),
-                "DanmakuView.sanitizeDanmakuHeaders preserves same-origin cookies while stripping Range/Accept-Encoding");
+                "DanmakuView.sanitizeDanmakuHeaders preserves same-origin cookies while stripping"
+                        + " Range/Accept-Encoding");
 
         String encoded =
                 DanmakuView.encodeDanmakuUrl("https://dm.example/api?title=顶楼 第一季 [4K]&ep=1");
@@ -489,7 +509,8 @@ public final class TvUxOptimizationChecks {
                         && !encoded.contains("[")
                         && encoded.contains("%20")
                         && encoded.contains("&ep=1"),
-                "DanmakuView.encodeDanmakuUrl percent-encodes Chinese chars, spaces, and brackets cleanly");
+                "DanmakuView.encodeDanmakuUrl percent-encodes Chinese chars, spaces, and brackets"
+                        + " cleanly");
 
         boolean emptyRejected = false;
         try {
@@ -500,7 +521,8 @@ public final class TvUxOptimizationChecks {
         check(emptyRejected, "DanmakuData.parse rejects empty response body with clear message");
 
         String noisyXml =
-                "prefix noise <?xml version=\"1.0\" encoding=\"utf-8\"?><i><d p=\"12.5,1,25,16777215,0,0,0,0\">好看</d></i>";
+                "prefix noise <?xml version=\"1.0\" encoding=\"utf-8\"?><i><d"
+                        + " p=\"12.5,1,25,16777215,0,0,0,0\">好看</d></i>";
         List<DanmakuData.Comment> parsed = DanmakuData.parse(noisyXml);
         check(
                 parsed.size() == 1 && "好看".equals(parsed.get(0).text),
@@ -515,7 +537,8 @@ public final class TvUxOptimizationChecks {
                 extracted.size() == 2
                         && extracted.get(0).contains("dm1.example")
                         && extracted.get(1).contains("dm2.example"),
-                "MediaOptions.extractDanmakuUrls preserves all danmaku array candidates for automatic failover");
+                "MediaOptions.extractDanmakuUrls preserves all danmaku array candidates for"
+                        + " automatic failover");
 
         org.json.JSONObject hashDm =
                 new org.json.JSONObject(
@@ -525,7 +548,8 @@ public final class TvUxOptimizationChecks {
                 hashExtracted.size() == 2
                         && "https://dm1.example/1.xml".equals(hashExtracted.get(0))
                         && "https://dm2.example/2.xml".equals(hashExtracted.get(1)),
-                "MediaOptions.extractDanmakuUrls parses name$url#name$url multi-route danmaku strings");
+                "MediaOptions.extractDanmakuUrls parses name$url#name$url multi-route danmaku"
+                        + " strings");
     }
 
     private static void testCuratedShelfComfortWindowAndScopedFocusFrame() {
@@ -538,7 +562,8 @@ public final class TvUxOptimizationChecks {
                 HomeScreen.computeShelfScrollX(0, pad, step, pad, max) == 0
                         && HomeScreen.computeShelfScrollX(0, pad + step, step, pad, max) == 0
                         && HomeScreen.computeShelfScrollX(0, pad + step * 2, step, pad, max) == 0,
-                "HomeScreen.computeShelfScrollX keeps focus free across cards 1-3 without shifting row");
+                "HomeScreen.computeShelfScrollX keeps focus free across cards 1-3 without shifting"
+                        + " row");
 
         // Moving right to Card 4 (left=988) shifts row by 1 step so Card 4 rests in slot 3.
         int afterCard4 = HomeScreen.computeShelfScrollX(0, pad + step * 3, step, pad, max);
@@ -551,7 +576,8 @@ public final class TvUxOptimizationChecks {
                 HomeScreen.computeShelfScrollX(afterCard4, pad + step * 2, step, pad, max) == step
                         && HomeScreen.computeShelfScrollX(afterCard4, pad + step, step, pad, max)
                                 == step,
-                "HomeScreen.computeShelfScrollX allows returning across slots 3->2->1 without bouncing row");
+                "HomeScreen.computeShelfScrollX allows returning across slots 3->2->1 without"
+                        + " bouncing row");
 
         // Moving left past slot 1 back to Card 1 (left=pad) shifts row back to 0.
         check(
@@ -640,7 +666,8 @@ public final class TvUxOptimizationChecks {
                         && !MainActivity.shouldPrewarmSiteOnStartup(cspSite)
                         && !MainActivity.shouldPrewarmSiteOnStartup(catpawSite)
                         && !MainActivity.shouldPrewarmSiteOnStartup(null),
-                "MainActivity.shouldPrewarmSiteOnStartup excludes heavy CSP/CatPaw plugin runtimes");
+                "MainActivity.shouldPrewarmSiteOnStartup excludes heavy CSP/CatPaw plugin"
+                        + " runtimes");
 
         // 3. Startup boot-guard crash-loop circuit breaker & volatile cache purge
         java.io.File tempDir =
@@ -668,7 +695,8 @@ public final class TvUxOptimizationChecks {
                             && !snap.exists()
                             && !wide.exists()
                             && keep.exists(),
-                    "Startup crash-loop circuit breaker tracks streak, purges volatile caches, and clears cleanly");
+                    "Startup crash-loop circuit breaker tracks streak, purges volatile caches, and"
+                            + " clears cleanly");
         } finally {
             MainActivity.clearStartupBootGuard(tempDir);
             java.io.File[] children = tempDir.listFiles();
@@ -719,7 +747,8 @@ public final class TvUxOptimizationChecks {
                         && !hasHeavy
                         && heavyOnly.size() == 1
                         && TvDetailHost.CURATED_MAX_CONCURRENCY == 1,
-                "TvDetailHost bounds curated fallback to 4 light sources with concurrency 1 and skips heavy Node/JS/Guard runtimes");
+                "TvDetailHost bounds curated fallback to 4 light sources with concurrency 1 and"
+                        + " skips heavy Node/JS/Guard runtimes");
 
         // 5. Cast avatar accent handles Integer.MIN_VALUE hashCode ("polygenelubricants") safely
         int minHashAccent = TvV17DetailScreen.castAvatarAccent("polygenelubricants");
@@ -728,7 +757,8 @@ public final class TvUxOptimizationChecks {
                 "polygenelubricants".hashCode() == Integer.MIN_VALUE
                         && minHashAccent != 0
                         && nullAccent != 0,
-                "TvV17DetailScreen.castAvatarAccent handles Integer.MIN_VALUE hashCode and null safely");
+                "TvV17DetailScreen.castAvatarAccent handles Integer.MIN_VALUE hashCode and null"
+                        + " safely");
 
         // 6. ImmersivePoster byte-bounded caches stay within tight low-RAM TV budgets
         check(
@@ -751,7 +781,8 @@ public final class TvUxOptimizationChecks {
                         && !PlayerChrome.HUD_CLOCK_FONT_FAMILY.equals(
                                 PlayerChrome.HUD_PROGRESS_FONT_FAMILY)
                         && PlayerChrome.HUD_CLOCK_SIZE_U >= PlayerChrome.HUD_PROGRESS_SIZE_U + 3.0f,
-                "PlayerChrome TV top-right HUD is frameless with distinct typography for current time vs progress");
+                "PlayerChrome TV top-right HUD is frameless with distinct typography for current"
+                        + " time vs progress");
     }
 
     private static String readJavaSource(String fileName) throws Exception {
@@ -785,7 +816,8 @@ public final class TvUxOptimizationChecks {
                                 "UiCompat.setDefaultFocusHighlightEnabled(a.playbackLayer, false)")
                         && !playbackControllerSrc.contains(
                                 "a.root.setBackgroundColor(Color.BLACK)"),
-                "PlaybackController.playerPage protects a.root against API 26+ defaultFocusHighlight gray veil");
+                "PlaybackController.playerPage protects a.root against API 26+"
+                        + " defaultFocusHighlight gray veil");
 
         // 3. Player controls (timeline, circular ModernIconButton) & FocusMotion suppress stray
         // rectangular system focus highlight boxes
@@ -797,7 +829,8 @@ public final class TvUxOptimizationChecks {
                                 "UiCompat.setDefaultFocusHighlightEnabled(b, false)")
                         && playbackControlsSrc.contains(
                                 "UiCompat.setDefaultFocusHighlightEnabled(this, false)"),
-                "PlaybackControls suppresses system defaultFocusHighlight on timeline and circular icon buttons");
+                "PlaybackControls suppresses system defaultFocusHighlight on timeline and circular"
+                        + " icon buttons");
 
         // 4. Full-screen overlays & custom-focused TV views suppress defaultFocusHighlight
         check(
@@ -816,7 +849,8 @@ public final class TvUxOptimizationChecks {
                                         "UiCompat.setDefaultFocusHighlightEnabled(pillItem, false)")
                         && readJavaSource("TvScrollView.java")
                                 .contains("UiCompat.setDefaultFocusHighlightEnabled(this, false)"),
-                "FocusMotion, full-screen overlays, HomeDock, and TvScrollView suppress defaultFocusHighlight");
+                "FocusMotion, full-screen overlays, HomeDock, and TvScrollView suppress"
+                        + " defaultFocusHighlight");
     }
 
     private static void testTvSkipSingleDoubleTapAndCompactDialog() throws Exception {
@@ -837,7 +871,8 @@ public final class TvUxOptimizationChecks {
         check(
                 PlaybackControls.decideSkipTap(true, true, 1000L, false, 1150L)
                         == PlaybackControls.SKIP_TAP_FLUSH_OTHER_AND_SCHEDULE,
-                "Tapping opposite skip button flushes previous pending single-click and schedules new one");
+                "Tapping opposite skip button flushes previous pending single-click and schedules"
+                        + " new one");
 
         // 2. Direct current-time capture calculations for intro and outro (up to 20 min / 1200s)
         check(
@@ -859,7 +894,8 @@ public final class TvUxOptimizationChecks {
                                         false, 300_000, 2_700_000)
                                 == -1
                         && PlaybackControls.captureSkipSecondsFromPlayback(true, 0, 2_700_000) == 0,
-                "captureSkipSecondsFromPlayback supports up to 20min (1200s) intro/outro and rejects outro >20min before end");
+                "captureSkipSecondsFromPlayback supports up to 20min (1200s) intro/outro and"
+                        + " rejects outro >20min before end");
 
         // 3. Compact skip edit dialog width stays well inside TV viewport with zero overflow
         check(
@@ -876,7 +912,8 @@ public final class TvUxOptimizationChecks {
                         && controlsSrc.contains("actionRow.setWeightSum(3f)")
                         && controlsSrc.contains("window.setLayout(cardWidth,")
                         && !controlsSrc.contains("applySec.accept(initialSec)"),
-                "Redesigned showSkipAdjuster uses bounded equal-weight rows and never auto-mutates on open");
+                "Redesigned showSkipAdjuster uses bounded equal-weight rows and never auto-mutates"
+                        + " on open");
     }
 
     private static void testDirectNetdiskQrAndPluginOverflowGuards() throws Exception {
@@ -915,7 +952,8 @@ public final class TvUxOptimizationChecks {
                                 .equals(
                                         AccountPanel.resolveDirectDriveRoute(
                                                 customConfig, "quark")),
-                "MyDrive uses transparent auto-forward to QR dialog; generic ConfigCenter resolves direct card");
+                "MyDrive uses transparent auto-forward to QR dialog; generic ConfigCenter resolves"
+                        + " direct card");
 
         // 2. Drive row label detection distinguishes login button from enable/disable pill
         check(
@@ -927,7 +965,8 @@ public final class TvUxOptimizationChecks {
                         && PluginDialogStyler.isDriveStatusToggleLabel("未启用")
                         && PluginDialogStyler.isDirectDriveLoginTarget("quark", "我的夸父(未登录)")
                         && !PluginDialogStyler.isDirectDriveLoginTarget("quark", "启用中"),
-                "PluginDialogStyler accurately targets drive login button and ignores status toggle pill");
+                "PluginDialogStyler accurately targets drive login button and ignores status toggle"
+                        + " pill");
 
         // 3. Zero-overflow guard: never widen children of horizontal LinearLayouts to MATCH_PARENT
         check(
@@ -947,14 +986,16 @@ public final class TvUxOptimizationChecks {
                 SettingsScreen.findDirectDriveCard(Arrays.asList(clearCard, qrCard), "quark");
         check(
                 foundCard != null && "quark_qr".equals(foundCard.id),
-                "SettingsScreen.findDirectDriveCard selects QR login card and ignores clear actions");
+                "SettingsScreen.findDirectDriveCard selects QR login card and ignores clear"
+                        + " actions");
 
         // 5. Level-1 TV AccountPanel removes redundant intermediate LoginShow action button
         String accountSrc = readJavaSource("AccountPanel.java");
         check(
                 accountSrc.contains("panel.findViewWithTag(\"account-drive:quark\")")
                         && !accountSrc.contains("\"全部网盘登录与启用\""),
-                "Level-1 TV AccountPanel focuses drive cards directly without redundant intermediate page button");
+                "Level-1 TV AccountPanel focuses drive cards directly without redundant"
+                        + " intermediate page button");
     }
 
     private static void testLeftDockHeroLeftFlipAndMetadataDedup() {
@@ -964,7 +1005,8 @@ public final class TvUxOptimizationChecks {
                         && HomeScreen.resolveCuratedHeroLeftIndex(true, 1, 6) == 0
                         && HomeScreen.resolveCuratedHeroLeftIndex(true, 0, 6) == -1
                         && HomeScreen.resolveCuratedHeroLeftIndex(false, 0, 6) == 5,
-                "Curated hero DPAD_LEFT flips previous card when index > 0 and only enters left dock at card 0");
+                "Curated hero DPAD_LEFT flips previous card when index > 0 and only enters left"
+                        + " dock at card 0");
 
         // 2. Curated home parser never leaks Douban card_subtitle into description
         String json =
@@ -979,7 +1021,8 @@ public final class TvUxOptimizationChecks {
                         && "".equals(parsed.get(0).description)
                         && "中国大陆".equals(parsed.get(0).area)
                         && "古装 权谋".equals(parsed.get(0).genre),
-                "TvCuratedHome keeps description empty instead of duplicating card_subtitle metadata");
+                "TvCuratedHome keeps description empty instead of duplicating card_subtitle"
+                        + " metadata");
 
         // 3. Home Hero metadata and summary deduplicate country/genre and strip cached
         // card_subtitle
@@ -993,7 +1036,8 @@ public final class TvUxOptimizationChecks {
         String heroSummary = HomeScreen.formatCuratedHeroSummary(cachedStale);
         check(
                 "2025 · 中国大陆 · 古装 权谋".equals(heroMeta) && "主演：肖战 张婧仪".equals(heroSummary),
-                "Home Hero deduplicates country/genre tokens and replaces stale card_subtitle with cast");
+                "Home Hero deduplicates country/genre tokens and replaces stale card_subtitle with"
+                        + " cast");
 
         // 4. Detail screen badges & synopsis deduplicate country/genre and reject card_subtitle
         Cms.Video detailVid = new Cms.Video();
@@ -1009,7 +1053,8 @@ public final class TvUxOptimizationChecks {
                         && !badges.contains("国产剧")
                         && "".equals(TvV17DetailScreen.cleanSynopsisText(detailVid.description))
                         && "范闲再入京都风云。".equals(TvV17DetailScreen.cleanSynopsisText("范闲再入京都风云。")),
-                "Detail page badges deduplicate region/genre aliases and strip metadata-only synopsis");
+                "Detail page badges deduplicate region/genre aliases and strip metadata-only"
+                        + " synopsis");
     }
 
     private static void testSkip20MinCapAndHdrFlickerSuppression() throws Exception {
@@ -1019,7 +1064,8 @@ public final class TvUxOptimizationChecks {
                         && VideoSkipStore.clampSkipSeconds(1800) == 1200
                         && VideoSkipStore.defaultSecondsFromPlayback(false, 0, 1_500_000, 2_700_000)
                                 == 1200,
-                "VideoSkipStore clamps and defaults intro/outro skip seconds up to 20 minutes (1200s)");
+                "VideoSkipStore clamps and defaults intro/outro skip seconds up to 20 minutes"
+                        + " (1200s)");
         String controlsSrc = readJavaSource("PlaybackControls.java");
         check(
                 controlsSrc.contains("超过 20 分钟") && !controlsSrc.contains("超过 10 分钟"),
@@ -1034,7 +1080,8 @@ public final class TvUxOptimizationChecks {
                         && VideoOutput.shouldRequestWindowHdrColorMode(28, false, true, true, true)
                         && !VideoOutput.shouldRequestWindowHdrColorMode(
                                 25, false, true, true, true),
-                "VideoOutput keeps TV UI windows in COLOR_MODE_DEFAULT while permitting wide-gamut mobile HDR");
+                "VideoOutput keeps TV UI windows in COLOR_MODE_DEFAULT while permitting wide-gamut"
+                        + " mobile HDR");
 
         // 3. Fullscreen TV HDR playback suppresses 1Hz RGBA HUD redraws when controls are hidden
         check(
@@ -1042,7 +1089,8 @@ public final class TvUxOptimizationChecks {
                         && !PlayerChrome.shouldSuppressLiveHudRedraws(true, true, true)
                         && !PlayerChrome.shouldSuppressLiveHudRedraws(true, false, false)
                         && !PlayerChrome.shouldSuppressLiveHudRedraws(false, true, false),
-                "PlayerChrome suppresses 1Hz live HUD redraws only during hidden-controls TV HDR playback");
+                "PlayerChrome suppresses 1Hz live HUD redraws only during hidden-controls TV HDR"
+                        + " playback");
     }
 
     private static void testApi23MiTvCrashFixes() throws Exception {
@@ -1087,7 +1135,8 @@ public final class TvUxOptimizationChecks {
         int minHashAmbient = MobileDetailScreen.defaultAmbientForTitle("polygenelubricants");
         check(
                 minHashAmbient != 0,
-                "MobileDetailScreen.defaultAmbientForTitle handles Integer.MIN_VALUE hashCode safely");
+                "MobileDetailScreen.defaultAmbientForTitle handles Integer.MIN_VALUE hashCode"
+                        + " safely");
 
         // 4. API 23 Mali-450 lightweight backdrop + no hardware exit FBO + bounded low-RAM
         // LoadControl
@@ -1095,7 +1144,8 @@ public final class TvUxOptimizationChecks {
                 ImmersivePoster.useLightweightBackdropDraw(23, false)
                         && !ImmersivePoster.useLightweightBackdropDraw(28, false)
                         && ImmersivePoster.useLightweightBackdropDraw(28, true),
-                "ImmersivePoster disables nested saveLayer/DST_IN offscreen FBOs on API 23 and reduced-motion");
+                "ImmersivePoster disables nested saveLayer/DST_IN offscreen FBOs on API 23 and"
+                        + " reduced-motion");
         check(
                 !PlayerTransitionHelper.shouldUseTvHardwareExitLayer(23)
                         && PlayerTransitionHelper.shouldUseTvHardwareExitLayer(24),
@@ -1114,7 +1164,8 @@ public final class TvUxOptimizationChecks {
                         && !midRam.prioritizeTimeOverSize
                         && highRam.targetBufferBytes == 64 * 1024 * 1024
                         && !highRam.prioritizeTimeOverSize,
-                "MoviePlayer.resolveLoadControlProfile caps heap budgets safely for 1GB/2GB/4GB devices");
+                "MoviePlayer.resolveLoadControlProfile caps heap budgets safely for 1GB/2GB/4GB"
+                        + " devices");
     }
 
     private static void testEpisodeHoldSwitchController() {
@@ -1132,7 +1183,8 @@ public final class TvUxOptimizationChecks {
                         && com.pilipala.marcomovie.hud.EpisodeHoldSwitchOverlay.Controller
                                         .directionForKeyCode(21)
                                 == 0,
-                "EpisodeHoldSwitchOverlay maps DPAD_UP to previous (-1) and DPAD_DOWN to next (+1)");
+                "EpisodeHoldSwitchOverlay maps DPAD_UP to previous (-1) and DPAD_DOWN to next"
+                        + " (+1)");
 
         // 2. Short tap (< 320ms) preserves original short-press behavior
         check(
@@ -1190,7 +1242,8 @@ public final class TvUxOptimizationChecks {
                         && !MainActivity.shouldPopScreenOnPluginFinish(true, false, true)
                         && MainActivity.shouldPopScreenOnPluginFinish(false, false, true)
                         && !MainActivity.shouldPopScreenOnPluginFinish(false, false, false),
-                "MainActivity.shouldPopScreenOnPluginFinish protects active playback from rogue plugin finish()");
+                "MainActivity.shouldPopScreenOnPluginFinish protects active playback from rogue"
+                        + " plugin finish()");
 
         // 2. Premature progressive EOF detection on multi-GB online MKV streams
         check(
@@ -1199,7 +1252,8 @@ public final class TvUxOptimizationChecks {
                         && !MoviePlayer.isPrematureProgressiveEnd(true, 600_000, 2_700_000)
                         && !MoviePlayer.isPrematureProgressiveEnd(false, 1_000, 2_700_000)
                         && !MoviePlayer.isPrematureProgressiveEnd(false, 10_000, 30_000),
-                "MoviePlayer.isPrematureProgressiveEnd distinguishes mid-movie drops from genuine endings");
+                "MoviePlayer.isPrematureProgressiveEnd distinguishes mid-movie drops from genuine"
+                        + " endings");
 
         // 3. ChunkedProxyDataSource retryable error classifier
         check(
@@ -1209,13 +1263,15 @@ public final class TvUxOptimizationChecks {
                                 new java.net.SocketTimeoutException("read timeout"))
                         && !MoviePlayer.ChunkedProxyDataSource.isRetryableChunkError(
                                 new java.io.InterruptedIOException("cancelled")),
-                "ChunkedProxyDataSource retries EOF/SocketTimeout but stops immediately on cancellation");
+                "ChunkedProxyDataSource retries EOF/SocketTimeout but stops immediately on"
+                        + " cancellation");
 
         // 4. SourceController.ensureProxy recreates closed LocalProxy automatically
         String sourceCtlSrc = readJavaSource("SourceController.java");
         check(
                 sourceCtlSrc.contains("a.localProxy == null || a.localProxy.closed"),
-                "SourceController.ensureProxy automatically restarts LocalProxy if previously closed");
+                "SourceController.ensureProxy automatically restarts LocalProxy if previously"
+                        + " closed");
     }
 
     private static void testHybridCrashReportingAndQrFallback() throws Exception {
@@ -1234,7 +1290,8 @@ public final class TvUxOptimizationChecks {
                         && clean.contains("[URL_REDACTED]")
                         && clean.contains("[REDACTED]")
                         && clean.contains("[PATH_REDACTED]"),
-                "CrashReportStore.sanitize redacts URLs, cookies, bearer tokens, and storage paths");
+                "CrashReportStore.sanitize redacts URLs, cookies, bearer tokens, and storage"
+                        + " paths");
 
         // 2. Bounded local persistence, 5-file pruning, and submission marking
         java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("mm-crash-store-");
@@ -1269,7 +1326,8 @@ public final class TvUxOptimizationChecks {
                     loaded.size() == CrashReportStore.MAX_REPORTS
                             && loaded.get(0).timestampMs
                                     >= loaded.get(loaded.size() - 1).timestampMs,
-                    "CrashReportStore bounds stored reports to MAX_REPORTS (5) sorted newest-first");
+                    "CrashReportStore bounds stored reports to MAX_REPORTS (5) sorted"
+                            + " newest-first");
 
             // 3. GitHub Issue Markdown + pre-filled URL formatting
             List<CrashReportStore.CrashReport> batch =
@@ -1284,7 +1342,8 @@ public final class TvUxOptimizationChecks {
                             && md.contains("MiTV_TEST")
                             && ghUrl.startsWith(
                                     "https://github.com/Pilipala9919/MarcoMovie/issues/new?labels="),
-                    "CrashReportStore generates fingerprinted GitHub Issue Markdown and pre-filled URL");
+                    "CrashReportStore generates fingerprinted GitHub Issue Markdown and pre-filled"
+                            + " URL");
 
             // 4. Hybrid uploader: auto GitHub relay success vs failure -> QR fallback
             CrashReportUploader.UploadResult okRes =
@@ -1298,7 +1357,8 @@ public final class TvUxOptimizationChecks {
                                                     + "\"issue_url\":\"https://github.com/Pilipala9919/MarcoMovie/issues/128\"}"));
             check(
                     okRes.ok && okRes.issueNumber == 128 && okRes.issueUrl.endsWith("/issues/128"),
-                    "CrashReportUploader parses GitHub Issue relay success with issue number & URL");
+                    "CrashReportUploader parses GitHub Issue relay success with issue number &"
+                            + " URL");
 
             CrashReportStore.markSubmitted(filesDir, batch, okRes.issueNumber, okRes.issueUrl);
             List<CrashReportStore.CrashReport> unsubmitted =
@@ -1336,7 +1396,8 @@ public final class TvUxOptimizationChecks {
                                 && txtResp.contains("MarcoMovie-crash-report.txt")
                                 && txtResp.contains(loaded.get(0).fingerprint)
                                 && badHost.startsWith("HTTP/1.1 403"),
-                        "CrashReportShareServer serves token-scoped HTML & .txt download and rejects Host mismatch");
+                        "CrashReportShareServer serves token-scoped HTML & .txt download and"
+                                + " rejects Host mismatch");
             }
             CrashReportStore.clearAll(filesDir);
             check(
@@ -1368,7 +1429,8 @@ public final class TvUxOptimizationChecks {
                                                 "庆余年.S01E02.繁体中文.ass",
                                                 "庆余年.S01E02.简体中文.ass"))
                                 == 2,
-                "SubtitlePreferenceStore matches next-episode subtitle across changed episode numbers (S01E01 -> S01E02)");
+                "SubtitlePreferenceStore matches next-episode subtitle across changed episode"
+                        + " numbers (S01E01 -> S01E02)");
 
         SubtitlePreferenceStore.Selection langSel =
                 new SubtitlePreferenceStore.Selection(false, 0, "中英双语");
@@ -1376,7 +1438,8 @@ public final class TvUxOptimizationChecks {
                 SubtitlePreferenceStore.matchTrackIndex(
                                 langSel, Arrays.asList("English", "Bilingual 简英双语", "日本語"))
                         == 1,
-                "SubtitlePreferenceStore matches bilingual Chinese subtitle bucket across naming styles");
+                "SubtitlePreferenceStore matches bilingual Chinese subtitle bucket across naming"
+                        + " styles");
 
         SubtitlePreferenceStore.Selection offSel =
                 new SubtitlePreferenceStore.Selection(true, -2, "");
@@ -1453,7 +1516,8 @@ public final class TvUxOptimizationChecks {
                         && rightDock[2] >= 1000
                         && bottomDock[0] == 164
                         && bottomDock[1] == 0,
-                "MainActivity.computeToastLayout keeps toasts wide and horizontal across top/left/right/bottom docks");
+                "MainActivity.computeToastLayout keeps toasts wide and horizontal across"
+                        + " top/left/right/bottom docks");
 
         // 3. StartSpecBanner defers opening spec badge while initial controls are visible instead
         // of silently dropping it for the entire episode
@@ -1463,7 +1527,8 @@ public final class TvUxOptimizationChecks {
                         && !com.pilipala.marcomovie.hud.StartSpecBanner.shouldDeferReveal(false)
                         && bannerSrc.contains("pendingReveal = true")
                         && bannerSrc.contains("!controlsVisible && pendingReveal"),
-                "StartSpecBanner defers reveal until initial playback controls hide so TV spec badges reliably display");
+                "StartSpecBanner defers reveal until initial playback controls hide so TV spec"
+                        + " badges reliably display");
     }
 
     private static void testCompactLoadingCardFastFailoverAndDvColorWarning() throws Exception {
@@ -1484,13 +1549,15 @@ public final class TvUxOptimizationChecks {
                         && "可能的爱".equals(genericSub)
                         && noTitleSub.length() <= 34
                         && !noTitleSub.contains(".mkv"),
-                "PlayerChrome.formatLoadingSubtitle collapses raw netdisk release filenames into compact subtitles");
+                "PlayerChrome.formatLoadingSubtitle collapses raw netdisk release filenames into"
+                        + " compact subtitles");
 
         check(
                 PlayerChrome.resolveLoadingCardMaxWidthPx(1920, 80, 360, 720) == 720
                         && PlayerChrome.resolveLoadingCardMaxWidthPx(640, 80, 360, 720) == 480
                         && PlayerChrome.resolveLoadingCardMaxWidthPx(0, 80, 360, 720) == 720,
-                "PlayerChrome.resolveLoadingCardMaxWidthPx caps loading card cleanly across TV and phone widths");
+                "PlayerChrome.resolveLoadingCardMaxWidthPx caps loading card cleanly across TV and"
+                        + " phone widths");
 
         // 2. Bogus HLS fallback is skipped for known MKV/MP4 containers and local /proxy streams
         check(
@@ -1542,7 +1609,8 @@ public final class TvUxOptimizationChecks {
                                 "/play/stream999",
                                 "",
                                 "https://cdn.example/play/stream999"),
-                "MoviePlayer.shouldRetryAsHlsFallback skips HLS retries on MKV/MP4 and netdisk /proxy streams");
+                "MoviePlayer.shouldRetryAsHlsFallback skips HLS retries on MKV/MP4 and netdisk"
+                        + " /proxy streams");
 
         // 3. Startup fail-fast vs mid-playback resilience in ResilientLoadErrorPolicy and
         // ChunkedProxyDataSource
@@ -1566,7 +1634,8 @@ public final class TvUxOptimizationChecks {
                         && vodPolicy.getRetryDelayMsFor(ioErr1) == 400L
                         && vodPolicy.getRetryDelayMsFor(ioErr2)
                                 == androidx.media3.common.C.TIME_UNSET,
-                "ResilientLoadErrorPolicy fails fast before first frame so broken proxy qualities switch immediately");
+                "ResilientLoadErrorPolicy fails fast before first frame so broken proxy qualities"
+                        + " switch immediately");
 
         started[0] = true;
         check(
@@ -1574,7 +1643,8 @@ public final class TvUxOptimizationChecks {
                                 == 6
                         && vodPolicy.getRetryDelayMsFor(timeoutErr1) == 500L
                         && vodPolicy.getRetryDelayMsFor(ioErr2) == 1000L,
-                "ResilientLoadErrorPolicy keeps full 6-retry resilience once mid-playback streaming is active");
+                "ResilientLoadErrorPolicy keeps full 6-retry resilience once mid-playback streaming"
+                        + " is active");
 
         java.io.IOException wrappedTimeout =
                 new java.io.IOException(new java.net.SocketTimeoutException("spider timeout"));
@@ -1590,7 +1660,8 @@ public final class TvUxOptimizationChecks {
                         && MoviePlayer.ChunkedProxyDataSource.resolveOpenMaxRetries(
                                         4096L, false, wrappedTimeout)
                                 == MoviePlayer.ChunkedProxyDataSource.MAX_CHUNK_RETRIES,
-                "ChunkedProxyDataSource avoids multiplicative startup timeout retries while preserving seek/mid-play retries");
+                "ChunkedProxyDataSource avoids multiplicative startup timeout retries while"
+                        + " preserving seek/mid-play retries");
 
         // 4. Transcoded pure Dolby Vision Profile 5 color-risk detector
         check(
@@ -1604,7 +1675,8 @@ public final class TvUxOptimizationChecks {
                                 rawDvFilename, "夸克网盘", "video/dolby-vision")
                         && !MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk(
                                 "Normal.Movie.2026.2160p.HDR10.H265.mkv", "夸克网盘", "video/avc"),
-                "MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk flags cloud-transcoded H.264 pure DV streams without false positives");
+                "MoviePlayer.looksLikeTranscodedDolbyVisionColorRisk flags cloud-transcoded H.264"
+                        + " pure DV streams without false positives");
     }
 
     private static void testLanSpiderGatewayAndTvQrInputBubble() throws Exception {
@@ -1666,7 +1738,8 @@ public final class TvUxOptimizationChecks {
                                 && disc.optBoolean("supportsNativeSo")
                                 && disc.optBoolean("requiresToken")
                                 && !replyJson.contains(gwToken),
-                        "SpiderGatewayServer answers UDP discovery probe without ever leaking Bearer token");
+                        "SpiderGatewayServer answers UDP discovery probe without ever leaking"
+                                + " Bearer token");
             }
 
             // Unauthenticated health returns 401; authenticated health returns 200
@@ -1686,7 +1759,8 @@ public final class TvUxOptimizationChecks {
                             && authed.startsWith("HTTP/1.1 200")
                             && authed.contains("\"supportsNativeSo\":true")
                             && authed.contains("\"routeCount\":12"),
-                    "SpiderGatewayServer enforces Bearer auth and serves marco-spider-gateway-v1 health");
+                    "SpiderGatewayServer enforces Bearer auth and serves marco-spider-gateway-v1"
+                            + " health");
 
             // Authenticated invoke search & play (loopback proxy URL rewritten, direct URL intact)
             String searchBody =
@@ -1723,7 +1797,8 @@ public final class TvUxOptimizationChecks {
                             && playReply.startsWith("HTTP/1.1 200")
                             && playReply.contains("/marco-gateway/v1/proxy?token=" + gwToken)
                             && directUnchanged.contains("https://cdn.example/video.m3u8"),
-                    "SpiderGatewayServer executes invoke actions and rewrites loopback proxy URLs while keeping direct CDNs untouched");
+                    "SpiderGatewayServer executes invoke actions and rewrites loopback proxy URLs"
+                            + " while keeping direct CDNs untouched");
         }
 
         // 2. RemoteInputServer LAN push, Host/Origin CSRF guards, and sanitization
@@ -1761,7 +1836,8 @@ public final class TvUxOptimizationChecks {
                             && crossOrigin.startsWith("HTTP/1.1 403")
                             && goodPush.startsWith("HTTP/1.1 200")
                             && "https://sub.example/tv.json".equals(received[0]),
-                    "RemoteInputServer delivers LAN QR text input while enforcing Host and Origin CSRF guards");
+                    "RemoteInputServer delivers LAN QR text input while enforcing Host and Origin"
+                            + " CSRF guards");
         }
         check(
                 "1234".equals(RemoteInputServer.sanitizeInput("ab12-3456", false, true, 4))
@@ -1770,7 +1846,8 @@ public final class TvUxOptimizationChecks {
                                         RemoteInputServer.sanitizeInput(
                                                 "a\r\nb\u0000", true, false, 64))
                         && "a b".equals(RemoteInputServer.sanitizeInput("a\nb", false, false, 64)),
-                "RemoteInputServer.sanitizeInput handles numeric PIN, multiline, and single-line inputs cleanly");
+                "RemoteInputServer.sanitizeInput handles numeric PIN, multiline, and single-line"
+                        + " inputs cleanly");
 
         // 3. TvQrInputHelper anchored bubble placement math stays strictly on-screen across edges
         TvQrInputHelper.BubblePlacement below =
@@ -1791,7 +1868,8 @@ public final class TvUxOptimizationChecks {
                         && side.x >= 460
                         && below.x >= 16
                         && below.x + 220 <= 1904,
-                "TvQrInputHelper.computeBubblePlacement anchors QR bubbles below/above/beside the button within screen bounds");
+                "TvQrInputHelper.computeBubblePlacement anchors QR bubbles below/above/beside the"
+                        + " button within screen bounds");
 
         // 4. All TV inputs remove paste buttons on TV and integrate TvQrInputHelper
         String addrSrc = readJavaSource("AddressInput.java");
@@ -1816,7 +1894,8 @@ public final class TvUxOptimizationChecks {
                         && privacySrc.contains("TvQrInputHelper.wrap(")
                         && pluginStylerSrc.contains(
                                 "TvQrInputHelper.attachToExistingPluginEditText("),
-                "All Android TV text inputs drop touch paste clutter and attach TvQrInputHelper QR bubble popovers");
+                "All Android TV text inputs drop touch paste clutter and attach TvQrInputHelper QR"
+                        + " bubble popovers");
     }
 
     private static void testAppleTvLiveAndMineRedesign() throws Exception {
@@ -1867,7 +1946,8 @@ public final class TvUxOptimizationChecks {
         blocked = LivePreferences.toggleBlockedGroup(blocked, LivePreferences.FAVORITES_GROUP_NAME);
         check(
                 blocked.contains("购物频道") && !blocked.contains(LivePreferences.FAVORITES_GROUP_NAME),
-                "LivePreferences blocks real channel groups while protecting virtual Favorites group");
+                "LivePreferences blocks real channel groups while protecting virtual Favorites"
+                        + " group");
 
         // 2. Display group synthesis: Favorites pinned first, blocked groups omitted, raw intact
         List<LiveCatalog.Group> display =
@@ -1879,7 +1959,8 @@ public final class TvUxOptimizationChecks {
                         && "央视".equals(display.get(1).name)
                         && "卫视".equals(display.get(2).name)
                         && raw.groups.size() == 3,
-                "LivePreferences synthesizes Favorites group first and hides blocked groups without mutating raw catalog");
+                "LivePreferences synthesizes Favorites group first and hides blocked groups without"
+                        + " mutating raw catalog");
 
         // 3. Channel & EPG search filtering respects blocked groups
         List<LiveCatalog.Group> epgSearch =
@@ -1893,7 +1974,8 @@ public final class TvUxOptimizationChecks {
                         && "CCTV-1 综合".equals(epgSearch.get(0).channels.get(0).name)
                         && blockedSearch.size() == 1
                         && blockedSearch.get(0).channels.isEmpty(),
-                "LivePreferences searches channel names and EPG titles while honoring blocked groups");
+                "LivePreferences searches channel names and EPG titles while honoring blocked"
+                        + " groups");
 
         // 4. Initial source recall, EPG progress, and channel monogram helpers
         LiveCatalog.Source s0 = new LiveCatalog.Source();
@@ -1948,7 +2030,8 @@ public final class TvUxOptimizationChecks {
                         && tvMineSrc.contains("TvMineActionMetrics.width")
                         && tvMineSrc.contains("SpiderGatewayDialog.show")
                         && tvMineSrc.contains("MineGlyph"),
-                "Apple TV Live/Mine redesigns, Mobile Live favorites, snapshot caching, and 1.0x live speed lock are wired");
+                "Apple TV Live/Mine redesigns, Mobile Live favorites, snapshot caching, and 1.0x"
+                        + " live speed lock are wired");
     }
 
     private static void testXiaomiHyperOsTvUpdateInstallFallbacks() throws Exception {
@@ -1966,7 +2049,8 @@ public final class TvUxOptimizationChecks {
                         && tvActions.get(4).contains("APPLICATION_DETAILS_SETTINGS")
                         && tvActions.get(5).contains("android.settings.SETTINGS")
                         && !phoneActions.contains(UpdateScreen.XIAOMI_TV_SECURITY_ACTION),
-                "UpdateScreen TV unknown-sources fallback chain includes Xiaomi HyperOS/MiTV Security settings");
+                "UpdateScreen TV unknown-sources fallback chain includes Xiaomi HyperOS/MiTV"
+                        + " Security settings");
 
         // 2. API 29+ prioritizes ACTION_VIEW (ACTION_INSTALL_PACKAGE deprecated on Android 10+),
         // while API 23-28 keeps ACTION_INSTALL_PACKAGE primary with ACTION_VIEW fallback
@@ -1979,7 +2063,8 @@ public final class TvUxOptimizationChecks {
                         && api28Order.size() == 2
                         && android.content.Intent.ACTION_INSTALL_PACKAGE.equals(api28Order.get(0))
                         && android.content.Intent.ACTION_VIEW.equals(api28Order.get(1)),
-                "UpdateScreen uses ACTION_VIEW primary on Android 10+ and ACTION_INSTALL_PACKAGE primary on API 23-28");
+                "UpdateScreen uses ACTION_VIEW primary on Android 10+ and ACTION_INSTALL_PACKAGE"
+                        + " primary on API 23-28");
 
         // 3. Exported APK filename sanitization for local Download fallback
         check(
@@ -1989,7 +2074,8 @@ public final class TvUxOptimizationChecks {
                                 .equals(UpdateScreen.exportApkFileName("0.5.27", false))
                         && "MarcoMovie-0.6.0-android-tv.apk"
                                 .equals(UpdateScreen.exportApkFileName("../0.6.0", true)),
-                "UpdateScreen sanitizes exported APK filename cleanly for Download directory fallback");
+                "UpdateScreen sanitizes exported APK filename cleanly for Download directory"
+                        + " fallback");
 
         // 4. Source verification: UpdateScreen never hard-blocks install when per-app settings
         // page is absent, always verifies APK before Download export, and supports permission-free
@@ -2002,7 +2088,8 @@ public final class TvUxOptimizationChecks {
                         && updateSrc.contains("content://media/external/downloads")
                         && updateSrc.contains("UpdateManager.verifyApk(a, apkFile, release)")
                         && updateSrc.contains("launchSystemInstaller()"),
-                "UpdateScreen removes hard block on HyperOS/MiTV, adds direct install + multi-intent fallback + verified Download export");
+                "UpdateScreen removes hard block on HyperOS/MiTV, adds direct install +"
+                        + " multi-intent fallback + verified Download export");
     }
 
     private static void testLiveQrFileUploadSupport() throws Exception {
@@ -2014,7 +2101,8 @@ public final class TvUxOptimizationChecks {
                         && "央视高清".equals(SourceController.stripFileExtension("央视高清.m3u"))
                         && "iptv_list"
                                 .equals(SourceController.stripFileExtension("../iptv_list.json")),
-                "RemoteInputServer.sanitizeFileName and SourceController.stripFileExtension handle Unicode & traversal safely");
+                "RemoteInputServer.sanitizeFileName and SourceController.stripFileExtension handle"
+                        + " Unicode & traversal safely");
 
         // 2. Live loopback HTTP upload test: text + raw M3U/TXT/JSON file upload + CSRF guard
         final String[] gotFileName = {null};
@@ -2051,10 +2139,13 @@ public final class TvUxOptimizationChecks {
                             && html.contains("id=file")
                             && html.contains("/upload?name=")
                             && html.contains("TXT / JSON / M3U / M3U8"),
-                    "RemoteInputServer renders mobile file-upload picker alongside text input when FileListener is attached");
+                    "RemoteInputServer renders mobile file-upload picker alongside text input when"
+                            + " FileListener is attached");
 
             String sampleM3u =
-                    "#EXTM3U\n#EXTINF:-1 group-title=\"央视\",CCTV-1\nhttps://stream.example/cctv1.m3u8\n";
+                    "#EXTM3U\n"
+                            + "#EXTINF:-1 group-title=\"央视\",CCTV-1\n"
+                            + "https://stream.example/cctv1.m3u8\n";
             String encodedName = java.net.URLEncoder.encode("央视高清.m3u", "UTF-8");
             String uploadResp =
                     httpPostBinaryLoopback(
@@ -2085,7 +2176,8 @@ public final class TvUxOptimizationChecks {
                             && sampleM3u.equals(gotFileBody[0])
                             && badOrigin.contains("403 Forbidden")
                             && emptyUpload.contains("400 Bad Request"),
-                    "RemoteInputServer /upload decodes Chinese filenames, parses uploaded playlists, and enforces Origin & non-empty guards");
+                    "RemoteInputServer /upload decodes Chinese filenames, parses uploaded"
+                            + " playlists, and enforces Origin & non-empty guards");
         }
 
         // 3. Source wiring check: SourceController.showLiveImportDialog uses wrapWithFileUpload
@@ -2096,7 +2188,8 @@ public final class TvUxOptimizationChecks {
                         && sourceCtrlSrc.contains("importLiveFileBytesSync(")
                         && sourceCtrlSrc.contains("LiveCatalog.sources(trimmed, \"\")")
                         && qrHelperSrc.contains("wrapWithFileUpload("),
-                "SourceController wires live QR bubble to dual text/URL + TXT/JSON/M3U/M3U8 file upload");
+                "SourceController wires live QR bubble to dual text/URL + TXT/JSON/M3U/M3U8 file"
+                        + " upload");
     }
 
     private static void testAdaptiveTvNavBarAndWelcomeScreen() throws Exception {
@@ -2119,7 +2212,8 @@ public final class TvUxOptimizationChecks {
                         && wideTv.fitScale > standard1080.fitScale
                         && compact.sideMarginDp < standard1080.sideMarginDp
                         && wideTv.sideMarginDp >= standard1080.sideMarginDp,
-                "HomeDock.computeAdaptiveTopMetrics adapts scale and margins proportionally across 720p/1080p/4K/wide TV canvases");
+                "HomeDock.computeAdaptiveTopMetrics adapts scale and margins proportionally across"
+                        + " 720p/1080p/4K/wide TV canvases");
 
         // 2. Top safe inset always clears topMargin + crossDp + breathing room, and height <= 11%
         check(
@@ -2129,7 +2223,8 @@ public final class TvUxOptimizationChecks {
                         && wideTv.topSafeInsetDp >= wideTv.topMarginDp + wideTv.crossDp + 20
                         && hugeFont.crossDp <= Math.ceil(450 * 0.11f)
                         && hugeFont.fitScale <= 0.90f,
-                "HomeDock top safe inset guarantees zero nav bar overlap and clamps oversized system font/navScale");
+                "HomeDock top safe inset guarantees zero nav bar overlap and clamps oversized"
+                        + " system font/navScale");
 
         // 3. Wiring verification: MainActivity.home() uses TvV17WelcomeHomeScreen, renderPage
         // reserves HomeDock safe insets, and HomeDock enforces pixel-exact labels + post-layout
@@ -2148,7 +2243,8 @@ public final class TvUxOptimizationChecks {
                         && welcomeSrc.contains("\"primary\"")
                         && welcomeSrc.contains("\"history-open\"")
                         && welcomeSrc.contains("\"cloud-sync-open\""),
-                "TvV17WelcomeHomeScreen and adaptive HomeDock eliminate top overlap and match Apple TV visual design");
+                "TvV17WelcomeHomeScreen and adaptive HomeDock eliminate top overlap and match Apple"
+                        + " TV visual design");
     }
 
     private static void testGlobalSearchCrashHardening() throws Exception {
@@ -2158,7 +2254,8 @@ public final class TvUxOptimizationChecks {
                         && GlobalSearchScreen.safeSelectionIndex(10, 5) == 5
                         && GlobalSearchScreen.safeSelectionIndex(3, 5) == 3
                         && GlobalSearchScreen.safeSelectionIndex(2, 0) == 0,
-                "GlobalSearchScreen.safeSelectionIndex clamps negative and out-of-range IME cursors");
+                "GlobalSearchScreen.safeSelectionIndex clamps negative and out-of-range IME"
+                        + " cursors");
 
         // 2. Low-RAM TV search concurrency cap prevents simultaneous 6-spider OOM crashes
         check(
@@ -2181,7 +2278,8 @@ public final class TvUxOptimizationChecks {
                         && coordSrc.contains("error instanceof OutOfMemoryError")
                         && coordSrc.contains("onLowMemoryHook")
                         && hotSrc.contains("RejectedExecutionException"),
-                "GlobalSearchScreen, SearchCoordinator, and HotTitleCatalog guard IME, executor shutdown, grid bounds, and OOM");
+                "GlobalSearchScreen, SearchCoordinator, and HotTitleCatalog guard IME, executor"
+                        + " shutdown, grid bounds, and OOM");
     }
 
     private static String httpPostBinaryLoopback(
@@ -2337,7 +2435,8 @@ public final class TvUxOptimizationChecks {
                         && "demoApp".equals(reset.appId)
                         && "demoSec".equals(reset.appSecret)
                         && reset.blockRules.size() == 2,
-                "resetDisplayDefaults preserves enabled state, custom server credentials, and block rules");
+                "resetDisplayDefaults preserves enabled state, custom server credentials, and block"
+                        + " rules");
         check(
                 reset.maxRows == DanmuSettingsPanel.DEFAULT_TV_MAX_ROWS
                         && Math.abs(reset.fontSizeSp - DanmuSettingsPanel.DEFAULT_TV_FONT_SIZE)
@@ -2353,7 +2452,8 @@ public final class TvUxOptimizationChecks {
                         && reset.showScroll
                         && reset.showTop
                         && reset.showBottom,
-                "resetDisplayDefaults restores rows, font size, speed, opacity, area, offset, and positions");
+                "resetDisplayDefaults restores rows, font size, speed, opacity, area, offset, and"
+                        + " positions");
 
         // 3. Concise Chinese formatters.
         check(
@@ -2381,7 +2481,8 @@ public final class TvUxOptimizationChecks {
                         && summary.contains("1.0x")
                         && summary.contains("半屏")
                         && summary.contains("1个源"),
-                "formatConfigSummary summarizes status, rows, font size, speed, area, and server count");
+                "formatConfigSummary summarizes status, rows, font size, speed, area, and server"
+                        + " count");
 
         // 4. Source architecture invariants for redesigned tabbed Apple TV frosted modal.
         String src = readJavaSource("DanmuSettingsPanel.java");
@@ -2399,7 +2500,8 @@ public final class TvUxOptimizationChecks {
                         && src.contains("TvQrInputHelper.wrap(")
                         && src.contains("UiCompat.setDefaultFocusHighlightEnabled(")
                         && !src.contains("CheckBox"),
-                "DanmuSettingsPanel implements minimalist tabbed Apple TV frosted modal with row/font/speed presets and zero legacy CheckBoxes");
+                "DanmuSettingsPanel implements minimalist tabbed Apple TV frosted modal with"
+                        + " row/font/speed presets and zero legacy CheckBoxes");
     }
 
     private static void testAutoAudioSubtitleSelectionHistoryFailoverAndAlistMount()
@@ -2410,7 +2512,8 @@ public final class TvUxOptimizationChecks {
                         "✓ English (CC)", "Arabic", "简体中文 · Forced", "繁体中文", "简体中文", "中英双语 · 简体");
         check(
                 SubtitlePreferenceStore.pickBestSubtitleTrack(nfSubs) == 5,
-                "pickBestSubtitleTrack prefers bilingual simplified Chinese over forced/CC/English");
+                "pickBestSubtitleTrack prefers bilingual simplified Chinese over"
+                        + " forced/CC/English");
 
         List<String> sdhVsClean = Arrays.asList("英语", "简体中文 · SDH", "简体中文", "导演评论 · 中文");
         check(
@@ -2434,7 +2537,8 @@ public final class TvUxOptimizationChecks {
                 SubtitlePreferenceStore.pickBestAudioTrack(
                                 multiAudio, SubtitlePreferenceStore.AUDIO_PREF_ORIGINAL)
                         == 1,
-                "pickBestAudioTrack ORIGINAL mode skips Audio Description and picks first clean original track");
+                "pickBestAudioTrack ORIGINAL mode skips Audio Description and picks first clean"
+                        + " original track");
 
         List<String> origEnWithDub = Arrays.asList("✓ 英语 · EAC3 · 6 声道", "国语 · AAC · 2 声道");
         check(
@@ -2474,14 +2578,16 @@ public final class TvUxOptimizationChecks {
 
         // 2. WatchHistory null-safety & HistoryResumeMatcher cross-source failover
         String nullFieldsJson =
-                "[{\"site\":\"dead_site\",\"id\":\"v9\",\"title\":\"庆余年 第二季\",\"poster\":null,\"line\":null,\"episode\":null,\"index\":4,\"position\":725000,\"duration\":2700000,\"updated\":1700000000000}]";
+                "[{\"site\":\"dead_site\",\"id\":\"v9\",\"title\":\"庆余年"
+                        + " 第二季\",\"poster\":null,\"line\":null,\"episode\":null,\"index\":4,\"position\":725000,\"duration\":2700000,\"updated\":1700000000000}]";
         List<WatchHistory.Entry> safeEntries = WatchHistory.read(nullFieldsJson);
         check(
                 safeEntries.size() == 1
                         && safeEntries.get(0).poster.isEmpty()
                         && safeEntries.get(0).line.isEmpty()
                         && safeEntries.get(0).episode.isEmpty(),
-                "WatchHistory.read safely converts JSON null fields to empty strings instead of literal 'null'");
+                "WatchHistory.read safely converts JSON null fields to empty strings instead of"
+                        + " literal 'null'");
 
         check(
                 HistoryResumeMatcher.extractEpisodeNumber("第05集") == 5
@@ -2490,7 +2596,8 @@ public final class TvUxOptimizationChecks {
                                         "Show.2026.2160p.H265.S02E05.mkv")
                                 == 5
                         && HistoryResumeMatcher.extractEpisodeNumber("第五集") == 5,
-                "HistoryResumeMatcher extracts canonical episode numbers across Chinese/English/MKV formats");
+                "HistoryResumeMatcher extracts canonical episode numbers across Chinese/English/MKV"
+                        + " formats");
 
         Cms.Video altVideo = new Cms.Video();
         altVideo.id = "alt_v2";
@@ -2523,7 +2630,8 @@ public final class TvUxOptimizationChecks {
         check(
                 HistoryResumeMatcher.scoreTitleMatch(histBm, altVideo) >= 85
                         && HistoryResumeMatcher.scoreTitleMatch(histBm, wrongSeason) < 55,
-                "HistoryResumeMatcher.scoreTitleMatch accepts exact season and rejects mismatched season");
+                "HistoryResumeMatcher.scoreTitleMatch accepts exact season and rejects mismatched"
+                        + " season");
 
         // 3. AList v3 mount pure-JVM protocol + loopback integration checks
         check(
@@ -2641,7 +2749,8 @@ public final class TvUxOptimizationChecks {
             org.json.JSONObject homeObj = new org.json.JSONObject(engine.home());
             check(
                     loginCalls.get() == 2 && homeObj.getJSONArray("class").length() == 2,
-                    "AlistEngine authenticates, refreshes expired 401 token automatically, and lists home folders");
+                    "AlistEngine authenticates, refreshes expired 401 token automatically, and"
+                            + " lists home folders");
 
             org.json.JSONObject detailObj =
                     new org.json.JSONObject(engine.detail("/剧集/庆余年/S01E02.mkv"));
@@ -2650,7 +2759,8 @@ public final class TvUxOptimizationChecks {
             check(
                     "庆余年".equals(vod.getString("vod_name"))
                             && playUrl.indexOf("S01E02") < playUrl.indexOf("S01E10"),
-                    "AlistEngine.detail groups sibling episodes in natural order under folder title");
+                    "AlistEngine.detail groups sibling episodes in natural order under folder"
+                            + " title");
 
             org.json.JSONObject playObj =
                     new org.json.JSONObject(engine.player("AList 直连", "/剧集/庆余年/S01E02.mkv"));
@@ -2659,7 +2769,8 @@ public final class TvUxOptimizationChecks {
                     "http://cdn.example/e02.mkv".equals(playObj.getString("url"))
                             && subs.length() == 2
                             && subs.getJSONObject(0).getString("name").contains("chs"),
-                    "AlistEngine.player returns direct raw_url and auto-attaches Chinese sibling subtitles first");
+                    "AlistEngine.player returns direct raw_url and auto-attaches Chinese sibling"
+                            + " subtitles first");
 
             org.json.JSONObject searchObj = new org.json.JSONObject(engine.search("庆余年", 1));
             check(
@@ -2700,7 +2811,8 @@ public final class TvUxOptimizationChecks {
                         && pbCtl.contains("tryHistoryCrossSourceFailover(")
                         && pbCtrls.contains("applyPreferredAudioIfNeeded(")
                         && pbCtrls.contains("pickBestSubtitleTrack("),
-                "AList mount, cross-source history failover, and auto audio/subtitle selection are fully wired");
+                "AList mount, cross-source history failover, and auto audio/subtitle selection are"
+                        + " fully wired");
     }
 
     private static byte[] readAllBytes(java.io.InputStream in) throws java.io.IOException {
@@ -2808,7 +2920,8 @@ public final class TvUxOptimizationChecks {
                                         TvPlayerToolbarOrder.KEY_TRACKS,
                                         TvPlayerToolbarOrder.KEY_SPEED,
                                         TvPlayerToolbarOrder.KEY_MORE)),
-                "Single-episode VOD collapses next-episode/episodes while keeping remaining order stable");
+                "Single-episode VOD collapses next-episode/episodes while keeping remaining order"
+                        + " stable");
         List<String> liveModern = TvPlayerToolbarOrder.resolveOrder("", true, true);
         List<String> liveClassic = TvPlayerToolbarOrder.resolveOrder("", false, true);
         check(
@@ -2846,7 +2959,8 @@ public final class TvUxOptimizationChecks {
                         && legacyClassic.contains(TvPlayerToolbarOrder.KEY_SKIP_INTRO)
                         && legacyClassic.contains(TvPlayerToolbarOrder.KEY_SKIP_OUTRO)
                         && legacySaved.equals(Prefs.sanitizeTvToolbarOrder(legacySaved)),
-                "Legacy custom tv_player_toolbar_order preserves saved legacy actions in Modern, Classic, and backup sanitization");
+                "Legacy custom tv_player_toolbar_order preserves saved legacy actions in Modern,"
+                        + " Classic, and backup sanitization");
 
         // 3. Move + merge + cross-style preservation + restore to default
         List<String> edited = TvPlayerToolbarOrder.defaultOrder(true);
@@ -2889,7 +3003,8 @@ public final class TvUxOptimizationChecks {
                                                 Prefs.TV_PLAYER_TOOLBAR_ORDER, dirty))
                         && Prefs.sanitizeTvToolbarOrder(12345) == null
                         && "".equals(Prefs.sanitizeTvToolbarOrder("   ")),
-                "Prefs.sanitizeTvToolbarOrder preserves new/legacy keys, deduplicates, strips unknown tokens, and rejects non-strings");
+                "Prefs.sanitizeTvToolbarOrder preserves new/legacy keys, deduplicates, strips"
+                        + " unknown tokens, and rejects non-strings");
 
         // 5. Dynamic tooltip names for all TV playback buttons (VOD + Live + states)
         check(
@@ -2976,7 +3091,8 @@ public final class TvUxOptimizationChecks {
                                 .equals(
                                         TvPlayerToolbarOrder.tooltipLabel(
                                                 "more", false, true, 1f, 0, 0, 0)),
-                "TvPlayerToolbarOrder.tooltipLabel formats dynamic speed, skip timestamps, and decoder engine");
+                "TvPlayerToolbarOrder.tooltipLabel formats dynamic speed, skip timestamps, and"
+                        + " decoder engine");
         check(
                 TvPlayerToolbarOrder.settingsSummary("", true).startsWith("默认顺序")
                         && TvPlayerToolbarOrder.settingsSummary(merged, true)
@@ -3000,7 +3116,8 @@ public final class TvUxOptimizationChecks {
                 rightEdge.left == 1736
                         && rightEdge.left + 160 <= 1920 - 24
                         && Math.abs(rightEdge.arrowCenterX - 134f) < 0.01f,
-                "TooltipPlacement clamps right-edge bubble inside safe bounds and bounds arrow inside rounded corners");
+                "TooltipPlacement clamps right-edge bubble inside safe bounds and bounds arrow"
+                        + " inside rounded corners");
 
         // 7. Source wiring invariants for PlaybackControls, PlayerChrome, SettingsScreen, and
         // MobileShell
@@ -3018,7 +3135,8 @@ public final class TvUxOptimizationChecks {
                         && playbackSrc.contains("openMergedSkipPanel(")
                         && playbackSrc.contains("TvSeriesScraper.findMatchingEpisodeAcrossLines(")
                         && playbackSrc.contains("danmuStatus.statusHeadline()"),
-                "PlaybackControls wires TV button focus tooltip, combined tracks, merged skip, danmu status panel, and episode-preserving line switch");
+                "PlaybackControls wires TV button focus tooltip, combined tracks, merged skip,"
+                        + " danmu status panel, and episode-preserving line switch");
         check(
                 chromeSrc.contains("player-error-panel")
                         && chromeSrc.contains("error-retry")
@@ -3027,11 +3145,13 @@ public final class TvUxOptimizationChecks {
                         && chromeSrc.contains("isErrorCardFocused(")
                         && readJavaSource("PlaybackController.java")
                                 .contains("isErrorCardFocused("),
-                "PlayerChrome wires in-place error action panel with retry, conditional switch-line, and DPAD non-interception");
+                "PlayerChrome wires in-place error action panel with retry, conditional"
+                        + " switch-line, and DPAD non-interception");
         check(
                 playbackSrc.contains("int rawIdx = episodeIndex();")
                         && !playbackSrc.contains("int idx = Math.max(0, episodeIndex());"),
-                "PlaybackControls.buildDanmuMatchQuery never clamps unindexed episodeIndex (-1) to episode 1 (index 0)");
+                "PlaybackControls.buildDanmuMatchQuery never clamps unindexed episodeIndex (-1) to"
+                        + " episode 1 (index 0)");
         check(
                 settingsSrc.contains("播放工具条按钮顺序")
                         && settingsSrc.contains("showTvToolbarOrderDialog")
@@ -3040,13 +3160,15 @@ public final class TvUxOptimizationChecks {
                         && settingsSrc.contains("TvSettingsRegistry.CATEGORIES")
                         && settingsSrc.contains("自动加载片源弹幕")
                         && settingsSrc.contains("默认倍速"),
-                "SettingsScreen wires 6-category TV settings, Row-1 placement, and toolbar reorder/add-remove dialog");
+                "SettingsScreen wires 6-category TV settings, Row-1 placement, and toolbar"
+                        + " reorder/add-remove dialog");
         check(
                 mobileSrc.contains("Prefs.TV_PLAYER_TOOLBAR_ORDER")
                         && mobileSrc.indexOf("settings-data-sync")
                                 < mobileSrc.indexOf("settings-data\")")
                         && mobileSrc.contains("return ICON_SUBTITLE;"),
-                "MobileShell.SettingIconView assigns distinct icons for toolbar order, subtitle/danmu, and data/sync categories");
+                "MobileShell.SettingIconView assigns distinct icons for toolbar order,"
+                        + " subtitle/danmu, and data/sync categories");
     }
 
     private static void testR7NavSwitchSourcePickerAndBoundsFixes() throws Exception {
@@ -3057,19 +3179,22 @@ public final class TvUxOptimizationChecks {
                         && HomeDock.resolveTopCompactTarget(true, 100, 144, 72, false)
                         && !HomeDock.resolveTopCompactTarget(true, 72, 144, 72, false)
                         && !HomeDock.resolveTopCompactTarget(true, 520, 144, 72, true),
-                "HomeDock top-nav hysteresis collapses at >=72dp, holds deadband, expands at <=36dp or when focused");
+                "HomeDock top-nav hysteresis collapses at >=72dp, holds deadband, expands at <=36dp"
+                        + " or when focused");
         check(
                 Math.abs(HomeDock.computeTopScale(0f, 1f) - 1.0f) < 0.0001f
                         && Math.abs(HomeDock.computeTopScale(0.5f, 1f) - 0.94f) < 0.0001f
                         && Math.abs(HomeDock.computeTopScale(1f, 1f) - 0.88f) < 0.0001f
                         && Math.abs(HomeDock.computeTopScale(1f, 0.9f) - 0.792f) < 0.0001f,
-                "HomeDock top-nav scale is strictly linear from 100% to 88% multiplied by overflowScale");
+                "HomeDock top-nav scale is strictly linear from 100% to 88% multiplied by"
+                        + " overflowScale");
         check(
                 HomeDock.computeLinearTransitionDurationMs(0f, 1f, 180L, false) == 180L
                         && HomeDock.computeLinearTransitionDurationMs(1f, 0f, 180L, false) == 180L
                         && HomeDock.computeLinearTransitionDurationMs(0.5f, 0f, 180L, false) == 90L
                         && HomeDock.computeLinearTransitionDurationMs(0f, 1f, 180L, true) == 0L,
-                "HomeDock linear transition duration is symmetric (180ms), proportional on mid-flight reversal, and 0ms when reduced");
+                "HomeDock linear transition duration is symmetric (180ms), proportional on"
+                        + " mid-flight reversal, and 0ms when reduced");
 
         // 2. HomeSourceSwitchAnchor A->B->C async race rejection, user focus guard, and clamping
         check(
@@ -3081,7 +3206,8 @@ public final class TvUxOptimizationChecks {
                                 == HomeSourceSwitchAnchor.ACTION_SETTINGS_COMMIT_STAY
                         && HomeSourceSwitchAnchor.decideSiteSelectionAction("a", "b", false, true)
                                 == HomeSourceSwitchAnchor.ACTION_REBUILD_HOME_TOP,
-                "HomeSourceSwitchAnchor routes same-site, home in-place, settings stay, and welcome rebuild cleanly");
+                "HomeSourceSwitchAnchor routes same-site, home in-place, settings stay, and welcome"
+                        + " rebuild cleanly");
         HomeSourceSwitchAnchor anchorC =
                 new HomeSourceSwitchAnchor(7, 3L, "site_c", "source-switcher", 420, 960);
         check(
@@ -3089,7 +3215,8 @@ public final class TvUxOptimizationChecks {
                         && !anchorC.canApplyFocus(7, 2L, "site_b", false)
                         && !anchorC.canApplyFocus(8, 3L, "site_c", false)
                         && !anchorC.canApplyFocus(7, 3L, "site_c", true),
-                "HomeSourceSwitchAnchor rejects stale A->B->C callbacks, expired home generations, and open modals");
+                "HomeSourceSwitchAnchor rejects stale A->B->C callbacks, expired home generations,"
+                        + " and open modals");
         anchorC.markUserMovedFocus();
         check(
                 !anchorC.canApplyFocus(7, 3L, "site_c", false),
@@ -3105,19 +3232,22 @@ public final class TvUxOptimizationChecks {
                         && HomeSourceSwitchAnchor.computeAlignedScrollY(1380, 420, 1500, 1080)
                                 == 420
                         && HomeSourceSwitchAnchor.computeAlignedScrollY(300, 420, 1500, 1080) == 0,
-                "HomeSourceSwitchAnchor aligns relative viewport height and clamps short/empty lists safely");
+                "HomeSourceSwitchAnchor aligns relative viewport height and clamps short/empty"
+                        + " lists safely");
 
         // 3. SourcePicker dynamic columns, footer reflow, and trustworthy subtitle formatting
         check(
                 SourcePicker.computePickerColumns(1432, 2.0f, 1.0f, true) == 2
                         && SourcePicker.computePickerColumns(1432, 2.0f, 1.35f, true) == 1
                         && SourcePicker.computePickerColumns(1000, 2.0f, 1.0f, true) == 1,
-                "SourcePicker starts at 2 columns on 1080p TV and drops to 1 column on narrow width or large font");
+                "SourcePicker starts at 2 columns on 1080p TV and drops to 1 column on narrow width"
+                        + " or large font");
         check(
                 SourcePicker.computeFooterColumns(1432, 220, 16, 4) == 4
                         && SourcePicker.computeFooterColumns(600, 220, 16, 4) == 2
                         && SourcePicker.computeFooterColumns(300, 220, 16, 4) == 1,
-                "SourcePicker footer reflows cleanly from 4x1 to 2x2 to 1x4 without truncating labels");
+                "SourcePicker footer reflows cleanly from 4x1 to 2x2 to 1x4 without truncating"
+                        + " labels");
         check(
                 "电信高清组  ·  ✓ 当前"
                                 .equals(
@@ -3131,7 +3261,8 @@ public final class TvUxOptimizationChecks {
                                 .equals(
                                         SourcePicker.formatSiteSubtitle(
                                                 "备用片库", true, false, false, false)),
-                "SourcePicker subtitle omits redundant group in single-group view and labels current/unavailable clearly");
+                "SourcePicker subtitle omits redundant group in single-group view and labels"
+                        + " current/unavailable clearly");
 
         // 4. AppDialog & TvQrInputHelper strict window bounds (closing both R7 counterexamples)
         check(
@@ -3139,7 +3270,8 @@ public final class TvUxOptimizationChecks {
                         && AppDialog.computeMaxContentHeight(200, 240, 56, 120) == 0
                         && AppDialog.computeFooterColumns(500, 200, 16, 3) == 2
                         && AppDialog.computeFooterColumns(700, 200, 16, 3) == 3,
-                "AppDialog strictly respects available window height and reflows wide footer actions");
+                "AppDialog strictly respects available window height and reflows wide footer"
+                        + " actions");
         TvQrInputHelper.BubblePlacement tightQr =
                 TvQrInputHelper.computeBubblePlacement(
                         60, 95, 40, 40, 240, 260, 320, 200, 12, 6, 12, false);
@@ -3149,7 +3281,8 @@ public final class TvUxOptimizationChecks {
                         && tightQr.x >= 0
                         && tightQr.x + tightQr.resolvedWidth <= 320
                         && tightQr.needsScroll,
-                "TvQrInputHelper.computeBubblePlacement never overflows short windows and flags scroll fallback");
+                "TvQrInputHelper.computeBubblePlacement never overflows short windows and flags"
+                        + " scroll fallback");
 
         // 5. Source wiring checks across HomeScreen, HomeDock, SourcePicker, DanmuSettingsPanel,
         // DetailScreen
@@ -3191,7 +3324,8 @@ public final class TvUxOptimizationChecks {
                         && swr.stale
                         && swr.hotDramas.size() == 1
                         && "https://img.example/1.jpg".equals(swr.hotDramas.get(0).poster),
-                "TvCuratedHome stale-while-revalidate returns cached posters immediately when >6h old while strict check still triggers refresh");
+                "TvCuratedHome stale-while-revalidate returns cached posters immediately when >6h"
+                        + " old while strict check still triggers refresh");
 
         long ancientSavedAt = now - TvCuratedHome.STALE_CACHE_MAX_AGE_MS - 1000L;
         String ancientPayload =
@@ -3220,14 +3354,16 @@ public final class TvUxOptimizationChecks {
                         && "剧B".equals(merged.get(1).title)
                         && "https://img.example/b.jpg".equals(merged.get(1).poster)
                         && "剧C".equals(merged.get(2).title),
-                "TvCuratedHome.mergeCollectionBodies preserves collection priority and deduplicates across parallel fetches");
+                "TvCuratedHome.mergeCollectionBodies preserves collection priority and deduplicates"
+                        + " across parallel fetches");
 
         // 3. Visual equality check avoids tearing down Home hero/shelves on identical refresh
         TvCuratedHome.Catalog cat1 = TvCuratedHome.buildCatalog(merged, merged, true, true);
         TvCuratedHome.Catalog cat2 = TvCuratedHome.buildCatalog(merged, merged, true, false);
         check(
                 TvCuratedHome.sameCatalogVisuals(cat1, cat2),
-                "TvCuratedHome.sameCatalogVisuals matches stale and fresh catalogs with identical visuals");
+                "TvCuratedHome.sameCatalogVisuals matches stale and fresh catalogs with identical"
+                        + " visuals");
 
         // 4. HomeScreen immediate hero & first-shelf eager loading policy (eliminates 3.2s/5s/6s
         // delays)
@@ -3235,7 +3371,8 @@ public final class TvUxOptimizationChecks {
                 HomeScreen.curatedHeroLoadDelayMs(true, false) == 0L
                         && HomeScreen.curatedHeroLoadDelayMs(false, true) == 0L
                         && HomeScreen.curatedHeroLoadDelayMs(false, false) <= 100L,
-                "HomeScreen loads TV hero cover immediately on RAM/disk hit and within 100ms on cold miss");
+                "HomeScreen loads TV hero cover immediately on RAM/disk hit and within 100ms on"
+                        + " cold miss");
         check(
                 HomeScreen.curatedCatalogRefreshDelayMs(false, false) <= 500L
                         && HomeScreen.curatedCatalogRefreshDelayMs(true, true) <= 500L
@@ -3248,7 +3385,8 @@ public final class TvUxOptimizationChecks {
                         && !HomeScreen.shouldEagerLoadCuratedCard(true, 0, false, 0)
                         && HomeScreen.shouldEagerLoadCuratedCard(true, 120, false, 0)
                         && HomeScreen.shouldEagerLoadCuratedCard(false, 0, false, 10),
-                "HomeScreen eagerly loads the visible first-shelf cards on TV initial viewport and defers offscreen cards");
+                "HomeScreen eagerly loads the visible first-shelf cards on TV initial viewport and"
+                        + " defers offscreen cards");
         check(
                 HomeScreen.curatedShelfHydrateDelayMs(true) <= 600L
                         && HomeScreen.curatedShelfHydrateDelayMs(false) <= 600L,
@@ -3261,7 +3399,8 @@ public final class TvUxOptimizationChecks {
                         && imgSrc.contains("hasFreshDiskCachedPoster(")
                         && posterSrc.contains("hasDiskWideBackdrop(")
                         && posterSrc.contains("ImageLoader.readDiskCachedPoster("),
-                "ImageLoader separates local disk decode pool and ImmersivePoster paints disk fallback preview while wide backdrop resolves");
+                "ImageLoader separates local disk decode pool and ImmersivePoster paints disk"
+                        + " fallback preview while wide backdrop resolves");
     }
 
     private static void testTvDialogAlignmentAndJujuHistoryRecovery() throws Exception {
@@ -3282,33 +3421,39 @@ public final class TvUxOptimizationChecks {
 
         check(
                 mainSrc.contains("v.setBaselineAligned(false);"),
-                "TV MainActivity.row() disables baseline alignment so multi-line cards never stagger");
+                "TV MainActivity.row() disables baseline alignment so multi-line cards never"
+                        + " stagger");
         check(
                 detailSrc.contains("class EqualHeightEpisodeRow extends LinearLayout")
                         && detailSrc.contains("col == 0 ? 0 :"),
-                "TV DetailScreen uses EqualHeightEpisodeRow and flush outer margins in Episode Grid");
+                "TV DetailScreen uses EqualHeightEpisodeRow and flush outer margins in Episode"
+                        + " Grid");
         check(
                 dialogSrc.contains("titleView.setPadding(a.dp(6), 0, a.dp(6), 0)")
                         && dialogSrc.contains("footer.setPadding(a.dp(6), 0, a.dp(6), 0)")
                         && dialogSrc.contains(
                                 "footerInnerWidth = Math.max(1, innerWidth - a.dp(12))"),
-                "TV AppDialog aligns dialog title and footer horizontally with content inner column");
+                "TV AppDialog aligns dialog title and footer horizontally with content inner"
+                        + " column");
         check(
                 danmuSrc.contains("setBaselineAligned(false)"),
                 "TV DanmuSettingsPanel disables baseline alignment across horizontal control rows");
         check(
                 hostSrc.contains("tryRecoverSameSiteHistoryDetail(")
                         && hostSrc.contains("pendingHistoryMigration"),
-                "TV TvDetailHost recovers same-site aggregated/4-pan watch history without forced re-search");
+                "TV TvDetailHost recovers same-site aggregated/4-pan watch history without forced"
+                        + " re-search");
 
         String searchSrc = readJavaSource("GlobalSearchScreen.java");
         check(
                 !searchSrc.contains("return VIEW_TYPE_NETDISK_WIDE;")
                         && searchSrc.contains("return VIEW_TYPE_POSTER;"),
-                "TV GlobalSearchScreen uses uniform 2:3 vertical poster cards without mixing wide boxes");
+                "TV GlobalSearchScreen uses uniform 2:3 vertical poster cards without mixing wide"
+                        + " boxes");
         check(
                 !searchSrc.contains("totalVideos + \"…\""),
-                "TV GlobalSearchScreen does not append ellipsis truncation suffix on 全部 search tab count");
+                "TV GlobalSearchScreen does not append ellipsis truncation suffix on 全部 search tab"
+                        + " count");
     }
 
     private static void testTv066FourFixes() throws Exception {
@@ -3319,7 +3464,8 @@ public final class TvUxOptimizationChecks {
                         && !PlayerChrome.shouldShowTvTopRightHud(true, false, false, false)
                         && !PlayerChrome.shouldShowTvTopRightHud(true, true, true, false)
                         && !PlayerChrome.shouldShowTvTopRightHud(true, true, false, true),
-                "PlayerChrome.shouldShowTvTopRightHud honors user toggle regardless of HDR surface suppression");
+                "PlayerChrome.shouldShowTvTopRightHud honors user toggle regardless of HDR surface"
+                        + " suppression");
         String chromeSrc = readJavaSource("PlayerChrome.java");
         String controlsSrc = readJavaSource("PlaybackControls.java");
         check(
@@ -3328,7 +3474,8 @@ public final class TvUxOptimizationChecks {
                         && chromeSrc.contains("tvTopRightHud.bringToFront()")
                         && controlsSrc.contains("toggleTopRightHudPref(")
                         && controlsSrc.contains("buildEpisodePickerLabels("),
-                "PlayerChrome & PlaybackControls apply TV top-right HUD toggle immediately and wire scraped episode picker labels");
+                "PlayerChrome & PlaybackControls apply TV top-right HUD toggle immediately and wire"
+                        + " scraped episode picker labels");
 
         // 2. Smart episode scraper retains resolution, Dolby/HDR/HFR quality, and capacity
         check(
@@ -3392,7 +3539,8 @@ public final class TvUxOptimizationChecks {
                         && g1.contains("杜比")
                         && g1.contains("60帧")
                         && "正片 · 修正版".equals(g2),
-                "TvSeriesScraper strips nested 【...】 folder blocks and collapsing dots while keeping Dolby/60fps/修正版 specs (g2="
+                "TvSeriesScraper strips nested 【...】 folder blocks and collapsing dots while"
+                        + " keeping Dolby/60fps/修正版 specs (g2="
                         + g2
                         + ")");
 
@@ -3434,7 +3582,8 @@ public final class TvUxOptimizationChecks {
                         && "正片 · 修正版".equals(parts2[0])
                         && parts2[1].contains("4K")
                         && parts2[1].contains("4.5GB"),
-                "TvSeriesScraper surfaces size & quality from spider URL/lineName onto two-line episode card parts (p0="
+                "TvSeriesScraper surfaces size & quality from spider URL/lineName onto two-line"
+                        + " episode card parts (p0="
                         + java.util.Arrays.toString(parts0)
                         + ", p1="
                         + java.util.Arrays.toString(parts1)
@@ -3446,14 +3595,18 @@ public final class TvUxOptimizationChecks {
         check(
                 mainSrcTv.contains(".setPositiveButton(\n                                \"确认退出\",")
                         && !mainSrcTv.contains(
-                                ".setNegativeButton(\"取消\", null)\n                        .setPositiveButton(\n                                \"退出应用\"")
+                                ".setNegativeButton(\"取消\", null)\n"
+                                        + "                        .setPositiveButton(\n"
+                                        + "                                \"退出应用\"")
                         && mainSrcTv.contains("exitBtn.requestFocus();"),
                 "TV MainActivity.confirmExitApp uses single '确认退出' button with default focus");
         check(
                 detailSrcTv.contains(
-                                "protected void onLayout(boolean changed, int l, int t, int r, int b)")
+                                "protected void onLayout(boolean changed, int l, int t, int r, int"
+                                        + " b)")
                         && detailSrcTv.contains("bindEpisodeCardText("),
-                "TV DetailScreen EqualHeightEpisodeRow enforces exact card alignment in onLayout and two-line spec display");
+                "TV DetailScreen EqualHeightEpisodeRow enforces exact card alignment in onLayout"
+                        + " and two-line spec display");
 
         // 3. Spider Config Center homophone drive names & login status pills
         check(
@@ -3461,7 +3614,8 @@ public final class TvUxOptimizationChecks {
                         && "uc".equals(PluginDialogStyler.detectDriveKeyFromLabel("优汐网盘"))
                         && "baidu".equals(PluginDialogStyler.detectDriveKeyFromLabel("摆渡网盘"))
                         && "thunder".equals(PluginDialogStyler.detectDriveKeyFromLabel("迅蕾网盘"))
-                        && "ali".equals(PluginDialogStyler.detectDriveKeyFromLabel("光雅网盘"))
+                        && "pikpak".equals(PluginDialogStyler.detectDriveKeyFromLabel("光雅网盘"))
+                        && "ali".equals(PluginDialogStyler.detectDriveKeyFromLabel("阿狸云盘"))
                         && "115".equals(PluginDialogStyler.detectDriveKeyFromLabel("115网盘"))
                         && "189".equals(PluginDialogStyler.detectDriveKeyFromLabel("天意云盘"))
                         && PluginDialogStyler.isDriveLoginBadgeLabel("未登录")
@@ -3469,18 +3623,21 @@ public final class TvUxOptimizationChecks {
                         && !PluginDialogStyler.isDriveLoginBadgeLabel("夸夸网盘")
                         && PluginDialogStyler.isDirectDriveLoginTarget("quark", "夸夸网盘")
                         && PluginDialogStyler.isDirectDriveLoginTarget("quark", "我的夸父(未登录)"),
-                "PluginDialogStyler recognizes spider ConfigCenter homophone drive names and login status pills");
+                "PluginDialogStyler recognizes spider ConfigCenter homophone drive names and login"
+                        + " status pills");
         String stylerSrc = readJavaSource("PluginDialogStyler.java");
         check(
                 stylerSrc.contains("unwrapPopupContentRoot(")
                         && stylerSrc.contains("FLAG_NOT_FOCUSABLE")
                         && stylerSrc.contains("tryDismissEnclosingPopupWindow("),
-                "PluginDialogStyler captures non-QR spider PopupWindows, clears FLAG_NOT_FOCUSABLE for TV DPAD, and wires Back dismissal");
+                "PluginDialogStyler captures non-QR spider PopupWindows, clears FLAG_NOT_FOCUSABLE"
+                        + " for TV DPAD, and wires Back dismissal");
 
         // 4. API 23 (Android 6.0.1 Xiaomi TV 3s) compatibility guards
         check(
                 !MpvPlayer.isApiSupported(23) && MpvPlayer.isApiSupported(24),
-                "MpvPlayer.isApiSupported gates libmpv (requires API 24 Bionic fseeko64/ftello64) off on API 23");
+                "MpvPlayer.isApiSupported gates libmpv (requires API 24 Bionic fseeko64/ftello64)"
+                        + " off on API 23");
         String depsJson =
                 new String(
                         java.nio.file.Files.readAllBytes(
@@ -3489,7 +3646,8 @@ public final class TvUxOptimizationChecks {
         check(
                 depsJson.contains("\"version\": \"1.15.4\"")
                         && !depsJson.contains("\"version\": \"1.18.3\""),
-                "android-tv/dependencies.json pins jsoup 1.15.4 without un-desugared API 24/26 calls");
+                "android-tv/dependencies.json pins jsoup 1.15.4 without un-desugared API 24/26"
+                        + " calls");
         String cmsSrc = readJavaSource("Cms.java");
         String gwSrc = readJavaSource("SpiderGatewayServer.java");
         String audioSrc = readJavaSource("TvAudioEffectProcessor.java");
@@ -3497,7 +3655,8 @@ public final class TvUxOptimizationChecks {
                 cmsSrc.contains("((Map<String, DohCacheEntry>) DOH_CACHE).keySet()")
                         && gwSrc.contains("Build.VERSION.SDK_INT >= 24")
                         && !audioSrc.contains("Float.isFinite("),
-                "Cms, SpiderGatewayServer, and TvAudioEffectProcessor contain zero unguarded API 24+ method calls");
+                "Cms, SpiderGatewayServer, and TvAudioEffectProcessor contain zero unguarded API"
+                        + " 24+ method calls");
 
         // 5. TV session-scoped playback speed: keep within same drama continuous play, reset on
         // different drama or Home return
@@ -3568,7 +3727,8 @@ public final class TvUxOptimizationChecks {
                                                         aggSite, aggDrama2)
                                                 - 1.0f)
                                 < 0.001f,
-                "TvDramaSpeedSession distinguishes aggregated search dramas even with 0/1 placeholder IDs");
+                "TvDramaSpeedSession distinguishes aggregated search dramas even with 0/1"
+                        + " placeholder IDs");
 
         PlaybackControls.TV_DRAMA_SPEED_SESSION.onEnterDramaPlayback(siteA, dramaA);
         PlaybackControls.TV_DRAMA_SPEED_SESSION.setSpeedForDrama(siteA, dramaA, 1.5f);
@@ -3588,7 +3748,8 @@ public final class TvUxOptimizationChecks {
                         && readJavaSource("DetailScreen.java")
                                 .contains("TV_DRAMA_SPEED_SESSION.onEnterDetailPage(")
                         && readJavaSource("SettingsScreen.java").contains("同剧连播保持，返回主页自动重置"),
-                "MainActivity/HomeScreen/DetailScreen/SettingsScreen wire TV session-scoped speed lifecycle");
+                "MainActivity/HomeScreen/DetailScreen/SettingsScreen wire TV session-scoped speed"
+                        + " lifecycle");
     }
 
     private static void testTv067RecentIssuesFixes() throws Exception {
@@ -3598,7 +3759,8 @@ public final class TvUxOptimizationChecks {
                         && UiCompat.safeShadowRadius(24, 30f) == 25f
                         && UiCompat.safeShadowRadius(24, 12f) == 12f
                         && UiCompat.safeShadowRadius(24, Float.NaN) == 0f,
-                "UiCompat.safeShadowRadius disables TextView shadows on API <= 23 and clamps radius <= 25f");
+                "UiCompat.safeShadowRadius disables TextView shadows on API <= 23 and clamps radius"
+                        + " <= 25f");
         java.nio.file.Path javaDir =
                 java.nio.file.Paths.get("android-tv/src/main/java/com/pilipala/marcomovie");
         try (java.util.stream.Stream<java.nio.file.Path> files =
@@ -3638,7 +3800,8 @@ public final class TvUxOptimizationChecks {
                 SourcePreferences.matchPreferredLineIndex(
                                 Arrays.asList(emptyLine, bdLine, qkVar), "夸克4K")
                         == 2,
-                "SourcePreferences.matchPreferredLineIndex matches normalized line name variant skipping empty line");
+                "SourcePreferences.matchPreferredLineIndex matches normalized line name variant"
+                        + " skipping empty line");
         check(
                 SourcePreferences.matchPreferredLineIndex(Arrays.asList(bdLine, qkOrig), "夸克4K#2")
                         == 1,
@@ -3684,6 +3847,13 @@ public final class TvUxOptimizationChecks {
                         && readJavaSource("PluginDialogStyler.java").contains("lastPassUptimeMs")
                         && readJavaSource("TvQrInputHelper.java").contains("showLanConfigQrDialog")
                         && readJavaSource("UpdateManager.java").contains("128 * 1024"),
-                "0.6.7 source invariants present in SystemPlayer, PlaybackController, PluginDialogStyler, TvQrInputHelper, UpdateManager");
+                "0.6.7 source invariants present in SystemPlayer, PlaybackController,"
+                        + " PluginDialogStyler, TvQrInputHelper, UpdateManager");
+        check(
+                ImmersivePoster.computeHighKeyFactorFromLuma(0.45) == 0f
+                        && ImmersivePoster.computeHighKeyFactorFromLuma(0.80) > 0.7f
+                        && ImmersivePoster.computeHighKeyFactorFromLuma(0.95) == 1f,
+                "ImmersivePoster.computeHighKeyFactorFromLuma detects high-key light posters"
+                        + " accurately");
     }
 }

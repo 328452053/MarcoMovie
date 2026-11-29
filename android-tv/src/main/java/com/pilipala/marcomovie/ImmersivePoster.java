@@ -4,6 +4,10 @@ import android.graphics.*;
 import android.util.LruCache;
 import android.view.*;
 import android.widget.*;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -20,13 +24,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Immersive full-bleed TV hero backdrop & poster engine.
  *
  * <p>Combines:
+ *
  * <ul>
  *   <li>Strictly verified 16:9 HD horizontal poster / official still resolution (Douban Rexxar
  *       official subject stills and Bilibili PGC horizontal covers verified against exact title,
@@ -166,9 +169,9 @@ final class ImmersivePoster extends FrameLayout {
     private static volatile boolean lowRamBudget = false;
 
     /**
-     * API 23 (Android 6.0.1) low-RAM Mali-450 TV GPUs (e.g., MiTV OS 1.3.130) crash RenderThread
-     * or hit EGL_OUT_OF_MEMORY on nested 1080p {@code Canvas.saveLayer} + {@code DST_IN} offscreen
-     * FBO allocations during detail-card navigation. Use direct clipped canvas + ambient gradient
+     * API 23 (Android 6.0.1) low-RAM Mali-450 TV GPUs (e.g., MiTV OS 1.3.130) crash RenderThread or
+     * hit EGL_OUT_OF_MEMORY on nested 1080p {@code Canvas.saveLayer} + {@code DST_IN} offscreen FBO
+     * allocations during detail-card navigation. Use direct clipped canvas + ambient gradient
      * feathering instead.
      */
     static boolean useLightweightBackdropDraw(int sdkInt, boolean reducedMotion) {
@@ -566,15 +569,45 @@ final class ImmersivePoster extends FrameLayout {
         void onHeroColors(int leftColor, int rightColor);
     }
 
+    static float computeHighKeyFactorFromLuma(double avgLuma) {
+        if (Double.isNaN(avgLuma) || avgLuma <= 0.56d) return 0f;
+        if (avgLuma >= 0.84d) return 1f;
+        return (float) ((avgLuma - 0.56d) / (0.84d - 0.56d));
+    }
+
+    static float estimateHeroHighKeyFactor(Bitmap src) {
+        if (src == null || src.isRecycled()) return 0f;
+        int w = src.getWidth(), h = src.getHeight();
+        if (w <= 0 || h <= 0) return 0f;
+        double sum = 0d;
+        int count = 0;
+        for (int row = 0; row < 4; row++) {
+            int y = Math.min(h - 1, Math.max(0, (row * 2 + 1) * h / 10));
+            for (int col = 0; col < 6; col++) {
+                int x = Math.min(w - 1, Math.max(0, (col * 2 + 1) * w / 12));
+                int c = src.getPixel(x, y);
+                double luma =
+                        (0.299d * Color.red(c) + 0.587d * Color.green(c) + 0.114d * Color.blue(c))
+                                / 255.0d;
+                sum += luma;
+                count++;
+            }
+        }
+        return count == 0 ? 0f : computeHighKeyFactorFromLuma(sum / count);
+    }
+
     /**
-     * Composes a top-weighted exact-aspect hero texture with both a left readability vignette and
-     * a smooth bottom alpha feather (0x00 transparent at the bottom row) baked into one bitmap.
-     * Draws as a single hardware ImageView pass with zero saveLayer and zero hard seam against
-     * {@link HomeAmbient}.
+     * Composes a top-weighted exact-aspect hero texture with both a left readability vignette and a
+     * smooth bottom alpha feather (0x00 transparent at the bottom row) baked into one bitmap. Draws
+     * as a single hardware ImageView pass with zero saveLayer and zero hard seam against {@link
+     * HomeAmbient}.
      */
     static Bitmap composeFeatheredHeroBitmap(Bitmap src, int viewWidthPx, int viewHeightPx) {
         if (src == null || src.isRecycled()) return null;
-        int outW = Math.max(320, Math.min(960, viewWidthPx > 0 ? viewWidthPx / 2 : 960));
+        int outW =
+                Math.max(
+                        320,
+                        Math.min(1280, viewWidthPx > 0 ? Math.round(viewWidthPx * 0.67f) : 1280));
         int outH =
                 viewWidthPx > 0 && viewHeightPx > 0
                         ? Math.max(160, Math.round(outW * (viewHeightPx / (float) viewWidthPx)))
@@ -594,38 +627,70 @@ final class ImmersivePoster extends FrameLayout {
         float drawH = sh * scale;
         float dx = (outW - drawW) * 0.5f;
         float dy = (outH - drawH) * 0.26f;
-        Paint imgPaint =
-                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+        Paint imgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         c.drawBitmap(src, null, new RectF(dx, dy, dx + drawW, dy + drawH), imgPaint);
 
+        float highKey = estimateHeroHighKeyFactor(src);
+        if (highKey > 0.01f) {
+            int maxLeftAlpha = Math.round(0x28 + highKey * 0x42);
+            int midToneAlpha = Math.round(0x14 + highKey * 0x2a);
+            int farRightAlpha = Math.round(highKey * 0x20);
+            Paint tonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tonePaint.setShader(
+                    new LinearGradient(
+                            0f,
+                            0f,
+                            outW,
+                            outH * 0.88f,
+                            new int[] {
+                                Color.argb(maxLeftAlpha, 0x0b, 0x0e, 0x16),
+                                Color.argb(midToneAlpha, 0x0b, 0x0e, 0x16),
+                                Color.argb(farRightAlpha, 0x0b, 0x0e, 0x16)
+                            },
+                            new float[] {0f, 0.52f, 1f},
+                            Shader.TileMode.CLAMP));
+            c.drawRect(0f, 0f, outW, outH, tonePaint);
+        }
+
         // Soft left cinema vignette baked before alpha mask so its bottom edge also dissolves to 0.
-        Paint scrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        Paint scrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        int leftStop0 = Math.round(0xdc + highKey * 0x14);
+        int leftStop1 = Math.round(0xaa + highKey * 0x20);
+        int leftStop2 = Math.round(0x42 + highKey * 0x24);
         scrimPaint.setShader(
                 new LinearGradient(
                         0f,
                         0f,
                         outW,
                         0f,
-                        new int[] {0xdc0b0e14, 0xaa0b0e14, 0x420b0e14, 0x000b0e14},
-                        new float[] {0f, 0.28f, 0.56f, 0.82f},
+                        new int[] {
+                            Color.argb(Math.min(255, leftStop0), 0x0b, 0x0e, 0x14),
+                            Color.argb(Math.min(255, leftStop1), 0x0b, 0x0e, 0x14),
+                            Color.argb(Math.min(255, leftStop2), 0x0b, 0x0e, 0x14),
+                            0x000b0e14
+                        },
+                        new float[] {0f, 0.28f, 0.56f, 0.84f},
                         Shader.TileMode.CLAMP));
         c.drawRect(0f, 0f, outW, outH, scrimPaint);
 
         // Subtle top-edge feather for crisp logo contrast.
+        int topAlpha = Math.round(0x66 + highKey * 0x26);
         scrimPaint.setShader(
                 new LinearGradient(
                         0f,
                         0f,
                         0f,
-                        outH * 0.26f,
-                        new int[] {0x660b0e14, 0x000b0e14},
+                        outH * 0.28f,
+                        new int[] {
+                            Color.argb(Math.min(255, topAlpha), 0x0b, 0x0e, 0x14), 0x000b0e14
+                        },
                         null,
                         Shader.TileMode.CLAMP));
-        c.drawRect(0f, 0f, outW, outH * 0.26f, scrimPaint);
+        c.drawRect(0f, 0f, outW, outH * 0.28f, scrimPaint);
 
         // Smooth bottom alpha dissolve (DST_IN): bottom 50% fades smoothly to 0x00 transparent so
         // the hero melts invisibly into HomeAmbient below with zero horizontal boundary.
-        Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
         maskPaint.setShader(
                 new LinearGradient(
@@ -675,15 +740,20 @@ final class ImmersivePoster extends FrameLayout {
     }
 
     static void prewarmOfficialLandscape(MainActivity a, Cms.Video item) {
+        prewarmOfficialLandscape(a, item, 0, 0);
+    }
+
+    static void prewarmOfficialLandscape(
+            MainActivity a, Cms.Video item, int viewWidthPx, int viewHeightPx) {
         if (a == null || item == null || item.title == null || item.title.trim().isEmpty()) return;
-        loadOfficialLandscapeInto(a, item, null, null, 0, 0, null);
+        loadOfficialLandscapeInto(a, item, null, null, viewWidthPx, viewHeightPx, null);
     }
 
     /**
-     * Lightweight hardware-accelerated loader for the full-bleed Home Hero ImageView.
-     * Reuses the same verified W -> R -> Bilibili horizontal_cover -> S ranking and
-     * WIDE_MEM_CACHE / tv_wide_v5_ disk cache, compositing a bottom-feathered exact-aspect bitmap
-     * off the UI thread so the hero blends seamlessly into {@link HomeAmbient} with zero saveLayer.
+     * Lightweight hardware-accelerated loader for the full-bleed Home Hero ImageView. Reuses the
+     * same verified W -> R -> Bilibili horizontal_cover -> S ranking and WIDE_MEM_CACHE /
+     * tv_wide_v5_ disk cache, compositing a bottom-feathered exact-aspect bitmap off the UI thread
+     * so the hero blends seamlessly into {@link HomeAmbient} with zero saveLayer.
      */
     private static Bitmap decodeHeroPreviewBytes(byte[] bytes) {
         if (bytes == null || bytes.length < 256 || bytes.length > MAX_DISK_IMAGE_BYTES) {
@@ -701,7 +771,7 @@ final class ImmersivePoster extends FrameLayout {
                 sample *= 2;
             }
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Throwable ignored) {
             return null;
@@ -895,7 +965,18 @@ final class ImmersivePoster extends FrameLayout {
                             }
                         }
                         if (wide == null || wide.isRecycled()) return;
-                        if (target == null) return;
+                        if (target == null) {
+                            if (viewWidthPx > 0
+                                    && viewHeightPx > 0
+                                    && HERO_FEATHERED_CACHE.get(featheredKey) == null) {
+                                Bitmap feathered =
+                                        composeFeatheredHeroBitmap(wide, viewWidthPx, viewHeightPx);
+                                if (feathered != null) {
+                                    HERO_FEATHERED_CACHE.put(featheredKey, feathered);
+                                }
+                            }
+                            return;
+                        }
                         if (generation != a.generation
                                 || a.isFinishing()
                                 || Thread.currentThread().isInterrupted()) return;
@@ -1122,7 +1203,7 @@ final class ImmersivePoster extends FrameLayout {
                 sample *= 2;
             }
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Throwable ignored) {
             return null;
@@ -1314,7 +1395,7 @@ final class ImmersivePoster extends FrameLayout {
                 sample *= 2;
             }
             opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
         } catch (Throwable ignored) {
             return null;
@@ -1363,7 +1444,10 @@ final class ImmersivePoster extends FrameLayout {
         String clean = text.replace('\u3000', ' ').replace('\u00A0', ' ');
         Matcher m =
                 Pattern.compile(
-                                "(?:烂番茄(?:新鲜度|指数|好评率|评分|口碑)?[^0-9%\\n，。；！？]{0,8}|Tomatometer[^0-9%\\n]{0,18}|Rotten\\s*Tomatoes[^0-9%\\n]{0,24})\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:的)?(?:烂番茄|新鲜度|Tomatometer)",
+                                "(?:烂番茄(?:新鲜度|指数|好评率|评分|口碑)?[^0-9%\\n"
+                                        + "，。；！？]{0,8}|Tomatometer[^0-9%\\n"
+                                        + "]{0,18}|Rotten\\s*Tomatoes[^0-9%\\n"
+                                        + "]{0,24})\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:的)?(?:烂番茄|新鲜度|Tomatometer)",
                                 Pattern.CASE_INSENSITIVE)
                         .matcher(clean);
         if (m.find()) {
@@ -1442,7 +1526,10 @@ final class ImmersivePoster extends FrameLayout {
                         .matcher(html);
         Pattern rtPat =
                 Pattern.compile(
-                        "(?:烂番茄(?:新鲜度|指数|好评率|评分|口碑)?[^0-9%\\n，。；！？]{0,8}|Rotten\\s*Tomatoes[^0-9%\\n]{0,28}|Tomatometer[^0-9%\\n]{0,22})\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:的)?(?:烂番茄|新鲜度|Tomatometer|on\\s+Rotten\\s+Tomatoes)",
+                        "(?:烂番茄(?:新鲜度|指数|好评率|评分|口碑)?[^0-9%\\n"
+                                + "，。；！？]{0,8}|Rotten\\s*Tomatoes[^0-9%\\n"
+                                + "]{0,28}|Tomatometer[^0-9%\\n"
+                                + "]{0,22})\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:的)?(?:烂番茄|新鲜度|Tomatometer|on\\s+Rotten\\s+Tomatoes)",
                         Pattern.CASE_INSENSITIVE);
         while (algoBlocks.find()) {
             String block = algoBlocks.group(0);
@@ -2936,8 +3023,11 @@ final class ImmersivePoster extends FrameLayout {
             conn.setRequestProperty(
                     "User-Agent",
                     mobileUa
-                            ? "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40"
-                            : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+                            ? "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)"
+                                    + " AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+                                    + " MicroMessenger/8.0.40"
+                            : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,"
+                                    + " like Gecko) Chrome/126.0.0.0 Safari/537.36");
             conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
             if (urlStr != null && urlStr.contains("bilibili.com")) {
                 conn.setRequestProperty(
@@ -2983,7 +3073,8 @@ final class ImmersivePoster extends FrameLayout {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty(
                         "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like"
+                                + " Gecko) Chrome/126.0.0.0 Safari/537.36");
                 ImageLoader.applyArtworkHeaders(conn, currentUrl, null);
                 int code = conn.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {

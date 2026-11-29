@@ -65,6 +65,7 @@ final class PlaybackControls {
     private boolean lastDanmuPlaying;
     private float lastDanmuSpeed = 1f;
     private FirstPlayGestureHint firstPlayGestureHint;
+    private TvFirstPlayGuideOverlay tvFirstPlayGuide;
     boolean currentMobileLandscape;
     final Map<String, Button> buttons = new LinkedHashMap<>();
     Button lastFocusedModernButton;
@@ -633,6 +634,30 @@ final class PlaybackControls {
         if (a.isLive() || a.isCast() || a.miniMode || a.playerLocked || transitioning) return;
         FrameLayout slot = firstPlayGestureHintSlot();
         if (slot == null) return;
+        if (a.isTvDevice()) {
+            OnboardingScreen.SharedPrefsStore store = new OnboardingScreen.SharedPrefsStore(a);
+            if (!TvFirstPlayGuideOverlay.shouldShowOnce(store)) {
+                return;
+            }
+            if (tvFirstPlayGuide == null) {
+                tvFirstPlayGuide =
+                        new TvFirstPlayGuideOverlay(
+                                a,
+                                store,
+                                key -> buttons.get(key),
+                                () -> {
+                                    FrameLayout s = firstPlayGestureHintSlot();
+                                    if (s != null) s.setVisibility(View.GONE);
+                                    focusPrimaryAction();
+                                });
+                slot.addView(tvFirstPlayGuide, new FrameLayout.LayoutParams(-1, -1));
+            }
+            a.showControls(true);
+            slot.setFocusable(true);
+            slot.setVisibility(View.VISIBLE);
+            tvFirstPlayGuide.showAnimated();
+            return;
+        }
         if (firstPlayGestureHint == null) {
             firstPlayGestureHint = new FirstPlayGestureHint(a);
             firstPlayGestureHint.setTag("first-play-gesture-hint");
@@ -660,7 +685,19 @@ final class PlaybackControls {
         slot.setVisibility(shown ? View.VISIBLE : View.GONE);
     }
 
+    boolean isFirstPlayGuideShowing() {
+        return tvFirstPlayGuide != null && tvFirstPlayGuide.getVisibility() == View.VISIBLE;
+    }
+
+    boolean handleFirstPlayGuideKey(KeyEvent event) {
+        if (!isFirstPlayGuideShowing() || event == null) return false;
+        return tvFirstPlayGuide.dispatchKeyEvent(event);
+    }
+
     private void hideFirstPlayGestureHint() {
+        if (tvFirstPlayGuide != null) {
+            tvFirstPlayGuide.hideImmediate();
+        }
         if (firstPlayGestureHint != null) {
             firstPlayGestureHint.hideImmediate();
         }

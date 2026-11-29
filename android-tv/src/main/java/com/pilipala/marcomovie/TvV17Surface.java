@@ -20,6 +20,10 @@ final class TvV17Surface {
                 1);
     }
 
+    static android.graphics.drawable.Drawable liquidPanel(MainActivity a, float radiusPx) {
+        return TvGlassTier.createLiquidPanel(a, radiusPx, TvGlassTier.currentTier(a));
+    }
+
     /** Readable TV overlay. No backdrop capture; reduced transparency is fully opaque. */
     static GradientDrawable navigationEdge(TvV17Theme theme) {
         return navigationEdge(theme, false);

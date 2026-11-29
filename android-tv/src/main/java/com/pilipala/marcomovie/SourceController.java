@@ -7,6 +7,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -109,6 +110,48 @@ final class SourceController {
         return engine(a, s, null);
     }
 
+    /**
+     * Evicts idle non-playing VOD engines after netdisk credentials sync so newly added or cached
+     * sources immediately reload with updated cookies/tokens.
+     */
+    static int evictIdleVodEnginesForCookieSync(MainActivity a) {
+        if (a == null) return 0;
+        List<SourceEngine> evicted = new ArrayList<>();
+        synchronized (a) {
+            if (a.engines.isEmpty()) return 0;
+            boolean playing = a.player != null || (a.current != null && a.current.player);
+            String activeSiteKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+            String configCenterKey =
+                    a.prefs != null ? a.prefs.getString(Prefs.ACCOUNT_CONFIG_CENTER_KEY, "") : "";
+            boolean accountOpen = a.accountDialog != null && a.accountDialog.isShowing();
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                    a.engines.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<String, SourceEngine> entry = it.next();
+                String key = entry.getKey();
+                if (playing && key.equals(activeSiteKey)) continue;
+                if (accountOpen && key.equals(configCenterKey)) continue;
+                Cms.Site matched = null;
+                if (a.config != null && a.config.sites != null) {
+                    for (Cms.Site s : a.config.sites) {
+                        if (s != null && key.equals(s.key)) {
+                            matched = s;
+                            break;
+                        }
+                    }
+                }
+                if (accountOpen && isDedicatedConfigSite(matched)) continue;
+                evicted.add(entry.getValue());
+                it.remove();
+            }
+        }
+        if (!evicted.isEmpty()) {
+            closeEnginesAsync(evicted);
+        }
+        return evicted.size();
+    }
+
     static SourceEngine engine(MainActivity a, Cms.Site s, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -143,6 +186,14 @@ final class SourceController {
                         SourceEngine existing = a.engines.get(s.key);
                         if (existing != null) return existing;
                     }
+                    if (s == null) throw new IOException("来源配置无效");
+                    if (!s.supported()
+                            && !HttpT4Engine.eligible(s)
+                            && snapshot != null
+                            && a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)) {
+                        ensureProxy(a, snapshot);
+                    }
+                    NetdiskCookieSync.prepareSiteBeforeInit(a, s);
                     SourceEngine raw;
                     String api = s.api == null ? "" : s.api;
                     if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
@@ -1489,13 +1540,15 @@ final class SourceController {
                                                                                     appendMerge
                                                                                             ? ("已导入 "
                                                                                                     + merged.sourceCount
-                                                                                                    + " 个源并自动分组（共 "
+                                                                                                    + " 个源并自动分组（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
                                                                                                             .size()
                                                                                                     + " 条线路）")
-                                                                                            : ("已切换为新片源（共 "
+                                                                                            : ("已切换为新片源（共"
+                                                                                                    + " "
                                                                                                     + merged
                                                                                                             .config
                                                                                                             .sites
@@ -1808,7 +1861,9 @@ final class SourceController {
                 new ArrayList<SubscriptionManager.SourceBundle>(ordered.values()));
     }
 
-    /** Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs. */
+    /**
+     * Merges user-selected saved subscriptions from {@link ConfigLibrary} into auto-grouped tabs.
+     */
     static void mergeSavedSubscriptions(
             final MainActivity a, final List<ConfigLibrary.Entry> chosen) {
         if (a == null || chosen == null || chosen.isEmpty()) return;
@@ -2075,7 +2130,9 @@ final class SourceController {
                                         } else {
                                             AppLog.i(
                                                     "SourceController",
-                                                    "Daily subscription update saved; deferring live reload during active playback/search");
+                                                    "Daily subscription update saved; deferring"
+                                                            + " live reload during active"
+                                                            + " playback/search");
                                         }
                                     });
                         } else if (force) {
@@ -2229,7 +2286,8 @@ final class SourceController {
         panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为 HTTP 单播播放：",
+                        "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为"
+                                + " HTTP 单播播放：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -2390,8 +2448,10 @@ final class SourceController {
         TextView tip =
                 a.text(
                         a.isTvDevice()
-                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
-                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6 源、组播源），同名频道将自动合并优选：",
+                                ? "支持叠加导入多份 M3U / TXT (#genre#) / JSON"
+                                        + " 直播源；点击右侧二维码图标，手机扫码即可输入网址或直接上传文件："
+                                : "支持叠加导入多份 M3U / TXT (#genre#) / JSON 高清直播源（如 IPv6"
+                                        + " 源、组播源），同名频道将自动合并优选：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
@@ -3184,6 +3244,7 @@ final class SourceController {
         a.closeEngines();
         a.config = c;
         a.configOrigin = targetOrigin;
+        NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
         if (!isLocalFile && !incomingIsEffectiveRuntime) {
             CloudSyncDialog.onSubscriptionSaved(a, targetOrigin, c.raw);
         }

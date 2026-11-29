@@ -17,9 +17,9 @@ import android.view.ViewTreeObserver;
  * stray outline ever flies across keyboards, buttons, or headings.
  */
 final class TvFocusFrame {
-    private static final float SPRING_FREQ = 28f;
-    private static final float SPRING_SETTLE = 0.35f;
-    private static final float ALPHA_FREQ = 34f;
+    private static final float SPRING_FREQ = 23f;
+    private static final float SPRING_SETTLE = 0.30f;
+    private static final float ALPHA_FREQ = 32f;
 
     final MainActivity a;
     final TvScrollView scroller;
@@ -35,7 +35,6 @@ final class TvFocusFrame {
     private final RectF liveBounds = new RectF();
     private final RectF drawBounds = new RectF();
     private final float[] liveRadius = new float[1];
-    private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     View target;
@@ -59,6 +58,13 @@ final class TvFocusFrame {
         return (obj instanceof FocusMotion.State)
                 ? ((FocusMotion.State) obj).focusFrameGroup
                 : null;
+    }
+
+    static boolean isManagedByActiveGlidingFrame(MainActivity a, View card) {
+        if (a == null || card == null || groupOf(card) == null) return false;
+        if (!(a.scroll instanceof TvScrollView)) return false;
+        TvFocusFrame frame = ((TvScrollView) a.scroll).focusFrame;
+        return frame != null && frame.enabled;
     }
 
     static boolean shouldGlideBetween(
@@ -90,10 +96,8 @@ final class TvFocusFrame {
                         clear();
                     }
                 };
-        haloPaint.setStyle(Paint.Style.STROKE);
-        haloPaint.setColor(0x34ffffff);
         ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setColor(0xf4ffffff);
+        ringPaint.setColor(0xf4f5f5f7);
     }
 
     void setEnabled(boolean value) {
@@ -334,14 +338,21 @@ final class TvFocusFrame {
                 || !isDescendant(view)) {
             return false;
         }
-        tempRect.set(0, 0, view.getWidth(), view.getHeight());
+        View surface = TvV17PosterCard.resolveArtworkSurface(view);
+        if (surface == null
+                || !surface.isAttachedToWindow()
+                || surface.getWidth() <= 0
+                || surface.getHeight() <= 0) {
+            surface = view;
+        }
+        tempRect.set(0, 0, surface.getWidth(), surface.getHeight());
         try {
-            scroller.offsetDescendantRectToMyCoords(view, tempRect);
+            scroller.offsetDescendantRectToMyCoords(surface, tempRect);
         } catch (IllegalArgumentException ignored) {
             return false;
         }
         float scale = 1f;
-        float cornerPx = a.dp(13);
+        float cornerPx = a.dp(12);
         Object fmObj = view.getTag(R.id.focus_motion);
         if (fmObj instanceof FocusMotion.State) {
             FocusMotion.State st = (FocusMotion.State) fmObj;
@@ -374,14 +385,9 @@ final class TvFocusFrame {
         float r = Math.max(0f, Math.min(radius.value, maxR));
         float aFactor = Math.max(0f, Math.min(1f, alpha.value));
 
-        // Soft outer luminous halo
-        haloPaint.setAlpha(Math.round(0x34 * aFactor));
-        haloPaint.setStrokeWidth(Math.max(2f, a.dp(4.2f)));
-        canvas.drawRoundRect(drawBounds, r, r, haloPaint);
-
-        // Crisp primary white focus ring
+        // Single crisp white focus ring (zero concentric stepped shadow or halo rings)
         ringPaint.setAlpha(Math.round(0xf4 * aFactor));
-        ringPaint.setStrokeWidth(Math.max(2f, a.dp(2.2f)));
+        ringPaint.setStrokeWidth(Math.max(2f, a.dp(2f)));
         canvas.drawRoundRect(drawBounds, r, r, ringPaint);
     }
 }

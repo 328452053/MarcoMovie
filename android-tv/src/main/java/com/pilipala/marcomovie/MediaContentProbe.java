@@ -96,8 +96,8 @@ final class MediaContentProbe {
                 if (remaining <= 0) return null;
                 c = ProxyAddress.openHttpConnection(target);
                 RequestScope.attach(c);
-                c.setConnectTimeout(Math.min(1200, remaining));
-                c.setReadTimeout(Math.min(1200, remaining));
+                c.setConnectTimeout(Math.min(850, remaining));
+                c.setReadTimeout(Math.min(850, remaining));
                 c.setInstanceFollowRedirects(false);
                 c.setRequestProperty("User-Agent", userAgent);
                 for (Map.Entry<String, String> h : headers.entrySet())
@@ -132,7 +132,7 @@ final class MediaContentProbe {
                         remaining =
                                 (int) TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
                         if (remaining <= 0) break;
-                        c.setReadTimeout(Math.min(1200, remaining));
+                        c.setReadTimeout(Math.min(850, remaining));
                         int read = stream.read(prefix, count, prefix.length - count);
                         if (read < 0) break;
                         count += read;

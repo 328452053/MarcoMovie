@@ -648,14 +648,14 @@ public final class TvPlaybackMultiSourceChecks {
         }
         check(!foundStale, "Stale refresh payload was never committed over newer state");
 
-        // ---- Scenario 6: Fair 500-Site Cap Across Subscriptions ----
+        // ---- Scenario 6: Fair 2500-Site Cap Across Subscriptions (MAX_MERGED_SITES) ----
         File s6Dir = new File(rootDir, "scenario6_cap");
         ConfigLibrary lib6 = new ConfigLibrary(s6Dir);
         TvMultiSourceStore store6 = new TvMultiSourceStore(s6Dir);
         store6.registerSubscription(
-                lib6, makeLargeSubJson("bigA", 300), "http://biga.test/c.json", "大源A", true, 1L);
+                lib6, makeLargeSubJson("bigA", 1500), "http://biga.test/c.json", "大源A", true, 1L);
         store6.registerSubscription(
-                lib6, makeLargeSubJson("bigB", 300), "http://bigb.test/c.json", "大源B", true, 2L);
+                lib6, makeLargeSubJson("bigB", 1500), "http://bigb.test/c.json", "大源B", true, 2L);
         TvMultiSourceStore.EffectiveBuild capped =
                 store6.buildEffectiveConfig(lib6, "", (cfg, s) -> true);
         int countA = 0;
@@ -665,8 +665,10 @@ public final class TvPlaybackMultiSourceChecks {
             if (s.api.contains("bigB.test")) countB++;
         }
         check(
-                capped.config.sites.size() == 500 && countA == 250 && countB == 250,
-                "500-site cap fairly balances 300+300 as 250+250 (got "
+                capped.config.sites.size() == SubscriptionManager.MAX_MERGED_SITES
+                        && countA == 1250
+                        && countB == 1250,
+                "2500-site cap fairly balances 1500+1500 as 1250+1250 (got "
                         + countA
                         + "+"
                         + countB

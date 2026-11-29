@@ -175,8 +175,8 @@ final class HomeDock {
     }
 
     /**
-     * Hysteresis state machine for the two-target top navigation bar (expanded vs compact).
-     * Never rests at intermediate scales and avoids jitter near the transition band.
+     * Hysteresis state machine for the two-target top navigation bar (expanded vs compact). Never
+     * rests at intermediate scales and avoids jitter near the transition band.
      */
     static boolean resolveTopCompactTarget(
             boolean currentlyCompact,
@@ -382,16 +382,9 @@ final class HomeDock {
             brandLp.topMargin = a.dp(topMarginDp);
             a.root.addView(topBrandPill, brandLp);
 
-            boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-            GradientDrawable capsuleBg =
-                    new GradientDrawable(
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            reducedTrans
-                                    ? new int[] {0xee1b202b, 0xee141922}
-                                    : new int[] {0x9c141924, 0x8a0f141e});
-            capsuleBg.setCornerRadius(a.dp(999));
-            capsuleBg.setStroke(Math.max(1, a.dp(0.9f)), 0x38ffffff);
-            rail.setBackground(capsuleBg);
+            rail.setBackground(
+                    TvGlassTier.createLiquidCapsule(
+                            a, a.dp(999), TvGlassTier.currentTier(a), false));
         } else if (tvLeft) {
             TvV17Theme theme =
                     new TvV17Theme(
@@ -566,13 +559,21 @@ final class HomeDock {
                 cell.rightMargin = cellGap;
                 rail.addView(pillItem, cell);
                 pillItem.setOnClickListener(v -> actions[index].run());
+                final FocusMotion.SpringHandle pillSpring =
+                        FocusMotion.bindCustomSpring(
+                                a,
+                                pillItem,
+                                1.05f,
+                                p -> {
+                                    int base =
+                                            pillItem.isSelected() ? MainActivity.WHITE : 0xbce2ebf7;
+                                    int next = FocusMotion.lerpColor(base, MainActivity.WHITE, p);
+                                    if (lbl.getCurrentTextColor() != next) lbl.setTextColor(next);
+                                    glyph.invalidate();
+                                });
                 pillItem.setOnFocusChangeListener(
                         (v, focused) -> {
-                            lbl.setTextColor(
-                                    focused || pillItem.isSelected()
-                                            ? MainActivity.WHITE
-                                            : 0xbce2ebf7);
-                            glyph.invalidate();
+                            pillSpring.setFocused(focused);
                             if (focused) selection.select(pillItem);
                             updateTopFocusBoost(contains(a.getCurrentFocus()));
                         });
@@ -601,23 +602,11 @@ final class HomeDock {
             }
             rail.addView(icon, cell);
             icon.setOnClickListener(v -> actions[index].run());
+            final FocusMotion.SpringHandle iconSpring =
+                    FocusMotion.bindCustomSpring(a, icon, 1.05f, p -> icon.invalidate());
             icon.setOnFocusChangeListener(
                     (v, focused) -> {
-                        icon.invalidate();
-                        if (!tvLeft) {
-                            FocusMotion.style(
-                                    a,
-                                    icon,
-                                    focused,
-                                    Color.TRANSPARENT,
-                                    Color.TRANSPARENT,
-                                    Math.max(8, Math.round(10.5f * fitScale)),
-                                    MainActivity.WHITE,
-                                    MainActivity.WHITE,
-                                    false,
-                                    1.04f);
-                            icon.setBackground(null);
-                        }
+                        iconSpring.setFocused(focused);
                         if (focused) selection.select(icon);
                     });
         }

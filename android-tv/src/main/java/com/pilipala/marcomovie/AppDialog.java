@@ -173,8 +173,18 @@ final class AppDialog extends Dialog {
         int padBottom = a.dp(16);
         panel.setPadding(padH, padTop, padH, padBottom);
         if (a.isTvDevice()) {
-            panel.setBackground(
-                    TvV17Surface.rounded(0xf0161e2a, a.dp(24), 0x38ffffff, Math.max(1, a.dp(1))));
+            int glassTier = TvGlassTier.currentTier(a);
+            panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(24), glassTier));
+            if (glassTier == TvGlassTier.TIER_CINEMA
+                    && !a.isLowRamTv()
+                    && (a.current == null || !a.current.player)
+                    && a.root != null) {
+                com.pilipala.glass.GlassworkSurface.attach(
+                        panel,
+                        a.root,
+                        a.dp(24),
+                        () -> TvGlassTier.currentTier(a) == TvGlassTier.TIER_MINIMAL);
+            }
         } else {
             a.glass(panel, 28);
         }
@@ -494,18 +504,22 @@ final class AppDialog extends Dialog {
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                             | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         }
-        if (!a.reduced && !a.isTvDevice()) {
+        if (!a.reduced) {
             panel.setAlpha(0.02f);
-            panel.setScaleX(.96f);
-            panel.setScaleY(.96f);
+            panel.setScaleX(a.isTvDevice() ? .975f : .96f);
+            panel.setScaleY(a.isTvDevice() ? .975f : .96f);
             panel.animate()
                     .alpha(1f)
                     .scaleX(1f)
                     .scaleY(1f)
-                    .setDuration(160)
+                    .setDuration(a.isTvDevice() ? 145L : 160L)
+                    .setInterpolator(
+                            a.isTvDevice()
+                                    ? FocusMotion.tvSpringCurve()
+                                    : new android.view.animation.DecelerateInterpolator())
                     .withEndAction(() -> com.pilipala.glass.GlassworkSurface.forceRecapture(panel))
                     .start();
-        } else if (!a.isTvDevice()) {
+        } else {
             panel.post(() -> com.pilipala.glass.GlassworkSurface.forceRecapture(panel));
         }
     }

@@ -115,6 +115,8 @@ final class Prefs {
     static final String TV_PLAYER_TOP_RIGHT_HUD = "tv_player_top_right_hud";
     static final String TV_PLAYER_TOOLBAR_ORDER = "tv_player_toolbar_order";
     static final String TV_SETTINGS_LAST_CATEGORY = "tv_settings_last_category";
+    static final String TV_GLASS_TIER = "tv_glass_tier";
+    static final String TV_FOCUS_SOUND = "tv_focus_sound";
     static final String CAST_ENABLED = "cast_enabled";
     static final String CAST_DEVICE_UUID = "cast_device_uuid";
     static final String CAST_DEVICE_NAME = "cast_device_name";

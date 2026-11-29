@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
@@ -22,6 +23,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
 import java.io.File;
 import java.util.Locale;
 
@@ -41,8 +43,8 @@ final class AccountPanel {
     private static final int ICON_SORT = 6;
     private static final int ICON_CATPAW = 7;
 
-    private static final String PREF_LOGIN_PREFIX = "netdisk_obs_login_";
-    private static final String PREF_ENABLED_PREFIX = "netdisk_obs_enabled_";
+    private static final String PREF_LOGIN_PREFIX = "netdisk_obs_login_v2_";
+    private static final String PREF_ENABLED_PREFIX = "netdisk_obs_enabled_v2_";
 
     private static Runnable activePageRefresh;
 
@@ -50,7 +52,7 @@ final class AccountPanel {
         void load(String catId, String folderTitle);
     }
 
-    private static final class DriveSpec {
+    static final class DriveSpec {
         final String key;
         final String tvAlias;
         final String providerName;
@@ -74,19 +76,17 @@ final class AccountPanel {
         }
     }
 
-    private static final DriveSpec[] DRIVES = {
-        new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父智1 / 夸克4K", "quark", "quarkcookie"),
-        new DriveSpec("uc", "我的优汐", "UC网盘", "对应线路：优汐智1 / UC4K", "uccookie", "ucpancookie"),
-        new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟无限2 / 百度原画", "baidu", "baidupanlogin"),
-        new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸原画 / 阿里4K", "LoginShow", "aliyuntoken")
-    };
-
-    private static final DriveSpec[] EXTENDED_DRIVES = {
-        new DriveSpec("115", "115网盘", "115网盘", "115 扫码 / Cookie 登录", "pan115", "115pancookie"),
-        new DriveSpec("189", "天翼云盘", "天翼189", "天翼云盘扫码 / 账号登录", "pan189", "tianyilogin"),
-        new DriveSpec("139", "移动云盘", "移动139", "移动云盘扫码 / Cookie 登录", "pan139", "ydyuncookie"),
-        new DriveSpec("123", "123云盘", "123网盘", "123云盘账号 / 凭据登录", "pan123manual", "pan123login"),
-        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "迅雷云盘扫码 / 账号登录", "thunder", "panxunleiuser")
+    static final DriveSpec[] DRIVES = {
+        new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父 / 夸克4K", "quark", "quarkcookie"),
+        new DriveSpec("uc", "我的优汐", "UC网盘", "对应线路：优汐 / UC4K", "uccookie", "ucpancookie"),
+        new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟 / 百度原画", "baidu", "baidupanlogin"),
+        new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸 / 阿里原画", "LoginShow", "aliyuntoken"),
+        new DriveSpec("115", "115网盘", "115网盘", "对应线路：115原画 / 115盘", "pan115", "115pancookie"),
+        new DriveSpec("pikpak", "光鸭网盘", "PikPak", "对应线路：光鸭 / PikPak磁力", "guangya", "pikpak"),
+        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "对应线路：迅雷云盘 / 4K", "thunder", "panxunleiuser"),
+        new DriveSpec("189", "天翼云盘", "天翼189", "对应线路：天翼189 / 原画", "pan189", "tianyilogin"),
+        new DriveSpec("139", "移动云盘", "移动139", "对应线路：移动云盘 / 和彩云", "pan139", "ydyuncookie"),
+        new DriveSpec("123", "123云盘", "123网盘", "对应线路：123云盘 / 直链", "pan123manual", "pan123login")
     };
 
     private AccountPanel() {}
@@ -209,8 +209,34 @@ final class AccountPanel {
         NetdiskQrBubble.onPluginConfigRefreshed();
         final MainActivity a = MainActivity.activeActivity;
         final Runnable refresh = activePageRefresh;
+        if (a != null && !a.isFinishing()) {
+            NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
+            if (refresh != null) {
+                a.ui.post(refresh);
+            }
+        }
+    }
+
+    static void notifyLiveRefreshIfShowing() {
+        final MainActivity a = MainActivity.activeActivity;
+        final Runnable refresh = activePageRefresh;
         if (a != null && !a.isFinishing() && refresh != null) {
             a.ui.post(refresh);
+        }
+    }
+
+    static void promoteGlobalVaultLogin(MainActivity a, String driveKey) {
+        if (a == null || driveKey == null || driveKey.trim().isEmpty()) return;
+        String key = driveKey.trim().toLowerCase(Locale.ROOT);
+        String scope = configScopePrefix(a);
+        LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
+        LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, 1);
+        if (a.prefs != null) {
+            a.prefs
+                    .edit()
+                    .putInt(PREF_LOGIN_PREFIX + "global_" + key, 1)
+                    .putInt(PREF_LOGIN_PREFIX + scope + key, 1)
+                    .apply();
         }
     }
 
@@ -227,13 +253,21 @@ final class AccountPanel {
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
         LIVE_SPIDER_DRIVE_STATUS.put(scope + key, loggedIn ? 1 : 0);
+        LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, loggedIn ? 1 : 0);
         if (a.prefs != null) {
             SharedPreferences.Editor ed = a.prefs.edit();
             ed.putInt(PREF_LOGIN_PREFIX + scope + key, loggedIn ? 1 : 0);
+            ed.putInt(PREF_LOGIN_PREFIX + "global_" + key, loggedIn ? 1 : 0);
             if (loggedIn) {
                 ed.putInt(PREF_ENABLED_PREFIX + scope + key, 1);
+                ed.putInt(PREF_ENABLED_PREFIX + "global_" + key, 1);
             }
             ed.apply();
+        }
+        if (loggedIn) {
+            NetdiskCookieSync.syncAllSourcesAsync(a, key, false);
+        } else if (!hasNonEmptyCookieFile(a, key)) {
+            NetdiskCookieSync.clearDriveFromVault(a, key);
         }
         Runnable refresh = activePageRefresh;
         if (refresh != null) {
@@ -320,21 +354,34 @@ final class AccountPanel {
         if (a == null || driveKey == null) return false;
         String key = driveKey.trim().toLowerCase(Locale.ROOT);
         String scope = configScopePrefix(a);
-        boolean hasFile = hasNonEmptyCookieFile(a, key);
-        int obs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        boolean hasFile =
+                hasNonEmptyCookieFile(a, key) || NetdiskCookieSync.hasVaultCredential(a, key);
+        int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
+        int globalObs =
+                a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + "global_" + key, -1) : -1;
+        int obs = scopedObs != -1 ? scopedObs : globalObs;
+        if (globalObs == 1) obs = 1;
         Integer liveObj = LIVE_SPIDER_DRIVE_STATUS.get(scope + key);
+        if (liveObj == null) liveObj = LIVE_SPIDER_DRIVE_STATUS.get("global_" + key);
         int live = liveObj == null ? -1 : liveObj;
         boolean effective = resolveEffectiveLoginState(obs, hasFile, live);
-        if (hasFile && obs != 1 && a.prefs != null) {
+        if (hasFile && (scopedObs != 1 || globalObs != 1) && a.prefs != null) {
             // Auto-promote stale cached 0 once real credential evidence is present
-            a.prefs.edit().putInt(PREF_LOGIN_PREFIX + scope + key, 1).apply();
+            a.prefs
+                    .edit()
+                    .putInt(PREF_LOGIN_PREFIX + scope + key, 1)
+                    .putInt(PREF_LOGIN_PREFIX + "global_" + key, 1)
+                    .apply();
         }
         return effective;
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
         if (a == null || a.prefs == null || driveKey == null) return false;
-        return a.prefs.getInt(PREF_ENABLED_PREFIX + configScopePrefix(a) + driveKey, 0) == 1;
+        String key = driveKey.trim().toLowerCase(Locale.ROOT);
+        String scope = configScopePrefix(a);
+        return a.prefs.getInt(PREF_ENABLED_PREFIX + scope + key, 0) == 1
+                || a.prefs.getInt(PREF_ENABLED_PREFIX + "global_" + key, 0) == 1;
     }
 
     static int loggedDriveCount(MainActivity a) {
@@ -387,7 +434,18 @@ final class AccountPanel {
                     "alitoken.txt"
                 };
             case "115":
-                return new String[] {"115.txt", "115_cookie.txt", "pan115.txt", "cookie115.txt"};
+                return new String[] {
+                    "115.txt", ".115", "115_cookie.txt", "pan115.txt", "cookie115.txt"
+                };
+            case "pikpak":
+                return new String[] {
+                    "pikpak.txt",
+                    ".pikpak",
+                    "pikpak_cookie.txt",
+                    "pikpak_token.txt",
+                    "guangya.txt",
+                    "guangya_cookie.txt"
+                };
             case "189":
                 return new String[] {
                     "189.txt", "tianyi.txt", "cloud189.txt", "189_cookie.txt", "ty.txt"
@@ -411,23 +469,35 @@ final class AccountPanel {
         if (driveKey == null) return new String[0];
         switch (driveKey.toLowerCase(Locale.ROOT)) {
             case "quark":
-                return new String[] {"quark", "kuake", "夸克", "夸父"};
+                return new String[] {"quark_cookie", "quarkcookie", "\"quark\"", "kuake"};
             case "uc":
-                return new String[] {"uc_cookie", "uccookie", "ucpan", "uc_token", "\"uc\"", "优汐"};
+                return new String[] {"uc_cookie", "uccookie", "ucpan", "uc_token", "\"uc\""};
             case "baidu":
-                return new String[] {"baidu", "bd_cookie", "bduss", "百度", "嘟嘟"};
+                return new String[] {
+                    "baidu_cookie", "baiducookie", "bd_cookie", "bduss", "\"baidu\""
+                };
             case "ali":
-                return new String[] {"alipan", "aliyun", "ali_token", "alitoken", "阿里", "阿狸"};
+                return new String[] {
+                    "ali_token", "alitoken", "alipan", "aliyun", "refresh_token", "\"ali\""
+                };
             case "115":
-                return new String[] {"115", "pan115"};
+                return new String[] {"115_cookie", "cookie_115", "pan115", "115pan", "\"115\""};
+            case "pikpak":
+                return new String[] {"pikpak_cookie", "pikpak_token", "pikpak", "guangya"};
             case "189":
-                return new String[] {"189", "tianyi", "cloud189"};
+                return new String[] {
+                    "189_cookie", "tianyi_cookie", "ty_auth", "cloud189", "tianyilogin", "\"189\""
+                };
             case "139":
-                return new String[] {"139", "yun139", "ydyun"};
+                return new String[] {
+                    "139_cookie", "ydyun_cookie", "yd_auth", "yun139", "ydyun", "\"139\""
+                };
             case "123":
-                return new String[] {"123", "pan123"};
+                return new String[] {"123_cookie", "pan123_cookie", "pan123", "\"123\""};
             case "thunder":
-                return new String[] {"thunder", "xunlei", "迅雷"};
+                return new String[] {
+                    "thunder_cookie", "xunlei_cookie", "panxunlei", "\"thunder\"", "\"xunlei\""
+                };
             default:
                 return new String[0];
         }
@@ -475,7 +545,10 @@ final class AccountPanel {
             for (File dir : dirs) {
                 for (String name : names) {
                     File f = new File(dir, name);
-                    if (f.isFile() && f.length() > 8) return true;
+                    if (f.isFile() && f.length() >= 8 && f.length() < 128 * 1024) {
+                        String raw = readSmallTextFile(f, 64 * 1024);
+                        if (isPlausibleCredentialString(raw)) return true;
+                    }
                 }
                 for (String jName : unifiedJsonNames) {
                     File jf = new File(dir, jName);
@@ -538,7 +611,7 @@ final class AccountPanel {
                     int lt = gt > 0 ? text.indexOf("</string>", gt) : -1;
                     if (gt > 0 && lt > gt) {
                         String val = text.substring(gt + 1, lt).trim();
-                        if (val.length() >= 8 && !"null".equalsIgnoreCase(val)) return true;
+                        if (isPlausibleCredentialString(val)) return true;
                     }
                     idx = lower.indexOf(kw.toLowerCase(Locale.ROOT), idx + kw.length());
                 }
@@ -548,27 +621,98 @@ final class AccountPanel {
         return false;
     }
 
+    private static String readSmallTextFile(File file, int maxBytes) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            byte[] buf = new byte[(int) Math.min(file.length(), maxBytes)];
+            int read = in.read(buf);
+            if (read <= 0) return "";
+            return new String(buf, 0, read, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static boolean isPlausibleCredentialString(String raw) {
+        if (raw == null) return false;
+        String val = raw.trim();
+        if (val.length() < 8) return false;
+        String lower = val.toLowerCase(Locale.ROOT);
+        if ("null".equals(lower)
+                || "undefined".equals(lower)
+                || "{}".equals(val)
+                || "[]".equals(val)
+                || "none".equals(lower)
+                || "<none>".equals(lower)) {
+            return false;
+        }
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return false;
+        if (lower.contains("<html")
+                || lower.contains("<!doctype")
+                || lower.contains("404 not found")
+                || lower.contains("502 bad gateway")
+                || lower.contains("nginx/")
+                || lower.startsWith("basic <html")) {
+            return false;
+        }
+        if (val.startsWith("./") || val.startsWith("/")) return false;
+        if (val.contains("未登录") || val.contains("未绑定") || val.contains("请扫码")) return false;
+        return true;
+    }
+
     static boolean textHasDriveCredentialValue(String raw, String[] keywords) {
         if (raw == null || raw.isEmpty() || keywords == null) return false;
         String lower = raw.toLowerCase(Locale.ROOT);
         for (String kw : keywords) {
             if (kw == null || kw.isEmpty()) continue;
-            int idx = lower.indexOf(kw.toLowerCase(Locale.ROOT));
+            String kwLower = kw.toLowerCase(Locale.ROOT);
+            int idx = lower.indexOf(kwLower);
             while (idx >= 0) {
-                int colon = raw.indexOf(':', idx);
-                if (colon > idx && colon - idx < 48) {
-                    int q1 = raw.indexOf('"', colon + 1);
-                    int q2 = q1 > colon ? raw.indexOf('"', q1 + 1) : -1;
-                    if (q1 > colon && q2 > q1) {
-                        String val = raw.substring(q1 + 1, q2).trim();
-                        if (val.length() >= 8
-                                && !"null".equalsIgnoreCase(val)
-                                && !val.startsWith("http://127.0.0.1")) {
-                            return true;
+                char prev = idx > 0 ? raw.charAt(idx - 1) : '{';
+                boolean boundaryOk =
+                        idx == 0
+                                || kwLower.charAt(0) == '"'
+                                || prev == '"'
+                                || prev == '\''
+                                || prev == '_'
+                                || prev == ','
+                                || prev == '{'
+                                || Character.isWhitespace(prev);
+                int colon = boundaryOk ? raw.indexOf(':', idx) : -1;
+                if (boundaryOk && colon > idx && colon - idx < 36) {
+                    boolean cleanKeySpan = true;
+                    int closingQuotes = 0;
+                    for (int p = idx + kwLower.length(); p < colon; p++) {
+                        char c = raw.charAt(p);
+                        if (c == '"') {
+                            closingQuotes++;
+                            if (closingQuotes > 1) {
+                                cleanKeySpan = false;
+                                break;
+                            }
+                        } else if (c == ',' || c == '{' || c == '}' || c == '[' || c == ']'
+                                || c == ';' || c == '=' || c == ':') {
+                            cleanKeySpan = false;
+                            break;
+                        }
+                    }
+                    if (cleanKeySpan) {
+                        int q1 = raw.indexOf('"', colon + 1);
+                        int nextComma = raw.indexOf(',', colon + 1);
+                        int nextBrace = raw.indexOf('}', colon + 1);
+                        if (q1 > colon
+                                && (nextComma < 0 || q1 < nextComma)
+                                && (nextBrace < 0 || q1 < nextBrace)) {
+                            int q2 = raw.indexOf('"', q1 + 1);
+                            if (q2 > q1) {
+                                String val = raw.substring(q1 + 1, q2).trim();
+                                if (isPlausibleCredentialString(val)) {
+                                    return true;
+                                }
+                            }
                         }
                     }
                 }
-                idx = lower.indexOf(kw.toLowerCase(Locale.ROOT), idx + kw.length());
+                idx = lower.indexOf(kwLower, idx + kwLower.length());
             }
         }
         return false;
@@ -798,8 +942,8 @@ final class AccountPanel {
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
 
-        // 2x2 Quick Drive Cards Grid (stay open on click -> anchored QR bubble extends from
-        // button!)
+        // 5x2 Unified Cloud Drive Cards Grid (click -> anchored QR bubble; MENU/long-press ->
+        // actions)
         for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += 2) {
             LinearLayout gridRow = a.row();
             gridRow.setClipChildren(false);
@@ -831,25 +975,43 @@ final class AccountPanel {
                                         }));
                 driveCard.setOnLongClickListener(
                         v -> {
-                            a.ensureStoragePermissionForNetdisk(
-                                    () ->
-                                            dispatchDriveLoginAction(
-                                                    a, activeSiteRef[0], drive, true));
+                            showDriveCardMenu(
+                                    a,
+                                    driveCard,
+                                    drive,
+                                    activeSiteRef[0],
+                                    refreshDriveStatesRef[0],
+                                    reloadEmbeddedConfigRef[0]);
                             return true;
+                        });
+                driveCard.setOnKeyListener(
+                        (v, keyCode, event) -> {
+                            if (event.getAction() == KeyEvent.ACTION_UP
+                                    && keyCode == KeyEvent.KEYCODE_MENU) {
+                                showDriveCardMenu(
+                                        a,
+                                        driveCard,
+                                        drive,
+                                        activeSiteRef[0],
+                                        refreshDriveStatesRef[0],
+                                        reloadEmbeddedConfigRef[0]);
+                                return true;
+                            }
+                            return false;
                         });
                 UiCompat.setDefaultFocusHighlightEnabled(driveCard, false);
                 driveCard.setSingleLine(false);
                 driveCard.setMaxLines(2);
                 driveCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                driveCard.setTextSize(13f);
-                driveCard.setLineSpacing(a.dp(3), 1f);
-                driveCard.setPadding(a.dp(14), a.dp(10), a.dp(14), a.dp(10));
-                driveCard.setMinHeight(a.dp(62));
-                driveCard.setMinimumHeight(a.dp(62));
+                driveCard.setTextSize(12.5f);
+                driveCard.setLineSpacing(a.dp(2), 1f);
+                driveCard.setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7));
+                driveCard.setMinHeight(a.dp(50));
+                driveCard.setMinimumHeight(a.dp(50));
                 driveButtons.put(drive.key, driveCard);
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, -2, 1f);
                 if (col == 0) dLp.rightMargin = a.dp(10);
-                dLp.bottomMargin = a.dp(10);
+                dLp.bottomMargin = a.dp(7);
                 gridRow.addView(driveCard, dLp);
             }
             body.addView(gridRow, new LinearLayout.LayoutParams(-1, -2));
@@ -860,23 +1022,22 @@ final class AccountPanel {
                     Cms.Site cs = activeSiteRef[0];
                     note.setText(
                             cs != null
-                                    ? ("已自动兼容配置中心：["
+                                    ? ("已开启跨源自动同步 · 配置中心 ["
                                             + SourcePicker.siteGroup(cs)
                                             + "] "
                                             + cs.name
-                                            + " · 点击按钮直接弹出扫码气泡，长按切换启用")
-                                    : "当前订阅未内置配置中心 · 可在下方挂载 AList 或切换到含配置中心的订阅源");
+                                            + " · 按菜单键/长按可填 Cookie 或清除凭据")
+                                    : "已开启跨源自动同步 · 点击任意网盘扫码，按菜单键/长按可填 Cookie 或清除凭据");
                     for (DriveSpec drive : DRIVES) {
                         android.widget.Button btn = driveButtons.get(drive.key);
                         if (btn == null) continue;
                         boolean loggedIn = isDriveLoggedIn(a, drive.key);
-                        boolean enabled = isDriveEnabled(a, drive.key);
-                        String stateBadge =
-                                loggedIn
-                                        ? (enabled ? "✓ 已登录 · 启用中 · 点击重新扫码" : "✓ 已登录 · 点击扫码")
-                                        : "未登录 · 点击弹出扫码气泡";
-                        btn.setText(
-                                drive.tvAlias + "  (" + drive.providerName + ")\n" + stateBadge);
+                        String titleLine =
+                                drive.providerName.equals(drive.tvAlias)
+                                        ? drive.providerName
+                                        : (drive.providerName + " · " + drive.tvAlias);
+                        String stateBadge = loggedIn ? "✓ 已登录 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                        btn.setText(titleLine + "\n" + stateBadge);
                         final int cardNormal = loggedIn ? 0x2a30d158 : 0x18ffffff;
                         final int cardFg = loggedIn ? 0xffe8fff0 : MainActivity.WHITE;
                         boolean focused = btn.hasFocus();
@@ -909,8 +1070,8 @@ final class AccountPanel {
         refreshDriveStatesRef[0].run();
 
         // Utility Action Row (keeps AccountPanel open!)
-        String[] labels = {"Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
-        String[] actions = {"pushCkShow", "panSortShow", "panSourceSortShow"};
+        String[] labels = {"同步到全部源", "Cookie 凭据", "网盘优先顺序", "网盘搜索顺序"};
+        String[] actions = {"syncAllSources", "pushCkShow", "panSortShow", "panSourceSortShow"};
         LinearLayout actRow = a.row();
         actRow.setClipChildren(false);
         actRow.setWeightSum(labels.length);
@@ -923,6 +1084,11 @@ final class AccountPanel {
                             () ->
                                     a.ensureStoragePermissionForNetdisk(
                                             () -> {
+                                                if ("syncAllSources".equals(action)) {
+                                                    NetdiskCookieSync.syncAllSourcesAsync(
+                                                            a, null, true);
+                                                    return;
+                                                }
                                                 PluginDialogStyler.clearDirectDriveForward();
                                                 PluginDialogStyler.watch(a);
                                                 new SettingsScreen(a)
@@ -1065,16 +1231,17 @@ final class AccountPanel {
                                                                 : "";
                                             }
                                             currentEmbedVideos.clear();
-                                            currentEmbedVideos.addAll(vids);
+                                            for (Cms.Video item : vids) {
+                                                if (!isRedundantEmbeddedNetdiskCard(item)) {
+                                                    currentEmbedVideos.add(item);
+                                                }
+                                            }
                                             harvestConfigCenterVideos(a, vids);
                                             if (refreshDriveStatesRef[0] != null) {
                                                 refreshDriveStatesRef[0].run();
                                             }
                                             if (!finalErr.isEmpty() && vids.isEmpty()) {
                                                 embedStatusTv.setText("配置中心加载失败：" + finalErr);
-                                                embedStatusTv.setVisibility(View.VISIBLE);
-                                            } else if (vids.isEmpty()) {
-                                                embedStatusTv.setText("该分类暂无配置项");
                                                 embedStatusTv.setVisibility(View.VISIBLE);
                                             } else {
                                                 embedStatusTv.setVisibility(View.GONE);
@@ -1274,6 +1441,13 @@ final class AccountPanel {
                         }
                         embedGridHost.addView(row, new LinearLayout.LayoutParams(-1, -2));
                     }
+                    boolean showEmbedSection =
+                            !currentEmbedVideos.isEmpty()
+                                    || !cachedCategories.isEmpty()
+                                    || !folderStack.isEmpty()
+                                    || allConfigCenters.size() > 1
+                                    || embedStatusTv.getVisibility() == View.VISIBLE;
+                    configEmbedBox.setVisibility(showEmbedSection ? View.VISIBLE : View.GONE);
                 };
 
         renderCenterTabsRef[0] =
@@ -1382,21 +1556,6 @@ final class AccountPanel {
             configEmbedBox.addView(embedStatusTv, new LinearLayout.LayoutParams(-1, -2));
             configEmbedBox.addView(embedGridHost, new LinearLayout.LayoutParams(-1, -2));
 
-            // Keep quick extended drives shortcut right under embedded Config Center
-            LinearLayout compatRow = a.row();
-            compatRow.setClipChildren(false);
-            compatRow.setWeightSum(2);
-            final android.widget.Button moreDrivesBtn =
-                    a.button(
-                            "更多网盘快捷入口 (115/天翼…)",
-                            "account-action:more-drives",
-                            () -> showExtendedDrivesPicker(a, activeSiteRef[0], anchor));
-            styleTvCompatPill(a, moreDrivesBtn, 0x1effffff, MainActivity.WHITE);
-            LinearLayout.LayoutParams mdLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
-            mdLp.rightMargin = a.dp(10);
-            mdLp.bottomMargin = a.dp(8);
-            compatRow.addView(moreDrivesBtn, mdLp);
-
             final android.widget.Button refreshEmbedBtn =
                     a.button(
                             "刷新配置中心状态",
@@ -1407,10 +1566,9 @@ final class AccountPanel {
                                 a.toast("正在刷新配置中心与登录状态…");
                             });
             styleTvCompatPill(a, refreshEmbedBtn, 0x1effffff, MainActivity.WHITE);
-            LinearLayout.LayoutParams ocLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+            LinearLayout.LayoutParams ocLp = new LinearLayout.LayoutParams(-1, a.dp(36));
             ocLp.bottomMargin = a.dp(8);
-            compatRow.addView(refreshEmbedBtn, ocLp);
-            configEmbedBox.addView(compatRow, new LinearLayout.LayoutParams(-1, -2));
+            configEmbedBox.addView(refreshEmbedBtn, ocLp);
         }
 
         final android.widget.Button alistBtn =
@@ -1482,8 +1640,8 @@ final class AccountPanel {
         scroller.addView(body, new ScrollView.LayoutParams(-1, -2));
         scrollViewport.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
 
-        int panelW = Math.min(a.dp(740), a.windowWidth() - a.dp(64));
-        int maxBodyH = Math.max(a.dp(220), a.windowHeight() - a.dp(178));
+        int panelW = Math.min(a.dp(780), a.windowWidth() - a.dp(56));
+        int maxBodyH = Math.max(a.dp(240), a.windowHeight() - a.dp(152));
         panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, maxBodyH));
 
         a.gap(panel, 8);
@@ -1540,6 +1698,7 @@ final class AccountPanel {
                                     ? panel.findViewWithTag("account-drive:quark")
                                     : panel.findViewWithTag("account-storage-permission");
                     if (first != null) first.requestFocus();
+                    NetdiskCookieSync.syncAllSourcesAsync(a, null, false);
                     if (activeSiteRef[0] != null) {
                         loadEmbedCategory.load("", "");
                     }
@@ -1580,7 +1739,8 @@ final class AccountPanel {
                                                                 a.button(
                                                                         "⚡ 检测到 "
                                                                                 + mergeable.size()
-                                                                                + " 个已添加订阅源 · 点击合并显示全部线路与配置中心",
+                                                                                + " 个已添加订阅源 ·"
+                                                                                + " 点击合并显示全部线路与配置中心",
                                                                         "account-merge-all-subscriptions",
                                                                         () -> {
                                                                             dialog.dismiss();
@@ -1634,33 +1794,140 @@ final class AccountPanel {
                                 1.015f));
     }
 
-    private static void showExtendedDrivesPicker(
-            final MainActivity a, final Cms.Site configSite, final View anchor) {
-        String[] labels = new String[EXTENDED_DRIVES.length + 1];
-        for (int i = 0; i < EXTENDED_DRIVES.length; i++) {
-            DriveSpec d = EXTENDED_DRIVES[i];
-            boolean logged = isDriveLoggedIn(a, d.key);
-            labels[i] = d.tvAlias + " · " + (logged ? "已检测凭据" : d.lineSubtitle);
-        }
-        labels[EXTENDED_DRIVES.length] = "打开完整配置中心 (" + configSite.name + ")";
+    private static void showDriveCardMenu(
+            final MainActivity a,
+            final android.widget.Button driveCard,
+            final DriveSpec drive,
+            final Cms.Site activeSite,
+            final Runnable refreshDriveStates,
+            final Runnable reloadEmbeddedConfig) {
+        final boolean logged = isDriveLoggedIn(a, drive.key);
+        final String[] options =
+                logged
+                        ? new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token", "清除该网盘登录凭据"}
+                        : new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token"};
+        Runnable afterChange =
+                () -> {
+                    if (refreshDriveStates != null) refreshDriveStates.run();
+                    if (reloadEmbeddedConfig != null) reloadEmbeddedConfig.run();
+                };
         new AppDialog.Builder(a)
                 .wrapChoices()
-                .setTitle("更多网盘 · " + configSite.name)
+                .setTitle(drive.providerName + " · 操作选项")
                 .setItems(
-                        labels,
+                        options,
                         (d, idx) -> {
-                            if (idx == EXTENDED_DRIVES.length) {
-                                new SettingsScreen(a).openConfigSiteHome(configSite);
-                            } else if (idx >= 0 && idx < EXTENDED_DRIVES.length) {
-                                final DriveSpec chosen = EXTENDED_DRIVES[idx];
+                            d.dismiss();
+                            if (idx == 0) {
+                                a.ensureStoragePermissionForNetdisk(
+                                        () -> {
+                                            NetdiskQrBubble.arm(
+                                                    a,
+                                                    driveCard,
+                                                    drive.key,
+                                                    drive.providerName,
+                                                    afterChange);
+                                            dispatchDriveLoginAction(a, activeSite, drive, false);
+                                        });
+                            } else if (idx == 1) {
                                 a.ensureStoragePermissionForNetdisk(
                                         () ->
-                                                dispatchDriveLoginAction(
-                                                        a, configSite, chosen, false));
+                                                NetdiskQrBubble.showLanCookieBubble(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        afterChange));
+                            } else if (idx == 2 && logged) {
+                                NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                        a, drive.key, afterChange);
                             }
                         })
-                .setNegativeButton("返回", (d, w) -> show(a, anchor))
+                .setNegativeButton("取消", null)
                 .show();
+    }
+
+    static boolean isRedundantEmbeddedNetdiskCard(Cms.Video item) {
+        if (item == null) return true;
+        String title = item.title == null ? "" : item.title.trim();
+        String act = item.action == null ? "" : item.action.trim();
+        String id = item.id == null ? "" : item.id.trim();
+        String code = !act.isEmpty() ? act : id;
+        String lowerCode = code.toLowerCase(Locale.ROOT);
+        if ("folder".equalsIgnoreCase(item.tag)) {
+            return "网盘登录".equals(title) || "云盘登录".equals(title);
+        }
+        if ("LoginShow".equalsIgnoreCase(code)
+                || title.contains("登入自己网盘")
+                || title.contains("登录自己网盘")
+                || title.contains("全部网盘登录")
+                || title.contains("全部云盘授权")) {
+            return true;
+        }
+        boolean isClearAction =
+                title.contains("清除")
+                        || title.contains("清空")
+                        || title.contains("删除")
+                        || title.contains("注销");
+        if (isClearAction
+                && (title.contains("Cookie")
+                        || title.contains("cookie")
+                        || title.contains("token")
+                        || title.contains("Token")
+                        || PluginDialogStyler.detectDriveKeyFromLabel(title) != null)) {
+            return true;
+        }
+        if ("panSortShow".equalsIgnoreCase(code)
+                || "panSourceSortShow".equalsIgnoreCase(code)
+                || "pushCkShow".equalsIgnoreCase(code)
+                || title.contains("网盘线路前后顺序")) {
+            return true;
+        }
+        if (PluginDialogStyler.detectDriveKeyFromLabel(title + " " + code) != null) {
+            if (title.contains("扫码")
+                    || title.contains("登录")
+                    || title.contains("登入")
+                    || title.contains("授权")
+                    || title.contains("绑定")
+                    || title.contains("Cookie")
+                    || title.contains("Token")
+                    || lowerCode.matches(
+                            "^(quark|uccookie|uctoken|baidu|pan115|pan189|pan139|guangya|thunder|pan123.*|quarkcookie|ucpancookie|baidupanlogin|aliyuntoken|115pancookie|pikpak|tianyilogin|ydyuncookie|panxunleiuser)$")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isMyDriveSupportedKey(String driveKey) {
+        if (driveKey == null) return false;
+        String k = driveKey.trim().toLowerCase(Locale.ROOT);
+        return "quark".equals(k) || "uc".equals(k) || "baidu".equals(k) || "ali".equals(k);
+    }
+
+    static Cms.Site selectBestConfigSiteForDrive(
+            java.util.List<Cms.Site> allCenters, Cms.Site activeSite, String driveKey) {
+        if (activeSite != null) {
+            String activeRoute = resolveDirectDriveRoute(activeSite, driveKey);
+            if (!activeRoute.startsWith("unsupported:") && !activeRoute.startsWith("lan:")) {
+                return activeSite;
+            }
+        }
+        if (allCenters == null || allCenters.isEmpty()) return null;
+        Cms.Site dynamicFallback = null;
+        for (Cms.Site candidate : allCenters) {
+            if (candidate == null) continue;
+            String route = resolveDirectDriveRoute(candidate, driveKey);
+            if (route.startsWith("direct:")) {
+                return candidate;
+            }
+            if (dynamicFallback == null
+                    && !route.startsWith("unsupported:")
+                    && !route.startsWith("lan:")) {
+                dynamicFallback = candidate;
+            }
+        }
+        return dynamicFallback;
     }
 
     private static void showConfigCenterSwitcher(
@@ -1726,17 +1993,9 @@ final class AccountPanel {
                     break;
                 }
             }
-            if (matched == null) {
-                for (DriveSpec d : EXTENDED_DRIVES) {
-                    if (d.key.equalsIgnoreCase(clean)) {
-                        matched = d;
-                        break;
-                    }
-                }
-            }
         }
-        if (matched == null) return "forward:LoginShow";
-        if (configSite == null) return "forward:LoginShow";
+        if (matched == null) return "lan:cookie";
+        if (configSite == null) return "lan:cookie";
         String api = configSite.api == null ? "" : configSite.api.toLowerCase(Locale.ROOT);
         String key = configSite.key == null ? "" : configSite.key.toLowerCase(Locale.ROOT);
         if (api.contains("panconfig") || key.contains("panconfig")) {
@@ -1752,7 +2011,7 @@ final class AccountPanel {
             return "direct:" + matched.wexConfigCode;
         }
         if (api.contains("mydrive") || key.contains("mydrive")) {
-            return "forward:LoginShow";
+            return isMyDriveSupportedKey(matched.key) ? "forward:LoginShow" : "unsupported:mydrive";
         }
         return "dynamic:" + matched.key;
     }
@@ -1764,16 +2023,29 @@ final class AccountPanel {
 
     private static void dispatchDriveLoginAction(
             final MainActivity a,
-            final Cms.Site configSite,
+            final Cms.Site preferredSite,
             final DriveSpec drive,
             final boolean toggleEnableOnly) {
         a.ensureStoragePermissionForNetdisk(
                 () -> {
                     try {
                         CspEngine.syncAllPluginActivities(a);
+                        Cms.Site configSite =
+                                selectBestConfigSiteForDrive(
+                                        findAllConfigCenterSites(a), preferredSite, drive.key);
                         String route = resolveDirectDriveRoute(configSite, drive.key);
+                        if (configSite == null
+                                || route.startsWith("unsupported:")
+                                || route.startsWith("lan:")) {
+                            PluginDialogStyler.clearDirectDriveForward();
+                            if (!toggleEnableOnly
+                                    && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
+                                return;
+                            }
+                            a.toast("请点击该网盘卡片扫码填写 Cookie / Token，自动同步全部片源");
+                            return;
+                        }
                         if (toggleEnableOnly
-                                && configSite != null
                                 && route.startsWith("direct:")
                                 && (configSite.api != null
                                                 && (configSite
@@ -1794,15 +2066,13 @@ final class AccountPanel {
                             a.sourceAction(configSite, "pankaiguan");
                             return;
                         }
-                        if (!toggleEnableOnly
-                                && configSite != null
-                                && route.startsWith("direct:")) {
+                        if (!toggleEnableOnly && route.startsWith("direct:")) {
                             PluginDialogStyler.clearDirectDriveForward();
                             PluginDialogStyler.watch(a);
                             a.sourceAction(configSite, route.substring("direct:".length()));
                             return;
                         }
-                        if (configSite != null && route.startsWith("dynamic:")) {
+                        if (route.startsWith("dynamic:")) {
                             PluginDialogStyler.watch(a);
                             new SettingsScreen(a)
                                     .openDirectDriveConfigAction(
@@ -1812,15 +2082,15 @@ final class AccountPanel {
                         // MyDrive / LoginShow spiders: transparently auto-forward past the
                         // intermediate multi-drive dialog straight to this drive's QR login dialog.
                         PluginDialogStyler.armDirectDriveForward(a, drive.key, toggleEnableOnly);
-                        if (configSite != null) {
-                            a.sourceAction(configSite, "LoginShow");
-                        } else {
-                            new SettingsScreen(a).accountAction("LoginShow");
-                        }
+                        a.sourceAction(configSite, "LoginShow");
                     } catch (Throwable t) {
                         PluginDialogStyler.clearDirectDriveForward();
                         AppLog.w(
                                 "AccountPanel", "dispatchDriveLoginAction failed: " + drive.key, t);
+                        if (!toggleEnableOnly
+                                && NetdiskQrBubble.fallbackActiveToLanCookieBubble(a)) {
+                            return;
+                        }
                         a.notice(a.message(t));
                     }
                 });
@@ -2192,16 +2462,6 @@ final class AccountPanel {
                             "自定义多网盘聚合检索时的画质与网盘展示先后",
                             () -> runSafeAccountAction(a, "panSourceSortShow")));
             addedAny = true;
-
-            card.addView(buildGroupedDivider(a));
-            card.addView(
-                    buildGroupedRow(
-                            a,
-                            ICON_CLOUD,
-                            0xff0a84ff,
-                            "全部云盘授权开关面板",
-                            "打开扩展原生配置面板（支持 115 / 天翼 / 移动 / 123 等扩展盘）",
-                            () -> runSafeAccountAction(a, "LoginShow")));
         }
 
         if (hasCatPaw) {
