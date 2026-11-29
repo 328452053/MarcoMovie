@@ -39,18 +39,92 @@ class WoggNetdiskAdapter {
 
   WoggNetdiskAdapter(this.site, this.fetchText, {this.postJson});
 
-  static final RegExp _supportedApiPattern = RegExp(
-    r'^csp_(?:wobg|wanou|zhizhen|mihdr|muou|shandian|xiaomi|erxiao|ouge|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|yiso|fengye|fengye4k|fengqi4k|kaka|jike|mipan|duopan|gege|fourkzn|fishcloud|kkpan)(?:guard)?$',
+  static final RegExp _excludedApiPattern = RegExp(
+    r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt|music|wexaiyueyue|ainewguanying|ainewlibvio|soaipansoo|aipan1me|aidj|manjuai|duanjuai|book|maiduidui|sportai|sssp|fakeai115|emby|alist|webdav|diyvod|local|unknown|unported|customandroid|app|xbpq|xyq|xp|xpath|hxq|drpy|hipy|py|python|js|javascript|quickjs|catjs|catvod|douban|doudou|bili|mydrive|push|market|t4\b)',
     caseSensitive: false,
   );
 
-  static bool matchesApiName(String api) =>
-      _supportedApiPattern.hasMatch(api.trim());
+  /// APIs whose bare non-JSON string URL `ext` without a JAR must stay rejected
+  /// to uphold source-integrity contracts.
+  static final RegExp _requireStructuredExtWithoutJar = RegExp(
+    r'^csp_(?:wogg|s_zps|ucss|bpanso)(?:guard|spider)?$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _supportedApiPattern = RegExp(
+    r'^csp_(?:'
+    r'wobg|wanou|wogg4k|woggpan|woggplus|zhizhen|mihdr|muou|mugu|shandian|xiaomi|erxiao|ouge|ougeo|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|pan666|pansou|pansearch|pansoso|alipansou|yiso|paper|xiaozhitiao|zhaozy|upyun|gitcafe|dovx|tgsou|tgsearch|tgchannel|yunpan|cloudpan|fengye|fengye4k|fengqi4k|kaka|jike|mipan|duopan|gege|fourkzn|fishcloud|kkpan|jutou|pianku|tuanzhang|feimao|xiaoya|aomi|mili|juju|'
+    r's_zps|ypanso|bpanso|kkss|uuss|zpan|jpan|aipanso|haiyin|quanpan|qipan|kuake|seedhub|'
+    r'quark(?:pan|so|4k|drive|share)?|uc(?:pan|share|so|4k|drive|cloud)|baidu(?:pan|so|4k|cloud|share)?|ali(?:pan|yun|drive|share|so|4k)?|'
+    r'115(?:pan|so|4k|cloud|share)?|pan115|xunlei(?:pan|so|4k|cloud|share)?|thunder(?:pan|so|4k|cloud|share)?|tianyi(?:pan|so|4k|cloud|share)?|189(?:pan|so|4k|cloud|share)?|pan189|guangya(?:pan|so|4k|cloud|share)?|139(?:pan|so|4k|cloud|share)?|yun139|mobile139|pikpak(?:pan|so|4k|share)?|'
+    r'ainew(?:wogg|muou|mugu|labi|duoduo|huban|kuaiying|shandian|xiaopan|zhizhen|huajuan|jutou|zhinan|woniu|pianku|yidong4k|yidong|ouge|xiaomi|erxiao|tudou)[a-z0-9_]*|'
+    r'aiqwmkv[a-z0-9_]*|soai(?:aipanso|haiyin|quanpan|pansou|pan)[a-z0-9_]*|sokaka[a-z0-9_]*|wex(?:fengye4k|fengye|aifengye)[a-z0-9_]*|'
+    r'pan[a-z0-9_]*|tg[a-z0-9_]*|cloud(?:pan|share|189|drive)[a-z0-9_]*'
+    r')(?:v?\d+|guard|spider)*$',
+    caseSensitive: false,
+  );
+
+  static bool matchesApiName(String api) {
+    final trimmed = api.trim();
+    if (_excludedApiPattern.hasMatch(trimmed)) return false;
+    return _supportedApiPattern.hasMatch(trimmed);
+  }
+
+  static bool _matchesKeywordOrShape(CmsSite site) {
+    final api = site.api.trim();
+    final lowerApi = api.toLowerCase();
+    if (!lowerApi.startsWith('csp_') || _excludedApiPattern.hasMatch(api)) {
+      return false;
+    }
+    if (matchesApiName(api)) return true;
+    if (RegExp(r'(?:4k|pan|share|yunpan|wangpan|netdisk|cloud)', caseSensitive: false)
+        .hasMatch(lowerApi)) {
+      return true;
+    }
+    final identity = '${site.key} ${site.name}'.toLowerCase();
+    if (RegExp(
+      r'(?:玩偶|木偶|蜡笔|多多|至臻|欧歌|闪电|虎斑|小米|二小|土豆|小纸条|盘搜|夸克|夸父|优汐|百度|嘟嘟|阿里|阿狸|115|迅雷|天翼|光鸭|移动云盘|pikpak|网盘|云盘|四盘|三盘|双盘|4k)',
+      caseSensitive: false,
+    ).hasMatch(identity)) {
+      return true;
+    }
+    final decoded = _decode(site.ext);
+    if (decoded is Map) {
+      final lowerKeys = decoded.keys.map((k) => k.toString().toLowerCase()).toSet();
+      if (lowerKeys.any(
+        (k) => const {
+          'site_urls',
+          'siteurls',
+          'commonconfig',
+          'common_config',
+          'cloud-drive',
+          'clouddrive',
+          'url_key',
+          'quark_cookie',
+          'uc_cookie',
+          'ali_token',
+          'baidu_cookie',
+        }.contains(k),
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static bool supports(CmsSite site) {
-    if (site.type != 3 || site.ext.trim().isEmpty) return false;
+    if ((site.type != 3 && site.type != 4) || site.ext.trim().isEmpty) {
+      return false;
+    }
     final api = site.api.trim();
-    if (!matchesApiName(api)) {
+    if (_excludedApiPattern.hasMatch(api)) return false;
+    if (_requireStructuredExtWithoutJar.hasMatch(api)) {
+      final decoded = _decode(site.ext);
+      if (decoded is! Map && decoded is! List) {
+        return false;
+      }
+    }
+    if (!matchesApiName(api) && !_matchesKeywordOrShape(site)) {
       return false;
     }
     return parseDomains(site.ext, siteKey: api).isNotEmpty ||
@@ -76,16 +150,31 @@ class WoggNetdiskAdapter {
     'base_url',
     'home',
     'api',
+    'apiurl',
+    'api_url',
     'server',
     'servers',
+    'mirrors',
+    'mirror',
+    'fallback',
+    'fallbacks',
+    'origin',
+    'origins',
+    'address',
+    'addresses',
+    'endpoint',
+    'endpoints',
   };
   static const _configKeys = {
     'config',
     'configurl',
+    'config_url',
     'commonconfig',
     'common_config',
     'domainconfig',
     'domainurl',
+    'cloud-drive',
+    'clouddrive',
   };
 
   static Object? _decode(Object? value) {
@@ -113,6 +202,11 @@ class WoggNetdiskAdapter {
         if (decodedText.startsWith('{') || decodedText.startsWith('[')) {
           return jsonDecode(CmsParser.stripJsonComments(decodedText));
         }
+        if (RegExp(r'^https?://', caseSensitive: false).hasMatch(decodedText) ||
+            decodedText.contains('http://') ||
+            decodedText.contains('https://')) {
+          return decodedText;
+        }
       } on Object {
         // Leave non-JSON strings untouched so token splitting can inspect them.
       }
@@ -133,7 +227,7 @@ class WoggNetdiskAdapter {
         !['https', 'http'].contains(uri.scheme) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        ResilientHttpClient.cloudProviderForShare(value) != null ||
+        extendedCloudProviderForShare(value) != null ||
         RegExp(r'\.(?:jar|js|mjs|py|zip|png|jpg)$', caseSensitive: false)
             .hasMatch(uri.path)) {
       return null;
@@ -407,6 +501,17 @@ class WoggNetdiskAdapter {
         ];
       }
       return [
+        if (api &&
+            !base.path.contains('/api') &&
+            base.path.isNotEmpty &&
+            base.path != '/')
+          _query(
+            base.replace(
+              path:
+                  '${base.path.endsWith('/') ? base.path : '${base.path}/'}api/search',
+            ),
+            {'q': keyword, 'keyword': keyword, 'page': '$page'},
+          ),
         if (api)
           _query(
             base.path.contains('/api') ? base : base.resolve('/api/search'),
@@ -1056,7 +1161,7 @@ class WoggNetdiskAdapter {
       }));
       for (final line in parsed.videos.expand((v) => v.lines)) {
         for (final ep in line.episodes) {
-          final norm = ResilientHttpClient.normalizeCloudShareUrl(ep.url);
+          final norm = normalizeExtendedCloudShareUrl(ep.url);
           if (norm != null) {
             shares.add(CmsEpisode(
               name: cleanEpisodeName(ep.name, fallback: title),
@@ -1082,6 +1187,96 @@ class WoggNetdiskAdapter {
     );
   }
 
+  static String? extendedCloudProviderForHost(String rawHost) {
+    final core = ResilientHttpClient.cloudProviderForHost(rawHost);
+    if (core != null) return core;
+    final host = rawHost.trim().toLowerCase();
+    if (const {'115.com', 'www.115.com', '115cdn.com', 'anxia.com'}
+        .contains(host)) {
+      return '115';
+    }
+    if (host == 'pan.xunlei.com') return 'xunlei';
+    if (host == 'cloud.189.cn') return 'tianyi';
+    if (const {
+      'guangya.com',
+      'www.guangya.com',
+      'pan.guangya.com',
+      'share.guangya.com',
+    }.contains(host)) {
+      return 'guangya';
+    }
+    if (const {'caiyun.139.com', 'yun.139.com'}.contains(host)) {
+      return 'mobile139';
+    }
+    if (const {'mypikpak.com', 'www.mypikpak.com', 'pikpak.me'}.contains(host)) {
+      return 'pikpak';
+    }
+    return null;
+  }
+
+  static String? extendedCloudProviderForShare(String raw) {
+    final normalized = normalizeExtendedCloudShareUrl(raw);
+    if (normalized == null) return null;
+    final uri = Uri.tryParse(normalized);
+    return uri == null ? null : extendedCloudProviderForHost(uri.host);
+  }
+
+  static String? normalizeExtendedCloudShareUrl(String raw) {
+    final core = ResilientHttpClient.normalizeCloudShareUrl(raw);
+    if (core != null) return core;
+    var text = raw.trim();
+    if (text.isEmpty || text.length > 16 * 1024) return null;
+    if (text.startsWith('mmshare://')) {
+      text = text.substring('mmshare://'.length).trim();
+    } else if (text.toLowerCase().startsWith('push://')) {
+      text = text.substring('push://'.length).trim();
+      if (text.toLowerCase().startsWith('http%3a') ||
+          text.toLowerCase().startsWith('https%3a')) {
+        try {
+          text = Uri.decodeComponent(text).trim();
+        } catch (_) {}
+      }
+    }
+    final urlMatch = RegExp(
+      r'https?://[^\s<>"\x27\u4e00-\u9fff，。；！？（）【】]+',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final candidate = urlMatch?.group(0)?.replaceAll(RegExp(r'[,;.|]+$'), '');
+    if (candidate == null || candidate.isEmpty) return null;
+    final uri = Uri.tryParse(candidate);
+    if (uri == null ||
+        !const ['http', 'https'].contains(uri.scheme.toLowerCase()) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    final provider = extendedCloudProviderForHost(uri.host);
+    if (provider == null) return null;
+    final path = uri.path;
+    final validPath = switch (provider) {
+      '115' || 'xunlei' || 'pikpak' =>
+        RegExp(r'^/s/[A-Za-z0-9_-]{2,}').hasMatch(path),
+      'tianyi' =>
+        RegExp(r'^/(?:t/[A-Za-z0-9_-]{2,}|web/share)').hasMatch(path),
+      'mobile139' => RegExp(r'^/(?:m/i|w/i|shareweb/)').hasMatch(path) ||
+          uri.fragment.contains('/m/i') ||
+          uri.fragment.contains('/w/i'),
+      'guangya' => path.length > 1,
+      _ => false,
+    };
+    if (!validPath) return null;
+    var normalized = uri.toString();
+    final tail = text.substring(urlMatch!.end);
+    final code = RegExp(
+      r'(?:提取码|访问码|密码|pwd|passcode|password|code)\s*[:：=]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])',
+      caseSensitive: false,
+    ).firstMatch(tail)?.group(1);
+    if (code != null) {
+      normalized = _withPassword(normalized, code);
+    }
+    return normalized;
+  }
+
   static Iterable<String> _shareUrls(String raw) sync* {
     var text = raw
         .replaceAll(r'\/', '/')
@@ -1101,11 +1296,13 @@ class WoggNetdiskAdapter {
       }
     }
     final pattern = RegExp(
-      r'(?:push://)?https?://(?:www\.)?(?:pan\.quark\.cn/(?:s/[A-Za-z0-9_-]+)|(?:drive|fast)\.uc\.cn/s/[A-Za-z0-9_-]+|(?:alipan|aliyundrive)\.com/s/[A-Za-z0-9_-]+(?:/folder/[A-Za-z0-9_-]+)?|pan\.baidu\.com/(?:s/[A-Za-z0-9_-]+|share/init\?[A-Za-z0-9%&=._~:+/?@-]+))(?:\?[A-Za-z0-9%&=._~:+/?@-]+)?(?:#[A-Za-z0-9%&=._~:+/?@-]+)?',
+      r'(?:push://)?https?://[^\s<>"\x27\u4e00-\u9fff，。；！？（）【】]+',
       caseSensitive: false,
     );
     for (final match in pattern.allMatches(text)) {
-      var url = ResilientHttpClient.normalizeCloudShareUrl(match.group(0)!);
+      final candidate =
+          match.group(0)!.replaceAll(RegExp(r'[,;.|)\]}>]+$'), '');
+      var url = normalizeExtendedCloudShareUrl(candidate);
       if (url != null) {
         final tailEnd =
             match.end + 48 < text.length ? match.end + 48 : text.length;
@@ -1139,6 +1336,12 @@ class WoggNetdiskAdapter {
         'uc' => 'UC',
         'ali' => '阿里云盘',
         'baidu' => '百度',
+        '115' => '115网盘',
+        'xunlei' => '迅雷云盘',
+        'tianyi' => '天翼云盘',
+        'guangya' => '光鸭云盘',
+        'mobile139' => '移动云盘',
+        'pikpak' => 'PikPak',
         _ => '网盘',
       };
 
@@ -1149,9 +1352,9 @@ class WoggNetdiskAdapter {
       final raw = ep.url.startsWith('mmshare://')
           ? ep.url.substring('mmshare://'.length).trim()
           : ep.url;
-      final url = ResilientHttpClient.normalizeCloudShareUrl(raw);
+      final url = normalizeExtendedCloudShareUrl(raw);
       if (url == null) continue;
-      final provider = ResilientHttpClient.cloudProviderForShare(url);
+      final provider = extendedCloudProviderForShare(url);
       if (provider == null) continue;
       final uri = Uri.parse(url);
       final query = Map<String, String>.of(uri.queryParameters)
@@ -1184,7 +1387,18 @@ class WoggNetdiskAdapter {
       ));
     }
     return [
-      for (final provider in const ['夸克', 'UC', '阿里云盘', '百度'])
+      for (final provider in const [
+        '夸克',
+        'UC',
+        '阿里云盘',
+        '百度',
+        '115网盘',
+        '迅雷云盘',
+        '天翼云盘',
+        '光鸭云盘',
+        '移动云盘',
+        'PikPak',
+      ])
         if (providers.containsKey(provider))
           CmsLine(name: '4K 网盘 · $provider', episodes: providers[provider]!),
     ];

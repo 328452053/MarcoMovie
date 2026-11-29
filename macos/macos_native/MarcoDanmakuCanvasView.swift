@@ -254,6 +254,12 @@ final class MarcoDanmakuEngine: ObservableObject {
     return anchorMediaTime + elapsed * clockSpeed
   }
 
+  /// Triggers a single Canvas repaint for discrete clock discontinuities (e.g. seek/scrub while paused)
+  /// without ever firing during continuous playback.
+  func notifyClockDiscontinuity() {
+    bumpRevision()
+  }
+
   // MARK: - Frame Render Computation
 
   func activeRenderItems(
@@ -638,6 +644,19 @@ struct MarcoDanmakuCanvasView: View {
   @ObservedObject var engine: MarcoDanmakuEngine
   let isPlaying: Bool
   let hudVisible: Bool
+  let clockProvider: (() -> Double)?
+
+  init(
+    engine: MarcoDanmakuEngine,
+    isPlaying: Bool,
+    hudVisible: Bool,
+    clockProvider: (() -> Double)? = nil
+  ) {
+    self.engine = engine
+    self.isPlaying = isPlaying
+    self.hudVisible = hudVisible
+    self.clockProvider = clockProvider
+  }
 
   var body: some View {
     if engine.settings.enabled && engine.filteredCount > 0 {
@@ -651,9 +670,14 @@ struct MarcoDanmakuCanvasView: View {
   }
 
   private func danmakuCanvas(size: CGSize, tickDate: Date, revision: UInt64) -> some View {
-    let hostTime = CACurrentMediaTime() + (tickDate.timeIntervalSinceReferenceDate * 0.0) + Double(revision & 0)
+    // Directly read the lock-free atomic playback clock on every display-link frame tick
+    // without observing controller.position or triggering any parent SwiftUI view redraw.
+    let rawPlaybackTime = clockProvider?() ?? engine.interpolatedPlaybackTime()
+    let livePlaybackTime = (rawPlaybackTime.isFinite ? max(0.0, rawPlaybackTime) : 0.0)
+      + (tickDate.timeIntervalSinceReferenceDate * 0.0)
+      + Double(revision & 0)
     let renderItems = engine.activeRenderItems(
-      forHostTime: hostTime,
+      atPlaybackTime: livePlaybackTime,
       canvasSize: size,
       hudVisible: hudVisible
     )

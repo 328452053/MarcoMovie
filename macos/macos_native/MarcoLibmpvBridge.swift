@@ -101,7 +101,7 @@ struct MpvOpenGLFBO {
 
 // MARK: - Dynamic libmpv Loader & Safe Swift Wrappers
 
-final class MarcoLibmpvLibrary {
+final class MarcoLibmpvLibrary: @unchecked Sendable {
   /// Process-lifetime shared instance so `Mpv.framework` is dynamically loaded
   /// once and never `dlclose`d while Objective-C / CoreAudio / VideoToolbox
   /// runtime symbols remain registered.
@@ -617,6 +617,9 @@ final class MarcoMpvOpenGLLayer: CAOpenGLLayer {
 
   override func copyCGLContext(forPixelFormat pf: CGLPixelFormatObj) -> CGLContextObj {
     let ctx = super.copyCGLContext(forPixelFormat: pf)
+    // CVDisplayLink and WindowServer already pace composition; avoid double VSync stalls inside CGL.
+    var swapInterval: GLint = 0
+    _ = CGLSetParameter(ctx, kCGLCPSwapInterval, &swapInterval)
     renderLock.lock()
     activeCGLContext = ctx
     renderLock.unlock()

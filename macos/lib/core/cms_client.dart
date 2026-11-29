@@ -24,6 +24,7 @@ import 'catpaw_host.dart';
 import 'drpy_source.dart';
 import 'guard_source.dart';
 import 'trailer_source.dart';
+import 'wogg_netdisk_adapter.dart';
 import 'wogg_source.dart';
 import 'cloud_media_proxy.dart';
 import 'cloud_share.dart';
@@ -540,6 +541,86 @@ class CmsClient {
     );
     return CmsParser.decodeTextDocument(bytes);
   }
+
+  Future<String> _postJson(
+    String url,
+    Map<String, Object?> body, {
+    Map<String, String> headers = const {},
+    Duration? requestTimeout,
+  }) async {
+    final normalized = CmsParser.normalizeUrl(url);
+    final uri = Uri.parse(normalized);
+    var usedDirectFallback = LiveCatalogParser.isLoopbackHost(uri.host);
+    var ephemeralTransport = false;
+    late http.Client transport;
+    if (_http != null) {
+      transport = _http;
+    } else {
+      final acquired = _acquireDefaultTransport(directOnly: usedDirectFallback);
+      transport = acquired.client;
+      ephemeralTransport = acquired.ephemeral;
+    }
+    final abort = Completer<void>();
+    void cancel() {
+      if (!abort.isCompleted) abort.complete();
+      if (ephemeralTransport) transport.close();
+    }
+    final sessionAbort = Zone.current[_cancelKey] as Completer<void>?;
+    if (sessionAbort?.isCompleted == true) {
+      cancel();
+      throw http.RequestAbortedException(uri);
+    }
+    sessionAbort?.future.then((_) => cancel());
+    final deadline = Timer(requestTimeout ?? const Duration(seconds: 15), cancel);
+    try {
+      final requestHeaders = _buildHeaders(
+        {
+          'Content-Type': 'application/json; charset=utf-8',
+          ...headers,
+        },
+        defaultUa: tvBoxUserAgent,
+      );
+      final encodedBody = utf8.encode(jsonEncode(body));
+      http.AbortableRequest buildRequest() =>
+          http.AbortableRequest('POST', uri.replace(userInfo: '').removeFragment(),
+              abortTrigger: abort.future)
+            ..headers.addAll(requestHeaders)
+            ..bodyBytes = encodedBody;
+      late http.StreamedResponse response;
+      try {
+        response = await transport.send(buildRequest());
+      } catch (error) {
+        if (_http == null &&
+            !usedDirectFallback &&
+            !abort.isCompleted &&
+            isDeadLocalSystemProxyError(uri, error)) {
+          if (ephemeralTransport) transport.close();
+          usedDirectFallback = true;
+          final acquired = _acquireDefaultTransport(directOnly: true);
+          transport = acquired.client;
+          ephemeralTransport = acquired.ephemeral;
+          response = await transport.send(buildRequest());
+        } else {
+          rethrow;
+        }
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.stream.listen(null).cancel();
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        builder.add(chunk);
+        if (builder.length > maxResponseBytes) {
+          throw const FormatException('接口返回内容超过大小上限');
+        }
+      }
+      return CmsParser.decodeTextDocument(builder.takeBytes());
+    } finally {
+      deadline.cancel();
+      cancel();
+    }
+  }
   Uri _appendQuery(
     String baseUrl,
     Map<String, String> params, {
@@ -869,7 +950,23 @@ class CmsClient {
     bool isPrivate = false,
     String subscriptionId = '',
     String defaultName = '',
+    ({
+      String spider,
+      String wallpaper,
+      List<dynamic> parses,
+      List<dynamic> doh,
+      List<dynamic> rules,
+      List<String> ads,
+    })? inheritedDefaults,
   }) async {
+    const emptyDefaults = (
+      spider: '',
+      wallpaper: '',
+      parses: <dynamic>[],
+      doh: <dynamic>[],
+      rules: <dynamic>[],
+      ads: <String>[],
+    );
     var trimmedText = rawTextInput.trim();
     var trimmedUrl = urlInput.trim();
     // If user pasted JSON/M3U/XML into the URL field or a URL into the JSON field, handle gracefully
@@ -935,6 +1032,16 @@ class CmsClient {
         rawConfig = await fetchRawConfig(origin);
       }
     }
+    final rootDefaults = CmsParser.mergeWarehouseDefaults(
+      CmsParser.extractWarehouseDefaults(rawConfig, origin: origin),
+      inheritedDefaults ?? emptyDefaults,
+    );
+    if (inheritedDefaults != null) {
+      rawConfig = CmsParser.inheritWarehouseDefaults(
+        rawConfig,
+        defaults: inheritedDefaults,
+      );
+    }
     final initial = CmsParser.parseConfig(
       rawConfig,
       origin: origin,
@@ -958,6 +1065,7 @@ class CmsClient {
     final discovered = <String, CmsDepot>{};
     var requests = 0;
     var nonUsableProbes = 0;
+    var siblingDefaults = rootDefaults;
     ({String raw, String origin, String name, CmsConfig config})? fallbackLeaf;
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     bool hasUsableContent(CmsConfig cfg) =>
@@ -966,6 +1074,14 @@ class CmsClient {
       CmsConfig catalog,
       int depth,
       String parent,
+      ({
+        String spider,
+        String wallpaper,
+        List<dynamic> parses,
+        List<dynamic> doh,
+        List<dynamic> rules,
+        List<String> ads,
+      }) parentDefaults,
     ) async {
       if (depth >= 6) throw const FormatException('多仓嵌套超过 6 层');
       for (final d in catalog.depots) {
@@ -990,8 +1106,18 @@ class CmsClient {
               ? remaining
               : const Duration(seconds: 10);
           final raw = await fetchRawConfig(depot.url).timeout(perDepotBudget);
-          final parsed = CmsParser.parseConfig(
+          final effectiveParentDefaults =
+              CmsParser.mergeWarehouseDefaults(parentDefaults, siblingDefaults);
+          final depotOwnDefaults =
+              CmsParser.extractWarehouseDefaults(raw, origin: depot.url);
+          siblingDefaults =
+              CmsParser.mergeWarehouseDefaults(siblingDefaults, depotOwnDefaults);
+          final effectiveRaw = CmsParser.inheritWarehouseDefaults(
             raw,
+            defaults: effectiveParentDefaults,
+          );
+          final parsed = CmsParser.parseConfig(
+            effectiveRaw,
             origin: depot.url,
             defaultGroup: defaultGroup,
             isPrivate: isPrivate,
@@ -999,8 +1125,16 @@ class CmsClient {
             defaultName: defaultName.isEmpty ? depot.name : defaultName,
           );
           if (parsed.isMultiDepotOnly) {
-            final nestedLeaf =
-                await visit(parsed, depth + 1, discovered[depot.url]!.name);
+            final nestedDefaults = CmsParser.mergeWarehouseDefaults(
+              depotOwnDefaults,
+              effectiveParentDefaults,
+            );
+            final nestedLeaf = await visit(
+              parsed,
+              depth + 1,
+              discovered[depot.url]!.name,
+              nestedDefaults,
+            );
             if (hasUsableContent(nestedLeaf.config)) {
               return nestedLeaf;
             }
@@ -1010,7 +1144,7 @@ class CmsClient {
             continue;
           }
           final candidate = (
-            raw: raw,
+            raw: effectiveRaw,
             origin: depot.url,
             name: discovered[depot.url]!.name,
             config: parsed,
@@ -1038,7 +1172,7 @@ class CmsClient {
       );
     }
 
-    final leaf = await visit(initial, 0, '');
+    final leaf = await visit(initial, 0, '', rootDefaults);
     final depots = discovered.values.toList();
     return (
       rawConfig: leaf.raw,
@@ -1053,6 +1187,8 @@ class CmsClient {
         rules: leaf.config.rules,
         ads: leaf.config.ads,
         spider: leaf.config.spider,
+        wallpaper: leaf.config.wallpaper,
+        doh: leaf.config.doh,
       ),
     );
   }
@@ -1061,11 +1197,17 @@ class CmsClient {
     SubscriptionEntry owner,
     CmsDepot depot,
   ) async {
+    final ownerDefaults = CmsParser.extractWarehouseDefaults(
+      owner.rawContent,
+      origin: owner.url,
+    );
     final resolved = await resolveConfigInput(
       urlInput: depot.url,
       defaultGroup: owner.group,
       isPrivate: owner.isEffectivelyPrivate,
       subscriptionId: owner.id,
+      inheritedDefaults:
+          CmsParser.hasWarehouseDefaults(ownerDefaults) ? ownerDefaults : null,
     );
     final entries = <String, CmsDepot>{
       for (final d in owner.depots)
@@ -1403,7 +1545,7 @@ class CmsClient {
       extension = local['ext'] ?? '';
       rawExtension = extension is String ? extension : jsonEncode(extension);
     } else {
-      if (site.isPythonSource && !site.isHttpApi) {
+      if ((site.isPythonSource || site.isJavaScriptSource) && !site.isHttpApi) {
         final extTrim = site.ext.trim();
         if (extTrim.startsWith('http://') || extTrim.startsWith('https://')) {
           entry = extTrim;
@@ -1644,7 +1786,7 @@ class CmsClient {
       return CmsParser.parseM3uVodHome(content, origin: site.api.substring('m3u_vod://'.length));
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchHome(site, _getText);
+      return CspBridge.fetchHome(site, _getText, postJson: _postJson);
     }
     List<CmsCategory> categories = const [];
     CmsListing listing = const CmsListing();
@@ -1838,6 +1980,7 @@ class CmsClient {
         _getText,
         childIds: childIds,
         filter: filter,
+        postJson: _postJson,
       );
       if (listing.sourceFiltered) {
         return listing;
@@ -1962,7 +2105,7 @@ class CmsClient {
       return CmsListing(page: 1, pageCount: 1, videos: matched);
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchSearch(site, keyword, page, _getText);
+      return CspBridge.fetchSearch(site, keyword, page, _getText, postJson: _postJson);
     }
     final raw = await _getText(
       _appendQuery(
@@ -1994,11 +2137,14 @@ class CmsClient {
 
     final isCuratedSource = CuratedDiscoveryService.isCuratedSite(source) ||
         source.api.trim().isEmpty;
+    final isP2pFallbackSource =
+        CspBridge.isP2pOnlySite(source) && !source.supported;
 
     CmsVideo? fetchedDetail;
     Object? deadShareError;
     StackTrace? deadShareStack;
     final canTrySameSiteSibling = !isCuratedSource &&
+        !isP2pFallbackSource &&
         !CspBridge.isDoubanSite(source) &&
         source.searchable &&
         !CspBridge.isMyDriveSite(source) &&
@@ -2009,7 +2155,7 @@ class CmsClient {
         isGenericPlaceholderVodId(item.id) &&
         item.lines.every((l) => l.episodes.isEmpty);
 
-    if (isCuratedSource) {
+    if (isCuratedSource || isP2pFallbackSource) {
       fetchedDetail = item;
     } else if (skipUpfrontGenericDetail) {
       deadShareError = FormatException(
@@ -2045,7 +2191,9 @@ class CmsClient {
       }
     }
 
-    if (!isCuratedSource && !CspBridge.isDoubanSite(source)) {
+    if (!isCuratedSource &&
+        !isP2pFallbackSource &&
+        !CspBridge.isDoubanSite(source)) {
       if (canTrySameSiteSibling &&
           (deadShareError != null ||
               fetchedDetail == null ||
@@ -2459,8 +2607,18 @@ class CmsClient {
 
   static bool _isExpandableCloudShare(String epUrl) {
     final trimmed = epUrl.trim();
-    return trimmed.startsWith('mmshare://') ||
-        ResilientHttpClient.cloudProviderForShare(trimmed) != null;
+    if (ResilientHttpClient.cloudProviderForShare(trimmed) != null) return true;
+    if (trimmed.startsWith('mmshare://')) {
+      final inner = trimmed.substring('mmshare://'.length).trim();
+      final extProvider = WoggNetdiskAdapter.extendedCloudProviderForShare(inner);
+      if (extProvider != null &&
+          ResilientHttpClient.cloudProviderForShare(inner) == null) {
+        // Keep 115 / Xunlei / Tianyi / Guangya / Mobile139 / PikPak share lines intact.
+        return false;
+      }
+      return true;
+    }
+    return false;
   }
 
   Future<CmsVideo> _expandMmShareLines(CmsVideo video) async {
@@ -2705,7 +2863,7 @@ class CmsClient {
       return fallback;
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchDetail(site, fallback, _getText);
+      return CspBridge.fetchDetail(site, fallback, _getText, postJson: _postJson);
     }
     if (fallback.lines.isNotEmpty) return fallback;
     final raw = await _getText(

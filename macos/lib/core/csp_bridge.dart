@@ -35,16 +35,39 @@ class CspBridge {
         (n.contains('请先点击') && n.contains('配置'));
   }
 
+  static bool isP2pOnlySite(CmsSite site) {
+    final lowerApi = site.api.trim().toLowerCase();
+    return RegExp(
+      r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt)[a-z0-9_]*$',
+      caseSensitive: false,
+    ).hasMatch(lowerApi);
+  }
+
+  static bool isLocalUtilitySite(CmsSite site) {
+    final lowerApi = site.api.trim().toLowerCase();
+    if (lowerApi.startsWith('csp_localscript.') ||
+        lowerApi.startsWith('csp_localrule.')) {
+      return false;
+    }
+    return RegExp(
+      r'^csp_local(?:file|media|storage)?(?:guard|spider)?$',
+      caseSensitive: false,
+    ).hasMatch(lowerApi);
+  }
+
   static bool canHandleSite(CmsSite site) {
     final lowerApi = site.api.trim().toLowerCase();
     if (lowerApi.startsWith('csp_')) {
       return !RegExp(
-        r'^csp_(?:unknown|unknownguard|testpending.*|local.*)$',
+        r'^csp_(?:unknown|unknownguard|testpending.*|local(?:script|rule)\..*)$',
         caseSensitive: false,
       ).hasMatch(lowerApi);
     }
     final cleanApi = lowerApi.split('?').first;
-    if (cleanApi.endsWith('.js') || cleanApi.endsWith('.mjs') || cleanApi.endsWith('.py') || cleanApi.endsWith('.jar')) {
+    if (cleanApi.endsWith('.js') ||
+        cleanApi.endsWith('.mjs') ||
+        cleanApi.endsWith('.py') ||
+        cleanApi.endsWith('.jar')) {
       return true;
     }
     return false;
@@ -212,7 +235,16 @@ class CspBridge {
     'csp_sportaiwwe': 'wexwwe-v1',
   }[site.api.toLowerCase()];
 
-  static bool hasAdapter(CmsSite site) => WoggSource.supports(site) || (guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) || site.isDrpySource || site.isRemoteScriptSource || site.isJavaScriptSource || site.isPythonSource || TrailerSource.matches(site) || hasBuiltinAdapter(site);
+  static bool hasAdapter(CmsSite site) =>
+      WoggSource.supports(site) ||
+      (guardAdapterFor(site) != null &&
+          site.pluginReference.trim().isNotEmpty) ||
+      site.isDrpySource ||
+      site.isRemoteScriptSource ||
+      site.isJavaScriptSource ||
+      site.isPythonSource ||
+      TrailerSource.matches(site) ||
+      hasBuiltinAdapter(site);
 
   static bool supportsLivePlugin(CmsSite site) =>
       WoggSource.supports(site) ||
@@ -232,9 +264,19 @@ class CspBridge {
       WoggNetdiskAdapter.supports(site);
 
   static bool hasBuiltinAdapter(CmsSite site) =>
-      !site.api.startsWith('csp_Local') && (usesWoggNetdiskAdapter(site) || CspRuleEngines.supports(site) || isDoubanSite(site) || isMyDriveSite(site) || isBiliSite(site) ||
-      isTuxiaobeiSite(site) || isFirstAidSite(site) || isHuyaSite(site) ||
-      isDouyuSite(site) || backendsForSite(site).isNotEmpty);
+      !site.api.startsWith('csp_LocalScript.') &&
+      !site.api.startsWith('csp_LocalRule.') &&
+      (usesWoggNetdiskAdapter(site) ||
+          CspRuleEngines.supports(site) ||
+          isDoubanSite(site) ||
+          isMyDriveSite(site) ||
+          isLocalUtilitySite(site) ||
+          isBiliSite(site) ||
+          isTuxiaobeiSite(site) ||
+          isFirstAidSite(site) ||
+          isHuyaSite(site) ||
+          isDouyuSite(site) ||
+          backendsForSite(site).isNotEmpty);
 
   static bool isDoubanSite(CmsSite site) {
     if (isBannerNoticeSite(site)) return true;
@@ -270,6 +312,14 @@ class CspBridge {
 
   static bool isNetdiskSite(CmsSite site) {
     if (isMyDriveSite(site)) return true;
+    if (isP2pOnlySite(site) || isLocalUtilitySite(site)) return false;
+    if (CspRuleEngines.isAppApiSite(site) ||
+        CspRuleEngines.isXbpqSite(site) ||
+        CspRuleEngines.isXyqSite(site) ||
+        CspRuleEngines.isXpathSite(site) ||
+        CspRuleEngines.isWebDavOrAlistSite(site)) {
+      return false;
+    }
     final lowerApi = site.api.toLowerCase();
     final lowerName = site.name.toLowerCase();
     final lowerKey = site.key.toLowerCase();
@@ -280,6 +330,36 @@ class CspBridge {
       return false;
     }
     return lowerApi.contains('wogg') ||
+        lowerApi.contains('wanou') ||
+        lowerApi.contains('wobg') ||
+        lowerApi.contains('muou') ||
+        lowerApi.contains('mugu') ||
+        lowerApi.contains('labi') ||
+        lowerApi.contains('duoduo') ||
+        lowerApi.contains('zhizhen') ||
+        lowerApi.contains('ouge') ||
+        lowerApi.contains('shandian') ||
+        lowerApi.contains('huban') ||
+        lowerApi.contains('xiaomi') ||
+        lowerApi.contains('erxiao') ||
+        lowerApi.contains('tudou') ||
+        lowerApi.contains('paper') ||
+        lowerApi.contains('zhaozy') ||
+        lowerApi.contains('upyun') ||
+        lowerApi.contains('gitcafe') ||
+        lowerApi.contains('dovx') ||
+        lowerApi.contains('tgsou') ||
+        lowerApi.contains('tgsearch') ||
+        lowerApi.contains('yunpan') ||
+        lowerApi.contains('cloudpan') ||
+        lowerApi.contains('pansearch') ||
+        lowerApi.contains('pansoso') ||
+        lowerApi.contains('panhub') ||
+        lowerApi.contains('mipan') ||
+        lowerApi.contains('duopan') ||
+        lowerApi.contains('fourkzn') ||
+        lowerApi.contains('fishcloud') ||
+        lowerApi.contains('kkpan') ||
         lowerApi.contains('ainew') ||
         lowerApi.contains('qwmkv') ||
         lowerApi.contains('soai') ||
@@ -298,6 +378,11 @@ class CspBridge {
         lowerApi.contains('baidu') ||
         lowerApi.contains('alipan') ||
         lowerApi.contains('aliyundrive') ||
+        lowerApi.contains('115') ||
+        lowerApi.contains('xunlei') ||
+        lowerApi.contains('tianyi') ||
+        lowerApi.contains('guangya') ||
+        lowerApi.contains('pikpak') ||
         lowerName.contains('玩偶') ||
         lowerName.contains('木偶') ||
         lowerName.contains('多多') ||
@@ -330,8 +415,16 @@ class CspBridge {
         lowerName.contains('观影') ||
         lowerName.contains('七味') ||
         lowerName.contains('快影') ||
+        lowerName.contains('小纸条') ||
+        lowerName.contains('天翼') ||
+        lowerName.contains('迅雷') ||
+        lowerName.contains('光鸭') ||
+        lowerName.contains('移动云盘') ||
+        lowerName.contains('115') ||
+        lowerName.contains('pikpak') ||
         lowerName.contains('4k') ||
         lowerName.contains('云盘') ||
+        lowerName.contains('网盘') ||
         lowerKey.contains('wogg') ||
         lowerKey.contains('seedhub') ||
         lowerKey.contains('zpan') ||
@@ -550,6 +643,8 @@ class CspBridge {
     if ((guardAdapterFor(site) != null && site.pluginReference.trim().isNotEmpty) ||
         CspRuleEngines.supports(site) ||
         isNetdiskSite(site) ||
+        isP2pOnlySite(site) ||
+        isLocalUtilitySite(site) ||
         isBiliSite(site) ||
         isDoubanSite(site) ||
         isMyDriveSite(site) ||
@@ -600,7 +695,7 @@ class CspBridge {
           if (decoded.startsWith('{')) {
             final map = jsonDecode(decoded);
             if (map is Map) {
-              for (final k in const ['api', 'url', 'host', 'site']) {
+              for (final k in const ['api', 'url', 'host', 'site', 'siteUrl', 'domain', 'server']) {
                 final v = map[k];
                 if (v is String) addCandidate(v);
               }
@@ -609,9 +704,9 @@ class CspBridge {
         } catch (_) {}
       } else if (ext.startsWith('{')) {
         try {
-          final map = jsonDecode(ext);
+          final map = jsonDecode(CmsParser.stripJsonComments(ext));
           if (map is Map) {
-            for (final k in const ['api', 'url', 'host', 'site']) {
+            for (final k in const ['api', 'url', 'host', 'site', 'siteUrl', 'domain', 'server']) {
               final v = map[k];
               if (v is String) addCandidate(v);
             }
@@ -624,14 +719,18 @@ class CspBridge {
 
   static Future<(List<CmsCategory>, CmsListing)> fetchHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+  }) async {
     if (TrailerSource.matches(site)) return ([TrailerSource.category], await TrailerSource.list(1, '', fetchText));
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).home();
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson).home();
     }
     if (CspRuleEngines.supports(site)) {
       return CspRuleEngines.fetchHome(site, fetchText);
+    }
+    if (isLocalUtilitySite(site)) {
+      return (const [CmsCategory(id: 'local', name: '本地媒体')], const CmsListing());
     }
     if (isDoubanSite(site)) {
       return _fetchDoubanHome(fetchText);
@@ -664,14 +763,18 @@ class CspBridge {
     CspHttpTextFetcher fetchText, {
     List<String> childIds = const [],
     CmsFilter? filter,
+    WoggPostFetcher? postJson,
   }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, '', fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText)
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
           .category(categoryId, page, filter: filter);
     }
     if (CspRuleEngines.supports(site)) {
       return CspRuleEngines.fetchCategory(site, categoryId, page, fetchText, filter: filter);
+    }
+    if (isLocalUtilitySite(site)) {
+      return const CmsListing();
     }
     if (isDoubanSite(site)) {
       return _fetchDoubanCategory(categoryId, page, fetchText);
@@ -727,16 +830,18 @@ class CspBridge {
     CmsSite site,
     String keyword,
     int page,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, keyword, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).search(keyword, page);
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
+          .search(keyword, page);
     }
     if (CspRuleEngines.supports(site)) {
       return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
     }
-    if (isDoubanSite(site) || isMyDriveSite(site)) {
+    if (isDoubanSite(site) || isMyDriveSite(site) || isLocalUtilitySite(site)) {
       return const CmsListing();
     }
     if (isBiliSite(site)) {
@@ -755,14 +860,19 @@ class CspBridge {
   static Future<CmsVideo> fetchDetail(
     CmsSite site,
     CmsVideo fallback,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    WoggPostFetcher? postJson,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.detail(fallback, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
-      return WoggNetdiskAdapter(site, fetchText).detail(fallback);
+      return WoggNetdiskAdapter(site, fetchText, postJson: postJson)
+          .detail(fallback);
     }
     if (CspRuleEngines.supports(site)) {
       return CspRuleEngines.fetchDetail(site, fallback, fetchText);
+    }
+    if (isLocalUtilitySite(site)) {
+      return fallback;
     }
     if (isTuxiaobeiSite(site)) {
       final cleanId = fallback.id.contains(r'$')

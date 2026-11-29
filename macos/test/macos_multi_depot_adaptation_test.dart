@@ -859,5 +859,117 @@ void main() {
         expect(patchedPyExt['guangya_cookie'], 'gy_token=guangya_demo_cookie_555555');
       },
     );
+
+    test(
+      'multi-depot headless import inherits outer spider/parses/rules/ads and marks jar-less XYQHiker/AppGet/PanSou/Muou as supported',
+      () async {
+        final storage = await _makeStorage();
+        final prefs = await SharedPreferences.getInstance();
+        final client = CmsClient(
+          client: MockClient((req) async {
+            if (req.url.path == '/dc/index.json') {
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({
+                  'spider': './master.jar;md5;0123456789abcdef0123456789abcdef',
+                  'wallpaper': './bg.jpg',
+                  'parses': [
+                    {'name': '共享解析', 'type': 1, 'url': 'https://jx.example.test/?url='},
+                  ],
+                  'rules': [
+                    {'name': 'r1', 'hosts': ['media.example.test'], 'regex': ['#EXT-X-DISCONTINUITY']},
+                  ],
+                  'ads': ['ad.example.test'],
+                  'urls': [
+                    {'name': '综合子仓', 'url': './sub/child.json'},
+                  ],
+                })),
+                200,
+              );
+            }
+            if (req.url.path == '/dc/sub/child.json') {
+              return http.Response.bytes(
+                utf8.encode(jsonEncode({
+                  'sites': [
+                    {
+                      'key': 'xyq_hiker',
+                      'name': '香雅情影视',
+                      'type': 3,
+                      'api': 'csp_XYQHiker',
+                      'ext': 'rules/hiker.json',
+                    },
+                    {
+                      'key': 'app_get',
+                      'name': 'AppGet直连',
+                      'type': 3,
+                      'api': 'csp_AppGet',
+                      'ext': {'url': 'https://appget.example.test', 'dataKey': '0123456789abcdef'},
+                    },
+                    {
+                      'key': 'pan_sou',
+                      'name': '盘搜4K',
+                      'type': 3,
+                      'api': 'csp_PanSou',
+                      'ext': {'url': 'https://pansou.example.test', 'mode': 'pansou'},
+                    },
+                    {
+                      'key': 'muou_4k',
+                      'name': '木偶4K',
+                      'type': 3,
+                      'api': 'csp_Muou',
+                      'ext': 'https://muou.example.test/',
+                    },
+                    {
+                      'key': 'guard_dm84',
+                      'name': '继承Spider的动漫',
+                      'type': 3,
+                      'api': 'csp_Dm84Guard',
+                    },
+                  ],
+                })),
+                200,
+              );
+            }
+            return http.Response('Not Found', 404);
+          }),
+        );
+
+        final bridge = await MacosHeadlessCoreBridge.start(
+          storage: storage,
+          client: client,
+          prefs: prefs,
+          bindChannel: false,
+        );
+        addTearDown(() async => bridge.dispose());
+
+        final importEnv = await _invokeRpc(bridge, 'importConfig', {
+          'url': 'https://hub.example.test/dc/index.json',
+        });
+        expect(importEnv['ok'], isTrue, reason: '${importEnv['error']}');
+        final snap = importEnv['data'] as Map<String, dynamic>;
+        final sites = (snap['sites'] as List).cast<Map<String, dynamic>>();
+        expect(sites, hasLength(5));
+        for (final s in sites) {
+          expect(
+            s['supported'],
+            isTrue,
+            reason: 'Site ${s['key']} should be supported, got ${s['capabilityStatus']} (${s['unsupportedReason']})',
+          );
+          expect(s['capabilityStatus'], CmsSite.statusOk);
+        }
+
+        final savedCfg = storage.loadSavedConfig()!;
+        expect(
+          savedCfg.spider,
+          'https://hub.example.test/dc/master.jar;md5;0123456789abcdef0123456789abcdef',
+        );
+        final savedSub = storage.getSubscriptions().single;
+        final reparsedSubCfg =
+            CmsParser.parseConfig(savedSub.rawContent, origin: savedSub.url);
+        expect(reparsedSubCfg.wallpaper, 'https://hub.example.test/dc/bg.jpg');
+        expect(savedCfg.parses.single.url, 'https://jx.example.test/?url=');
+        expect(savedCfg.rules.single.name, 'r1');
+        expect(savedCfg.ads, ['ad.example.test']);
+      },
+    );
   });
 }

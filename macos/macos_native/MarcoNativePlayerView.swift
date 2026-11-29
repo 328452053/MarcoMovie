@@ -315,16 +315,14 @@ private struct MarcoPlayerAlwaysOnClockView: View {
   }
 }
 
-// MARK: - Interactive Cinema Scrubbing Bar (Buffered + Blu-ray Chapters + Hover Preview)
+// MARK: - Interactive Cinema Scrubbing Bar & Compact Telemetry Leaf Views (Zero Parent Redraw)
 
 @MainActor
 private struct MarcoPlayerScrubBar: View {
-  let position: Double
-  let duration: Double
-  let bufferedPosition: Double
+  @ObservedObject var timeline: MarcoPlayerTimelineState
   let chapters: [MarcoBlurayChapter]
   @Binding var isScrubbing: Bool
-  @Binding var scrubTime: Double
+  let onScrubChanged: @MainActor (Bool, Double) -> Void
   let onSeekCommit: @MainActor (Double) -> Void
   let onInteraction: @MainActor () -> Void
 
@@ -333,11 +331,11 @@ private struct MarcoPlayerScrubBar: View {
   @State private var hoverX: CGFloat = 0
 
   private var safeDuration: Double {
-    duration.isFinite && duration > 0 ? duration : 0
+    timeline.duration.isFinite && timeline.duration > 0 ? timeline.duration : 0
   }
 
   private var activeDisplayTime: Double {
-    isScrubbing ? scrubTime : position
+    timeline.isScrubbing ? timeline.scrubTime : timeline.position
   }
 
   private var elapsedRatio: Double {
@@ -347,12 +345,12 @@ private struct MarcoPlayerScrubBar: View {
 
   private var bufferedRatio: Double {
     guard safeDuration > 0 else { return 0 }
-    return min(1.0, max(0.0, bufferedPosition / safeDuration))
+    return min(1.0, max(0.0, timeline.bufferedPosition / safeDuration))
   }
 
   private var previewTime: Double {
-    if isScrubbing {
-      return scrubTime
+    if timeline.isScrubbing {
+      return timeline.scrubTime
     }
     return safeDuration * hoverRatio
   }
@@ -375,13 +373,13 @@ private struct MarcoPlayerScrubBar: View {
   var body: some View {
     GeometryReader { proxy in
       let width = max(1.0, proxy.size.width)
-      let trackHeight: CGFloat = (isHoveringTrack || isScrubbing) ? 6.0 : 4.5
-      let knobSize: CGFloat = (isHoveringTrack || isScrubbing) ? 13.5 : 10.0
+      let trackHeight: CGFloat = (isHoveringTrack || timeline.isScrubbing) ? 6.0 : 4.5
+      let knobSize: CGFloat = (isHoveringTrack || timeline.isScrubbing) ? 13.5 : 10.0
 
       ZStack(alignment: .leading) {
         // Tooltip preview above cursor / active thumb
-        if safeDuration > 0 && (isHoveringTrack || isScrubbing) {
-          let rawX = isScrubbing ? CGFloat(elapsedRatio) * width : hoverX
+        if safeDuration > 0 && (isHoveringTrack || timeline.isScrubbing) {
+          let rawX = timeline.isScrubbing ? CGFloat(elapsedRatio) * width : hoverX
           let clampedX = min(max(44, rawX), max(44, width - 44))
           hoverTooltip(for: previewTime)
             .position(x: clampedX, y: -16)
@@ -452,27 +450,35 @@ private struct MarcoPlayerScrubBar: View {
           .onChanged { value in
             guard safeDuration > 0 else { return }
             let ratio = min(1.0, max(0.0, Double(value.location.x / width)))
-            isScrubbing = true
-            scrubTime = ratio * safeDuration
+            let target = ratio * safeDuration
+            if !isScrubbing {
+              isScrubbing = true
+            }
             hoverX = value.location.x
             hoverRatio = ratio
+            onScrubChanged(true, target)
             onInteraction()
           }
           .onEnded { value in
             guard safeDuration > 0 else {
-              isScrubbing = false
+              if isScrubbing {
+                isScrubbing = false
+              }
+              onScrubChanged(false, timeline.position)
               return
             }
             let ratio = min(1.0, max(0.0, Double(value.location.x / width)))
             let target = ratio * safeDuration
-            scrubTime = target
-            isScrubbing = false
+            if isScrubbing {
+              isScrubbing = false
+            }
+            onScrubChanged(false, target)
             onSeekCommit(target)
             onInteraction()
           }
       )
       .animation(.easeOut(duration: 0.12), value: isHoveringTrack)
-      .animation(.easeOut(duration: 0.12), value: isScrubbing)
+      .animation(.easeOut(duration: 0.12), value: timeline.isScrubbing)
     }
     .frame(height: 22)
   }
@@ -498,6 +504,105 @@ private struct MarcoPlayerScrubBar: View {
         .stroke(Color.white.opacity(0.20), lineWidth: 0.7)
     )
     .shadow(color: Color.black.opacity(0.35), radius: 8, y: 3)
+  }
+}
+
+@MainActor
+private struct MarcoPlayerTimeReadoutView: View {
+  @ObservedObject var timeline: MarcoPlayerTimelineState
+
+  private var displayedPosition: Double {
+    timeline.isScrubbing ? timeline.scrubTime : timeline.position
+  }
+
+  var body: some View {
+    Text(
+      "\(MarcoFormatters.duration(displayedPosition)) / \(MarcoFormatters.duration(timeline.duration))"
+    )
+    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+    .foregroundStyle(Color.white.opacity(0.9))
+    .padding(.leading, 4)
+  }
+}
+
+@MainActor
+private struct MarcoPlayerFpsBadgeView: View {
+  @ObservedObject var timeline: MarcoPlayerTimelineState
+
+  var body: some View {
+    if !timeline.fpsText.isEmpty {
+      Text(timeline.fpsText)
+        .font(.system(size: 10, weight: .semibold, design: .rounded))
+        .foregroundStyle(Color.white.opacity(0.88))
+        .lineLimit(1)
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 1.5)
+        .background(Color.white.opacity(0.12), in: Capsule())
+    }
+  }
+}
+
+@MainActor
+private struct MarcoPlayerLoadingStatusPillView: View {
+  @ObservedObject var timeline: MarcoPlayerTimelineState
+  let isResolving: Bool
+  let isLoading: Bool
+
+  var body: some View {
+    HStack(spacing: 10) {
+      ProgressView()
+        .controlSize(.small)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(
+          isResolving
+            ? "正在解析播放地址…"
+            : (isLoading ? "正在加载视频流…" : "正在缓冲…")
+        )
+        .font(.system(size: 13, weight: .medium))
+        .foregroundStyle(Color.white)
+        if timeline.cacheSpeedBytesPerSec >= 1024 {
+          Text("\(MarcoFormatters.byteSize(Int(timeline.cacheSpeedBytesPerSec)))/s")
+            .font(.system(size: 11, design: .rounded).monospacedDigit())
+            .foregroundStyle(Color.white.opacity(0.72))
+        }
+      }
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, 12)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+    )
+    .shadow(color: Color.black.opacity(0.42), radius: 18, y: 6)
+  }
+}
+
+@MainActor
+private struct MarcoPlayerSkipTimeMenuView: View {
+  @ObservedObject var timeline: MarcoPlayerTimelineState
+  let onSetIntro: @MainActor () -> Void
+  let onSetOutro: @MainActor () -> Void
+  let onClear: @MainActor () -> Void
+
+  var body: some View {
+    Menu("片头 / 片尾跳过") {
+      Button("将当前位置设为片头（\(MarcoFormatters.duration(timeline.position))）") {
+        onSetIntro()
+      }
+      .disabled(timeline.duration <= 0)
+
+      Button("将剩余时长设为片尾（\(MarcoFormatters.duration(max(0, timeline.duration - timeline.position)))）") {
+        onSetOutro()
+      }
+      .disabled(timeline.duration <= 0 || timeline.position >= timeline.duration)
+
+      Divider()
+
+      Button("清除本片跳过设置") {
+        onClear()
+      }
+    }
   }
 }
 
@@ -1256,7 +1361,6 @@ struct MarcoNativePlayerView: View {
   @State private var isHoveringBottomHud: Bool = false
   @State private var isHoveringDrawer: Bool = false
   @State private var isScrubbing: Bool = false
-  @State private var scrubTime: Double = 0
   @State private var drawerSearchText: String = ""
   @State private var episodesDescending: Bool = false
   @State private var selectedDanmuCandidateId: String = ""
@@ -1416,10 +1520,6 @@ struct MarcoNativePlayerView: View {
     MarcoVideoSyncTscale(rawValue: store.settings.macosVideoSyncTscale) ?? .oversample
   }
 
-  private var displayedPlaybackPosition: Double {
-    isScrubbing ? scrubTime : controller.position
-  }
-
   // MARK: - Body
 
   var body: some View {
@@ -1440,12 +1540,15 @@ struct MarcoNativePlayerView: View {
         videoSurfaceLayer
           .ignoresSafeArea()
 
-        // 2. High-Framerate ProMotion Danmaku Canvas Layer (VOD only)
+        // 2. High-Framerate ProMotion Danmaku Canvas Layer (VOD only, lock-free atomic clock sync)
         if !isCurrentLive {
           MarcoDanmakuCanvasView(
             engine: danmakuEngine,
             isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
-            hudVisible: controller.hudVisible
+            hudVisible: controller.hudVisible,
+            clockProvider: { [clock = controller.playbackClock] in
+              clock.interpolatedPosition()
+            }
           )
           .ignoresSafeArea()
         }
@@ -1590,6 +1693,7 @@ struct MarcoNativePlayerView: View {
         await resolveAndOpenCurrentSelection()
       }
       .onChange(of: controller.hudVisible) { _, visible in
+        controller.setTimelinePublishingActive(visible)
         controller.updateSubtitleLift(
           viewportSize: viewportSize,
           hudVisible: visible,
@@ -1600,47 +1704,21 @@ struct MarcoNativePlayerView: View {
 
   private func withPlaybackClockModifiers<Content: View>(_ content: Content) -> some View {
     content
-      .onChange(of: controller.position) { _, newPos in
-        danmakuEngine.syncPlaybackClock(
-          position: newPos,
-          isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
-          playbackSpeed: controller.speed
-        )
-      }
       .onChange(of: controller.isPlaying) { _, playing in
-        danmakuEngine.syncPlaybackClock(
-          position: controller.position,
-          isPlaying: playing && !controller.isBuffering && !isScrubbing,
-          playbackSpeed: controller.speed
-        )
         if playing {
           scheduleHudAutoHide()
         } else {
+          danmakuEngine.notifyClockDiscontinuity()
           hudAutoHideTask?.cancel()
           controller.hudVisible = true
           NSCursor.setHiddenUntilMouseMoves(false)
         }
       }
-      .onChange(of: controller.isBuffering) { _, buffering in
-        danmakuEngine.syncPlaybackClock(
-          position: controller.position,
-          isPlaying: controller.isPlaying && !buffering && !isScrubbing,
-          playbackSpeed: controller.speed
-        )
-      }
-      .onChange(of: controller.speed) { _, newSpeed in
-        danmakuEngine.syncPlaybackClock(
-          position: controller.position,
-          isPlaying: controller.isPlaying && !controller.isBuffering && !isScrubbing,
-          playbackSpeed: newSpeed
-        )
+      .onChange(of: controller.isBuffering) { _, _ in
+        danmakuEngine.notifyClockDiscontinuity()
       }
       .onChange(of: isScrubbing) { _, scrubbing in
-        danmakuEngine.syncPlaybackClock(
-          position: scrubbing ? scrubTime : controller.position,
-          isPlaying: controller.isPlaying && !controller.isBuffering && !scrubbing,
-          playbackSpeed: controller.speed
-        )
+        danmakuEngine.notifyClockDiscontinuity()
         if scrubbing {
           hudAutoHideTask?.cancel()
         } else {
@@ -1789,32 +1867,11 @@ struct MarcoNativePlayerView: View {
   }
 
   private var loadingStatusPill: some View {
-    HStack(spacing: 10) {
-      ProgressView()
-        .controlSize(.small)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(
-          isResolving
-            ? "正在解析播放地址…"
-            : (controller.isLoading ? "正在加载视频流…" : "正在缓冲…")
-        )
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(Color.white)
-        if controller.cacheSpeedBytesPerSec >= 1024 {
-          Text("\(MarcoFormatters.byteSize(Int(controller.cacheSpeedBytesPerSec)))/s")
-            .font(.system(size: 11, design: .rounded).monospacedDigit())
-            .foregroundStyle(Color.white.opacity(0.72))
-        }
-      }
-    }
-    .padding(.horizontal, 18)
-    .padding(.vertical, 12)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
-        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+    MarcoPlayerLoadingStatusPillView(
+      timeline: controller.timelineState,
+      isResolving: isResolving,
+      isLoading: controller.isLoading
     )
-    .shadow(color: Color.black.opacity(0.42), radius: 18, y: 6)
   }
 
   private func errorCardView(message: String) -> some View {
@@ -2133,9 +2190,7 @@ struct MarcoNativePlayerView: View {
         specPill(controller.hdrBadge, tint: Color.orange.opacity(0.34), textColor: Color.orange.opacity(0.98))
       }
 
-      if !controller.fpsText.isEmpty {
-        specPill(controller.fpsText, tint: Color.white.opacity(0.12))
-      }
+      MarcoPlayerFpsBadgeView(timeline: controller.timelineState)
 
       specPill(controller.backendKind.rawValue, tint: Color.blue.opacity(0.24))
 
@@ -2169,12 +2224,12 @@ struct MarcoNativePlayerView: View {
     VStack(spacing: 8) {
       if !isCurrentLive {
         MarcoPlayerScrubBar(
-          position: controller.position,
-          duration: controller.duration,
-          bufferedPosition: controller.bufferedPosition,
+          timeline: controller.timelineState,
           chapters: controller.chapters,
           isScrubbing: $isScrubbing,
-          scrubTime: $scrubTime,
+          onScrubChanged: { scrubbing, target in
+            controller.setScrubbing(scrubbing, scrubSeconds: target)
+          },
           onSeekCommit: { target in
             controller.seek(to: target)
           },
@@ -2272,12 +2327,7 @@ struct MarcoNativePlayerView: View {
           }
           .padding(.leading, 4)
         } else {
-          Text(
-            "\(MarcoFormatters.duration(displayedPlaybackPosition)) / \(MarcoFormatters.duration(controller.duration))"
-          )
-          .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
-          .foregroundStyle(Color.white.opacity(0.9))
-          .padding(.leading, 4)
+          MarcoPlayerTimeReadoutView(timeline: controller.timelineState)
         }
 
         Spacer(minLength: 6)
@@ -2511,8 +2561,9 @@ struct MarcoNativePlayerView: View {
   private var moreActionsMenuButton: some View {
     Menu {
       if !isCurrentLive {
-        Menu("片头 / 片尾跳过") {
-          Button("将当前位置设为片头（\(MarcoFormatters.duration(controller.position))）") {
+        MarcoPlayerSkipTimeMenuView(
+          timeline: controller.timelineState,
+          onSetIntro: {
             let intro = max(0, Int(controller.position.rounded()))
             Task {
               await store.setVideoSkip(
@@ -2523,10 +2574,8 @@ struct MarcoNativePlayerView: View {
               )
             }
             controller.flashStatusHint("已设片头跳过：\(MarcoFormatters.duration(Double(intro)))")
-          }
-          .disabled(controller.duration <= 0)
-
-          Button("将剩余时长设为片尾（\(MarcoFormatters.duration(max(0, controller.duration - controller.position)))）") {
+          },
+          onSetOutro: {
             let outro = max(0, Int((controller.duration - controller.position).rounded()))
             Task {
               await store.setVideoSkip(
@@ -2537,12 +2586,8 @@ struct MarcoNativePlayerView: View {
               )
             }
             controller.flashStatusHint("已设片尾跳过：剩余 \(MarcoFormatters.duration(Double(outro)))")
-          }
-          .disabled(controller.duration <= 0 || controller.position >= controller.duration)
-
-          Divider()
-
-          Button("清除本片跳过设置") {
+          },
+          onClear: {
             Task {
               await store.setVideoSkip(
                 siteKey: request.siteKey,
@@ -2553,7 +2598,7 @@ struct MarcoNativePlayerView: View {
             }
             controller.flashStatusHint("已清除本片片头/片尾跳过")
           }
-        }
+        )
       }
 
       Menu("定时关闭") {
@@ -2717,6 +2762,9 @@ struct MarcoNativePlayerView: View {
       MainActor.assumeIsolated {
         handlePlaybackEnded()
       }
+    }
+    controller.onClockDiscontinuity = {
+      danmakuEngine.notifyClockDiscontinuity()
     }
 
     installKeyboardMonitor()
@@ -3170,6 +3218,7 @@ struct MarcoNativePlayerView: View {
     controller.onProgressTick = nil
     controller.onNextEpisodeRequested = nil
     controller.onPreviousEpisodeRequested = nil
+    controller.onClockDiscontinuity = nil
     controller.teardown()
 
     let sid = activeSessionId

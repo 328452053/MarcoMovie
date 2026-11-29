@@ -1534,23 +1534,8 @@ struct MarcoOfficialNoticeSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       VStack(spacing: 12) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 15, style: .continuous)
-            .fill(
-              LinearGradient(
-                colors: [
-                  Color(red: 0.17, green: 0.44, blue: 0.96),
-                  Color(red: 0.36, green: 0.25, blue: 0.92),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              )
-            )
-            .frame(width: 54, height: 54)
-          Text("M")
-            .font(.system(size: 28, weight: .heavy, design: .rounded))
-            .foregroundStyle(Color.white)
-        }
+        MarcoBrandLogoGlyph(size: 56)
+          .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
 
         Text("Marco Movie 官方声明与安全提示")
           .font(.title3.weight(.bold))
@@ -1908,23 +1893,8 @@ struct MarcoAuthorContactSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       VStack(spacing: 14) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(
-              LinearGradient(
-                colors: [
-                  Color(red: 0.17, green: 0.44, blue: 0.96),
-                  Color(red: 0.36, green: 0.25, blue: 0.92),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              )
-            )
-            .frame(width: 58, height: 58)
-          Text("M")
-            .font(.system(size: 30, weight: .heavy, design: .rounded))
-            .foregroundStyle(Color.white)
-        }
+        MarcoBrandLogoGlyph(size: 62)
+          .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
 
         VStack(spacing: 4) {
           Text("联系作者")

@@ -151,6 +151,7 @@ void main() {
     Anime4kController? anime4kController,
     http.Client? updateHttpClient,
     MacosRevealInFinderFn? revealInFinderFn,
+    MacosDetailEnricher? detailEnricher,
   }) async {
     storage = await initTestStorage(initialPrefs: initialPrefs);
     client = cmsClient ?? CmsClient();
@@ -172,6 +173,7 @@ void main() {
       anime4kController: anime4kController,
       downloadsDirResolver: () async => tempDir,
       revealInFinderFn: revealInFinderFn ?? (_) async => true,
+      detailEnricher: detailEnricher,
       updateHttpClient: updateHttpClient,
     );
     addTearDown(() async {
@@ -2477,6 +2479,347 @@ http://127.0.0.1:18080/dead.m3u8
       expect(hookedClient.resolveEpisodeCallCount, 1);
       expect((adopted['playUrl'] as String), isNotEmpty);
       await rpcOk(bridge, 'releasePlaybackLease', {'sessionId': 'sess_adopted'});
+    });
+  });
+
+  group('Task 4: Fast Detail RPC, Direct Playback Fast-Path & Concurrent PlayableDetail',
+      () {
+    test(
+        'fetchDetail returns immediately without blocking on slow background enrichment and emits detailEnriched asynchronously',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      server.listen((HttpRequest req) async {
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(jsonEncode({
+          'code': 1,
+          'page': 1,
+          'pagecount': 1,
+          'list': [
+            {
+              'vod_id': 'fast_101',
+              'vod_name': '星际穿越',
+              'vod_pic': '$baseUrl/poster.jpg',
+              'vod_remarks': '4K HDR',
+              'vod_year': '2014',
+              'vod_actor': '马修·麦康纳, 安妮·海瑟薇',
+              'vod_play_from': '极速直链',
+              'vod_play_url': '正片\$$baseUrl/media/interstellar.m3u8',
+            },
+          ],
+        }));
+        await req.response.close();
+      });
+
+      final enrichStarted = Completer<void>();
+      final allowEnrichFinish = Completer<void>();
+
+      final bridge = await createBridge(
+        detailEnricher: ({
+          required CmsSite site,
+          required CmsVideo video,
+          required bool Function() isCancelled,
+        }) async {
+          if (!enrichStarted.isCompleted) enrichStarted.complete();
+          await allowEnrichFinish.future;
+          if (isCancelled()) return null;
+          return <String, dynamic>{
+            'doubanScore': 9.4,
+            'badges': const <String>['4K', 'HDR', 'IMAX'],
+            'cast': const <Map<String, dynamic>>[
+              {'name': '马修·麦康纳', 'role': '主演', 'avatarUrl': ''},
+            ],
+          };
+        },
+      );
+
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'fast_detail_site',
+              'name': '极速详情站',
+              'type': 1,
+              'api': '$baseUrl/api.php/provide/vod',
+            },
+          ],
+        }),
+      });
+
+      events.clear();
+      final sw = Stopwatch()..start();
+      final detail = await rpcOk(bridge, 'fetchDetail', {
+        'siteKey': 'fast_detail_site',
+        'videoId': 'fast_101',
+        'title': '星际穿越',
+      }) as Map<String, dynamic>;
+      sw.stop();
+
+      // Detail payload with play lines returns immediately while enricher is still blocked!
+      expect(allowEnrichFinish.isCompleted, isFalse);
+      expect(sw.elapsedMilliseconds, lessThan(1500));
+      final video = detail['video'] as Map<String, dynamic>;
+      expect(video['title'], '星际穿越');
+      final lines = video['lines'] as List;
+      expect(lines, hasLength(1));
+      expect(
+        ((lines.first as Map)['episodes'] as List),
+        hasLength(1),
+      );
+      expect(
+        events.any((e) => e['event'] == 'detailEnriched'),
+        isFalse,
+      );
+
+      // Once slow enrichment finishes in background, detailEnriched event is pushed via onCoreEvent.
+      await enrichStarted.future.timeout(const Duration(seconds: 2));
+      allowEnrichFinish.complete();
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (!events.any((e) => e['event'] == 'detailEnriched') &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+
+      final enrichedEvent = events.firstWhere(
+        (e) => e['event'] == 'detailEnriched',
+      );
+      final payload = enrichedEvent['payload'] as Map<String, dynamic>;
+      expect(payload['siteKey'], 'fast_detail_site');
+      expect(payload['videoId'], 'fast_101');
+      expect(payload['doubanScore'], 9.4);
+      expect(payload['badges'], contains('IMAX'));
+      expect((payload['cast'] as List), hasLength(1));
+    });
+
+    test(
+        'resolvePlayback fast-paths direct .m3u8 and .mp4 streams with headers without invoking resolveEpisodeForPlayback or serial probes',
+        () async {
+      final hookedClient = _HookedCmsClient(
+        onResolveEpisode: (site, episode) async {
+          fail(
+            'resolveEpisodeForPlayback must be bypassed for direct playable stream: ${episode.url}',
+          );
+        },
+      );
+
+      final bridge = await createBridge(cmsClient: hookedClient);
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'direct_fast_site',
+              'name': '直连极速站',
+              'type': 1,
+              'api': 'http://127.0.0.1:9981/api.php/provide/vod',
+            },
+          ],
+        }),
+      });
+
+      // Disable HLS ad-stripping & disk block cache so direct streams pass straight through with headers.
+      await rpcOk(bridge, 'settingsUpdate', {
+        'patch': {
+          'hlsAdStripEnabled': false,
+          'diskCacheMaxMb': 0,
+        },
+      });
+
+      // 1. Direct .m3u8 stream with Referer header -> immediate direct URL + headers, zero lease, zero resolveEpisodeForPlayback!
+      final m3u8Sw = Stopwatch()..start();
+      final m3u8Res = await rpcOk(bridge, 'resolvePlayback', {
+        'sessionId': 'sess_fast_m3u8',
+        'siteKey': 'direct_fast_site',
+        'videoId': 'v_hls',
+        'title': '直连HLS测试',
+        'lineName': '直连线路',
+        'episodeIndex': 0,
+        'isLive': false,
+        'episode': {
+          'name': '第1集',
+          'url': 'https://cdn.example.test/vod/stream/index.m3u8?token=abc',
+          'headers': {'Referer': 'https://player.example.test/'},
+        },
+      }) as Map<String, dynamic>;
+      m3u8Sw.stop();
+
+      expect(hookedClient.resolveEpisodeCallCount, 0);
+      expect(m3u8Sw.elapsedMilliseconds, lessThan(500));
+      expect(
+        m3u8Res['playUrl'],
+        'https://cdn.example.test/vod/stream/index.m3u8?token=abc',
+      );
+      final m3u8Headers = m3u8Res['headers'] as Map<String, dynamic>;
+      expect(m3u8Headers['Referer'], 'https://player.example.test/');
+      expect(m3u8Headers['User-Agent'], isNotEmpty);
+
+      // 2. Direct .mp4 stream -> immediate direct URL + headers, zero resolveEpisodeForPlayback!
+      final mp4Res = await rpcOk(bridge, 'resolvePlayback', {
+        'sessionId': 'sess_fast_mp4',
+        'siteKey': 'direct_fast_site',
+        'videoId': 'v_mp4',
+        'title': '直连MP4测试',
+        'lineName': '直连线路',
+        'episodeIndex': 0,
+        'isLive': false,
+        'episode': {
+          'name': '正片 4K',
+          'url': 'https://cdn.example.test/vod/movie_4k.mp4',
+          'headers': {'Referer': 'https://vod.example.test/'},
+        },
+      }) as Map<String, dynamic>;
+
+      expect(hookedClient.resolveEpisodeCallCount, 0);
+      expect(mp4Res['playUrl'], 'https://cdn.example.test/vod/movie_4k.mp4');
+      final mp4Headers = mp4Res['headers'] as Map<String, dynamic>;
+      expect(mp4Headers['Referer'], 'https://vod.example.test/');
+      expect(mp4Headers['User-Agent'], isNotEmpty);
+
+      await rpcOk(bridge, 'releasePlaybackLease', {'sessionId': 'sess_fast_m3u8'});
+      await rpcOk(bridge, 'releasePlaybackLease', {'sessionId': 'sess_fast_mp4'});
+    });
+
+    test(
+        'concurrent playableDetail returns immediately on first high-confidence match without waiting for hanging slow sources',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      final hangingGate = Completer<void>();
+      addTearDown(() {
+        if (!hangingGate.isCompleted) hangingGate.complete();
+      });
+
+      var slowSiteHits = 0;
+      var fastSiteHits = 0;
+
+      server.listen((HttpRequest req) async {
+        final path = req.uri.path;
+        final params = req.uri.queryParameters;
+        final ids = params['ids'] ?? '';
+        req.response.headers.contentType = ContentType.json;
+
+        if (path == '/slow/vod') {
+          slowSiteHits++;
+          // Simulate a broken/hanging source that would stall Future.wait for 10 seconds!
+          await Future.any<void>([
+            hangingGate.future,
+            Future<void>.delayed(const Duration(seconds: 10)),
+          ]);
+          req.response.write(jsonEncode({'code': 1, 'list': []}));
+        } else if (path == '/fuzzy/vod') {
+          if (ids.isNotEmpty) {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'list': [
+                {
+                  'vod_id': ids,
+                  'vod_name': '沙丘2 幕后花絮特辑',
+                  'vod_play_from': '花絮线',
+                  'vod_play_url': '花絮\$$baseUrl/media/bonus.m3u8',
+                },
+              ],
+            }));
+          } else {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'list': [
+                {
+                  'vod_id': 'fuzzy_1',
+                  'vod_name': '沙丘2 幕后花絮特辑',
+                },
+              ],
+            }));
+          }
+        } else if (path == '/fast_exact/vod') {
+          fastSiteHits++;
+          // Slight delay (40ms) so fuzzy site responds earlier, verifying exact match still wins cleanly!
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+          if (ids.isNotEmpty) {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'list': [
+                {
+                  'vod_id': ids,
+                  'vod_name': '沙丘：2',
+                  'vod_year': '2024',
+                  'vod_play_from': '蓝光极速',
+                  'vod_play_url': '正片\$$baseUrl/media/dune2_exact.m3u8',
+                },
+              ],
+            }));
+          } else {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'list': [
+                {
+                  'vod_id': 'exact_77',
+                  'vod_name': '沙丘：2',
+                  'vod_year': '2024',
+                },
+              ],
+            }));
+          }
+        } else {
+          req.response.statusCode = 404;
+        }
+        try {
+          await req.response.close();
+        } catch (_) {}
+      });
+
+      final bridge = await createBridge();
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'slow_hanging_site',
+              'name': '超慢卡死源',
+              'type': 1,
+              'api': '$baseUrl/slow/vod',
+              'searchable': 1,
+            },
+            {
+              'key': 'fuzzy_site',
+              'name': '模糊匹配源',
+              'type': 1,
+              'api': '$baseUrl/fuzzy/vod',
+              'searchable': 1,
+            },
+            {
+              'key': 'fast_exact_site',
+              'name': '精准高速源',
+              'type': 1,
+              'api': '$baseUrl/fast_exact/vod',
+              'searchable': 1,
+            },
+          ],
+        }),
+      });
+
+      final sw = Stopwatch()..start();
+      final detail = await rpcOk(bridge, 'fetchDetail', {
+        'siteKey': '__curated__',
+        'videoId': 'curated:dune2',
+        'title': '沙丘2',
+        'resolveCurated': true,
+      }) as Map<String, dynamic>;
+      sw.stop();
+
+      // Must return immediately on the exact/normalized title hit (`沙丘：2` -> `沙丘2`)
+      // well before slow_hanging_site's 10s delay!
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+      expect(slowSiteHits, greaterThanOrEqualTo(1));
+      expect(fastSiteHits, greaterThanOrEqualTo(1));
+      expect(detail['siteKey'], 'fast_exact_site');
+      final video = detail['video'] as Map<String, dynamic>;
+      expect(video['id'], 'exact_77');
+      final lines = video['lines'] as List;
+      expect(lines, hasLength(1));
+      expect(
+        (((lines.first as Map)['episodes'] as List).first as Map)['url'],
+        '$baseUrl/media/dune2_exact.m3u8',
+      );
     });
   });
 }

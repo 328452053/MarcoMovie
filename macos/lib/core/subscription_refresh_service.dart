@@ -122,6 +122,10 @@ class StagedSubscriptionRefreshService {
     final warehouseUrl = entry.warehouseUrl.trim();
     var targetUrl = resolveRefreshUrl(entry);
     var latestWarehouseDepots = <CmsDepot>[];
+    var inheritedDefaults = CmsParser.extractWarehouseDefaults(
+      entry.rawContent,
+      origin: entry.url,
+    );
     final hasDistinctWarehouse = warehouseUrl.isNotEmpty &&
         warehouseUrl != targetUrl &&
         (warehouseUrl.startsWith('http://') ||
@@ -135,6 +139,14 @@ class StagedSubscriptionRefreshService {
         final rawWarehouse =
             await client.fetchRawConfig(warehouseUrl).timeout(indexBudget);
         if (!_looksLikeHtmlErrorPage(rawWarehouse.trim())) {
+          final outerDefaults = CmsParser.extractWarehouseDefaults(
+            rawWarehouse,
+            origin: warehouseUrl,
+          );
+          inheritedDefaults = CmsParser.mergeWarehouseDefaults(
+            outerDefaults,
+            inheritedDefaults,
+          );
           final parsedWarehouse = CmsParser.parseConfig(
             rawWarehouse,
             origin: warehouseUrl,
@@ -176,6 +188,9 @@ class StagedSubscriptionRefreshService {
         CmsConfig config,
       }) resolved;
       var failedOverFromChild = false;
+      final effectiveInherited = CmsParser.hasWarehouseDefaults(inheritedDefaults)
+          ? inheritedDefaults
+          : null;
       try {
         resolved = await client
             .resolveConfigInput(
@@ -184,6 +199,7 @@ class StagedSubscriptionRefreshService {
               isPrivate: entry.isEffectivelyPrivate,
               subscriptionId: entry.id,
               defaultName: entry.name,
+              inheritedDefaults: effectiveInherited,
             )
             .timeout(perSubscriptionTimeout);
       } on Object {
@@ -195,6 +211,7 @@ class StagedSubscriptionRefreshService {
               isPrivate: entry.isEffectivelyPrivate,
               subscriptionId: entry.id,
               defaultName: entry.name,
+              inheritedDefaults: effectiveInherited,
             )
             .timeout(perSubscriptionTimeout);
         failedOverFromChild = true;

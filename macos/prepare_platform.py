@@ -23,6 +23,9 @@ _LOGO_MARK_CANDIDATES = (
 )
 LOGO_MARK = next((p for p in _LOGO_MARK_CANDIDATES if p.is_file()), _LOGO_MARK_CANDIDATES[0])
 OPAQUE_ICON = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
+BRAND_HORIZONTAL_DARK = REPO_ROOT / "docs" / "images" / "brand-horizontal-dark.png"
+BRAND_HORIZONTAL_LIGHT = REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png"
+_BRAND_ASSETS_FALLBACK_DIR = Path(__file__).resolve().parent / "assets" / "brand"
 MACOS_ICON_DIR = ROOT / "brand" / "macos"
 IOS_ICON = ROOT / "brand" / "ios" / "1024.png"
 
@@ -2461,6 +2464,34 @@ def _upgrade_macos_media_kit_video_vsync() -> None:
             print(f"Patched media_kit_video macOS CVDisplayLink vsync render loop: {macos_dir}", flush=True)
 
 
+def _sync_brand_assets(assets_dir: Path) -> None:
+    """Sync official brand PNG masters into assets/brand/ idempotently."""
+    brand_dir = assets_dir / "brand"
+    brand_dir.mkdir(parents=True, exist_ok=True)
+    brand_sources: dict[str, tuple[Path, ...]] = {
+        "brand-horizontal-dark.png": (
+            BRAND_HORIZONTAL_DARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-dark.png",
+        ),
+        "brand-horizontal-light.png": (
+            BRAND_HORIZONTAL_LIGHT,
+            _BRAND_ASSETS_FALLBACK_DIR / "brand-horizontal-light.png",
+        ),
+        "logo_mark.png": (
+            REPO_ROOT / "android-mobile" / "src" / "main" / "res" / "drawable-nodpi" / "logo_mark.png",
+            LOGO_MARK,
+            _BRAND_ASSETS_FALLBACK_DIR / "logo_mark.png",
+        ),
+    }
+    for filename, candidates in brand_sources.items():
+        src = next((p for p in candidates if p.is_file()), None)
+        if src is None:
+            continue
+        dst = brand_dir / filename
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
+
+
 def main() -> None:
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_html.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(REPO_ROOT / 'scripts/prepare_python_modules.py'), '--check'], check=True)
@@ -2482,6 +2513,7 @@ def main() -> None:
                         assets_dir / 'js-host' / name)
     if LOGO_MARK.exists():
         shutil.copy2(LOGO_MARK, assets_dir / "logo_mark.png")
+    _sync_brand_assets(assets_dir)
     badge_rules = REPO_ROOT / "shared" / "ui-spec" / "badge-rules.json"
     if badge_rules.exists():
         ui_spec_dir = assets_dir / "ui-spec"
@@ -2529,6 +2561,22 @@ def main() -> None:
                     text,
                 )
             ent.write_text(text, encoding="utf-8")
+        fonts_src_dir = ROOT / "assets" / "fonts"
+        bundled_fonts = (
+            sorted(
+                p for p in fonts_src_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in {".ttf", ".otf"}
+            )
+            if fonts_src_dir.is_dir()
+            else []
+        )
+        if bundled_fonts:
+            runner_fonts_dir = macos_runner / "Fonts"
+            runner_fonts_dir.mkdir(parents=True, exist_ok=True)
+            for font_file in bundled_fonts:
+                dst_font = runner_fonts_dir / font_file.name
+                if font_file.resolve() != dst_font.resolve():
+                    shutil.copy2(font_file, dst_font)
         info_plist = macos_runner / "Info.plist"
         if info_plist.exists():
             text = info_plist.read_text(encoding="utf-8")
@@ -2542,6 +2590,12 @@ def main() -> None:
                     "</dict>",
                     "  <key>NSAppTransportSecurity</key>\n  <dict>\n    <key>NSAllowsArbitraryLoads</key>\n    <true/>\n  </dict>\n</dict>",
                     1,
+                )
+            if bundled_fonts and "ATSApplicationFontsPath" not in text:
+                text = text.replace(
+                    "</dict>\n</plist>",
+                    "  <key>ATSApplicationFontsPath</key>\n"
+                    "  <string>Fonts</string>\n</dict>\n</plist>",
                 )
             text = re.sub(
                 r"(<key>LSMinimumSystemVersion</key>\s*<string>)(?:10|11|12|13)\.\d+(</string>)",

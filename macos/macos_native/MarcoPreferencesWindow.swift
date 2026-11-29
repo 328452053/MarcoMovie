@@ -1716,20 +1716,22 @@ struct MarcoSyncPreferencesPane: View {
 @MainActor
 struct MarcoAboutPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
+  @Environment(\.colorScheme) private var colorScheme
   @State private var showLocalUpdateSheet = false
   @State private var showLocalAuthorContactSheet = false
 
   var body: some View {
     Form {
       Section {
-        VStack(spacing: 10) {
-          Image(nsImage: NSApp.applicationIconImage ?? NSImage())
-            .resizable()
-            .frame(width: 76, height: 76)
-            .shadow(color: Color.black.opacity(0.18), radius: 6, y: 3)
+        VStack(spacing: 12) {
+          MarcoBrandLogoGlyph(size: 76)
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.14), radius: 14, y: 6)
 
-          Text("Marco Movie")
-            .font(.title2.bold())
+          MarcoImmersiveBrandWordmark(
+            useLightInk: colorScheme == .dark,
+            overHero: false,
+            lockupHeight: 34
+          )
 
           Text("版本 v\(store.appVersion) (\(store.buildNumber))")
             .font(.subheadline)
@@ -1742,7 +1744,7 @@ struct MarcoAboutPreferencesPane: View {
             .padding(.horizontal, 12)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
       }
 
       Section {

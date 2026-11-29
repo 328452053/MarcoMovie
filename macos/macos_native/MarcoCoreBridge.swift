@@ -2,8 +2,10 @@
 import AppKit
 import Combine
 import CoreImage
+import CryptoKit
 import FlutterMacOS
 import Foundation
+import ImageIO
 import SwiftUI
 
 // MARK: - Core RPC Error
@@ -165,7 +167,271 @@ final class MarcoCoreBridge {
   }
 }
 
-// MARK: - Cached Async Poster Image Loader
+// MARK: - Zero-Flicker 120fps Poster ImageIO Cache (Strong 900-Entry LRU + 400MB Disk Cache)
+
+enum MarcoPosterDecodeTier: Int, Sendable, Hashable {
+  case card = 480
+  case landscape = 720
+  case hero = 1920
+
+  var largerOrEqualTiers: [MarcoPosterDecodeTier] {
+    switch self {
+    case .card:
+      return [.card, .landscape, .hero]
+    case .landscape:
+      return [.landscape, .hero]
+    case .hero:
+      return [.hero]
+    }
+  }
+
+  var fallbackSmallerTiers: [MarcoPosterDecodeTier] {
+    switch self {
+    case .card:
+      return []
+    case .landscape:
+      return [.card]
+    case .hero:
+      return [.landscape, .card]
+    }
+  }
+}
+
+private struct MarcoPosterLRUKey: Hashable, Sendable {
+  let normalizedUrl: String
+  let tier: Int
+}
+
+private struct MarcoDecodedPosterPayload: @unchecked Sendable {
+  let cgImage: CGImage
+  let width: Int
+  let height: Int
+  let dominantRgb: (r: CGFloat, g: CGFloat, b: CGFloat)?
+}
+
+/// Thread-safe, strong-reference O(1) LRU cache protected by NSLock.
+/// Never evicted spuriously by NSCache memory pressure during 120fps scrolling.
+private final class MarcoStrongLRUCache<Key: Hashable, Value>: @unchecked Sendable {
+  private final class Node {
+    let key: Key
+    var value: Value
+    weak var prev: Node?
+    var next: Node?
+
+    init(key: Key, value: Value) {
+      self.key = key
+      self.value = value
+    }
+  }
+
+  private let lock = NSLock()
+  private let capacity: Int
+  private var dict: [Key: Node] = [:]
+  private var head: Node?
+  private var tail: Node?
+
+  init(capacity: Int) {
+    self.capacity = max(16, capacity)
+    self.dict.reserveCapacity(self.capacity + 16)
+  }
+
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return dict.count
+  }
+
+  func get(_ key: Key) -> Value? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let node = dict[key] else { return nil }
+    moveToHeadLocked(node)
+    return node.value
+  }
+
+  func set(_ value: Value, forKey key: Key) {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = dict[key] {
+      existing.value = value
+      moveToHeadLocked(existing)
+      return
+    }
+    let node = Node(key: key, value: value)
+    dict[key] = node
+    insertAtHeadLocked(node)
+    while dict.count > capacity, let lru = tail {
+      removeNodeLocked(lru)
+      dict.removeValue(forKey: lru.key)
+    }
+  }
+
+  func removeAll() {
+    lock.lock()
+    var cursor = head
+    head = nil
+    tail = nil
+    dict.removeAll(keepingCapacity: true)
+    lock.unlock()
+    // Unlink iteratively outside lock to avoid deep recursive release.
+    while let node = cursor {
+      let next = node.next
+      node.next = nil
+      node.prev = nil
+      cursor = next
+    }
+  }
+
+  private func insertAtHeadLocked(_ node: Node) {
+    node.prev = nil
+    node.next = head
+    head?.prev = node
+    head = node
+    if tail == nil {
+      tail = node
+    }
+  }
+
+  private func removeNodeLocked(_ node: Node) {
+    let prev = node.prev
+    let next = node.next
+    if let prev = prev {
+      prev.next = next
+    } else {
+      head = next
+    }
+    if let next = next {
+      next.prev = prev
+    } else {
+      tail = prev
+    }
+    node.prev = nil
+    node.next = nil
+  }
+
+  private func moveToHeadLocked(_ node: Node) {
+    guard head !== node else { return }
+    removeNodeLocked(node)
+    insertAtHeadLocked(node)
+  }
+}
+
+/// Persistent SHA-256 disk poster cache under ~/Library/Caches/MarcoMovie/Posters (400MB LRU cap).
+private final class MarcoPosterDiskCache: @unchecked Sendable {
+  let directory: URL
+  let maxBytes: Int64 = 400 * 1024 * 1024
+  let trimTargetBytes: Int64 = 320 * 1024 * 1024
+
+  private let lock = NSLock()
+  private var writesSinceLastTrim: Int = 0
+  private var isTrimming: Bool = false
+
+  init() {
+    let baseCaches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+      ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    self.directory = baseCaches
+      .appendingPathComponent("MarcoMovie", isDirectory: true)
+      .appendingPathComponent("Posters", isDirectory: true)
+  }
+
+  func sha256Hex(for key: String) -> String {
+    let digest = CryptoKit.SHA256.hash(data: Data(key.utf8))
+    return digest.map { String(format: "%02x", $0) }.joined()
+  }
+
+  func fileURL(for key: String) -> URL {
+    directory.appendingPathComponent(sha256Hex(for: key) + ".img", isDirectory: false)
+  }
+
+  func readData(for key: String) -> Data? {
+    guard !key.isEmpty else { return nil }
+    let url = fileURL(for: key)
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: url.path) else { return nil }
+    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count > 256 else {
+      return nil
+    }
+    // Touch mtime at most once per hour so LRU eviction keeps hot posters without write amplification.
+    if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+       let mtime = values.contentModificationDate,
+       Date().timeIntervalSince(mtime) > 3600 {
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+    }
+    return data
+  }
+
+  func writeData(_ data: Data, for key: String) {
+    guard !key.isEmpty, data.count > 256 else { return }
+    let fm = FileManager.default
+    if !fm.fileExists(atPath: directory.path) {
+      try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let url = fileURL(for: key)
+    try? data.write(to: url, options: .atomic)
+
+    var shouldTrim = false
+    lock.lock()
+    writesSinceLastTrim += 1
+    if writesSinceLastTrim >= 24 && !isTrimming {
+      writesSinceLastTrim = 0
+      isTrimming = true
+      shouldTrim = true
+    }
+    lock.unlock()
+
+    if shouldTrim {
+      trimDiskCacheIfNeeded()
+    }
+  }
+
+  func clearAll() {
+    let fm = FileManager.default
+    guard let items = try? fm.contentsOfDirectory(
+      at: directory,
+      includingPropertiesForKeys: nil,
+      options: [.skipsHiddenFiles]
+    ) else {
+      return
+    }
+    for url in items {
+      try? fm.removeItem(at: url)
+    }
+  }
+
+  private func trimDiskCacheIfNeeded() {
+    defer {
+      lock.lock()
+      isTrimming = false
+      lock.unlock()
+    }
+    let fm = FileManager.default
+    guard let urls = try? fm.contentsOfDirectory(
+      at: directory,
+      includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+      options: [.skipsHiddenFiles]
+    ) else {
+      return
+    }
+    var entries: [(url: URL, size: Int64, date: Date)] = []
+    var totalBytes: Int64 = 0
+    for url in urls {
+      guard let rv = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else {
+        continue
+      }
+      let size = Int64(rv.fileSize ?? 0)
+      let date = rv.contentModificationDate ?? .distantPast
+      entries.append((url, size, date))
+      totalBytes += size
+    }
+    guard totalBytes > maxBytes else { return }
+    entries.sort { $0.date < $1.date }
+    for entry in entries {
+      if totalBytes <= trimTargetBytes { break }
+      try? fm.removeItem(at: entry.url)
+      totalBytes -= entry.size
+    }
+  }
+}
 
 private struct MarcoBridgePosterFileRes: Decodable {
   let filePath: String
@@ -174,8 +440,15 @@ private struct MarcoBridgePosterFileRes: Decodable {
 @MainActor
 final class MarcoPosterImageCache {
   static let shared = MarcoPosterImageCache()
-  private let cache = NSCache<NSString, NSImage>()
-  private let colorCache = NSCache<NSString, NSColor>()
+  static let memoryCacheCapacity = 900
+
+  /// Strong-reference 900-entry in-memory LRU keyed by (normalizedUrl, tier.rawValue).
+  private let memoryLRU = MarcoStrongLRUCache<MarcoPosterLRUKey, NSImage>(capacity: 900)
+  /// Unified strong-reference normalized dominant color cache (composite + rawUrl + resolvedUrl aliases).
+  private let colorLRU = MarcoStrongLRUCache<String, NSColor>(capacity: 2400)
+  /// Persistent ~/Library/Caches/MarcoMovie/Posters disk store (SHA-256, 400MB LRU cap).
+  private let diskCache = MarcoPosterDiskCache()
+
   private var inflight: [String: Task<NSImage?, Never>] = [:]
   private let doubanBidCookie: String = {
     let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
@@ -186,10 +459,71 @@ final class MarcoPosterImageCache {
     return s
   }()
 
-  private init() {
-    cache.countLimit = 520
-    cache.totalCostLimit = 192 * 1024 * 1024
-    colorCache.countLimit = 520
+  private init() {}
+
+  static func recommendedTier(
+    preferHd: Bool,
+    isLandscape: Bool,
+    smartHeroFraming: Bool = false
+  ) -> MarcoPosterDecodeTier {
+    if preferHd || smartHeroFraming {
+      return .hero
+    }
+    if isLandscape {
+      return .landscape
+    }
+    return .card
+  }
+
+  /// Strips TVBox inline header suffixes and normalizes CDN variants so card/detail/hero share cache hits.
+  nonisolated static func normalizeUrlKey(_ rawUrl: String) -> String {
+    var clean = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return "" }
+    if clean.hasPrefix("//") {
+      clean = "https:" + clean
+    }
+    for marker in ["@Referer=", "@referer=", "@User-Agent=", "@user-agent=", "@Cookie=", "@cookie=", "|Referer=", "|User-Agent="] {
+      if let range = clean.range(of: marker) {
+        clean = String(clean[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        break
+      }
+    }
+    if clean.contains("doubanio.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      clean = clean
+        .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+        .replacingOccurrences(of: "://img9.doubanio.com/", with: "://img3.doubanio.com/")
+      if !clean.contains("qnmob") && clean.lowercased().hasSuffix(".webp") {
+        clean = String(clean.dropLast(5)) + ".jpg"
+      }
+    } else if clean.contains("hdslb.com") || clean.contains("biliimg.com") {
+      if clean.hasPrefix("http://") {
+        clean = "https://" + clean.dropFirst("http://".count)
+      }
+      if let atIdx = clean.range(of: "@") {
+        let suffix = clean[atIdx.lowerBound...]
+        if suffix.contains("w_") || suffix.contains("h_") || suffix.hasSuffix(".webp") || suffix.hasSuffix(".jpg") {
+          clean = String(clean[..<atIdx.lowerBound])
+        }
+      }
+    }
+    return clean
+  }
+
+  nonisolated static func normalizedColorKey(
+    siteKey: String,
+    videoId: String,
+    title: String,
+    rawUrl: String
+  ) -> String {
+    let sk = siteKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let vid = videoId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let u = normalizeUrlKey(rawUrl)
+    return "c|\(sk)|\(vid)|\(t)|\(u)"
   }
 
   func cacheKey(
@@ -197,15 +531,97 @@ final class MarcoPosterImageCache {
     title: String = "",
     year: String = "",
     preferHd: Bool = false,
-    isLandscape: Bool = false
+    isLandscape: Bool = false,
+    tier: MarcoPosterDecodeTier? = nil
   ) -> String {
-    let u = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let u = Self.normalizeUrlKey(urlString)
     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
     let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedTier = tier ?? Self.recommendedTier(preferHd: preferHd, isLandscape: isLandscape)
     let mode = isLandscape ? "L" : (preferHd ? "H" : "P")
-    return "\(mode)|\(u)|\(t)|\(y)"
+    return "\(mode)|\(resolvedTier.rawValue)|\(u)|\(t)|\(y)"
   }
 
+  private func primarySlotKey(
+    rawUrl: String,
+    title: String = "",
+    year: String = "",
+    isLandscape: Bool = false
+  ) -> String {
+    let norm = Self.normalizeUrlKey(rawUrl)
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let y = year.trimmingCharacters(in: .whitespacesAndNewlines)
+    if isLandscape {
+      if !t.isEmpty {
+        return "backdrop|\(norm)|\(t)|\(y)"
+      }
+      return norm.isEmpty ? "backdrop||\(t)|\(y)" : norm
+    }
+    if !norm.isEmpty {
+      return norm
+    }
+    return t.isEmpty ? "" : "title|\(t)|\(y)"
+  }
+
+  /// Synchronous O(1) memory lookup by raw URL + decode tier (also checks larger tiers for instant reuse).
+  func cachedImageSync(
+    rawUrl: String,
+    tier: MarcoPosterDecodeTier = .card
+  ) -> NSImage? {
+    let norm = Self.normalizeUrlKey(rawUrl)
+    guard !norm.isEmpty else { return nil }
+    for candidate in tier.largerOrEqualTiers {
+      if let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: norm, tier: candidate.rawValue)) {
+        return hit
+      }
+    }
+    return nil
+  }
+
+  /// Synchronous O(1) memory lookup with full poster context and optional smaller-tier instant preview.
+  func cachedImageSync(
+    rawUrl: String,
+    title: String,
+    year: String = "",
+    preferHd: Bool = false,
+    isLandscape: Bool = false,
+    tier: MarcoPosterDecodeTier? = nil,
+    allowSmallerFallback: Bool = false
+  ) -> NSImage? {
+    let resolvedTier = tier ?? Self.recommendedTier(preferHd: preferHd, isLandscape: isLandscape)
+    let norm = Self.normalizeUrlKey(rawUrl)
+    let slot = primarySlotKey(rawUrl: rawUrl, title: title, year: year, isLandscape: isLandscape)
+
+    if !slot.isEmpty {
+      for candidate in resolvedTier.largerOrEqualTiers {
+        if let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: slot, tier: candidate.rawValue)) {
+          return hit
+        }
+      }
+    }
+    if !norm.isEmpty && norm != slot && !isLandscape {
+      for candidate in resolvedTier.largerOrEqualTiers {
+        if let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: norm, tier: candidate.rawValue)) {
+          return hit
+        }
+      }
+    }
+    if allowSmallerFallback && !isLandscape {
+      for smaller in resolvedTier.fallbackSmallerTiers {
+        if !slot.isEmpty,
+           let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: slot, tier: smaller.rawValue)) {
+          return hit
+        }
+        if !norm.isEmpty && norm != slot,
+           let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: norm, tier: smaller.rawValue)) {
+          return hit
+        }
+      }
+    }
+    return nil
+  }
+
+  /// Backwards-compatible wrapper forwarding to O(1) strong LRU lookup.
   func cachedImage(
     for urlString: String,
     title: String = "",
@@ -213,45 +629,156 @@ final class MarcoPosterImageCache {
     preferHd: Bool = false,
     isLandscape: Bool = false
   ) -> NSImage? {
-    let key = cacheKey(
-      urlString: urlString,
+    cachedImageSync(
+      rawUrl: urlString,
       title: title,
       year: year,
       preferHd: preferHd,
-      isLandscape: isLandscape
+      isLandscape: isLandscape,
+      tier: nil,
+      allowSmallerFallback: false
     )
-    if let hit = cache.object(forKey: key as NSString) {
+  }
+
+  func clear() {
+    memoryLRU.removeAll()
+    colorLRU.removeAll()
+    for task in inflight.values {
+      task.cancel()
+    }
+    inflight.removeAll()
+    let disk = diskCache
+    Task.detached(priority: .utility) {
+      disk.clearAll()
+    }
+  }
+
+  // MARK: - Unified Normalized Dominant Color Dictionary
+
+  func registerColorAliases(
+    color: NSColor,
+    siteKey: String,
+    videoId: String,
+    title: String,
+    rawUrl: String,
+    resolvedUrl: String? = nil
+  ) {
+    let composite = Self.normalizedColorKey(
+      siteKey: siteKey,
+      videoId: videoId,
+      title: title,
+      rawUrl: rawUrl
+    )
+    colorLRU.set(color, forKey: composite)
+
+    let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let normRaw = Self.normalizeUrlKey(rawUrl)
+    if !normRaw.isEmpty {
+      colorLRU.set(color, forKey: normRaw)
+    }
+    if !trimmedRaw.isEmpty && trimmedRaw != normRaw {
+      colorLRU.set(color, forKey: trimmedRaw)
+    }
+
+    if let resolved = resolvedUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !resolved.isEmpty {
+      let normResolved = Self.normalizeUrlKey(resolved)
+      if !normResolved.isEmpty {
+        colorLRU.set(color, forKey: normResolved)
+      }
+      if resolved != normResolved {
+        colorLRU.set(color, forKey: resolved)
+      }
+    }
+
+    let siteAgnostic = Self.normalizedColorKey(siteKey: "", videoId: "", title: title, rawUrl: rawUrl)
+    colorLRU.set(color, forKey: siteAgnostic)
+
+    let trimmedVid = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedVid.isEmpty {
+      let vidKey = Self.normalizedColorKey(siteKey: siteKey, videoId: trimmedVid, title: "", rawUrl: "")
+      colorLRU.set(color, forKey: vidKey)
+    }
+
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedTitle.isEmpty {
+      let titleKey = Self.normalizedColorKey(siteKey: "", videoId: "", title: trimmedTitle, rawUrl: "")
+      colorLRU.set(color, forKey: titleKey)
+    }
+  }
+
+  func cachedDominantColor(
+    siteKey: String,
+    videoId: String,
+    title: String,
+    rawUrl: String
+  ) -> NSColor? {
+    let composite = Self.normalizedColorKey(
+      siteKey: siteKey,
+      videoId: videoId,
+      title: title,
+      rawUrl: rawUrl
+    )
+    if let hit = colorLRU.get(composite) {
       return hit
     }
-    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmed.isEmpty && !isLandscape {
-      let plainKey = cacheKey(urlString: trimmed)
-      if let hit = cache.object(forKey: plainKey as NSString) {
+    let normRaw = Self.normalizeUrlKey(rawUrl)
+    if !normRaw.isEmpty, let hit = colorLRU.get(normRaw) {
+      return hit
+    }
+    let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedRaw.isEmpty && trimmedRaw != normRaw, let hit = colorLRU.get(trimmedRaw) {
+      return hit
+    }
+    let siteAgnostic = Self.normalizedColorKey(siteKey: "", videoId: "", title: title, rawUrl: rawUrl)
+    if let hit = colorLRU.get(siteAgnostic) {
+      return hit
+    }
+    let trimmedVid = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedVid.isEmpty {
+      let vidKey = Self.normalizedColorKey(siteKey: siteKey, videoId: trimmedVid, title: "", rawUrl: "")
+      if let hit = colorLRU.get(vidKey) {
+        return hit
+      }
+    }
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmedTitle.isEmpty {
+      let titleKey = Self.normalizedColorKey(siteKey: "", videoId: "", title: trimmedTitle, rawUrl: "")
+      if let hit = colorLRU.get(titleKey) {
         return hit
       }
     }
     return nil
   }
 
-  func clear() {
-    cache.removeAllObjects()
-    colorCache.removeAllObjects()
-    for task in inflight.values {
-      task.cancel()
-    }
-    inflight.removeAll()
-  }
-
   func cachedDominantColor(for key: String) -> NSColor? {
-    colorCache.object(forKey: key as NSString)
+    if let hit = colorLRU.get(key) {
+      return hit
+    }
+    let norm = Self.normalizeUrlKey(key)
+    if !norm.isEmpty, let hit = colorLRU.get(norm) {
+      return hit
+    }
+    return nil
   }
 
   /// Extracts a vibrant atmospheric cinema color off the main thread for silky 120fps scrolling.
-  func extractDominantColorAsync(for key: String, image: NSImage) async -> NSColor {
-    if let cached = colorCache.object(forKey: key as NSString) {
+  func extractDominantColorAsync(
+    for key: String,
+    image: NSImage,
+    siteKey: String = "",
+    videoId: String = "",
+    title: String = "",
+    rawUrl: String = ""
+  ) async -> NSColor {
+    if !rawUrl.isEmpty || !title.isEmpty || !videoId.isEmpty {
+      if let hit = cachedDominantColor(siteKey: siteKey, videoId: videoId, title: title, rawUrl: rawUrl) {
+        return hit
+      }
+    }
+    if let cached = colorLRU.get(key) {
       return cached
     }
-    let fallback = NSColor(calibratedRed: 0.16, green: 0.24, blue: 0.42, alpha: 1.0)
+    let fallback = NSColor(calibratedRed: 0.18, green: 0.34, blue: 0.62, alpha: 1.0)
     guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
       return fallback
     }
@@ -261,50 +788,128 @@ final class MarcoPosterImageCache {
     guard let rgb = rgba else {
       return fallback
     }
-    let baseColor = NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
-    var h: CGFloat = 0
-    var s: CGFloat = 0
-    var br: CGFloat = 0
-    var al: CGFloat = 1
-    baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
-    let tuned = NSColor(
-      calibratedHue: h,
-      saturation: min(0.84, max(0.36, s * 1.24)),
-      brightness: min(0.66, max(0.34, br * 1.08)),
-      alpha: 1.0
-    )
-    colorCache.setObject(tuned, forKey: key as NSString)
+    let tuned = Self.tuneCinemaDominantColor(from: rgb)
+    colorLRU.set(tuned, forKey: key)
+    if !rawUrl.isEmpty || !title.isEmpty || !videoId.isEmpty {
+      registerColorAliases(
+        color: tuned,
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        rawUrl: rawUrl
+      )
+    }
     return tuned
   }
 
   /// Synchronous wrapper retained for compatibility; prefers cached color.
   func dominantColor(for key: String, image: NSImage) -> NSColor {
-    if let cached = colorCache.object(forKey: key as NSString) {
+    if let cached = colorLRU.get(key) {
       return cached
     }
-    let fallback = NSColor(calibratedRed: 0.16, green: 0.24, blue: 0.42, alpha: 1.0)
+    let fallback = NSColor(calibratedRed: 0.18, green: 0.34, blue: 0.62, alpha: 1.0)
     guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
           let rgb = Self.sampleDominantRgb(from: cgImage) else {
       return fallback
     }
-    let baseColor = NSColor(calibratedRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
+    let tuned = Self.tuneCinemaDominantColor(from: rgb)
+    colorLRU.set(tuned, forKey: key)
+    return tuned
+  }
+
+  /// Resolves or extracts a poster's dominant color asynchronously from memory, disk, or thumbnail fetch.
+  func fetchOrExtractDominantColor(
+    siteKey: String,
+    videoId: String,
+    title: String,
+    rawUrl: String
+  ) async -> NSColor? {
+    if let hit = cachedDominantColor(siteKey: siteKey, videoId: videoId, title: title, rawUrl: rawUrl) {
+      return hit
+    }
+    if let img = cachedImageSync(
+      rawUrl: rawUrl,
+      title: title,
+      preferHd: false,
+      isLandscape: false,
+      tier: .card,
+      allowSmallerFallback: true
+    ) {
+      let key = Self.normalizedColorKey(siteKey: siteKey, videoId: videoId, title: title, rawUrl: rawUrl)
+      return await extractDominantColorAsync(
+        for: key,
+        image: img,
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        rawUrl: rawUrl
+      )
+    }
+    let _ = await load(
+      urlString: rawUrl,
+      title: title,
+      videoId: videoId,
+      siteKey: siteKey,
+      preferHd: false,
+      isLandscape: false,
+      tier: .card
+    )
+    return cachedDominantColor(siteKey: siteKey, videoId: videoId, title: title, rawUrl: rawUrl)
+  }
+
+  // MARK: - Off-Main ImageIO Thumbnail Decode & Vibrant Cinema Color Sampling
+
+  private nonisolated static func decodeThumbnailImageIO(
+    data: Data,
+    maxPixelSize: Int
+  ) -> MarcoDecodedPosterPayload? {
+    guard data.count > 256 else { return nil }
+    let sourceOpts: [CFString: Any] = [
+      kCGImageSourceShouldCache: false,
+    ]
+    guard let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary) else {
+      return nil
+    }
+    let thumbOpts: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) else {
+      return nil
+    }
+    if cgImage.width < 32 || cgImage.height < 32 {
+      return nil
+    }
+    let rgb = sampleDominantRgb(from: cgImage)
+    return MarcoDecodedPosterPayload(
+      cgImage: cgImage,
+      width: cgImage.width,
+      height: cgImage.height,
+      dominantRgb: rgb
+    )
+  }
+
+  private nonisolated static func tuneCinemaDominantColor(
+    from rgb: (r: CGFloat, g: CGFloat, b: CGFloat)
+  ) -> NSColor {
+    let baseColor = NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
     var h: CGFloat = 0
     var s: CGFloat = 0
     var br: CGFloat = 0
     var al: CGFloat = 1
     baseColor.getHue(&h, saturation: &s, brightness: &br, alpha: &al)
-    let tuned = NSColor(
+    return NSColor(
       calibratedHue: h,
-      saturation: min(0.84, max(0.36, s * 1.24)),
-      brightness: min(0.66, max(0.34, br * 1.08)),
+      saturation: min(0.88, max(0.46, s * 1.32)),
+      brightness: min(0.72, max(0.38, br * 1.12)),
       alpha: 1.0
     )
-    colorCache.setObject(tuned, forKey: key as NSString)
-    return tuned
   }
 
   private nonisolated static func sampleDominantRgb(from cgImage: CGImage) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
-    let side = 8
+    let side = 12
     var pixels = [UInt8](repeating: 0, count: side * side * 4)
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -342,8 +947,8 @@ final class MarcoPosterImageCache {
       let minC = min(r, min(g, b))
       let sat = maxC > 0.01 ? (maxC - minC) / maxC : 0
       let luma = 0.299 * r + 0.587 * g + 0.114 * b
-      let lumaBias: CGFloat = (luma > 0.08 && luma < 0.88) ? 1.0 : 0.22
-      let weight = (0.25 + sat * 1.85) * lumaBias * a
+      let lumaBias: CGFloat = (luma > 0.09 && luma < 0.87) ? 1.0 : 0.20
+      let weight = (0.20 + sat * 2.35) * lumaBias * a
       weightedR += r * weight
       weightedG += g * weight
       weightedB += b * weight
@@ -448,7 +1053,10 @@ final class MarcoPosterImageCache {
     return (url, mergedHeaders)
   }
 
-  private func fetchDirectNetworkImage(url: URL, headers: [String: String]) async -> NSImage? {
+  private nonisolated static func fetchDirectNetworkData(
+    url: URL,
+    headers: [String: String]
+  ) async -> Data? {
     var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8)
     request.setValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
@@ -463,17 +1071,14 @@ final class MarcoPosterImageCache {
       if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
         return nil
       }
-      guard data.count > 256, let image = NSImage(data: data), image.isValid else { return nil }
-      if image.size.width < 48 || image.size.height < 48 {
-        return nil
-      }
-      return image
+      guard data.count > 256 else { return nil }
+      return data
     } catch {
       return nil
     }
   }
 
-  private func fetchViaHeadlessCore(
+  private func resolveHeadlessCoreFilePath(
     urlString: String,
     title: String,
     year: String,
@@ -481,7 +1086,7 @@ final class MarcoPosterImageCache {
     siteKey: String,
     preferHd: Bool,
     isLandscape: Bool
-  ) async -> NSImage? {
+  ) async -> String? {
     let rpcMethod = isLandscape ? "resolveHeroBackdrop" : "resolvePoster"
     let params: [String: Any] = [
       "url": urlString,
@@ -501,8 +1106,8 @@ final class MarcoPosterImageCache {
       }
       if let res: MarcoBridgePosterFileRes = try? await store.bridge.call(rpcMethod, params: params) {
         let path = res.filePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !path.isEmpty, let img = NSImage(contentsOfFile: path), img.isValid {
-          return img
+        if !path.isEmpty {
+          return path
         }
       }
       if store.isBootstrapped {
@@ -510,6 +1115,108 @@ final class MarcoPosterImageCache {
       }
     }
     return nil
+  }
+
+  private func commitDecodedPoster(
+    _ payload: MarcoDecodedPosterPayload,
+    slotKey: String,
+    normalizedUrl: String,
+    rawUrl: String,
+    resolvedUrl: String?,
+    siteKey: String,
+    videoId: String,
+    title: String,
+    cacheKey: String,
+    tier: MarcoPosterDecodeTier,
+    isLandscape: Bool
+  ) -> NSImage {
+    let image = NSImage(
+      cgImage: payload.cgImage,
+      size: NSSize(width: payload.width, height: payload.height)
+    )
+    if !slotKey.isEmpty {
+      memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: slotKey, tier: tier.rawValue))
+    }
+    if !isLandscape && !normalizedUrl.isEmpty && normalizedUrl != slotKey {
+      memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: normalizedUrl, tier: tier.rawValue))
+    }
+    if let rgb = payload.dominantRgb {
+      let color = Self.tuneCinemaDominantColor(from: rgb)
+      colorLRU.set(color, forKey: cacheKey)
+      registerColorAliases(
+        color: color,
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        rawUrl: rawUrl,
+        resolvedUrl: resolvedUrl
+      )
+    }
+    return image
+  }
+
+  private func fetchDirectDecoded(
+    req: (url: URL, headers: [String: String])?,
+    maxPixels: Int,
+    diskKey: String,
+    normUrl: String,
+    isLandscape: Bool
+  ) async -> (MarcoDecodedPosterPayload, String)? {
+    guard let req = req else { return nil }
+    let reqUrl = req.url
+    let reqHeaders = req.headers
+    let disk = self.diskCache
+    let decoded: MarcoDecodedPosterPayload? = await Task.detached(priority: .userInitiated) {
+      guard let data = await Self.fetchDirectNetworkData(url: reqUrl, headers: reqHeaders) else {
+        return nil
+      }
+      guard let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) else {
+        return nil
+      }
+      disk.writeData(data, for: diskKey)
+      if !isLandscape && !normUrl.isEmpty && normUrl != diskKey {
+        disk.writeData(data, for: normUrl)
+      }
+      return payload
+    }.value
+    if let decoded = decoded {
+      return (decoded, reqUrl.absoluteString)
+    }
+    return nil
+  }
+
+  private func fetchCoreDecoded(
+    urlString: String,
+    title: String,
+    year: String,
+    videoId: String,
+    siteKey: String,
+    preferHd: Bool,
+    isLandscape: Bool,
+    maxPixels: Int,
+    diskKey: String
+  ) async -> MarcoDecodedPosterPayload? {
+    guard let filePath = await resolveHeadlessCoreFilePath(
+      urlString: urlString,
+      title: title,
+      year: year,
+      videoId: videoId,
+      siteKey: siteKey,
+      preferHd: preferHd,
+      isLandscape: isLandscape
+    ) else {
+      return nil
+    }
+    let disk = self.diskCache
+    return await Task.detached(priority: .userInitiated) {
+      let fileUrl = URL(fileURLWithPath: filePath)
+      guard let data = try? Data(contentsOf: fileUrl, options: .mappedIfSafe),
+            let payload = Self.decodeThumbnailImageIO(data: data, maxPixelSize: maxPixels) else {
+        return nil
+      }
+      disk.writeData(data, for: diskKey)
+      return payload
+    }.value
   }
 
   func load(
@@ -520,26 +1227,31 @@ final class MarcoPosterImageCache {
     videoId: String = "",
     siteKey: String = "",
     preferHd: Bool = false,
-    isLandscape: Bool = false
+    isLandscape: Bool = false,
+    tier: MarcoPosterDecodeTier? = nil
   ) async -> NSImage? {
     let trimmedUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedUrl.isEmpty || !trimmedTitle.isEmpty else { return nil }
 
+    let resolvedTier = tier ?? Self.recommendedTier(preferHd: preferHd, isLandscape: isLandscape)
     let key = cacheKey(
       urlString: trimmedUrl,
       title: trimmedTitle,
       year: trimmedYear,
       preferHd: preferHd,
-      isLandscape: isLandscape
+      isLandscape: isLandscape,
+      tier: resolvedTier
     )
-    if let hit = cachedImage(
-      for: trimmedUrl,
+    if let hit = cachedImageSync(
+      rawUrl: trimmedUrl,
       title: trimmedTitle,
       year: trimmedYear,
       preferHd: preferHd,
-      isLandscape: isLandscape
+      isLandscape: isLandscape,
+      tier: resolvedTier,
+      allowSmallerFallback: false
     ) {
       return hit
     }
@@ -547,48 +1259,163 @@ final class MarcoPosterImageCache {
       return await existing.value
     }
 
-    let task = Task<NSImage?, Never> {
+    let normUrl = Self.normalizeUrlKey(trimmedUrl)
+    let slot = primarySlotKey(
+      rawUrl: trimmedUrl,
+      title: trimmedTitle,
+      year: trimmedYear,
+      isLandscape: isLandscape
+    )
+    let diskKey = slot.isEmpty ? key : slot
+    let disk = self.diskCache
+    let directReq = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers)
+    let maxPixels = resolvedTier.rawValue
+
+    let task = Task<NSImage?, Never> { @MainActor [weak self] in
+      // 1. Fast path: persistent SHA-256 disk cache + off-main ImageIO thumbnail decode
+      let diskPayload: MarcoDecodedPosterPayload? = await Task.detached(priority: .userInitiated) {
+        guard let diskData = disk.readData(for: diskKey) else { return nil }
+        return Self.decodeThumbnailImageIO(data: diskData, maxPixelSize: maxPixels)
+      }.value
+
+      if let payload = diskPayload, let self = self {
+        return self.commitDecodedPoster(
+          payload,
+          slotKey: slot,
+          normalizedUrl: normUrl,
+          rawUrl: trimmedUrl,
+          resolvedUrl: directReq?.url.absoluteString,
+          siteKey: siteKey,
+          videoId: videoId,
+          title: trimmedTitle,
+          cacheKey: key,
+          tier: resolvedTier,
+          isLandscape: isLandscape
+        )
+      }
+
+      guard let self = self else { return nil }
+
       if isLandscape {
-        if let landscapeImg = await fetchViaHeadlessCore(
+        if let landscapePayload = await self.fetchCoreDecoded(
           urlString: trimmedUrl,
           title: trimmedTitle,
           year: trimmedYear,
           videoId: videoId,
           siteKey: siteKey,
           preferHd: true,
+          isLandscape: true,
+          maxPixels: maxPixels,
+          diskKey: diskKey
+        ) {
+          return self.commitDecodedPoster(
+            landscapePayload,
+            slotKey: slot,
+            normalizedUrl: normUrl,
+            rawUrl: trimmedUrl,
+            resolvedUrl: nil,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: trimmedTitle,
+            cacheKey: key,
+            tier: resolvedTier,
+            isLandscape: true
+          )
+        }
+        if let (fallbackPayload, resolved) = await self.fetchDirectDecoded(
+          req: directReq,
+          maxPixels: maxPixels,
+          diskKey: diskKey,
+          normUrl: normUrl,
           isLandscape: true
         ) {
-          return landscapeImg
-        }
-        if let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
-           let fallbackImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
-          return fallbackImg
+          return self.commitDecodedPoster(
+            fallbackPayload,
+            slotKey: slot,
+            normalizedUrl: normUrl,
+            rawUrl: trimmedUrl,
+            resolvedUrl: resolved,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: trimmedTitle,
+            cacheKey: key,
+            tier: resolvedTier,
+            isLandscape: true
+          )
         }
         return nil
       }
 
       if !preferHd,
-         let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
-         let directImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
-        return directImg
+         let (directPayload, resolved) = await self.fetchDirectDecoded(
+           req: directReq,
+           maxPixels: maxPixels,
+           diskKey: diskKey,
+           normUrl: normUrl,
+           isLandscape: false
+         ) {
+        return self.commitDecodedPoster(
+          directPayload,
+          slotKey: slot,
+          normalizedUrl: normUrl,
+          rawUrl: trimmedUrl,
+          resolvedUrl: resolved,
+          siteKey: siteKey,
+          videoId: videoId,
+          title: trimmedTitle,
+          cacheKey: key,
+          tier: resolvedTier,
+          isLandscape: false
+        )
       }
 
-      if let coreImg = await fetchViaHeadlessCore(
+      if let corePayload = await self.fetchCoreDecoded(
         urlString: trimmedUrl,
         title: trimmedTitle,
         year: trimmedYear,
         videoId: videoId,
         siteKey: siteKey,
         preferHd: preferHd,
-        isLandscape: false
+        isLandscape: false,
+        maxPixels: maxPixels,
+        diskKey: diskKey
       ) {
-        return coreImg
+        return self.commitDecodedPoster(
+          corePayload,
+          slotKey: slot,
+          normalizedUrl: normUrl,
+          rawUrl: trimmedUrl,
+          resolvedUrl: directReq?.url.absoluteString,
+          siteKey: siteKey,
+          videoId: videoId,
+          title: trimmedTitle,
+          cacheKey: key,
+          tier: resolvedTier,
+          isLandscape: false
+        )
       }
 
       if preferHd,
-         let req = sanitizeAndUpgradeRequest(rawUrl: trimmedUrl, extraHeaders: headers),
-         let fallbackImg = await fetchDirectNetworkImage(url: req.url, headers: req.headers) {
-        return fallbackImg
+         let (fallbackPayload, resolved) = await self.fetchDirectDecoded(
+           req: directReq,
+           maxPixels: maxPixels,
+           diskKey: diskKey,
+           normUrl: normUrl,
+           isLandscape: false
+         ) {
+        return self.commitDecodedPoster(
+          fallbackPayload,
+          slotKey: slot,
+          normalizedUrl: normUrl,
+          rawUrl: trimmedUrl,
+          resolvedUrl: resolved,
+          siteKey: siteKey,
+          videoId: videoId,
+          title: trimmedTitle,
+          cacheKey: key,
+          tier: resolvedTier,
+          isLandscape: false
+        )
       }
       return nil
     }
@@ -596,17 +1423,113 @@ final class MarcoPosterImageCache {
     inflight[key] = task
     let result = await task.value
     inflight[key] = nil
-    if let img = result {
-      let rawBytes = Double(img.size.width) * Double(img.size.height) * 4.0
-      let clampedBytes: Int
-      if rawBytes.isFinite && rawBytes >= 1.0 && rawBytes < Double(Int.max) {
-        clampedBytes = Int(min(rawBytes, Double(192 * 1024 * 1024)))
-      } else {
-        clampedBytes = 1
-      }
-      cache.setObject(img, forKey: key as NSString, cost: max(1, clampedBytes))
-    }
     return result
+  }
+}
+
+// MARK: - Decoupled Sticky Ambient Backdrop Store (Zero MarcoAppStore Hover Re-Diffs)
+
+@MainActor
+final class MarcoAmbientBackdropStore: ObservableObject {
+  static let shared = MarcoAmbientBackdropStore()
+
+  @Published var ambientGlowColor: Color = Color(red: 0.18, green: 0.34, blue: 0.62)
+  @Published var secondaryGlowColor: Color = Color(red: 0.42, green: 0.22, blue: 0.56)
+  @Published var highlightGlowColor: Color = Color(red: 0.14, green: 0.46, blue: 0.58)
+
+  private(set) var lastFocusedKey: String = ""
+  private var pendingFocusTask: Task<Void, Never>?
+
+  private init() {}
+
+  /// Updates the 3-orb cinema ambient palette smoothly over 0.38s without touching MarcoAppStore.
+  func updateColor(_ nsColor: NSColor) {
+    let srgb = nsColor.usingColorSpace(.sRGB)
+      ?? NSColor(srgbRed: 0.18, green: 0.34, blue: 0.62, alpha: 1.0)
+    var h: CGFloat = 0
+    var s: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 1
+    srgb.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+
+    let primarySat = min(0.92, max(0.52, s * 1.18))
+    let primaryBri = min(0.78, max(0.44, b * 1.10))
+    let primaryNS = NSColor(calibratedHue: h, saturation: primarySat, brightness: primaryBri, alpha: 1.0)
+
+    let secondaryHue = (h + 0.11).truncatingRemainder(dividingBy: 1.0)
+    let secondarySat = min(0.88, max(0.46, s * 1.10))
+    let secondaryBri = min(0.68, max(0.36, b * 0.96))
+    let secondaryNS = NSColor(
+      calibratedHue: secondaryHue,
+      saturation: secondarySat,
+      brightness: secondaryBri,
+      alpha: 1.0
+    )
+
+    let highlightHue = (h + 0.91).truncatingRemainder(dividingBy: 1.0)
+    let highlightSat = min(0.84, max(0.44, s * 1.05))
+    let highlightBri = min(0.82, max(0.48, b * 1.16))
+    let highlightNS = NSColor(
+      calibratedHue: highlightHue,
+      saturation: highlightSat,
+      brightness: highlightBri,
+      alpha: 1.0
+    )
+
+    withAnimation(.easeInOut(duration: 0.38)) {
+      self.ambientGlowColor = Color(nsColor: primaryNS)
+      self.secondaryGlowColor = Color(nsColor: secondaryNS)
+      self.highlightGlowColor = Color(nsColor: highlightNS)
+    }
+  }
+
+  func updateColor(_ color: Color) {
+    updateColor(NSColor(color))
+  }
+
+  /// Sticky poster ambient focus: hits unified color cache synchronously, or extracts off-main
+  /// without blocking UI. Leaving hover to blank space intentionally retains lastFocusedKey.
+  func focusPoster(
+    siteKey: String = "",
+    videoId: String = "",
+    title: String = "",
+    rawUrl: String
+  ) {
+    let trimmedUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedUrl.isEmpty || !trimmedTitle.isEmpty || !videoId.isEmpty else { return }
+
+    let focusKey = MarcoPosterImageCache.normalizedColorKey(
+      siteKey: siteKey,
+      videoId: videoId,
+      title: trimmedTitle,
+      rawUrl: trimmedUrl
+    )
+    lastFocusedKey = focusKey
+    pendingFocusTask?.cancel()
+
+    if let cached = MarcoPosterImageCache.shared.cachedDominantColor(
+      siteKey: siteKey,
+      videoId: videoId,
+      title: trimmedTitle,
+      rawUrl: trimmedUrl
+    ) {
+      updateColor(cached)
+      return
+    }
+
+    pendingFocusTask = Task { @MainActor [weak self] in
+      guard let color = await MarcoPosterImageCache.shared.fetchOrExtractDominantColor(
+        siteKey: siteKey,
+        videoId: videoId,
+        title: trimmedTitle,
+        rawUrl: trimmedUrl
+      ) else {
+        return
+      }
+      guard !Task.isCancelled, let self = self, self.lastFocusedKey == focusKey else { return }
+      self.updateColor(color)
+    }
   }
 }
 
@@ -751,8 +1674,12 @@ final class MarcoAppStore: ObservableObject {
   @Published var officialNoticeAckVersion = ""
   @Published var showOfficialNoticeSheet = false
 
-  // Global Poster-Adaptive Ambient Glow (persists when mouse moves to blank space)
-  @Published var ambientGlowColor: Color = Color(red: 0.16, green: 0.25, blue: 0.44)
+  // Global Poster-Adaptive Ambient Glow forwarded to decoupled MarcoAmbientBackdropStore
+  // (never @Published here so hover updates never re-diff MarcoAppStore observers!)
+  var ambientGlowColor: Color {
+    get { MarcoAmbientBackdropStore.shared.ambientGlowColor }
+    set { MarcoAmbientBackdropStore.shared.updateColor(newValue) }
+  }
 
   // Navigation & Overlays
   @Published var selectedSection: MarcoSidebarSection = .discover
@@ -840,13 +1767,18 @@ final class MarcoAppStore: ObservableObject {
   @Published var searchSelectedSiteKey = ""
   private var activeSearchId: String?
 
-  // Detail
+  // Detail (optimistic seed video populated synchronously at 0ms on openDetail)
+  @Published var detailSeedVideo: MarcoVideo? = nil
   @Published var detailPayload: MarcoDetailPayload?
   @Published var isLoadingDetail = false
   @Published var detailError: String?
   @Published var detailCast: [MarcoCastMember] = []
   @Published var detailEpisodeMeta: [Int: MarcoEpisodeMeta] = [:]
   @Published var isLoadingEpisodeMeta = false
+
+  var activeDetailVideo: MarcoVideo? {
+    detailPayload?.video ?? detailSeedVideo
+  }
 
   // Quark Owned Drive
   @Published var quarkFolderStack: [(id: String, name: String)] = [("0", "夸克网盘")]
@@ -1010,6 +1942,37 @@ final class MarcoAppStore: ObservableObject {
       updateDownloadStatus = total > 0
         ? "正在下载 \(MarcoFormatters.byteSize(received)) / \(MarcoFormatters.byteSize(total))"
         : "正在下载 \(MarcoFormatters.byteSize(received))"
+    case "detailEnriched":
+      let evVideoId = (payload["videoId"] as? String) ?? ""
+      let evSiteKey = (payload["siteKey"] as? String) ?? ""
+      let evTitle = (payload["title"] as? String) ?? ""
+      let currentVideoId = detailPayload?.video.id ?? presentedDetailTarget?.videoId ?? ""
+      let currentSiteKey = detailPayload?.siteKey ?? presentedDetailTarget?.siteKey ?? ""
+      let currentTitle = detailPayload?.video.title ?? presentedDetailTarget?.title ?? ""
+      let matchesCurrent =
+        (!evVideoId.isEmpty && evVideoId == currentVideoId && (evSiteKey.isEmpty || currentSiteKey.isEmpty || evSiteKey == currentSiteKey))
+        || (!evTitle.isEmpty && evTitle == currentTitle && currentVideoId.isEmpty)
+      guard matchesCurrent else { return }
+
+      if let rawCast = payload["cast"],
+         JSONSerialization.isValidJSONObject(rawCast),
+         let data = try? JSONSerialization.data(withJSONObject: rawCast),
+         let decoded = try? JSONDecoder().decode([MarcoCastMember].self, from: data),
+         !decoded.isEmpty {
+        detailCast = decoded
+      }
+      if let rawEpisodes = payload["episodes"],
+         JSONSerialization.isValidJSONObject(rawEpisodes),
+         let data = try? JSONSerialization.data(withJSONObject: rawEpisodes),
+         let decoded = try? JSONDecoder().decode([MarcoEpisodeMeta].self, from: data),
+         !decoded.isEmpty {
+        var merged = detailEpisodeMeta
+        for item in decoded where item.episodeNumber > 0 {
+          merged[item.episodeNumber] = item
+        }
+        detailEpisodeMeta = merged
+        isLoadingEpisodeMeta = false
+      }
     default:
       break
     }
@@ -1295,20 +2258,81 @@ final class MarcoAppStore: ObservableObject {
 
   // MARK: - Detail & Cast & Scraping
 
+  private func presentDetailOptimistically(
+    target: DetailNavigationTarget,
+    seedVideo: MarcoVideo
+  ) {
+    let isSwitchingVideo: Bool = {
+      guard let existing = detailPayload else { return true }
+      if existing.video.id != target.videoId { return true }
+      if !target.siteKey.isEmpty && !existing.siteKey.isEmpty && existing.siteKey != target.siteKey {
+        return true
+      }
+      return false
+    }()
+
+    detailSeedVideo = seedVideo
+    if isSwitchingVideo {
+      detailPayload = nil
+      detailCast = []
+      detailEpisodeMeta = [:]
+    }
+    detailError = nil
+    presentedDetailTarget = target
+    MarcoAmbientBackdropStore.shared.focusPoster(
+      siteKey: target.siteKey,
+      videoId: target.videoId,
+      title: target.title,
+      rawUrl: target.poster
+    )
+    Task { await loadDetail(for: target) }
+  }
+
   func openDetail(video: MarcoVideo, resolveCurated: Bool = false) {
+    let resolvedSiteKey = video.siteKey.isEmpty ? (activeSite?.key ?? "") : video.siteKey
+    let resolvedSiteName = video.siteName.isEmpty
+      ? (sites.first(where: { $0.key == resolvedSiteKey })?.name ?? "")
+      : video.siteName
+    let seed = MarcoVideo(
+      id: video.id,
+      siteKey: resolvedSiteKey,
+      siteName: resolvedSiteName,
+      title: video.title,
+      poster: video.poster,
+      posterHeaders: video.posterHeaders,
+      remarks: video.remarks,
+      year: video.year,
+      area: video.area,
+      actor: video.actor,
+      description: video.description,
+      tag: video.tag,
+      doubanScore: video.doubanScore,
+      rtScore: video.rtScore,
+      lines: video.lines,
+      sourceWarnings: video.sourceWarnings,
+      badges: video.badges
+    )
     let target = DetailNavigationTarget(
-      siteKey: video.siteKey.isEmpty ? (activeSite?.key ?? "") : video.siteKey,
+      siteKey: resolvedSiteKey,
       videoId: video.id,
       title: video.title,
       poster: video.poster,
       remarks: video.remarks,
       resolveCurated: resolveCurated || video.siteKey == "__curated_discovery__"
     )
-    presentedDetailTarget = target
-    Task { await loadDetail(for: target) }
+    presentDetailOptimistically(target: target, seedVideo: seed)
   }
 
   func openDetailFromFavorite(_ fav: MarcoFavorite) {
+    let resolvedSiteName = sites.first(where: { $0.key == fav.site })?.name ?? ""
+    let seed = MarcoVideo(
+      id: fav.videoId,
+      siteKey: fav.site,
+      siteName: resolvedSiteName,
+      title: fav.title,
+      poster: fav.poster,
+      remarks: fav.remarks
+    )
     let target = DetailNavigationTarget(
       siteKey: fav.site,
       videoId: fav.videoId,
@@ -1316,55 +2340,66 @@ final class MarcoAppStore: ObservableObject {
       poster: fav.poster,
       remarks: fav.remarks
     )
-    presentedDetailTarget = target
-    Task { await loadDetail(for: target) }
+    presentDetailOptimistically(target: target, seedVideo: seed)
   }
 
   func openDetailFromHistory(_ item: MarcoHistoryItem) {
+    let resolvedSiteName = sites.first(where: { $0.key == item.site })?.name ?? ""
+    let seed = MarcoVideo(
+      id: item.videoId,
+      siteKey: item.site,
+      siteName: resolvedSiteName,
+      title: item.title,
+      poster: item.poster,
+      remarks: item.episodeName
+    )
     let target = DetailNavigationTarget(
       siteKey: item.site,
       videoId: item.videoId,
       title: item.title,
-      poster: item.poster
+      poster: item.poster,
+      remarks: item.episodeName
     )
-    presentedDetailTarget = target
-    Task { await loadDetail(for: target) }
+    presentDetailOptimistically(target: target, seedVideo: seed)
+  }
+
+  func focusAmbient(
+    siteKey: String = "",
+    videoId: String = "",
+    title: String = "",
+    rawUrl: String
+  ) {
+    MarcoAmbientBackdropStore.shared.focusPoster(
+      siteKey: siteKey,
+      videoId: videoId,
+      title: title,
+      rawUrl: rawUrl
+    )
+  }
+
+  func updateAmbientColor(_ nsColor: NSColor) {
+    MarcoAmbientBackdropStore.shared.updateColor(nsColor)
   }
 
   func updateAmbientGlow(_ color: Color) {
-    ambientGlowColor = color
+    MarcoAmbientBackdropStore.shared.updateColor(color)
   }
 
   func updateAmbientGlowFromPoster(
     urlString: String,
     title: String = "",
     year: String = "",
+    videoId: String = "",
+    siteKey: String = "",
     preferHd: Bool = false,
     isLandscape: Bool = false
   ) {
-    let key = MarcoPosterImageCache.shared.cacheKey(
-      urlString: urlString,
+    MarcoAmbientBackdropStore.shared.focusPoster(
+      siteKey: siteKey,
+      videoId: videoId,
       title: title,
-      year: year,
-      preferHd: preferHd,
-      isLandscape: isLandscape
+      rawUrl: urlString
     )
-    if let cachedCol = MarcoPosterImageCache.shared.cachedDominantColor(for: key) {
-      ambientGlowColor = Color(nsColor: cachedCol)
-      return
-    }
-    if let img = MarcoPosterImageCache.shared.cachedImage(
-      for: urlString,
-      title: title,
-      year: year,
-      preferHd: preferHd,
-      isLandscape: isLandscape
-    ) {
-      Task { @MainActor [weak self] in
-        let col = await MarcoPosterImageCache.shared.extractDominantColorAsync(for: key, image: img)
-        self?.ambientGlowColor = Color(nsColor: col)
-      }
-    }
   }
 
   func loadDetail(for target: DetailNavigationTarget) async {
@@ -1372,9 +2407,29 @@ final class MarcoAppStore: ObservableObject {
     let gen = detailLoadGen
     isLoadingDetail = true
     detailError = nil
-    detailPayload = nil
-    detailCast = []
-    detailEpisodeMeta = [:]
+    let shouldResetExisting: Bool = {
+      guard let existing = detailPayload else { return true }
+      if existing.video.id != target.videoId { return true }
+      if !target.siteKey.isEmpty && !existing.siteKey.isEmpty && existing.siteKey != target.siteKey {
+        return true
+      }
+      return false
+    }()
+    if shouldResetExisting {
+      detailPayload = nil
+      detailCast = []
+      detailEpisodeMeta = [:]
+    }
+    if detailSeedVideo == nil || detailSeedVideo?.id != target.videoId {
+      detailSeedVideo = MarcoVideo(
+        id: target.videoId,
+        siteKey: target.siteKey,
+        siteName: sites.first(where: { $0.key == target.siteKey })?.name ?? "",
+        title: target.title,
+        poster: target.poster,
+        remarks: target.remarks
+      )
+    }
     isLoadingEpisodeMeta = false
     do {
       let payload: MarcoDetailPayload = try await bridge.call(
@@ -1390,7 +2445,17 @@ final class MarcoAppStore: ObservableObject {
       )
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
       detailPayload = payload
+      detailSeedVideo = payload.video
       isLoadingDetail = false
+      let resolvedPoster = payload.video.poster.isEmpty ? target.poster : payload.video.poster
+      if !resolvedPoster.isEmpty {
+        MarcoAmbientBackdropStore.shared.focusPoster(
+          siteKey: payload.siteKey.isEmpty ? target.siteKey : payload.siteKey,
+          videoId: payload.video.id.isEmpty ? target.videoId : payload.video.id,
+          title: payload.video.title.isEmpty ? target.title : payload.video.title,
+          rawUrl: resolvedPoster
+        )
+      }
 
       // Fetch cast avatars & per-episode real synopses/stills in parallel without blocking detail display
       let resolvedTitle = payload.video.title.isEmpty ? target.title : payload.video.title

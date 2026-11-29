@@ -345,7 +345,7 @@ struct MarcoLiveView: View {
           }
         }
         .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-        .padding(.top, 8)
+        .padding(.top, 14)
         .padding(.bottom, 42)
       }
     }
@@ -392,6 +392,7 @@ private struct MarcoLiveChannelCard: View {
   let onPlayStream: (Int) -> Void
 
   @State private var isHovered = false
+  @State private var channelAccent: Color? = nil
 
   private var streamList: [MarcoEpisode] {
     if !channel.streams.isEmpty {
@@ -441,15 +442,25 @@ private struct MarcoLiveChannelCard: View {
     HStack(spacing: 13) {
       ZStack {
         RoundedRectangle(cornerRadius: 11, style: .continuous)
-          .fill(Color.white.opacity(0.07))
+          .fill(Color.white.opacity(0.08))
           .frame(width: 46, height: 46)
 
         if !channel.logo.isEmpty {
           MarcoPosterImageView(
             urlString: channel.logo,
+            title: channel.name,
+            videoId: channel.id,
+            siteKey: "live",
             cornerRadius: 11,
             contentMode: .fit,
-            placeholderSymbol: "tv"
+            placeholderSymbol: "tv",
+            onDominantColor: { detected in
+              channelAccent = detected
+              if isHovered {
+                MarcoAmbientBackdropStore.shared.updateColor(detected)
+              }
+            },
+            decodeTier: .card
           )
           .frame(width: 46, height: 46)
         } else {
@@ -505,31 +516,37 @@ private struct MarcoLiveChannelCard: View {
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 12)
-    .background(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(Color.primary.opacity(isHovered ? 0.105 : 0.055))
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(
-          Color.white.opacity(isHovered ? 0.34 : 0.11),
-          lineWidth: isHovered ? 1.1 : 0.8
-        )
-    )
-    .shadow(
-      color: .black.opacity(isHovered ? 0.26 : 0.10),
-      radius: isHovered ? 12 : 4,
-      y: isHovered ? 6 : 2
-    )
-    .scaleEffect(isHovered ? 1.02 : 1.0)
-    .offset(y: isHovered ? -2.5 : 0)
-    .zIndex(isHovered ? 15 : 0)
-    .contentShape(Rectangle())
-    .onHover { hovering in
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .marcoSpatialHoverCard(
+      cornerRadius: 16,
+      maxTilt: 5.5,
+      liftScale: 1.03,
+      liftY: -4,
+      glowColor: channelAccent ?? healthColor
+    ) { hovering in
       withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
         isHovered = hovering
       }
+      if hovering && !channel.logo.isEmpty {
+        if channelAccent == nil,
+           let cached = MarcoPosterImageCache.shared.cachedDominantColor(
+             siteKey: "live",
+             videoId: channel.id,
+             title: channel.name,
+             rawUrl: channel.logo
+           ) {
+          channelAccent = Color(nsColor: cached)
+        }
+        MarcoAmbientBackdropStore.shared.focusPoster(
+          siteKey: "live",
+          videoId: channel.id,
+          title: channel.name,
+          rawUrl: channel.logo
+        )
+      }
     }
+    .zIndex(isHovered ? 25 : 0)
+    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     .onTapGesture {
       onPlayStream(0)
     }
@@ -950,6 +967,34 @@ struct MarcoSearchView: View {
     .buttonStyle(.plain)
   }
 
+  private struct MarcoSearchTrendingEntry: Identifiable {
+    let id: String
+    let video: MarcoVideo
+    let isCurated: Bool
+  }
+
+  private var trendingSearchPicks: [MarcoSearchTrendingEntry] {
+    var out: [MarcoSearchTrendingEntry] = []
+    var seen = Set<String>()
+    for module in store.curatedModules.prefix(2) {
+      for video in module.videos.prefix(8) {
+        let key = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !seen.contains(key) else { continue }
+        seen.insert(key)
+        out.append(MarcoSearchTrendingEntry(id: "c:\(video.siteKey):\(video.id):\(key)", video: video, isCurated: true))
+        if out.count >= 12 { return out }
+      }
+    }
+    for video in store.homeVideos.prefix(12) {
+      let key = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !key.isEmpty, !seen.contains(key) else { continue }
+      seen.insert(key)
+      out.append(MarcoSearchTrendingEntry(id: "h:\(video.siteKey):\(video.id):\(key)", video: video, isCurated: false))
+      if out.count >= 12 { return out }
+    }
+    return out
+  }
+
   // MARK: - Search Results Body
 
   @ViewBuilder
@@ -969,16 +1014,65 @@ struct MarcoSearchView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if store.searchQuery.isEmpty && store.searchBatches.isEmpty {
-      VStack {
-        Spacer()
-        MarcoEmptyStateCard(
-          symbol: "sparkle.magnifyingglass",
-          title: "输入关键词开启全网并行聚合搜索",
-          message: "Marco Movie 将并发请求已启用的 \(store.sites.filter { $0.searchable && $0.supported }.count) 个片源，实时汇总 4K 网盘与直连线路。"
-        )
-        Spacer()
+      let picks = trendingSearchPicks
+      if picks.isEmpty {
+        VStack {
+          Spacer()
+          MarcoEmptyStateCard(
+            symbol: "sparkle.magnifyingglass",
+            title: "输入关键词开启全网并行聚合搜索",
+            message: "Marco Movie 将并发请求已启用的 \(store.sites.filter { $0.searchable && $0.supported }.count) 个片源，实时汇总 4K 网盘与直连线路。"
+          )
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(alignment: .leading, spacing: 26) {
+            HStack {
+              Spacer()
+              MarcoEmptyStateCard(
+                symbol: "sparkle.magnifyingglass",
+                title: "输入关键词开启全网并行聚合搜索",
+                message: "Marco Movie 将并发请求已启用的 \(store.sites.filter { $0.searchable && $0.supported }.count) 个片源，实时汇总 4K 网盘与直连线路。"
+              )
+              Spacer()
+            }
+            .padding(.top, 12)
+
+            VStack(alignment: .leading, spacing: 14) {
+              HStack(spacing: 8) {
+                Image(systemName: "flame.fill")
+                  .font(.system(size: 15, weight: .semibold))
+                  .foregroundStyle(Color.orange)
+                Text("热门探索推荐")
+                  .font(.system(size: 19, weight: .bold))
+                  .foregroundStyle(.primary)
+                Text("点击直达影片详情 · 悬停同步氛围光效")
+                  .font(.system(size: 12))
+                  .foregroundStyle(.secondary)
+                Spacer()
+              }
+
+              LazyVGrid(
+                columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
+                spacing: 24
+              ) {
+                ForEach(picks) { entry in
+                  MarcoVideoCardView(
+                    store: store,
+                    video: entry.video,
+                    resolveCurated: entry.isCurated
+                  )
+                }
+              }
+              .padding(.top, 6)
+            }
+          }
+          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+          .padding(.bottom, 42)
+        }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else if store.isSearching && store.searchBatches.isEmpty {
       VStack(spacing: 12) {
         Spacer()
@@ -1027,7 +1121,7 @@ struct MarcoSearchView: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 12)
+          .padding(.top, 18)
           .padding(.bottom, 42)
         } else {
           LazyVGrid(
@@ -1043,7 +1137,7 @@ struct MarcoSearchView: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 12)
+          .padding(.top, 18)
           .padding(.bottom, 42)
         }
       }

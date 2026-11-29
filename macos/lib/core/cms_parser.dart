@@ -357,6 +357,13 @@ class CmsParser {
   static Uint8List aesExpandKey(Uint8List key) => _aesKeyExpansion(key);
   /// AES inverse S-box, shared with the HLS offline downloader.
   static List<int> get aesInvSBox => _invSBox;
+  /// Pure-Dart AES-128-CBC PKCS7 decryption, shared with CSP AppGet/AppRJ engines.
+  static Uint8List? aes128CbcDecryptBytes(
+    Uint8List cipher,
+    Uint8List key,
+    Uint8List iv,
+  ) =>
+      _aes128CbcDecrypt(cipher, key, iv);
   static Uint8List? _aes128CbcDecrypt(
     Uint8List cipher,
     Uint8List key,
@@ -915,7 +922,8 @@ class CmsParser {
                   decoded['storeHouse'] is List ||
                   decoded['storehouse'] is List ||
                   decoded['depots'] is List ||
-                  decoded['repos'] is List) &&
+                  decoded['repos'] is List ||
+                  decoded['warehouses'] is List) &&
               decoded['sites'] == null) {
             return '多仓';
           }
@@ -1197,7 +1205,14 @@ class CmsParser {
 
     final depots = <CmsDepot>[];
     final seenDepotUrls = <String>{};
-    for (final field in const ['urls', 'storeHouse', 'storehouse', 'depots', 'repos']) {
+    for (final field in const [
+      'urls',
+      'storeHouse',
+      'storehouse',
+      'depots',
+      'repos',
+      'warehouses',
+    ]) {
       final rawDepots = decoded[field];
       if (rawDepots is List) {
         for (int i = 0; i < rawDepots.length; i++) {
@@ -1211,12 +1226,16 @@ class CmsParser {
                     item['sourceUrl'] ??
                     item['source_url'] ??
                     item['api'] ??
+                    item['link'] ??
+                    item['href'] ??
                     '')
                 .toString()
                 .trim();
             rawName = (item['name'] ??
                     item['sourceName'] ??
                     item['source_name'] ??
+                    item['title'] ??
+                    item['label'] ??
                     '')
                 .toString()
                 .trim();
@@ -1261,7 +1280,21 @@ class CmsParser {
     final sites = <CmsSite>[];
     final seenKeys = <String>{};
     final spider = normalizeJarDeclaration(
-        origin, (decoded['spider'] ?? decoded['jar'] ?? '').toString());
+      origin,
+      (decoded['spider'] ?? decoded['jar'] ?? decoded['spiderJar'] ?? '')
+          .toString(),
+    );
+    final rawWallpaper = (decoded['wallpaper'] ?? '').toString().trim();
+    final wallpaper = (rawWallpaper.startsWith('./') ||
+            rawWallpaper.startsWith('../')) &&
+        origin.trim().isNotEmpty
+        ? resolveUrl(origin, rawWallpaper)
+        : rawWallpaper;
+    final doh = <Map<String, dynamic>>[
+      if (decoded['doh'] is List)
+        for (final entry in decoded['doh'] as List)
+          if (entry is Map) Map<String, dynamic>.from(entry),
+    ];
     final parses = <CmsParse>[];
     String defaultJsonParseUrl = '';
     if (decoded['parses'] is List) {
@@ -1284,7 +1317,25 @@ class CmsParser {
         }
       }
     }
-    final rawSites = decoded['sites'];
+    final rawSites = decoded['sites'] ??
+        (decoded['spiders'] is List ? decoded['spiders'] : null) ??
+        (decoded['sources'] is List ? decoded['sources'] : null);
+    bool looksLikeRelativeExtResource(String value) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty ||
+          trimmed.startsWith('//') ||
+          trimmed.contains('://') ||
+          trimmed.startsWith('{') ||
+          trimmed.startsWith('[') ||
+          RegExp(r'\s').hasMatch(trimmed)) {
+        return false;
+      }
+      if (trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+      return RegExp(
+        r'\.(?:json|m?js|py|txt|m3u8?)(?:[?#].*)?$',
+        caseSensitive: false,
+      ).hasMatch(trimmed);
+    }
     if (rawSites is List) {
       for (int i = 0; i < rawSites.length; i++) {
         final item = rawSites[i];
@@ -1305,23 +1356,51 @@ class CmsParser {
         var rawItemExt = item['ext'];
         if (rawItemExt is Map && origin.trim().isNotEmpty) {
           final normalizedExtMap = Map<dynamic, dynamic>.from(rawItemExt);
-          for (final field in const ['json', 'url', 'rule']) {
+          for (final field in const [
+            'json',
+            'url',
+            'rule',
+            'config',
+            'commonConfig',
+            'common_config',
+            'domainConfig',
+            'file',
+            'script',
+          ]) {
             final val = normalizedExtMap[field];
-            if (val is String) {
-              final trimmedVal = val.trim();
-              if (trimmedVal.startsWith('./') || trimmedVal.startsWith('../')) {
-                normalizedExtMap[field] = resolveUrl(origin, trimmedVal);
-              }
+            if (val is String && looksLikeRelativeExtResource(val)) {
+              normalizedExtMap[field] = resolveUrl(origin, val.trim());
             }
           }
           rawItemExt = normalizedExtMap;
         }
         var extStr = _stringifyExt(rawItemExt);
-        if (api.toLowerCase() == 'csp_drpy' && item['ext'] is String &&
-            !looksLikeScript(extStr) && !extStr.trimLeft().startsWith('{')) {
-          extStr = resolveUrl(origin, extStr);
-        } else if ((extStr.startsWith('./') || extStr.startsWith('../')) && origin.trim().isNotEmpty) {
-          extStr = resolveUrl(origin, extStr);
+        if (origin.trim().isNotEmpty && item['ext'] is String) {
+          if (extStr.contains(r'$$$')) {
+            final segments = extStr.split(r'$$$');
+            var changed = false;
+            for (var s = 0; s < segments.length; s++) {
+              final seg = segments[s].trim();
+              if (seg.startsWith('./') || seg.startsWith('../')) {
+                segments[s] = resolveUrl(origin, seg);
+                changed = true;
+              }
+            }
+            if (changed) {
+              extStr = segments.join(r'$$$');
+            }
+          } else if (RegExp(
+                r'^csp_(?:drpy|hipy|py|python)',
+                caseSensitive: false,
+              ).hasMatch(api) &&
+              !looksLikeScript(extStr) &&
+              !extStr.trimLeft().startsWith('{') &&
+              !extStr.trimLeft().startsWith('[')) {
+            extStr = resolveUrl(origin, extStr);
+          } else if (looksLikeRelativeExtResource(extStr) &&
+              !looksLikeScript(extStr)) {
+            extStr = resolveUrl(origin, extStr);
+          }
         }
         final itemGroup = (item['group'] ?? '').toString().trim();
         final itemPrivate = _asBool(
@@ -1492,7 +1571,204 @@ class CmsParser {
       rules: List<CmsSniffRule>.unmodifiable(rules),
       ads: List<String>.unmodifiable(ads),
       spider: spider,
+      wallpaper: wallpaper,
+      doh: List<Map<String, dynamic>>.unmodifiable(doh),
     );
+  }
+
+  /// Extracts inheritable warehouse-level defaults (`spider`, `wallpaper`,
+  /// `parses`, `doh`, `rules`, `ads`) from a raw TVBox config document,
+  /// resolving relative `spider` and `wallpaper` paths against [origin].
+  static ({
+    String spider,
+    String wallpaper,
+    List<dynamic> parses,
+    List<dynamic> doh,
+    List<dynamic> rules,
+    List<String> ads,
+  }) extractWarehouseDefaults(String rawConfig, {String origin = ''}) {
+    const empty = (
+      spider: '',
+      wallpaper: '',
+      parses: <dynamic>[],
+      doh: <dynamic>[],
+      rules: <dynamic>[],
+      ads: <String>[],
+    );
+    final unpacked = unpackConfigText(rawConfig).trim();
+    if (unpacked.isEmpty || looksLikeScript(unpacked)) return empty;
+    final cleaned = stripJsonComments(unpacked);
+    if (!cleaned.startsWith('{')) return empty;
+    try {
+      final decoded = jsonDecode(cleaned);
+      if (decoded is! Map) return empty;
+      final rawSpider =
+          (decoded['spider'] ?? decoded['jar'] ?? decoded['spiderJar'] ?? '')
+              .toString()
+              .trim();
+      final spider = rawSpider.isEmpty
+          ? ''
+          : normalizeJarDeclaration(origin, rawSpider);
+      final rawWallpaper = (decoded['wallpaper'] ?? '').toString().trim();
+      final wallpaper = (rawWallpaper.startsWith('./') ||
+                  rawWallpaper.startsWith('../')) &&
+              origin.trim().isNotEmpty
+          ? resolveUrl(origin, rawWallpaper)
+          : rawWallpaper;
+      final parses = decoded['parses'] is List
+          ? List<dynamic>.from(decoded['parses'] as List)
+          : const <dynamic>[];
+      final doh = decoded['doh'] is List
+          ? List<dynamic>.from(decoded['doh'] as List)
+          : const <dynamic>[];
+      final rules = decoded['rules'] is List
+          ? List<dynamic>.from(decoded['rules'] as List)
+          : const <dynamic>[];
+      final ads = <String>[];
+      final rawAds = decoded['ads'];
+      if (rawAds is List) {
+        for (final entry in rawAds) {
+          final item = (entry ?? '').toString().trim();
+          if (item.isNotEmpty) ads.add(item);
+        }
+      } else if (rawAds is String && rawAds.trim().isNotEmpty) {
+        for (final part in rawAds.split(RegExp(r'[\s,;]+'))) {
+          final item = part.trim();
+          if (item.isNotEmpty) ads.add(item);
+        }
+      }
+      return (
+        spider: spider,
+        wallpaper: wallpaper,
+        parses: parses,
+        doh: doh,
+        rules: rules,
+        ads: ads,
+      );
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  static bool hasWarehouseDefaults(
+    ({
+      String spider,
+      String wallpaper,
+      List<dynamic> parses,
+      List<dynamic> doh,
+      List<dynamic> rules,
+      List<String> ads,
+    }) defaults,
+  ) =>
+      defaults.spider.isNotEmpty ||
+      defaults.wallpaper.isNotEmpty ||
+      defaults.parses.isNotEmpty ||
+      defaults.doh.isNotEmpty ||
+      defaults.rules.isNotEmpty ||
+      defaults.ads.isNotEmpty;
+
+  static ({
+    String spider,
+    String wallpaper,
+    List<dynamic> parses,
+    List<dynamic> doh,
+    List<dynamic> rules,
+    List<String> ads,
+  }) mergeWarehouseDefaults(
+    ({
+      String spider,
+      String wallpaper,
+      List<dynamic> parses,
+      List<dynamic> doh,
+      List<dynamic> rules,
+      List<String> ads,
+    }) primary,
+    ({
+      String spider,
+      String wallpaper,
+      List<dynamic> parses,
+      List<dynamic> doh,
+      List<dynamic> rules,
+      List<String> ads,
+    }) fallback,
+  ) {
+    return (
+      spider: primary.spider.isNotEmpty ? primary.spider : fallback.spider,
+      wallpaper:
+          primary.wallpaper.isNotEmpty ? primary.wallpaper : fallback.wallpaper,
+      parses: primary.parses.isNotEmpty ? primary.parses : fallback.parses,
+      doh: primary.doh.isNotEmpty ? primary.doh : fallback.doh,
+      rules: primary.rules.isNotEmpty ? primary.rules : fallback.rules,
+      ads: primary.ads.isNotEmpty ? primary.ads : fallback.ads,
+    );
+  }
+
+  /// Injects missing top-level defaults (`spider`, `wallpaper`, `parses`,
+  /// `doh`, `rules`, `ads`) from an outer/parent/sibling multi-depot catalog
+  /// into [childRaw] without overriding any field already defined by the child.
+  static String inheritWarehouseDefaults(
+    String childRaw, {
+    required ({
+      String spider,
+      String wallpaper,
+      List<dynamic> parses,
+      List<dynamic> doh,
+      List<dynamic> rules,
+      List<String> ads,
+    }) defaults,
+  }) {
+    if (!hasWarehouseDefaults(defaults)) return childRaw;
+    final unpacked = unpackConfigText(childRaw).trim();
+    if (unpacked.isEmpty || looksLikeScript(unpacked)) return childRaw;
+    final cleaned = stripJsonComments(unpacked);
+    if (!cleaned.startsWith('{')) return childRaw;
+    try {
+      final decoded = jsonDecode(cleaned);
+      if (decoded is! Map) return childRaw;
+      final doc = Map<String, dynamic>.from(decoded);
+      var changed = false;
+      final existingSpider =
+          (doc['spider'] ?? doc['jar'] ?? doc['spiderJar'] ?? '')
+              .toString()
+              .trim();
+      if (existingSpider.isEmpty && defaults.spider.isNotEmpty) {
+        doc['spider'] = defaults.spider;
+        changed = true;
+      }
+      final existingWallpaper = (doc['wallpaper'] ?? '').toString().trim();
+      if (existingWallpaper.isEmpty && defaults.wallpaper.isNotEmpty) {
+        doc['wallpaper'] = defaults.wallpaper;
+        changed = true;
+      }
+      final existingParses = doc['parses'];
+      if ((existingParses is! List || existingParses.isEmpty) &&
+          defaults.parses.isNotEmpty) {
+        doc['parses'] = defaults.parses;
+        changed = true;
+      }
+      final existingDoh = doc['doh'];
+      if ((existingDoh is! List || existingDoh.isEmpty) &&
+          defaults.doh.isNotEmpty) {
+        doc['doh'] = defaults.doh;
+        changed = true;
+      }
+      final existingRules = doc['rules'];
+      if ((existingRules is! List || existingRules.isEmpty) &&
+          defaults.rules.isNotEmpty) {
+        doc['rules'] = defaults.rules;
+        changed = true;
+      }
+      final existingAds = doc['ads'];
+      final hasExistingAds = (existingAds is List && existingAds.isNotEmpty) ||
+          (existingAds is String && existingAds.trim().isNotEmpty);
+      if (!hasExistingAds && defaults.ads.isNotEmpty) {
+        doc['ads'] = defaults.ads;
+        changed = true;
+      }
+      return changed ? jsonEncode(doc) : childRaw;
+    } catch (_) {
+      return childRaw;
+    }
   }
 
   static CmsConfig? _tryParseM3uOrTxtConfig(

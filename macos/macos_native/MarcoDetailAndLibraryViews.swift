@@ -30,8 +30,55 @@ struct MarcoDetailView: View {
     store.detailPayload
   }
 
+  private var matchedSeedVideo: MarcoVideo? {
+    guard let seed = store.detailSeedVideo else { return nil }
+    if seed.id == target.videoId {
+      if target.siteKey.isEmpty || seed.siteKey.isEmpty || seed.siteKey == target.siteKey {
+        return seed
+      }
+    }
+    return nil
+  }
+
   private var effectiveVideo: MarcoVideo {
-    payload?.video ?? MarcoVideo(
+    let fallback = matchedSeedVideo
+    if let loaded = payload?.video {
+      let resolvedTitle = loaded.title.isEmpty
+        ? ((fallback?.title.isEmpty == false ? fallback?.title : nil) ?? target.title)
+        : loaded.title
+      let resolvedPoster = loaded.poster.isEmpty
+        ? ((fallback?.poster.isEmpty == false ? fallback?.poster : nil) ?? target.poster)
+        : loaded.poster
+      if loaded.title.isEmpty || loaded.poster.isEmpty || (loaded.description.isEmpty && !(fallback?.description.isEmpty ?? true)) {
+        return MarcoVideo(
+          id: loaded.id.isEmpty ? target.videoId : loaded.id,
+          siteKey: loaded.siteKey.isEmpty ? effectiveSiteKey : loaded.siteKey,
+          siteName: loaded.siteName.isEmpty ? (fallback?.siteName ?? "") : loaded.siteName,
+          title: resolvedTitle,
+          poster: resolvedPoster,
+          posterHeaders: loaded.posterHeaders.isEmpty ? (fallback?.posterHeaders ?? [:]) : loaded.posterHeaders,
+          remarks: loaded.remarks.isEmpty ? ((fallback?.remarks.isEmpty == false ? fallback?.remarks : nil) ?? target.remarks) : loaded.remarks,
+          year: loaded.year.isEmpty ? (fallback?.year ?? "") : loaded.year,
+          area: loaded.area.isEmpty ? (fallback?.area ?? "") : loaded.area,
+          actor: loaded.actor.isEmpty ? (fallback?.actor ?? "") : loaded.actor,
+          description: loaded.description.isEmpty ? (fallback?.description ?? "") : loaded.description,
+          tag: loaded.tag.isEmpty ? (fallback?.tag ?? "") : loaded.tag,
+          doubanScore: loaded.doubanScore ?? fallback?.doubanScore,
+          rtScore: loaded.rtScore ?? fallback?.rtScore,
+          lines: loaded.lines,
+          sourceWarnings: loaded.sourceWarnings,
+          badges: loaded.badges.isEmpty ? (fallback?.badges ?? []) : loaded.badges
+        )
+      }
+      return loaded
+    }
+    if let seed = fallback {
+      return seed
+    }
+    if let active = store.activeDetailVideo, active.id == target.videoId {
+      return active
+    }
+    return MarcoVideo(
       id: target.videoId,
       siteKey: target.siteKey,
       title: target.title,
@@ -42,6 +89,7 @@ struct MarcoDetailView: View {
 
   private var effectiveSiteKey: String {
     if let key = payload?.siteKey, !key.isEmpty { return key }
+    if let seedKey = matchedSeedVideo?.siteKey, !seedKey.isEmpty { return seedKey }
     if !target.siteKey.isEmpty { return target.siteKey }
     return store.activeSite?.key ?? ""
   }
@@ -50,6 +98,15 @@ struct MarcoDetailView: View {
     if let name = payload?.siteName, !name.isEmpty { return name }
     if !effectiveVideo.siteName.isEmpty { return effectiveVideo.siteName }
     return store.sites.first(where: { $0.key == effectiveSiteKey })?.name ?? effectiveSiteKey
+  }
+
+  private var effectiveHistory: MarcoHistoryItem? {
+    if let hist = payload?.history {
+      return hist
+    }
+    return store.history.first {
+      $0.videoId == target.videoId && (effectiveSiteKey.isEmpty || $0.site == effectiveSiteKey)
+    }
   }
 
   private var isFavorited: Bool {
@@ -109,60 +166,40 @@ struct MarcoDetailView: View {
   }
 
   var body: some View {
-    Group {
-      if store.isLoadingDetail && payload == nil {
-        VStack(spacing: 16) {
-          Spacer()
-          ProgressView()
-            .controlSize(.large)
-          Text("正在解析影片详情与播放线路…")
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.secondary)
-          if !target.title.isEmpty {
-            Text(target.title)
-              .font(.system(size: 18, weight: .bold))
-              .foregroundStyle(.primary)
-          }
-          Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else if let err = store.detailError, payload == nil {
-        VStack {
-          Spacer()
-          MarcoEmptyStateCard(
-            symbol: "exclamationmark.triangle",
-            title: "加载影片详情失败",
-            message: err,
-            actionTitle: "重新加载"
-          ) {
-            Task { await store.loadDetail(for: target) }
-          }
-          Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-      } else {
-        ScrollViewReader { scrollProxy in
-          ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 30) {
-              fullBleedDetailHeroStage
+    GeometryReader { viewportGeo in
+      let heroHeight: CGFloat = min(max(viewportGeo.size.height * 0.68, 610), 700)
 
-              if !store.detailCast.isEmpty {
-                castStripSection
-              }
+      ScrollViewReader { scrollProxy in
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(alignment: .leading, spacing: 30) {
+            fullBleedDetailHeroStage(heroHeight: heroHeight)
 
-              episodesSection(scrollProxy: scrollProxy)
-                .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
+            if !store.detailCast.isEmpty {
+              castStripSection
+                .transition(.opacity)
             }
-            .padding(.bottom, 56)
+
+            episodesSection(scrollProxy: scrollProxy)
+              .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
           }
+          .padding(.bottom, 56)
+          .animation(.easeOut(duration: 0.26), value: store.detailCast.count)
+          .animation(.easeOut(duration: 0.26), value: effectiveVideo.lines.count)
         }
-        .ignoresSafeArea(.container, edges: .top)
       }
     }
+    .ignoresSafeArea(.container, edges: .top)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .onAppear {
       isDescending = store.settings.episodesDescending
       syncLineSelectionWithHistory()
+      focusDetailAmbientPoster()
+    }
+    .onChange(of: target.id) { _, _ in
+      selectedEpisodeGroupIndex = 0
+      highlightedEpisodeOriginalIndex = nil
+      isSynopsisExpanded = false
+      focusDetailAmbientPoster()
     }
     .onChange(of: store.detailPayload?.video.id) { _, _ in
       selectedEpisodeGroupIndex = 0
@@ -171,6 +208,7 @@ struct MarcoDetailView: View {
         selectedLineIndex = 0
       } else {
         syncLineSelectionWithHistory()
+        focusDetailAmbientPoster()
       }
     }
     .onChange(of: selectedLineIndex) { _, _ in
@@ -195,277 +233,278 @@ struct MarcoDetailView: View {
     }
   }
 
-  // MARK: - Full-Bleed Atmospheric Detail Hero Stage (Shifted Below Top Bar, Never Cropped)
+  private func focusDetailAmbientPoster() {
+    MarcoAmbientBackdropStore.shared.focusPoster(
+      siteKey: effectiveSiteKey,
+      videoId: effectiveVideo.id,
+      title: effectiveVideo.title,
+      rawUrl: effectiveVideo.poster
+    )
+  }
 
-  private var fullBleedDetailHeroStage: some View {
+  // MARK: - Edge-to-Edge 600pt+ Immersive Detail Hero Stage (0ms Instant Entry + Seamless Ambient Blending)
+
+  private func fullBleedDetailHeroStage(heroHeight: CGFloat) -> some View {
     let video = effectiveVideo
-    let history = payload?.history
+    let history = effectiveHistory
+    let isResolvingLines = store.isLoadingDetail && video.lines.isEmpty
 
     return ZStack(alignment: .bottomLeading) {
-      LinearGradient(
-        colors: [
-          store.ambientGlowColor.opacity(0.42),
-          Color.black.opacity(0.60),
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-      )
-      .allowsHitTesting(false)
-
-      MarcoPosterImageView(
-        urlString: video.poster,
-        headers: video.posterHeaders,
+      MarcoDetailHeroBackdropLayer(
+        posterUrl: video.poster,
+        posterHeaders: video.posterHeaders,
         title: video.title,
         year: video.year,
         videoId: video.id,
-        siteKey: effectiveSiteKey,
-        preferHd: true,
-        isLandscape: true,
-        cornerRadius: 0,
-        alignment: .top,
-        smartHeroFraming: true,
-        onDominantColor: { col in
-          store.updateAmbientGlow(col)
-        }
+        siteKey: effectiveSiteKey
       )
-      .padding(.top, 64)
-      .mask(
-        LinearGradient(
-          stops: [
-            .init(color: .clear, location: 0.0),
-            .init(color: .black.opacity(0.75), location: 0.14),
-            .init(color: .black, location: 0.24),
-            .init(color: .black, location: 0.88),
-            .init(color: .clear, location: 1.0),
-          ],
-          startPoint: .top,
-          endPoint: .bottom
-        )
-      )
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-      LinearGradient(
-        colors: [
-          Color.black.opacity(0.84),
-          Color.black.opacity(0.60),
-          Color.black.opacity(0.32),
-        ],
-        startPoint: .leading,
-        endPoint: .trailing
-      )
-      .allowsHitTesting(false)
-
-      LinearGradient(
-        colors: [
-          Color.black.opacity(0.36),
-          Color.black.opacity(0.18),
-          Color.black.opacity(0.72),
-          canvasBottomColor,
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-      )
-      .allowsHitTesting(false)
-
-      HStack(alignment: .bottom, spacing: 30) {
-        MarcoPosterImageView(
+      HStack(alignment: .bottom, spacing: 34) {
+        MarcoDetailHeroPosterCard(
           urlString: video.poster,
           headers: video.posterHeaders,
           title: video.title,
           year: video.year,
           videoId: video.id,
-          siteKey: effectiveSiteKey,
-          preferHd: true,
-          cornerRadius: 16,
-          onDominantColor: { col in
-            store.updateAmbientGlow(col)
-          }
+          siteKey: effectiveSiteKey
         )
-        .frame(width: 204, height: 296)
-        .overlay(
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(
-              LinearGradient(
-                colors: [Color.white.opacity(0.42), Color.white.opacity(0.10)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-              ),
-              lineWidth: 1.1
-            )
+
+        detailHeroMetadataColumn(
+          video: video,
+          history: history,
+          isResolvingLines: isResolvingLines
         )
-        .shadow(color: .black.opacity(0.55), radius: 24, y: 14)
-
-        VStack(alignment: .leading, spacing: 14) {
-          if !effectiveSiteName.isEmpty {
-            HStack(spacing: 6) {
-              Circle()
-                .fill(Color.green)
-                .frame(width: 6, height: 6)
-              Text(effectiveSiteName)
-                .font(.system(size: 11.5, weight: .semibold))
-            }
-            .foregroundStyle(.white.opacity(0.92))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.16), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
-          }
-
-          Text(video.title.isEmpty ? "未命名影片" : video.title)
-            .font(.system(size: 36, weight: .heavy))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.45), radius: 12, y: 5)
-            .textSelection(.enabled)
-
-          metadataPillsRow(video: video)
-
-          if !video.sourceWarnings.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-              ForEach(Array(video.sourceWarnings.enumerated()), id: \.offset) { _, warn in
-                Label(warn, systemImage: "exclamationmark.triangle.fill")
-                  .font(.caption)
-                  .foregroundStyle(Color.yellow)
-              }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-          }
-
-          if !video.actor.isEmpty {
-            Text("主演：\(video.actor)")
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundStyle(Color.white.opacity(0.80))
-              .lineLimit(2)
-          }
-
-          if !video.description.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-              Text(video.description)
-                .font(.system(size: 13.5))
-                .lineSpacing(3)
-                .foregroundStyle(Color.white.opacity(0.84))
-                .lineLimit(isSynopsisExpanded ? nil : 3)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 740, alignment: .leading)
-
-              if video.description.count > 90 {
-                Button(isSynopsisExpanded ? "收起简介" : "展开全部简介") {
-                  withAnimation(.easeInOut(duration: 0.20)) {
-                    isSynopsisExpanded.toggle()
-                  }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.cyan)
-              }
-            }
-          }
-
-          // Primary CTA + Spatial Glass Action Pills
-          HStack(spacing: 10) {
-            Button {
-              triggerPrimaryPlay()
-            } label: {
-              HStack(spacing: 8) {
-                Image(systemName: "play.fill")
-                  .font(.system(size: 13, weight: .bold))
-                Text(primaryPlayButtonTitle(history: history))
-                  .font(.system(size: 14, weight: .bold))
-              }
-              .foregroundStyle(.black)
-              .padding(.horizontal, 24)
-              .frame(height: 42)
-              .background(
-                (video.lines.isEmpty || (activeLine?.episodes.isEmpty ?? true))
-                  ? Color.white.opacity(0.45)
-                  : Color.white,
-                in: Capsule()
-              )
-              .shadow(color: .white.opacity(primaryHovered ? 0.28 : 0.10), radius: 14, y: 4)
-              .scaleEffect(primaryHovered ? 1.03 : 1.0)
-            }
-            .buttonStyle(.plain)
-            .disabled(video.lines.isEmpty || (activeLine?.episodes.isEmpty ?? true))
-            .onHover { primaryHovered = $0 }
-            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: primaryHovered)
-
-            MarcoDetailGlassActionPill(
-              symbol: isFavorited ? "star.fill" : "star",
-              symbolTint: isFavorited ? .yellow : .white,
-              title: isFavorited ? "已收藏" : "收藏",
-              disabled: effectiveSiteKey.isEmpty || effectiveVideo.id.isEmpty
-            ) {
-              Task { await store.toggleFavorite(siteKey: effectiveSiteKey, video: effectiveVideo) }
-            }
-
-            MarcoDetailGlassActionPill(
-              symbol: "arrow.down.circle",
-              symbolTint: .white,
-              title: "批量下载",
-              disabled: effectiveVideo.lines.isEmpty
-            ) {
-              showBatchDownloadSheet = true
-            }
-
-            MarcoDetailGlassActionPill(
-              symbol: "wand.and.stars",
-              symbolTint: .cyan,
-              title: "剧集校准",
-              disabled: payload == nil
-            ) {
-              showScrapeSheet = true
-            }
-
-            MarcoDetailGlassActionPill(
-              symbol: "magnifyingglass",
-              symbolTint: .white,
-              title: "跨源搜索",
-              disabled: effectiveVideo.title.isEmpty
-            ) {
-              let title = effectiveVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
-              guard !title.isEmpty else { return }
-              store.presentedDetailTarget = nil
-              store.selectedSection = .search
-              Task { await store.startGlobalSearch(title) }
-            }
-
-            if let hist = history, hist.durationMs > 0 {
-              VStack(alignment: .leading, spacing: 4) {
-                GeometryReader { pGeo in
-                  ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18))
-                    Capsule()
-                      .fill(Color.cyan)
-                      .frame(width: max(6, pGeo.size.width * CGFloat(hist.progressFraction)))
-                  }
-                }
-                .frame(width: 148, height: 4)
-
-                Text(
-                  "已看 \(MarcoFormatters.duration(Double(hist.positionMs) / 1000.0)) / \(MarcoFormatters.duration(Double(hist.durationMs) / 1000.0))"
-                )
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(Color.white.opacity(0.76))
-              }
-              .padding(.leading, 6)
-            }
-          }
-          .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-      .padding(.top, 98)
-      .padding(.bottom, 28)
+      .padding(.top, 112)
+      .padding(.bottom, 42)
     }
-    .frame(minHeight: 470)
+    .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottomLeading)
   }
 
-  private var canvasBottomColor: Color {
-    colorScheme == .dark
-      ? Color(red: 0.038, green: 0.043, blue: 0.064)
-      : Color(red: 0.955, green: 0.962, blue: 0.980)
+  private func detailHeroMetadataColumn(
+    video: MarcoVideo,
+    history: MarcoHistoryItem?,
+    isResolvingLines: Bool
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 15) {
+      HStack(spacing: 8) {
+        if !effectiveSiteName.isEmpty {
+          HStack(spacing: 6) {
+            Circle()
+              .fill(Color.green)
+              .frame(width: 6, height: 6)
+            Text(effectiveSiteName)
+              .font(.system(size: 11.5, weight: .semibold))
+          }
+          .foregroundStyle(.white.opacity(0.94))
+          .padding(.horizontal, 11)
+          .padding(.vertical, 4.5)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8))
+        }
+
+        if isResolvingLines {
+          HStack(spacing: 6) {
+            ProgressView()
+              .controlSize(.mini)
+              .scaleEffect(0.76)
+            Text("正在解析播放线路…")
+              .font(.system(size: 11, weight: .medium))
+          }
+          .foregroundStyle(.white.opacity(0.84))
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .background(Color.white.opacity(0.12), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.7))
+          .transition(.opacity)
+        }
+      }
+
+      Text(video.title.isEmpty ? "未命名影片" : video.title)
+        .font(.system(size: 40, weight: .heavy))
+        .foregroundStyle(.white)
+        .lineLimit(2)
+        .shadow(color: .black.opacity(0.50), radius: 14, y: 6)
+        .textSelection(.enabled)
+
+      metadataPillsRow(video: video)
+        .animation(.easeOut(duration: 0.24), value: payload != nil)
+
+      if !video.sourceWarnings.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(Array(video.sourceWarnings.enumerated()), id: \.offset) { _, warn in
+            Label(warn, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption)
+              .foregroundStyle(Color.yellow)
+          }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if !video.actor.isEmpty {
+        Text("主演：\(video.actor)")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(Color.white.opacity(0.82))
+          .lineLimit(2)
+          .transition(.opacity)
+      }
+
+      detailSynopsisBlock(video: video)
+
+      detailHeroActionBar(
+        video: video,
+        history: history,
+        isResolvingLines: isResolvingLines
+      )
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder
+  private func detailSynopsisBlock(video: MarcoVideo) -> some View {
+    if !video.description.isEmpty {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(video.description)
+          .font(.system(size: 13.5))
+          .lineSpacing(3.5)
+          .foregroundStyle(Color.white.opacity(0.86))
+          .lineLimit(isSynopsisExpanded ? nil : 3)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: 740, alignment: .leading)
+
+        if video.description.count > 90 {
+          Button(isSynopsisExpanded ? "收起简介" : "展开全部简介") {
+            withAnimation(.easeInOut(duration: 0.20)) {
+              isSynopsisExpanded.toggle()
+            }
+          }
+          .buttonStyle(.plain)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Color.cyan)
+        }
+      }
+      .transition(.opacity)
+    } else if store.isLoadingDetail && payload == nil {
+      VStack(alignment: .leading, spacing: 8) {
+        MarcoShimmerBar(width: 520, height: 13, cornerRadius: 6, forceDarkTone: true)
+        MarcoShimmerBar(width: 380, height: 13, cornerRadius: 6, forceDarkTone: true)
+      }
+      .padding(.vertical, 4)
+      .transition(.opacity)
+    }
+  }
+
+  private func detailHeroActionBar(
+    video: MarcoVideo,
+    history: MarcoHistoryItem?,
+    isResolvingLines: Bool
+  ) -> some View {
+    let canPlayNow = !video.lines.isEmpty && !(activeLine?.episodes.isEmpty ?? true)
+
+    return HStack(spacing: 10) {
+      Button {
+        triggerPrimaryPlay()
+      } label: {
+        HStack(spacing: 8) {
+          if isResolvingLines {
+            ProgressView()
+              .controlSize(.mini)
+              .scaleEffect(0.78)
+          } else {
+            Image(systemName: "play.fill")
+              .font(.system(size: 13, weight: .bold))
+          }
+          Text(primaryPlayButtonTitle(history: history))
+            .font(.system(size: 14, weight: .bold))
+        }
+        .foregroundStyle(.black)
+        .padding(.horizontal, 24)
+        .frame(height: 44)
+        .background(
+          canPlayNow ? Color.white : Color.white.opacity(isResolvingLines ? 0.72 : 0.45),
+          in: Capsule()
+        )
+        .shadow(
+          color: .white.opacity(primaryHovered && canPlayNow ? 0.30 : 0.12),
+          radius: primaryHovered && canPlayNow ? 16 : 8,
+          y: 4
+        )
+        .scaleEffect(primaryHovered && canPlayNow ? 1.03 : 1.0)
+      }
+      .buttonStyle(.plain)
+      .disabled(!canPlayNow)
+      .onHover { primaryHovered = $0 }
+      .animation(.spring(response: 0.24, dampingFraction: 0.78), value: primaryHovered)
+
+      MarcoDetailGlassActionPill(
+        symbol: isFavorited ? "star.fill" : "star",
+        symbolTint: isFavorited ? .yellow : .white,
+        title: isFavorited ? "已收藏" : "收藏",
+        disabled: effectiveSiteKey.isEmpty || effectiveVideo.id.isEmpty
+      ) {
+        Task { await store.toggleFavorite(siteKey: effectiveSiteKey, video: effectiveVideo) }
+      }
+
+      MarcoDetailGlassActionPill(
+        symbol: "arrow.down.circle",
+        symbolTint: .white,
+        title: "批量下载",
+        disabled: effectiveVideo.lines.isEmpty
+      ) {
+        showBatchDownloadSheet = true
+      }
+
+      MarcoDetailGlassActionPill(
+        symbol: "wand.and.stars",
+        symbolTint: .cyan,
+        title: "剧集校准",
+        disabled: payload == nil
+      ) {
+        showScrapeSheet = true
+      }
+
+      MarcoDetailGlassActionPill(
+        symbol: "magnifyingglass",
+        symbolTint: .white,
+        title: "跨源搜索",
+        disabled: effectiveVideo.title.isEmpty
+      ) {
+        triggerCrossSourceSearch()
+      }
+
+      if let hist = history, hist.durationMs > 0 {
+        VStack(alignment: .leading, spacing: 4) {
+          GeometryReader { pGeo in
+            ZStack(alignment: .leading) {
+              Capsule().fill(Color.white.opacity(0.20))
+              Capsule()
+                .fill(Color.cyan)
+                .frame(width: max(6, pGeo.size.width * CGFloat(hist.progressFraction)))
+            }
+          }
+          .frame(width: 148, height: 4)
+
+          Text(
+            "已看 \(MarcoFormatters.duration(Double(hist.positionMs) / 1000.0)) / \(MarcoFormatters.duration(Double(hist.durationMs) / 1000.0))"
+          )
+          .font(.system(size: 10.5, design: .monospaced))
+          .foregroundStyle(Color.white.opacity(0.78))
+        }
+        .padding(.leading, 6)
+      }
+    }
+    .padding(.top, 4)
+  }
+
+  private func triggerCrossSourceSearch() {
+    let title = effectiveVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else { return }
+    store.presentedDetailTarget = nil
+    store.selectedSection = .search
+    Task { await store.startGlobalSearch(title) }
   }
 
   private func metadataPillsRow(video: MarcoVideo) -> some View {
@@ -506,7 +545,7 @@ struct MarcoDetailView: View {
       .padding(.horizontal, 10)
       .padding(.vertical, 4)
       .background(fill, in: Capsule())
-      .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
+      .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.65))
   }
 
   private func primaryPlayButtonTitle(history: MarcoHistoryItem?) -> String {
@@ -535,7 +574,8 @@ struct MarcoDetailView: View {
                 urlString: member.avatarUrl,
                 cornerRadius: 32,
                 contentMode: .fill,
-                placeholderSymbol: "person.fill"
+                placeholderSymbol: "person.fill",
+                decodeTier: .card
               )
               .frame(width: 64, height: 64)
               .clipShape(Circle())
@@ -571,33 +611,98 @@ struct MarcoDetailView: View {
 
   private func episodesSection(scrollProxy: ScrollViewProxy) -> some View {
     let lines = effectiveVideo.lines
+    let isSkeletonActive = store.isLoadingDetail && lines.isEmpty
 
     return VStack(alignment: .leading, spacing: 18) {
-      HStack(alignment: .center, spacing: 10) {
-        Text("播放线路与选集")
-          .font(.system(size: 21, weight: .bold))
+      episodesHeaderBar(
+        scrollProxy: scrollProxy,
+        hasLines: !lines.isEmpty,
+        isSkeletonActive: isSkeletonActive
+      )
 
-        if let line = activeLine {
-          Text("共 \(line.episodes.count) 集")
-            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.08), in: Capsule())
-        }
-
-        if store.isLoadingEpisodeMeta {
-          HStack(spacing: 5) {
-            ProgressView()
-              .controlSize(.mini)
-            Text("同步分集剧情…")
-              .font(.system(size: 11))
-              .foregroundStyle(.secondary)
+      if isSkeletonActive {
+        MarcoDetailEpisodesShimmerSkeleton(useCompactGrid: useCompactEpisodeGrid)
+          .transition(.opacity)
+      } else if let err = store.detailError, lines.isEmpty {
+        MarcoDetailErrorRecoveryCard(
+          errorMessage: err,
+          canCrossSearch: !effectiveVideo.title.isEmpty,
+          onRetry: {
+            Task { await store.loadDetail(for: target) }
+          },
+          onCrossSourceSearch: {
+            triggerCrossSourceSearch()
           }
+        )
+        .transition(.opacity)
+      } else if lines.isEmpty {
+        HStack {
+          Spacer()
+          MarcoEmptyStateCard(
+            symbol: "play.slash",
+            title: "暂无可用播放线路",
+            message: "该影片在当前片源中未解析出可播放剧集，可点击下方按钮尝试跨源搜索其他可用片源。",
+            actionTitle: effectiveVideo.title.isEmpty ? nil : "跨源搜索其他片源"
+          ) {
+            triggerCrossSourceSearch()
+          }
+          Spacer()
         }
+        .padding(.vertical, 16)
+        .transition(.opacity)
+      } else {
+        episodesLoadedContent(lines: lines)
+          .transition(.opacity)
+      }
+    }
+    .animation(.easeOut(duration: 0.26), value: isSkeletonActive)
+    .animation(.easeOut(duration: 0.26), value: lines.count)
+  }
 
-        Spacer()
+  private func episodesHeaderBar(
+    scrollProxy: ScrollViewProxy,
+    hasLines: Bool,
+    isSkeletonActive: Bool
+  ) -> some View {
+    HStack(alignment: .center, spacing: 10) {
+      Text("播放线路与选集")
+        .font(.system(size: 21, weight: .bold))
 
+      if let line = activeLine {
+        Text("共 \(line.episodes.count) 集")
+          .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7))
+      } else if isSkeletonActive {
+        HStack(spacing: 6) {
+          ProgressView()
+            .controlSize(.mini)
+          Text("同步播放线路中…")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.7))
+      }
+
+      if store.isLoadingEpisodeMeta && hasLines {
+        HStack(spacing: 5) {
+          ProgressView()
+            .controlSize(.mini)
+          Text("同步分集剧情…")
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      Spacer()
+
+      if hasLines {
         // Numeric Episode Quick Jump (# N)
         if let line = activeLine, line.episodes.count > 1 {
           HStack(spacing: 5) {
@@ -623,8 +728,8 @@ struct MarcoDetailView: View {
           }
           .padding(.horizontal, 11)
           .frame(height: 32)
-          .background(Color.primary.opacity(0.075), in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
         }
 
         // Keyword Filter
@@ -647,8 +752,8 @@ struct MarcoDetailView: View {
         }
         .padding(.horizontal, 12)
         .frame(width: 176, height: 32)
-        .background(Color.primary.opacity(0.075), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
 
         // Rich Card View / Compact Number Grid Toggle
         HStack(spacing: 2) {
@@ -677,8 +782,8 @@ struct MarcoDetailView: View {
           .help("数字标号网格视图")
         }
         .padding(3)
-        .background(Color.primary.opacity(0.075), in: Capsule())
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
 
         Button {
           isDescending.toggle()
@@ -691,208 +796,211 @@ struct MarcoDetailView: View {
           }
           .padding(.horizontal, 12)
           .frame(height: 32)
-          .background(Color.primary.opacity(0.075), in: Capsule())
-          .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
+          .background(.ultraThinMaterial, in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
       }
+    }
+  }
 
-      if lines.isEmpty {
-        HStack {
-          Spacer()
-          MarcoEmptyStateCard(
-            symbol: "play.slash",
-            title: "暂无可用播放线路",
-            message: "该影片在当前片源中未解析出可播放剧集，可点击上方「跨源搜索」查找其他可用片源。"
-          )
-          Spacer()
+  private func episodesLoadedContent(lines: [MarcoLine]) -> some View {
+    VStack(alignment: .leading, spacing: 16) {
+      // Play Lines Selector Rail
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+            let isSelected = idx == selectedLineIndex
+            let hasCloud = line.episodes.contains { !$0.cloudProvider.isEmpty }
+            Button {
+              withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                selectedLineIndex = idx
+              }
+            } label: {
+              HStack(spacing: 6) {
+                if hasCloud {
+                  Image(systemName: "icloud.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(isSelected ? Color.blue : Color.cyan)
+                }
+                Text(line.name.isEmpty ? "线路 \(idx + 1)" : line.name)
+                  .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                Text("\(line.episodes.count)")
+                  .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                  .opacity(isSelected ? 0.85 : 0.60)
+              }
+              .foregroundStyle(isSelected ? Color.black : Color.primary)
+              .padding(.horizontal, 14)
+              .padding(.vertical, 7.5)
+              .background {
+                if isSelected {
+                  Capsule()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .matchedGeometryEffect(id: "marcoDetailActiveLine", in: detailLineNamespace)
+                } else {
+                  Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
+                }
+              }
+            }
+            .buttonStyle(.plain)
+          }
         }
-        .padding(.vertical, 16)
-      } else {
-        // Play Lines Selector Rail
+        .padding(.vertical, 4)
+      }
+      .scrollClipDisabled()
+
+      // Automatic Range Grouping Tabs (e.g. 第 1-20 集 / 第 21-40 集 / 全部)
+      let groups = episodeRangeGroups
+      if !groups.isEmpty && episodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 8) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-              let isSelected = idx == selectedLineIndex
-              let hasCloud = line.episodes.contains { !$0.cloudProvider.isEmpty }
-              Button {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                  selectedLineIndex = idx
-                }
-              } label: {
-                HStack(spacing: 6) {
-                  if hasCloud {
-                    Image(systemName: "icloud.fill")
-                      .font(.system(size: 10.5))
-                      .foregroundStyle(isSelected ? Color.blue : Color.cyan)
-                  }
-                  Text(line.name.isEmpty ? "线路 \(idx + 1)" : line.name)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                  Text("\(line.episodes.count)")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                    .opacity(isSelected ? 0.85 : 0.60)
-                }
-                .foregroundStyle(isSelected ? Color.black : Color.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7.5)
-                .background {
-                  if isSelected {
-                    Capsule()
-                      .fill(Color.white)
-                      .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
-                      .matchedGeometryEffect(id: "marcoDetailActiveLine", in: detailLineNamespace)
-                  } else {
-                    Capsule()
-                      .fill(Color.primary.opacity(0.075))
-                      .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.8))
-                  }
-                }
-              }
-              .buttonStyle(.plain)
-            }
-          }
-          .padding(.vertical, 4)
-        }
-        .scrollClipDisabled()
-
-        // Automatic Range Grouping Tabs (e.g. 第 1-20 集 / 第 21-40 集 / 全部)
-        let groups = episodeRangeGroups
-        if !groups.isEmpty && episodeFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-              ForEach(groups, id: \.id) { grp in
-                let isSelected = selectedEpisodeGroupIndex == grp.id
-                Button {
-                  withAnimation(.easeInOut(duration: 0.18)) {
-                    selectedEpisodeGroupIndex = grp.id
-                  }
-                } label: {
-                  Text("第 \(grp.label) 集")
-                    .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
-                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 6)
-                    .background(
-                      isSelected ? Color.accentColor : Color.primary.opacity(0.07),
-                      in: Capsule()
-                    )
-                    .overlay(
-                      Capsule().strokeBorder(
-                        isSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.08),
-                        lineWidth: 0.8
-                      )
-                    )
-                }
-                .buttonStyle(.plain)
-              }
-
-              let showAllSelected = selectedEpisodeGroupIndex == -1
+            ForEach(groups, id: \.id) { grp in
+              let isSelected = selectedEpisodeGroupIndex == grp.id
               Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
-                  selectedEpisodeGroupIndex = -1
+                  selectedEpisodeGroupIndex = grp.id
                 }
               } label: {
-                Text("全部 (\(activeLine?.episodes.count ?? 0))")
-                  .font(.system(size: 12, weight: showAllSelected ? .bold : .medium, design: .rounded))
-                  .foregroundStyle(showAllSelected ? Color.white : Color.secondary)
+                Text("第 \(grp.label) 集")
+                  .font(.system(size: 12, weight: isSelected ? .bold : .medium, design: .rounded))
+                  .foregroundStyle(isSelected ? Color.white : Color.secondary)
                   .padding(.horizontal, 13)
                   .padding(.vertical, 6)
-                  .background(
-                    showAllSelected ? Color.accentColor : Color.primary.opacity(0.07),
-                    in: Capsule()
+                  .background {
+                    if isSelected {
+                      Capsule().fill(Color.accentColor)
+                    } else {
+                      Capsule().fill(.ultraThinMaterial)
+                    }
+                  }
+                  .overlay(
+                    Capsule().strokeBorder(
+                      isSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
+                      lineWidth: 0.8
+                    )
                   )
               }
               .buttonStyle(.plain)
             }
-            .padding(.vertical, 2)
-          }
-          .scrollClipDisabled()
-        }
 
-        if let line = activeLine {
-          if displayedEpisodes.isEmpty {
-            Text("未找到匹配「\(episodeFilter)」的剧集")
-              .font(.subheadline)
-              .foregroundStyle(.secondary)
-              .padding(.vertical, 20)
-          } else if useCompactEpisodeGrid {
-            LazyVGrid(
-              columns: [GridItem(.adaptive(minimum: 112, maximum: 168), spacing: 12)],
-              spacing: 12
-            ) {
-              ForEach(displayedEpisodes, id: \.originalIndex) { pair in
-                let epNum = pair.originalIndex + 1
-                let meta = store.detailEpisodeMeta[epNum]
-                let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
-                let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
-                MarcoEpisodeCompactTile(
-                  episodeNumber: epNum,
-                  episode: pair.episode,
-                  meta: meta,
-                  fallbackPoster: effectiveVideo.poster,
-                  videoTitle: effectiveVideo.title,
-                  lineName: line.name,
-                  isResumed: isResumed,
-                  isHighlighted: isHighlighted,
-                  onPlay: {
-                    let resumeMs = isResumed ? effectiveResumeMs(for: payload?.history) : 0
-                    launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
-                  },
-                  onDownload: {
-                    Task {
-                      await store.enqueueDownloads(
-                        siteKey: effectiveSiteKey,
-                        video: effectiveVideo,
-                        lineName: line.name,
-                        episodes: [(index: pair.originalIndex, episode: pair.episode)]
-                      )
-                    }
-                  }
-                )
-                .id("ep_\(pair.originalIndex)")
+            let showAllSelected = selectedEpisodeGroupIndex == -1
+            Button {
+              withAnimation(.easeInOut(duration: 0.18)) {
+                selectedEpisodeGroupIndex = -1
               }
-            }
-            .padding(.top, 4)
-          } else {
-            LazyVGrid(
-              columns: [GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 16)],
-              spacing: 16
-            ) {
-              ForEach(displayedEpisodes, id: \.originalIndex) { pair in
-                let epNum = pair.originalIndex + 1
-                let meta = store.detailEpisodeMeta[epNum]
-                let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
-                let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
-                MarcoEpisodeRichCard(
-                  episodeNumber: epNum,
-                  episode: pair.episode,
-                  meta: meta,
-                  fallbackPoster: effectiveVideo.poster,
-                  fallbackHeaders: effectiveVideo.posterHeaders,
-                  videoTitle: effectiveVideo.title,
-                  lineName: line.name,
-                  isResumed: isResumed,
-                  isHighlighted: isHighlighted,
-                  onPlay: {
-                    let resumeMs = isResumed ? effectiveResumeMs(for: payload?.history) : 0
-                    launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
-                  },
-                  onDownload: {
-                    Task {
-                      await store.enqueueDownloads(
-                        siteKey: effectiveSiteKey,
-                        video: effectiveVideo,
-                        lineName: line.name,
-                        episodes: [(index: pair.originalIndex, episode: pair.episode)]
-                      )
-                    }
+            } label: {
+              Text("全部 (\(activeLine?.episodes.count ?? 0))")
+                .font(.system(size: 12, weight: showAllSelected ? .bold : .medium, design: .rounded))
+                .foregroundStyle(showAllSelected ? Color.white : Color.secondary)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background {
+                  if showAllSelected {
+                    Capsule().fill(Color.accentColor)
+                  } else {
+                    Capsule().fill(.ultraThinMaterial)
                   }
+                }
+                .overlay(
+                  Capsule().strokeBorder(
+                    showAllSelected ? Color.white.opacity(0.28) : Color.white.opacity(0.12),
+                    lineWidth: 0.8
+                  )
                 )
-                .id("ep_\(pair.originalIndex)")
-              }
             }
-            .padding(.top, 6)
+            .buttonStyle(.plain)
           }
+          .padding(.vertical, 2)
+        }
+        .scrollClipDisabled()
+      }
+
+      if let line = activeLine {
+        if displayedEpisodes.isEmpty {
+          Text("未找到匹配「\(episodeFilter)」的剧集")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 20)
+        } else if useCompactEpisodeGrid {
+          LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 112, maximum: 168), spacing: 12)],
+            spacing: 12
+          ) {
+            ForEach(displayedEpisodes, id: \.originalIndex) { pair in
+              let epNum = pair.originalIndex + 1
+              let meta = store.detailEpisodeMeta[epNum]
+              let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
+              let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+              MarcoEpisodeCompactTile(
+                episodeNumber: epNum,
+                episode: pair.episode,
+                meta: meta,
+                fallbackPoster: effectiveVideo.poster,
+                videoTitle: effectiveVideo.title,
+                lineName: line.name,
+                isResumed: isResumed,
+                isHighlighted: isHighlighted,
+                onPlay: {
+                  let resumeMs = isResumed ? effectiveResumeMs(for: effectiveHistory) : 0
+                  launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
+                },
+                onDownload: {
+                  Task {
+                    await store.enqueueDownloads(
+                      siteKey: effectiveSiteKey,
+                      video: effectiveVideo,
+                      lineName: line.name,
+                      episodes: [(index: pair.originalIndex, episode: pair.episode)]
+                    )
+                  }
+                }
+              )
+              .id("ep_\(pair.originalIndex)")
+            }
+          }
+          .padding(.top, 4)
+        } else {
+          LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 16)],
+            spacing: 16
+          ) {
+            ForEach(displayedEpisodes, id: \.originalIndex) { pair in
+              let epNum = pair.originalIndex + 1
+              let meta = store.detailEpisodeMeta[epNum]
+              let isResumed = isResumedEpisode(line: line, originalIndex: pair.originalIndex, episode: pair.episode)
+              let isHighlighted = highlightedEpisodeOriginalIndex == pair.originalIndex
+              MarcoEpisodeRichCard(
+                episodeNumber: epNum,
+                episode: pair.episode,
+                meta: meta,
+                fallbackPoster: effectiveVideo.poster,
+                fallbackHeaders: effectiveVideo.posterHeaders,
+                videoTitle: effectiveVideo.title,
+                lineName: line.name,
+                isResumed: isResumed,
+                isHighlighted: isHighlighted,
+                onPlay: {
+                  let resumeMs = isResumed ? effectiveResumeMs(for: effectiveHistory) : 0
+                  launchPlayback(line: line, episodeIndex: pair.originalIndex, resumeMs: resumeMs)
+                },
+                onDownload: {
+                  Task {
+                    await store.enqueueDownloads(
+                      siteKey: effectiveSiteKey,
+                      video: effectiveVideo,
+                      lineName: line.name,
+                      episodes: [(index: pair.originalIndex, episode: pair.episode)]
+                    )
+                  }
+                }
+              )
+              .id("ep_\(pair.originalIndex)")
+            }
+          }
+          .padding(.top, 6)
         }
       }
     }
@@ -920,7 +1028,7 @@ struct MarcoDetailView: View {
   }
 
   private func isResumedEpisode(line: MarcoLine, originalIndex: Int, episode: MarcoEpisode) -> Bool {
-    guard let hist = payload?.history else { return false }
+    guard let hist = effectiveHistory else { return false }
     if !hist.line.isEmpty && hist.line != line.name {
       return false
     }
@@ -960,7 +1068,7 @@ struct MarcoDetailView: View {
   private func triggerPrimaryPlay() {
     let lines = effectiveVideo.lines
     guard !lines.isEmpty else { return }
-    if let hist = payload?.history {
+    if let hist = effectiveHistory {
       let lineIdx = lines.firstIndex(where: { $0.name == hist.line }) ?? max(0, min(selectedLineIndex, lines.count - 1))
       let line = lines[lineIdx]
       guard !line.episodes.isEmpty else { return }
@@ -990,6 +1098,453 @@ struct MarcoDetailView: View {
   }
 }
 
+// MARK: - Isolated Edge-to-Edge Detail Hero Backdrop Layer (0ms Instant Base + HD Crossfade + Seamless Ambient Blend)
+
+private enum MarcoDetailHeroUpperFramingAlignmentID: AlignmentID {
+  static func defaultValue(in context: ViewDimensions) -> CGFloat {
+    context.height * 0.18
+  }
+}
+
+private extension VerticalAlignment {
+  static let marcoDetailHeroUpperFraming = VerticalAlignment(MarcoDetailHeroUpperFramingAlignmentID.self)
+}
+
+private extension Alignment {
+  static let marcoDetailHeroUpperFraming = Alignment(
+    horizontal: .center,
+    vertical: .marcoDetailHeroUpperFraming
+  )
+}
+
+@MainActor
+private struct MarcoDetailHeroBackdropLayer: View {
+  let posterUrl: String
+  let posterHeaders: [String: String]
+  let title: String
+  let year: String
+  let videoId: String
+  let siteKey: String
+
+  @ObservedObject private var ambientStore = MarcoAmbientBackdropStore.shared
+  @State private var hdBackdropReady: Bool
+
+  init(
+    posterUrl: String,
+    posterHeaders: [String: String],
+    title: String,
+    year: String,
+    videoId: String,
+    siteKey: String
+  ) {
+    self.posterUrl = posterUrl
+    self.posterHeaders = posterHeaders
+    self.title = title
+    self.year = year
+    self.videoId = videoId
+    self.siteKey = siteKey
+
+    let hasHotHdBackdrop = MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: posterUrl,
+      title: title,
+      year: year,
+      preferHd: true,
+      isLandscape: true,
+      tier: .hero,
+      allowSmallerFallback: false
+    ) != nil
+    _hdBackdropReady = State(initialValue: hasHotHdBackdrop)
+  }
+
+  private var instantCachedPoster: NSImage? {
+    MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: posterUrl,
+      title: title,
+      year: year,
+      preferHd: false,
+      isLandscape: false,
+      tier: .card,
+      allowSmallerFallback: true
+    )
+  }
+
+  private var softBottomFadeMask: some View {
+    LinearGradient(
+      stops: [
+        .init(color: .black, location: 0.0),
+        .init(color: .black, location: 0.60),
+        .init(color: .black.opacity(0.84), location: 0.74),
+        .init(color: .black.opacity(0.46), location: 0.87),
+        .init(color: .black.opacity(0.14), location: 0.95),
+        .init(color: .clear, location: 1.0),
+      ],
+      startPoint: .top,
+      endPoint: .bottom
+    )
+  }
+
+  var body: some View {
+    ZStack {
+      // 1. Live ambient color atmosphere synchronized with MarcoAmbientBackdropStore
+      LinearGradient(
+        stops: [
+          .init(color: ambientStore.ambientGlowColor.opacity(0.46), location: 0.0),
+          .init(color: ambientStore.secondaryGlowColor.opacity(0.28), location: 0.52),
+          .init(color: ambientStore.highlightGlowColor.opacity(0.12), location: 0.82),
+          .init(color: .clear, location: 1.0),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+
+      // 2. Frame-0 instant cached poster soft backdrop + asynchronous HD 1920px landscape crossfade
+      ZStack {
+        if let instantPoster = instantCachedPoster {
+          Color.clear
+            .overlay {
+              Image(nsImage: instantPoster)
+                .resizable()
+                .interpolation(.medium)
+                .aspectRatio(contentMode: .fill)
+                .blur(radius: 34)
+                .scaleEffect(1.16)
+                .opacity(0.80)
+            }
+            .clipped()
+        }
+
+        MarcoPosterImageView(
+          urlString: posterUrl,
+          headers: posterHeaders,
+          title: title,
+          year: year,
+          videoId: videoId,
+          siteKey: siteKey,
+          preferHd: true,
+          isLandscape: true,
+          cornerRadius: 0,
+          alignment: .marcoDetailHeroUpperFraming,
+          smartHeroFraming: true,
+          onDominantColor: { col in
+            MarcoAmbientBackdropStore.shared.updateColor(col)
+          },
+          onImageAspectKnown: { _ in
+            if !hdBackdropReady {
+              withAnimation(.easeInOut(duration: 0.45)) {
+                hdBackdropReady = true
+              }
+            }
+          },
+          decodeTier: .hero
+        )
+        .opacity(hdBackdropReady ? 1.0 : 0.0)
+        .animation(.easeInOut(duration: 0.45), value: hdBackdropReady)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .mask(softBottomFadeMask)
+
+      // 3. Directional left-side cinema legibility scrim (also softly faded to clear at bottom)
+      LinearGradient(
+        stops: [
+          .init(color: Color.black.opacity(0.80), location: 0.0),
+          .init(color: Color.black.opacity(0.56), location: 0.36),
+          .init(color: Color.black.opacity(0.24), location: 0.68),
+          .init(color: Color.black.opacity(0.10), location: 1.0),
+        ],
+        startPoint: .leading,
+        endPoint: .trailing
+      )
+      .mask(softBottomFadeMask)
+
+      // 4. Subtle top-bar legibility scrim + soft bottom atmosphere blend (zero solid cutoff)
+      LinearGradient(
+        stops: [
+          .init(color: Color.black.opacity(0.26), location: 0.0),
+          .init(color: Color.black.opacity(0.06), location: 0.18),
+          .init(color: Color.black.opacity(0.18), location: 0.48),
+          .init(color: Color.black.opacity(0.46), location: 0.78),
+          .init(color: Color.clear, location: 1.0),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+
+      // 5. Subtle ambient tint wash binding Hero into the live 3-orb canvas below
+      LinearGradient(
+        stops: [
+          .init(color: Color.clear, location: 0.56),
+          .init(color: ambientStore.ambientGlowColor.opacity(0.16), location: 0.84),
+          .init(color: Color.clear, location: 1.0),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+    }
+    .allowsHitTesting(false)
+  }
+}
+
+// MARK: - Elevated Detail Hero Portrait Poster Card (0ms .card Cache Hit + Spatial Hover)
+
+@MainActor
+private struct MarcoDetailHeroPosterCard: View {
+  let urlString: String
+  let headers: [String: String]
+  let title: String
+  let year: String
+  let videoId: String
+  let siteKey: String
+
+  @State private var posterAccent: Color? = nil
+
+  var body: some View {
+    MarcoPosterImageView(
+      urlString: urlString,
+      headers: headers,
+      title: title,
+      year: year,
+      videoId: videoId,
+      siteKey: siteKey,
+      preferHd: false,
+      isLandscape: false,
+      cornerRadius: 16,
+      onDominantColor: { col in
+        posterAccent = col
+        MarcoAmbientBackdropStore.shared.updateColor(col)
+      },
+      decodeTier: .card
+    )
+    .frame(width: 214, height: 312)
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .strokeBorder(
+          LinearGradient(
+            colors: [Color.white.opacity(0.44), Color.white.opacity(0.12)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          ),
+          lineWidth: 1.1
+        )
+    )
+    .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
+    .marcoSpatialHoverCard(
+      cornerRadius: 16,
+      maxTilt: 5.5,
+      liftScale: 1.035,
+      liftY: -5,
+      glowColor: posterAccent
+    )
+  }
+}
+
+// MARK: - GPU-Friendly Shimmer Bar & Detail Play Lines / Episodes Shimmer Skeleton
+
+@MainActor
+struct MarcoShimmerBar: View {
+  var width: CGFloat? = nil
+  var height: CGFloat = 14
+  var cornerRadius: CGFloat = 7
+  var forceDarkTone: Bool = false
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var sweepProgress: CGFloat = -1.0
+
+  var body: some View {
+    let useDark = forceDarkTone || colorScheme == .dark
+    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    let baseFill = useDark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+    let sheenPeak = useDark ? Color.white.opacity(0.26) : Color.white.opacity(0.62)
+
+    shape
+      .fill(baseFill)
+      .overlay {
+        GeometryReader { geo in
+          let w = max(geo.size.width, 48)
+          LinearGradient(
+            stops: [
+              .init(color: .clear, location: 0.0),
+              .init(color: sheenPeak.opacity(0.42), location: 0.30),
+              .init(color: sheenPeak, location: 0.50),
+              .init(color: sheenPeak.opacity(0.42), location: 0.70),
+              .init(color: .clear, location: 1.0),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          )
+          .frame(width: w * 1.2)
+          .offset(x: sweepProgress * w * 1.45)
+        }
+      }
+      .clipShape(shape)
+      .overlay(
+        shape.strokeBorder(
+          Color.white.opacity(useDark ? 0.08 : 0.24),
+          lineWidth: 0.6
+        )
+      )
+      .frame(width: width, height: height)
+      .onAppear {
+        sweepProgress = -1.0
+        withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: false)) {
+          sweepProgress = 1.45
+        }
+      }
+  }
+}
+
+@MainActor
+struct MarcoDetailEpisodesShimmerSkeleton: View {
+  var useCompactGrid: Bool = false
+
+  @Environment(\.colorScheme) private var colorScheme
+
+  private let linePillWidths: [CGFloat] = [96, 118, 88, 108, 94]
+  private let titleWidths: [CGFloat] = [148, 174, 136, 162, 152, 168, 140, 178, 146, 160, 134, 170]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      // Play Line Tab Shimmer Capsules
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 10) {
+          ForEach(Array(linePillWidths.enumerated()), id: \.offset) { _, pillWidth in
+            MarcoShimmerBar(width: pillWidth, height: 34, cornerRadius: 17)
+          }
+        }
+        .padding(.vertical, 4)
+      }
+      .scrollClipDisabled()
+
+      if useCompactGrid {
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 112, maximum: 168), spacing: 12)],
+          spacing: 12
+        ) {
+          ForEach(0..<12, id: \.self) { _ in
+            MarcoShimmerBar(height: 46, cornerRadius: 12)
+          }
+        }
+        .padding(.top, 4)
+      } else {
+        LazyVGrid(
+          columns: [GridItem(.adaptive(minimum: 320, maximum: 460), spacing: 16)],
+          spacing: 16
+        ) {
+          ForEach(0..<12, id: \.self) { idx in
+            HStack(spacing: 14) {
+              MarcoShimmerBar(width: 140, height: 84, cornerRadius: 10)
+
+              VStack(alignment: .leading, spacing: 9) {
+                MarcoShimmerBar(
+                  width: titleWidths[idx % titleWidths.count],
+                  height: 14,
+                  cornerRadius: 6
+                )
+                MarcoShimmerBar(height: 11, cornerRadius: 5)
+                MarcoShimmerBar(width: 118, height: 11, cornerRadius: 5)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(12)
+            .background(
+              RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .opacity(colorScheme == .dark ? 0.56 : 0.72)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.10 : 0.28), lineWidth: 0.8)
+            )
+          }
+        }
+        .padding(.top, 6)
+      }
+    }
+  }
+}
+
+// MARK: - Inline Error Recovery Card (Preserves Immersive Hero Above)
+
+@MainActor
+private struct MarcoDetailErrorRecoveryCard: View {
+  let errorMessage: String
+  let canCrossSearch: Bool
+  let onRetry: () -> Void
+  let onCrossSourceSearch: () -> Void
+
+  var body: some View {
+    HStack {
+      Spacer()
+      VStack(spacing: 16) {
+        ZStack {
+          Circle()
+            .fill(Color.orange.opacity(0.14))
+            .frame(width: 58, height: 58)
+            .overlay(Circle().strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.9))
+          Image(systemName: "exclamationmark.triangle")
+            .font(.system(size: 24, weight: .medium))
+            .foregroundStyle(Color.orange)
+        }
+
+        VStack(spacing: 6) {
+          Text("解析播放线路失败")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.primary)
+          Text(errorMessage)
+            .font(.system(size: 13))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 440)
+        }
+
+        HStack(spacing: 10) {
+          Button(action: onRetry) {
+            HStack(spacing: 6) {
+              Image(systemName: "arrow.clockwise")
+                .font(.system(size: 12, weight: .bold))
+              Text("重新加载")
+                .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 20)
+            .frame(height: 36)
+            .background(Color.white, in: Capsule())
+          }
+          .buttonStyle(.plain)
+
+          if canCrossSearch {
+            Button(action: onCrossSourceSearch) {
+              HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                  .font(.system(size: 12, weight: .semibold))
+                Text("跨源搜索其他片源")
+                  .font(.system(size: 13, weight: .semibold))
+              }
+              .foregroundStyle(.primary)
+              .padding(.horizontal, 18)
+              .frame(height: 36)
+              .background(.ultraThinMaterial, in: Capsule())
+              .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.85))
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.top, 2)
+      }
+      .padding(.horizontal, 32)
+      .padding(.vertical, 30)
+      .frame(maxWidth: 560)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+          .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.9)
+      )
+      .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+      Spacer()
+    }
+    .padding(.vertical, 16)
+  }
+}
+
 @MainActor
 private struct MarcoDetailGlassActionPill: View {
   let symbol: String
@@ -1011,11 +1566,11 @@ private struct MarcoDetailGlassActionPill: View {
           .foregroundStyle(.white)
       }
       .padding(.horizontal, 15)
-      .frame(height: 42)
+      .frame(height: 44)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
-          .strokeBorder(Color.white.opacity(isHovered ? 0.40 : 0.20), lineWidth: 0.9)
+          .strokeBorder(Color.white.opacity(isHovered ? 0.42 : 0.22), lineWidth: 0.9)
       )
       .opacity(disabled ? 0.45 : 1.0)
       .scaleEffect(isHovered && !disabled ? 1.03 : 1.0)
@@ -1082,7 +1637,8 @@ private struct MarcoEpisodeRichCard: View {
           headers: stillUrl == fallbackPoster ? fallbackHeaders : [:],
           title: videoTitle,
           isLandscape: true,
-          cornerRadius: 10
+          cornerRadius: 10,
+          decodeTier: .landscape
         )
         .frame(width: 140, height: 84)
 
@@ -1204,20 +1760,25 @@ private struct MarcoEpisodeRichCard: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(12)
-    .background(
-      RoundedRectangle(cornerRadius: 15, style: .continuous)
-        .fill(
-          colorScheme == .dark
-            ? Color.white.opacity(isHovered || isHighlighted ? 0.105 : 0.06)
-            : Color.black.opacity(isHovered || isHighlighted ? 0.08 : 0.04)
-        )
-    )
+    .background {
+      ZStack {
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+          .fill(.ultraThinMaterial)
+          .opacity(colorScheme == .dark ? (isHovered || isHighlighted ? 0.86 : 0.64) : (isHovered || isHighlighted ? 0.92 : 0.78))
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered || isHighlighted ? 0.08 : 0.03)
+              : Color.white.opacity(isHovered || isHighlighted ? 0.24 : 0.12)
+          )
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 15, style: .continuous)
         .strokeBorder(
           isHighlighted
             ? Color.accentColor
-            : (isResumed ? Color.cyan.opacity(0.65) : Color.white.opacity(isHovered ? 0.34 : 0.11)),
+            : (isResumed ? Color.cyan.opacity(0.68) : Color.white.opacity(isHovered ? 0.36 : 0.14)),
           lineWidth: isHighlighted ? 1.6 : (isHovered || isResumed ? 1.1 : 0.8)
         )
     )
@@ -1319,20 +1880,25 @@ private struct MarcoEpisodeCompactTile: View {
     }
     .padding(.horizontal, 12)
     .frame(height: 46)
-    .background(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .fill(
-          colorScheme == .dark
-            ? Color.white.opacity(isHovered || isHighlighted ? 0.11 : 0.06)
-            : Color.black.opacity(isHovered || isHighlighted ? 0.08 : 0.04)
-        )
-    )
+    .background {
+      ZStack {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(.ultraThinMaterial)
+          .opacity(colorScheme == .dark ? (isHovered || isHighlighted ? 0.86 : 0.64) : (isHovered || isHighlighted ? 0.92 : 0.78))
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered || isHighlighted ? 0.08 : 0.03)
+              : Color.white.opacity(isHovered || isHighlighted ? 0.22 : 0.10)
+          )
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 12, style: .continuous)
         .strokeBorder(
           isHighlighted
             ? Color.accentColor
-            : (isResumed ? Color.cyan.opacity(0.65) : Color.white.opacity(isHovered ? 0.34 : 0.11)),
+            : (isResumed ? Color.cyan.opacity(0.68) : Color.white.opacity(isHovered ? 0.36 : 0.14)),
           lineWidth: isHighlighted ? 1.5 : 0.9
         )
     )
@@ -1370,7 +1936,8 @@ private struct MarcoEpisodeMiniPreviewPopover: View {
           headers: stillHeaders,
           title: videoTitle,
           isLandscape: true,
-          cornerRadius: 12
+          cornerRadius: 12,
+          decodeTier: .landscape
         )
         .frame(height: 186)
 
@@ -1980,7 +2547,7 @@ struct MarcoFavoritesView: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 12)
+          .padding(.top, 20)
           .padding(.bottom, 42)
         }
       }
@@ -1995,6 +2562,7 @@ private struct MarcoFavoriteCardView: View {
   let favorite: MarcoFavorite
 
   @State private var isHovered = false
+  @State private var cachedAccent: Color? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -2004,7 +2572,14 @@ private struct MarcoFavoriteCardView: View {
           title: favorite.title,
           videoId: favorite.videoId,
           siteKey: favorite.site,
-          cornerRadius: MarcoCinemaMetrics.posterCornerRadius
+          cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
+          onDominantColor: { detected in
+            cachedAccent = detected
+            if isHovered {
+              MarcoAmbientBackdropStore.shared.updateColor(detected)
+            }
+          },
+          decodeTier: .card
         )
 
         LinearGradient(
@@ -2050,24 +2625,39 @@ private struct MarcoFavoriteCardView: View {
         .allowsHitTesting(false)
       }
       .aspectRatio(0.70, contentMode: .fit)
-      .overlay(
-        RoundedRectangle(cornerRadius: MarcoCinemaMetrics.posterCornerRadius, style: .continuous)
-          .strokeBorder(
-            Color.white.opacity(isHovered ? 0.38 : 0.12),
-            lineWidth: isHovered ? 1.15 : 0.8
+      .marcoSpatialHoverCard(
+        cornerRadius: MarcoCinemaMetrics.posterCornerRadius,
+        maxTilt: 7.0,
+        liftScale: 1.055,
+        liftY: -7,
+        glowColor: cachedAccent
+      ) { hovering in
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
+          isHovered = hovering
+        }
+        if hovering {
+          if cachedAccent == nil,
+             let cachedNS = MarcoPosterImageCache.shared.cachedDominantColor(
+               siteKey: favorite.site,
+               videoId: favorite.videoId,
+               title: favorite.title,
+               rawUrl: favorite.poster
+             ) {
+            cachedAccent = Color(nsColor: cachedNS)
+          }
+          MarcoAmbientBackdropStore.shared.focusPoster(
+            siteKey: favorite.site,
+            videoId: favorite.videoId,
+            title: favorite.title,
+            rawUrl: favorite.poster
           )
-      )
-      .shadow(
-        color: .black.opacity(isHovered ? 0.44 : 0.22),
-        radius: isHovered ? 18 : 7,
-        y: isHovered ? 11 : 4
-      )
-      .scaleEffect(isHovered ? 1.048 : 1.0)
-      .offset(y: isHovered ? -6 : 0)
+        }
+      }
 
       VStack(alignment: .leading, spacing: 3) {
         Text(favorite.title.isEmpty ? "未命名影片" : favorite.title)
           .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.92))
           .lineLimit(1)
         let dateStr = MarcoDateFormatterHelper.formatTimestamp(favorite.updated)
         if !dateStr.isEmpty {
@@ -2078,17 +2668,10 @@ private struct MarcoFavoriteCardView: View {
         }
       }
       .padding(.horizontal, 2)
+      .offset(y: isHovered ? -2 : 0)
     }
-    .zIndex(isHovered ? 25 : 0)
+    .zIndex(isHovered ? 30 : 0)
     .contentShape(Rectangle())
-    .onHover { hovering in
-      withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-        isHovered = hovering
-      }
-      if hovering {
-        store.updateAmbientGlowFromPoster(urlString: favorite.poster, title: favorite.title)
-      }
-    }
     .onTapGesture {
       store.openDetailFromFavorite(favorite)
     }
@@ -2266,7 +2849,9 @@ private struct MarcoHistoryRowView: View {
   let onResume: () -> Void
   let onDelete: () -> Void
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
+  @State private var cachedAccent: Color? = nil
 
   var body: some View {
     HStack(spacing: 16) {
@@ -2275,12 +2860,22 @@ private struct MarcoHistoryRowView: View {
         title: item.title,
         videoId: item.videoId,
         siteKey: item.site,
-        cornerRadius: 10
+        cornerRadius: 10,
+        onDominantColor: { detected in
+          cachedAccent = detected
+          if isHovered {
+            MarcoAmbientBackdropStore.shared.updateColor(detected)
+          }
+        },
+        decodeTier: .card
       )
       .frame(width: 62, height: 88)
-      .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+      .marcoSpatialHoverCard(
+        cornerRadius: 10,
+        maxTilt: 6.0,
+        liftScale: 1.06,
+        liftY: -3,
+        glowColor: cachedAccent
       )
 
       VStack(alignment: .leading, spacing: 6) {
@@ -2361,23 +2956,53 @@ private struct MarcoHistoryRowView: View {
       .help("删除此条观看记录")
     }
     .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(Color.primary.opacity(isHovered ? 0.10 : 0.055))
-    )
+    .background {
+      ZStack {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(.ultraThinMaterial)
+          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered ? 0.08 : 0.03)
+              : Color.white.opacity(isHovered ? 0.24 : 0.10)
+          )
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.30 : 0.10),
+          Color.white.opacity(isHovered ? 0.34 : 0.14),
           lineWidth: isHovered ? 1.05 : 0.8
         )
     )
-    .shadow(color: .black.opacity(isHovered ? 0.22 : 0.08), radius: isHovered ? 12 : 4, y: isHovered ? 6 : 2)
+    .shadow(
+      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.24 : 0.08),
+      radius: isHovered ? 14 : 4,
+      y: isHovered ? 6 : 2
+    )
     .offset(y: isHovered ? -2 : 0)
     .contentShape(Rectangle())
     .onHover { hovering in
       withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
         isHovered = hovering
+      }
+      if hovering {
+        if cachedAccent == nil,
+           let cachedNS = MarcoPosterImageCache.shared.cachedDominantColor(
+             siteKey: item.site,
+             videoId: item.videoId,
+             title: item.title,
+             rawUrl: item.poster
+           ) {
+          cachedAccent = Color(nsColor: cachedNS)
+        }
+        MarcoAmbientBackdropStore.shared.focusPoster(
+          siteKey: item.site,
+          videoId: item.videoId,
+          title: item.title,
+          rawUrl: item.poster
+        )
       }
     }
     .onTapGesture {
@@ -2504,7 +3129,9 @@ private struct MarcoDownloadTaskRow: View {
   @ObservedObject var store: MarcoAppStore
   let task: MarcoDownloadTask
 
+  @Environment(\.colorScheme) private var colorScheme
   @State private var isHovered = false
+  @State private var cachedAccent: Color? = nil
 
   private var statusTint: Color {
     switch task.status {
@@ -2523,12 +3150,22 @@ private struct MarcoDownloadTaskRow: View {
         title: task.title,
         videoId: task.videoId,
         siteKey: task.siteKey,
-        cornerRadius: 10
+        cornerRadius: 10,
+        onDominantColor: { detected in
+          cachedAccent = detected
+          if isHovered {
+            MarcoAmbientBackdropStore.shared.updateColor(detected)
+          }
+        },
+        decodeTier: .card
       )
       .frame(width: 58, height: 82)
-      .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-          .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+      .marcoSpatialHoverCard(
+        cornerRadius: 10,
+        maxTilt: 5.5,
+        liftScale: 1.05,
+        liftY: -2,
+        glowColor: cachedAccent
       )
 
       VStack(alignment: .leading, spacing: 6) {
@@ -2655,15 +3292,38 @@ private struct MarcoDownloadTaskRow: View {
       }
     }
     .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(Color.primary.opacity(isHovered ? 0.10 : 0.055))
-    )
+    .background {
+      ZStack {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(.ultraThinMaterial)
+          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered ? 0.08 : 0.03)
+              : Color.white.opacity(isHovered ? 0.24 : 0.10)
+          )
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.10), lineWidth: 0.85)
+        .strokeBorder(Color.white.opacity(isHovered ? 0.34 : 0.14), lineWidth: 0.85)
     )
-    .onHover { isHovered = $0 }
+    .shadow(color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.20 : 0.06), radius: isHovered ? 12 : 4, y: isHovered ? 5 : 2)
+    .offset(y: isHovered ? -1.5 : 0)
+    .onHover { hovering in
+      withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+        isHovered = hovering
+      }
+      if hovering {
+        MarcoAmbientBackdropStore.shared.focusPoster(
+          siteKey: task.siteKey,
+          videoId: task.videoId,
+          title: task.title,
+          rawUrl: task.poster
+        )
+      }
+    }
   }
 
   private func playOfflineTask() {
@@ -3122,37 +3782,41 @@ struct MarcoCloudDriveTileCard: View {
         }
       }
       .padding(14)
-      .background(
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .fill(
-            colorScheme == .dark
-              ? Color.white.opacity(isHovered ? 0.105 : 0.06)
-              : Color.black.opacity(isHovered ? 0.08 : 0.04)
-          )
-      )
+      .background {
+        ZStack {
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .opacity(colorScheme == .dark ? (isHovered ? 0.86 : 0.66) : (isHovered ? 0.92 : 0.78))
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(
+              status.loggedIn
+                ? meta.accent.opacity(isHovered ? 0.12 : 0.06)
+                : (colorScheme == .dark ? Color.white.opacity(isHovered ? 0.06 : 0.025) : Color.white.opacity(isHovered ? 0.24 : 0.12))
+            )
+        }
+      }
       .overlay(
         RoundedRectangle(cornerRadius: 16, style: .continuous)
           .strokeBorder(
             status.loggedIn
-              ? meta.accent.opacity(isHovered ? 0.65 : 0.36)
-              : Color.white.opacity(isHovered ? 0.32 : 0.11),
+              ? meta.accent.opacity(isHovered ? 0.68 : 0.36)
+              : Color.white.opacity(isHovered ? 0.34 : 0.14),
             lineWidth: isHovered ? 1.15 : 0.85
           )
       )
-      .shadow(
-        color: (status.loggedIn ? meta.accent : Color.black).opacity(isHovered ? 0.22 : 0.08),
-        radius: isHovered ? 14 : 5,
-        y: isHovered ? 7 : 2
-      )
-      .scaleEffect(isHovered ? 1.022 : 1.0)
-      .offset(y: isHovered ? -3 : 0)
-    }
-    .buttonStyle(.plain)
-    .onHover { hovering in
-      withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
-        isHovered = hovering
+      .marcoSpatialHoverCard(
+        cornerRadius: 16,
+        maxTilt: 4.5,
+        liftScale: 1.028,
+        liftY: -4,
+        glowColor: status.loggedIn ? meta.accent : nil
+      ) { hovering in
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.80)) {
+          isHovered = hovering
+        }
       }
     }
+    .buttonStyle(.plain)
   }
 }
 
@@ -3218,18 +3882,23 @@ private struct MarcoQuarkFileRow: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 11)
-    .background(
-      RoundedRectangle(cornerRadius: 14, style: .continuous)
-        .fill(
-          colorScheme == .dark
-            ? Color.white.opacity(isHovered ? 0.10 : 0.055)
-            : Color.black.opacity(isHovered ? 0.08 : 0.04)
-        )
-    )
+    .background {
+      ZStack {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(.ultraThinMaterial)
+          .opacity(colorScheme == .dark ? (isHovered ? 0.84 : 0.62) : (isHovered ? 0.90 : 0.76))
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .fill(
+            colorScheme == .dark
+              ? Color.white.opacity(isHovered ? 0.07 : 0.025)
+              : Color.white.opacity(isHovered ? 0.22 : 0.10)
+          )
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 14, style: .continuous)
         .strokeBorder(
-          Color.white.opacity(isHovered ? 0.30 : 0.10),
+          Color.white.opacity(isHovered ? 0.32 : 0.12),
           lineWidth: isHovered ? 1.0 : 0.8
         )
     )

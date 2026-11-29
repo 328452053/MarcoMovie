@@ -69,6 +69,11 @@ typedef MacosPosterBytesResolver = Future<Uint8List?> Function({
   required bool preferHd,
   required bool isLandscape,
 });
+typedef MacosDetailEnricher = Future<Map<String, dynamic>?> Function({
+  required CmsSite site,
+  required CmsVideo video,
+  required bool Function() isCancelled,
+});
 
 class _RpcException implements Exception {
   final String code;
@@ -154,6 +159,7 @@ class MacosHeadlessCoreBridge {
   final MacosDownloadsDirResolver? _downloadsDirResolver;
   final MacosRevealInFinderFn? _revealInFinderFn;
   final MacosPosterBytesResolver? _posterBytesResolver;
+  final MacosDetailEnricher? _detailEnricher;
   final http.Client? _updateHttpClient;
   final Duration downloadEventThrottle;
 
@@ -178,6 +184,7 @@ class MacosHeadlessCoreBridge {
 
   Timer? _downloadThrottleTimer;
   bool _downloadEmitPending = false;
+  int _detailEnrichGeneration = 0;
 
   final Map<String, _PlaybackLeaseBundle> _activeLeases = {};
   final Map<String, Completer<void>> _inFlightResolutions = {};
@@ -186,6 +193,7 @@ class MacosHeadlessCoreBridge {
       _activeSearches = {};
   final Map<String, Completer<void>> _activeLiveProbes = {};
   final Map<String, NetdiskQrSession> _activeQrSessions = {};
+  final Set<Completer<void>> _activePlayableDetailCancels = {};
   final Map<String, String> _danmuEpisodeIdToBound = {};
   final Map<String, Map<String, String>> _embyHeaderCache = {};
   final Map<String, _CachedPrebufferedEpisode> _prebufferedEpisodeCache = {};
@@ -207,6 +215,7 @@ class MacosHeadlessCoreBridge {
     MacosDownloadsDirResolver? downloadsDirResolver,
     MacosRevealInFinderFn? revealInFinderFn,
     MacosPosterBytesResolver? posterBytesResolver,
+    MacosDetailEnricher? detailEnricher,
     http.Client? updateHttpClient,
     this.downloadEventThrottle = const Duration(milliseconds: 400),
   })  : _prefs = prefs,
@@ -223,6 +232,7 @@ class MacosHeadlessCoreBridge {
         _downloadsDirResolver = downloadsDirResolver,
         _revealInFinderFn = revealInFinderFn,
         _posterBytesResolver = posterBytesResolver,
+        _detailEnricher = detailEnricher,
         _updateHttpClient = updateHttpClient {
     _netdiskService =
         netdiskService ?? NetdiskService(quarkAccounts: storage.quarkAccounts);
@@ -259,6 +269,7 @@ class MacosHeadlessCoreBridge {
     MacosDownloadsDirResolver? downloadsDirResolver,
     MacosRevealInFinderFn? revealInFinderFn,
     MacosPosterBytesResolver? posterBytesResolver,
+    MacosDetailEnricher? detailEnricher,
     http.Client? updateHttpClient,
     Duration downloadEventThrottle = const Duration(milliseconds: 400),
     bool bindChannel = true,
@@ -283,6 +294,7 @@ class MacosHeadlessCoreBridge {
       downloadsDirResolver: downloadsDirResolver,
       revealInFinderFn: revealInFinderFn,
       posterBytesResolver: posterBytesResolver,
+      detailEnricher: detailEnricher,
       updateHttpClient: updateHttpClient,
       downloadEventThrottle: downloadEventThrottle,
     );
@@ -624,6 +636,11 @@ class MacosHeadlessCoreBridge {
         return _rpcFetchCuratedModules(args);
       case 'fetchDetail':
         return _rpcFetchDetail(args);
+      case 'resolvePlayableDetail':
+        return _rpcFetchDetail(<String, dynamic>{
+          ...args,
+          'resolveCurated': _bool(args, 'resolveCurated', true),
+        });
       case 'searchStart':
         return _rpcSearchStart(args);
       case 'searchCancel':
@@ -831,6 +848,12 @@ class MacosHeadlessCoreBridge {
     }
     _activePrebufferCancel = null;
     _prebufferedEpisodeCache.clear();
+
+    _detailEnrichGeneration++;
+    for (final abort in _activePlayableDetailCancels.toList()) {
+      if (!abort.isCompleted) abort.complete();
+    }
+    _activePlayableDetailCancels.clear();
 
     for (final inFlight in _inFlightResolutions.values) {
       if (!inFlight.isCompleted) inFlight.complete();
@@ -1528,6 +1551,519 @@ class MacosHeadlessCoreBridge {
     return <String, dynamic>{'modules': modules};
   }
 
+  static final RegExp _titleNormStripPattern = RegExp(
+    r'[\s·:：,，.。!！?？\-_—()（）\[\]【】《》]+',
+  );
+
+  static String _normalizeTitleForMatch(String raw) =>
+      raw.trim().toLowerCase().replaceAll(_titleNormStripPattern, '');
+
+  static bool _hasPlayableRoutes(CmsVideo video) {
+    return video.lines.any(
+      (l) => l.episodes.any(
+        (e) => e.isDirectPlayable || e.needsSourceResolution,
+      ),
+    );
+  }
+
+  static CmsVideo _mergeResolvedVideo(CmsVideo video, CmsVideo fallback) {
+    return CmsVideo(
+      id: video.id,
+      title: video.title.isNotEmpty ? video.title : fallback.title,
+      poster: video.poster.isNotEmpty ? video.poster : fallback.poster,
+      remarks: video.remarks.isNotEmpty ? video.remarks : fallback.remarks,
+      year: video.year.isNotEmpty ? video.year : fallback.year,
+      area: video.area.isNotEmpty ? video.area : fallback.area,
+      actor: video.actor.isNotEmpty ? video.actor : fallback.actor,
+      description: video.description.isNotEmpty
+          ? video.description
+          : fallback.description,
+      tag: video.tag.isNotEmpty ? video.tag : fallback.tag,
+      doubanScore: video.doubanScore ?? fallback.doubanScore,
+      rtScore: video.rtScore ?? fallback.rtScore,
+      lines: video.lines,
+      sourceWarnings: video.sourceWarnings,
+    );
+  }
+
+  /// Races candidate sources concurrently and returns immediately on the first
+  /// high-confidence (exact or normalized title) match with valid play routes,
+  /// canceling all slower stragglers instead of waiting for slow sources to time out.
+  Future<(CmsSite, CmsVideo)> _resolvePlayableDetailFast(
+    CmsSite source,
+    CmsVideo item,
+    List<CmsSite> candidates, {
+    Duration perSiteTimeout = const Duration(seconds: 6),
+    Duration fuzzyGraceWindow = const Duration(milliseconds: 350),
+  }) async {
+    final isCuratedSource = CuratedDiscoveryService.isCuratedSite(source) ||
+        source.api.trim().isEmpty;
+
+    if (!isCuratedSource && !CspBridge.isDoubanSite(source)) {
+      return client.playableDetail(source, item, candidates);
+    }
+
+    var detail = item;
+    if (CspBridge.isDoubanSite(source) && detail.title.trim().isEmpty) {
+      try {
+        detail = await client.fetchDetail(source, item);
+      } catch (_) {}
+    }
+
+    final queryTitle = CspBridge.searchTitleForVideo(detail);
+    if (queryTitle.isEmpty) {
+      return (source, detail);
+    }
+    final normTitle = _normalizeTitleForMatch(queryTitle);
+
+    final filtered = candidates
+        .where(
+          (s) =>
+              s.key != source.key &&
+              (isCuratedSource ||
+                  s.isEffectivelyPrivate == source.isEffectivelyPrivate) &&
+              s.searchable &&
+              s.canBrowse &&
+              !CspBridge.isDoubanSite(s) &&
+              !CspBridge.isMyDriveSite(s),
+        )
+        .toList(growable: false);
+
+    int sitePriority(CmsSite s) {
+      if (CspBridge.isBiliSite(s) ||
+          CspBridge.isFirstAidSite(s) ||
+          CspBridge.isTuxiaobeiSite(s)) {
+        return 2;
+      }
+      if (CspBridge.isNetdiskSite(s) || CspBridge.usesWoggNetdiskAdapter(s)) {
+        return 1;
+      }
+      return 0;
+    }
+
+    final indexed = filtered.indexed.toList()
+      ..sort((a, b) {
+        final cmp = sitePriority(a.$2).compareTo(sitePriority(b.$2));
+        return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+      });
+    final sites = indexed.map((e) => e.$2).take(16).toList(growable: false);
+    if (sites.isEmpty) {
+      if (isCuratedSource) {
+        return (
+          source,
+          CmsVideo(
+            id: detail.id,
+            title: detail.title,
+            poster: detail.poster,
+            remarks: detail.remarks,
+            year: detail.year,
+            area: detail.area,
+            actor: detail.actor,
+            description: detail.description,
+            tag: detail.tag,
+            doubanScore: detail.doubanScore,
+            rtScore: detail.rtScore,
+            lines: const [],
+            sourceWarnings: [
+              '当前尚未添加可搜索的片源，无法拉取《${detail.title}》的播放线路；请先点击右上角「+」导入片源或多仓订阅。',
+            ],
+          ),
+        );
+      }
+      return (source, detail);
+    }
+
+    bool yearCompatible(String candYear) =>
+        detail.year.isEmpty || candYear.isEmpty || candYear == detail.year;
+
+    bool isHighConfidenceTitle(String candidateTitle) {
+      final trimmed = candidateTitle.trim();
+      if (trimmed == queryTitle) return true;
+      return normTitle.isNotEmpty && _normalizeTitleForMatch(trimmed) == normTitle;
+    }
+
+    const maxConcurrency = 8;
+    final winner = Completer<(CmsSite, CmsVideo)?>();
+    final activeAborts = <Completer<void>>{};
+    ({CmsSite site, CmsVideo video, int score})? bestFuzzy;
+    Timer? fuzzyTimer;
+    var nextIndex = 0;
+    var inFlight = 0;
+
+    void cancelAllActive() {
+      fuzzyTimer?.cancel();
+      fuzzyTimer = null;
+      for (final abort in activeAborts.toList()) {
+        if (!abort.isCompleted) abort.complete();
+        _activePlayableDetailCancels.remove(abort);
+      }
+      activeAborts.clear();
+    }
+
+    void finishWith((CmsSite, CmsVideo)? result) {
+      if (!winner.isCompleted) {
+        winner.complete(result);
+      }
+      cancelAllActive();
+    }
+
+    void recordFuzzyCandidate(CmsSite site, CmsVideo video, int score) {
+      if (winner.isCompleted) return;
+      if (bestFuzzy == null || score > bestFuzzy!.score) {
+        bestFuzzy = (site: site, video: video, score: score);
+      }
+      fuzzyTimer ??= Timer(fuzzyGraceWindow, () {
+        if (!winner.isCompleted && bestFuzzy != null) {
+          finishWith((bestFuzzy!.site, bestFuzzy!.video));
+        }
+      });
+    }
+
+    Future<void> raceSite(CmsSite site, Completer<void> siteAbort) async {
+      try {
+        await client.runSourceOperation<void>(
+          () async {
+            if (winner.isCompleted || siteAbort.isCompleted || _disposed) return;
+            final listing = await client.fetchSearch(site, queryTitle);
+            if (winner.isCompleted || siteAbort.isCompleted || _disposed) return;
+
+            final highCandidates = <CmsVideo>[];
+            final fuzzyCandidates = <({CmsVideo video, int score})>[];
+
+            for (final v in listing.videos) {
+              if (!yearCompatible(v.year)) continue;
+              if (isHighConfidenceTitle(v.title)) {
+                highCandidates.add(v);
+              } else if (isCuratedSource) {
+                final score =
+                    CuratedDiscoveryService.titleMatchScore(queryTitle, v.title);
+                if (score >= 60) {
+                  fuzzyCandidates.add((video: v, score: score));
+                }
+              }
+            }
+
+            // Fast-path: inline playable routes on an exact/normalized search hit.
+            for (final found in highCandidates) {
+              if (_hasPlayableRoutes(found)) {
+                finishWith((site, _mergeResolvedVideo(found, detail)));
+                return;
+              }
+            }
+
+            // Concurrently fetch details for top high-confidence candidates so
+            // the first valid playable route wins immediately.
+            if (highCandidates.isNotEmpty) {
+              final probeDone = Completer<void>();
+              var pending = highCandidates.take(3).length;
+              for (final found in highCandidates.take(3)) {
+                unawaited(
+                  client.fetchDetail(site, found).then((video) {
+                    if (winner.isCompleted || siteAbort.isCompleted || _disposed) {
+                      return;
+                    }
+                    if (!yearCompatible(video.year)) return;
+                    if (isHighConfidenceTitle(video.title) &&
+                        _hasPlayableRoutes(video)) {
+                      finishWith((site, _mergeResolvedVideo(video, detail)));
+                    }
+                  }).catchError((Object _) {}).whenComplete(() {
+                    pending--;
+                    if ((pending <= 0 || winner.isCompleted) &&
+                        !probeDone.isCompleted) {
+                      probeDone.complete();
+                    }
+                  }),
+                );
+              }
+              await Future.any<void>([
+                probeDone.future,
+                winner.future.then((_) {}),
+                siteAbort.future,
+              ]);
+              if (winner.isCompleted || siteAbort.isCompleted || _disposed) {
+                return;
+              }
+            }
+
+            // Fallback fuzzy tier (curated discovery only) — allows exact matches
+            // from slightly slower sources a short grace window to overtake.
+            if (fuzzyCandidates.isNotEmpty) {
+              fuzzyCandidates.sort((a, b) => b.score.compareTo(a.score));
+              final topFuzzy = fuzzyCandidates.take(2).toList(growable: false);
+              final fuzzyProbeDone = Completer<void>();
+              var pending = topFuzzy.length;
+              for (final entry in topFuzzy) {
+                unawaited(
+                  client.fetchDetail(site, entry.video).then((video) {
+                    if (winner.isCompleted || siteAbort.isCompleted || _disposed) {
+                      return;
+                    }
+                    if (!yearCompatible(video.year)) return;
+                    final score = CuratedDiscoveryService.titleMatchScore(
+                      queryTitle,
+                      video.title,
+                    );
+                    if (score >= 60 && _hasPlayableRoutes(video)) {
+                      final merged = _mergeResolvedVideo(video, detail);
+                      if (isHighConfidenceTitle(video.title)) {
+                        finishWith((site, merged));
+                      } else {
+                        recordFuzzyCandidate(site, merged, score);
+                      }
+                    }
+                  }).catchError((Object _) {}).whenComplete(() {
+                    pending--;
+                    if ((pending <= 0 || winner.isCompleted) &&
+                        !fuzzyProbeDone.isCompleted) {
+                      fuzzyProbeDone.complete();
+                    }
+                  }),
+                );
+              }
+              await Future.any<void>([
+                fuzzyProbeDone.future,
+                winner.future.then((_) {}),
+                siteAbort.future,
+              ]);
+            }
+          },
+          cancellation: siteAbort,
+        );
+      } catch (_) {
+        // Individual source failures or aborts must never derail competing sources.
+      }
+    }
+
+    void pump() {
+      if (winner.isCompleted || _disposed) return;
+      while (!winner.isCompleted &&
+          !_disposed &&
+          inFlight < maxConcurrency &&
+          nextIndex < sites.length) {
+        final candidateSite = sites[nextIndex++];
+        inFlight++;
+        final siteAbort = Completer<void>();
+        activeAborts.add(siteAbort);
+        _activePlayableDetailCancels.add(siteAbort);
+        unawaited(
+          raceSite(candidateSite, siteAbort)
+              .timeout(perSiteTimeout, onTimeout: () {
+            if (!siteAbort.isCompleted) siteAbort.complete();
+          }).catchError((Object _) {}).whenComplete(() {
+            if (!siteAbort.isCompleted) siteAbort.complete();
+            activeAborts.remove(siteAbort);
+            _activePlayableDetailCancels.remove(siteAbort);
+            inFlight--;
+            if (winner.isCompleted) return;
+            if (nextIndex < sites.length && !_disposed) {
+              pump();
+            } else if (inFlight <= 0 && !winner.isCompleted) {
+              if (bestFuzzy != null) {
+                finishWith((bestFuzzy!.site, bestFuzzy!.video));
+              } else {
+                finishWith(null);
+              }
+            }
+          }),
+        );
+      }
+    }
+
+    try {
+      pump();
+      final matched = await winner.future;
+      if (matched != null) return matched;
+      if (isCuratedSource) {
+        return (
+          source,
+          CmsVideo(
+            id: detail.id,
+            title: detail.title,
+            poster: detail.poster,
+            remarks: detail.remarks,
+            year: detail.year,
+            area: detail.area,
+            actor: detail.actor,
+            description: detail.description,
+            tag: detail.tag,
+            doubanScore: detail.doubanScore,
+            rtScore: detail.rtScore,
+            lines: const [],
+            sourceWarnings: [
+              '已在已添加的 ${sites.length} 个片源中搜索，暂未找到《${detail.title}》的可用播放线路；可点击上方「跨源搜索」或切换多仓子仓后重试。',
+            ],
+          ),
+        );
+      }
+      return (source, detail);
+    } finally {
+      cancelAllActive();
+    }
+  }
+
+  Future<void> _enrichDetailInBackground({
+    required int generation,
+    required CmsSite site,
+    required CmsVideo video,
+    required List<String> baseBadges,
+  }) async {
+    bool isCancelled() => _disposed || generation != _detailEnrichGeneration;
+    if (isCancelled()) return;
+
+    try {
+      if (_detailEnricher != null) {
+        final custom = await _detailEnricher(
+          site: site,
+          video: video,
+          isCancelled: isCancelled,
+        );
+        if (isCancelled() || custom == null || custom.isEmpty) return;
+        emitEvent('detailEnriched', <String, dynamic>{
+          'siteKey': site.key,
+          'videoId': video.id,
+          'title': video.title,
+          ...custom,
+        });
+        return;
+      }
+
+      final title = video.title.trim();
+      final year = video.year.trim();
+      final actorRaw = video.actor.trim();
+      if (title.isEmpty && actorRaw.isEmpty) return;
+
+      List<Map<String, dynamic>>? castPayload;
+      List<Map<String, dynamic>>? episodesPayload;
+      List<String>? stillsPayload;
+      final extraBadgeSources = <String?>[];
+
+      await Future.wait<void>([
+        if (actorRaw.isNotEmpty)
+          () async {
+            try {
+              final members = await CastAvatarService.resolveCast(
+                title: title,
+                actorRaw: actorRaw,
+                year: year,
+              ).timeout(const Duration(seconds: 6));
+              if (!isCancelled() && members.isNotEmpty) {
+                castPayload = [
+                  for (final m in members)
+                    <String, dynamic>{
+                      'name': m.name,
+                      'role': m.role,
+                      'avatarUrl': m.avatarUrl,
+                    },
+                ];
+              }
+            } catch (_) {}
+          }(),
+        if (title.isNotEmpty)
+          () async {
+            try {
+              final metaMap = await PosterLoader.fetchSeriesEpisodeMetadata(
+                title,
+                year: year,
+              ).timeout(const Duration(seconds: 6));
+              final stills = await PosterLoader.fetchSeriesEpisodeStills(
+                title,
+                year: year,
+              ).timeout(const Duration(seconds: 5));
+              if (!isCancelled() && (metaMap.isNotEmpty || stills.isNotEmpty)) {
+                final epCount = video.lines.fold<int>(
+                  0,
+                  (prev, line) =>
+                      line.episodes.length > prev ? line.episodes.length : prev,
+                );
+                final maxNum = metaMap.keys.fold<int>(
+                  epCount,
+                  (prev, next) => next > prev ? next : prev,
+                );
+                final numbers = <int>{...metaMap.keys};
+                if (stills.isNotEmpty && maxNum > 0) {
+                  final cap = maxNum.clamp(0, 120);
+                  for (var i = 1; i <= cap; i++) {
+                    numbers.add(i);
+                  }
+                }
+                final sortedNums = numbers.toList()..sort();
+                episodesPayload = [
+                  for (final num in sortedNums)
+                    <String, dynamic>{
+                      'episodeNumber': num,
+                      'title': metaMap[num]?.title.trim() ?? '',
+                      'summary': metaMap[num]?.summary.trim() ?? '',
+                      'coverUrl':
+                          (metaMap[num]?.coverUrl.trim().isNotEmpty == true)
+                              ? metaMap[num]!.coverUrl.trim()
+                              : (stills.isNotEmpty
+                                  ? stills[(num - 1) % stills.length]
+                                  : ''),
+                    },
+                ];
+                stillsPayload = stills;
+              }
+            } catch (_) {}
+          }(),
+        if (title.isNotEmpty && video.doubanScore == null)
+          () async {
+            try {
+              final candidates = await SeriesScraper.searchCandidates(title)
+                  .timeout(const Duration(seconds: 5));
+              if (isCancelled() || candidates.isEmpty) return;
+              final norm = _normalizeTitleForMatch(title);
+              final matched = candidates.firstWhere(
+                (c) => _normalizeTitleForMatch(c.title) == norm,
+                orElse: () => candidates.first,
+              );
+              if (matched.subtitle.isNotEmpty) {
+                extraBadgeSources.add(matched.subtitle);
+              }
+              if (matched.mediaBadge.isNotEmpty) {
+                extraBadgeSources.add(matched.mediaBadge);
+              }
+            } catch (_) {}
+          }(),
+      ]);
+
+      if (isCancelled()) return;
+
+      final payload = <String, dynamic>{
+        'siteKey': site.key,
+        'videoId': video.id,
+        'title': video.title,
+      };
+      var hasUpdate = false;
+      if (castPayload != null && castPayload!.isNotEmpty) {
+        payload['cast'] = castPayload;
+        hasUpdate = true;
+      }
+      if (episodesPayload != null && episodesPayload!.isNotEmpty) {
+        payload['episodes'] = episodesPayload;
+        hasUpdate = true;
+      }
+      if (stillsPayload != null && stillsPayload!.isNotEmpty) {
+        payload['stills'] = stillsPayload;
+        hasUpdate = true;
+      }
+      if (extraBadgeSources.isNotEmpty) {
+        final fused = MediaBadges.fuseBadges(
+          sources: <String?>[...baseBadges, ...extraBadgeSources],
+        ).map((b) => b.label).toList(growable: false);
+        if (fused.isNotEmpty) {
+          payload['badges'] = fused;
+          hasUpdate = true;
+        }
+      }
+      if (hasUpdate) {
+        emitEvent('detailEnriched', payload);
+      }
+    } catch (_) {
+      // Background enrichment errors must never break or delay detail display.
+    }
+  }
+
   Future<Map<String, dynamic>> _rpcFetchDetail(
     Map<String, dynamic> args,
   ) async {
@@ -1559,7 +2095,7 @@ class MacosHeadlessCoreBridge {
     );
 
     if (resolveCurated) {
-      final (matchedSite, matchedVideo) = await client.playableDetail(
+      final (matchedSite, matchedVideo) = await _resolvePlayableDetailFast(
         CuratedDiscoveryService.curatedSiteSentinel,
         fallback,
         visibleAvailable,
@@ -1575,7 +2111,7 @@ class MacosHeadlessCoreBridge {
           CspBridge.isSearchOnlySite(targetSite) ||
           CmsClient.isGenericPlaceholderVodId(videoId);
       if (shouldUsePlayableDetail) {
-        final (matchedSite, matchedVideo) = await client.playableDetail(
+        final (matchedSite, matchedVideo) = await _resolvePlayableDetailFast(
           targetSite,
           fallback,
           visibleAvailable,
@@ -1629,7 +2165,7 @@ class MacosHeadlessCoreBridge {
         .pickRecommendedLineIndex(detailedVideo.lines)
         .clamp(0, maxLineIndex);
 
-    return <String, dynamic>{
+    final response = <String, dynamic>{
       'siteKey': resolvedSite.key,
       'siteName': resolvedSite.name,
       'video': serializedVideo,
@@ -1642,6 +2178,26 @@ class MacosHeadlessCoreBridge {
           : null,
       'recommendedLineIndex': recommendedIdx,
     };
+
+    // Return source detail immediately; run secondary metadata/rating/cast
+    // enrichment asynchronously without blocking the initial SwiftUI response.
+    final shouldRunBackgroundEnrich = _detailEnricher != null ||
+        _bool(args, 'backgroundEnrich', false) ||
+        (_channelBound && !_bool(args, 'skipBackgroundEnrich', false));
+    if (shouldRunBackgroundEnrich && !_disposed) {
+      final gen = ++_detailEnrichGeneration;
+      unawaited(
+        _enrichDetailInBackground(
+          generation: gen,
+          site: resolvedSite,
+          video: detailedVideo,
+          baseBadges: (serializedVideo['badges'] as List?)?.cast<String>() ??
+              const <String>[],
+        ),
+      );
+    }
+
+    return response;
   }
 
   Future<Map<String, dynamic>> _rpcSearchStart(
@@ -2503,6 +3059,89 @@ class MacosHeadlessCoreBridge {
     return entry.episode;
   }
 
+  static final RegExp _directFastMediaPathPattern = RegExp(
+    r'\.(?:m3u8|mp4|flv|mkv|ts|webm|mov|m4v|mpd)$',
+    caseSensitive: false,
+  );
+
+  /// Returns true when [rawUrl] is an explicit direct playable HTTP/RTSP/RTMP
+  /// media stream that does not require spider `playerContent` or sniffing.
+  static bool isDirectFastMediaUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' &&
+        scheme != 'https' &&
+        scheme != 'rtsp' &&
+        scheme != 'rtmp') {
+      return false;
+    }
+    if (BlurayIsoProxy.isIsoTarget(trimmed)) return false;
+    if (ResilientHttpClient.cloudProviderForShare(trimmed) != null) {
+      return false;
+    }
+    final path = uri.path.trim().toLowerCase();
+    if (_directFastMediaPathPattern.hasMatch(path)) {
+      return true;
+    }
+    if (!path.endsWith('.html') &&
+        !path.endsWith('.htm') &&
+        !path.contains('/share/')) {
+      for (final value in uri.queryParameters.values) {
+        final vPath = value.trim().toLowerCase().split('?').first;
+        if (_directFastMediaPathPattern.hasMatch(vPath)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _canFastPathDirectEpisode(CmsSite? site, CmsEpisode episode) {
+    if (episode.isLocalFile || episode.needsSourceResolution) return false;
+    if (episode.cloudProvider != null) return false;
+    if (!isDirectFastMediaUrl(episode.url)) return false;
+    if (site != null) {
+      if (site.isEmby ||
+          site.isCatPaw ||
+          site.isDrpySource ||
+          site.isPythonSource ||
+          site.isJavaScriptSource ||
+          site.isRemoteScriptSource ||
+          site.usesAdapterPack ||
+          site.usesSpiderGateway ||
+          CspBridge.canHandleSite(site) ||
+          CspBridge.isNetdiskSite(site) ||
+          CspBridge.usesWoggNetdiskAdapter(site)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static CmsEpisode _buildFastDirectEpisode(CmsSite? site, CmsEpisode episode) {
+    final mergedHeaders = <String, String>{};
+    if (site != null && site.headers.isNotEmpty) {
+      mergedHeaders.addAll(site.headers);
+    }
+    if (episode.headers.isNotEmpty) {
+      mergedHeaders.addAll(episode.headers);
+    }
+    return CmsEpisode(
+      name: episode.name,
+      url: episode.url.trim(),
+      headers: mergedHeaders,
+      externalAudioUrl: episode.externalAudioUrl,
+      sourceSeasonNumber: episode.sourceSeasonNumber,
+      sourceEpisodeNumber: episode.sourceEpisodeNumber,
+      sourceItemId: episode.sourceItemId,
+      originalFileName: episode.originalFileName,
+      directoryPath: episode.directoryPath,
+    );
+  }
+
   Future<Map<String, dynamic>> _rpcResolvePlayback(
     Map<String, dynamic> args,
   ) async {
@@ -2544,6 +3183,7 @@ class MacosHeadlessCoreBridge {
       var resolvedSiteKey = site?.key ?? siteKey;
       var isOffline = episode.isLocalFile;
       var isNetdisk = episode.cloudProvider != null;
+      var usedDirectFastPath = false;
 
       CmsEpisode resolved;
       if (siteKey == '__quark_owned__' ||
@@ -2592,6 +3232,11 @@ class MacosHeadlessCoreBridge {
                     : null);
         if (cachedPrebuffer != null) {
           resolved = cachedPrebuffer;
+        } else if (_canFastPathDirectEpisode(site, episode)) {
+          // Fast-path direct playable HTTP media streams (.m3u8/.mp4/.flv/.mkv/.ts)
+          // without spider playerContent, sniffing, or serial HEAD/probe roundtrips.
+          usedDirectFastPath = true;
+          resolved = _buildFastDirectEpisode(site, episode);
         } else {
           resolved = await client.runSourceOperation(
             () async {
@@ -2668,9 +3313,22 @@ class MacosHeadlessCoreBridge {
         final hasNonDefaultHeaders = headers.entries.any(
           (e) => e.key.toLowerCase() != 'user-agent',
         );
-        final shouldOpenLocalProxy = !isLive || hasNonDefaultHeaders;
+        final hasCookieHeader = headers.keys.any(
+          (k) => k.toLowerCase() == 'cookie',
+        );
+        final isM3u8 = parsedUri.path.toLowerCase().endsWith('.m3u8');
+        final cacheLimitMb = storage.diskCacheMaxMb;
+        final needsHlsAdStrip = !isLive && isM3u8 && storage.hlsAdStripEnabled;
+        final needsDiskCache = !isLive && !isM3u8 && cacheLimitMb > 0;
+        final needsCompanionAudio = resolved.externalAudioUrl.trim().isNotEmpty;
+        final canDirectPassthrough = usedDirectFastPath &&
+            !hasCookieHeader &&
+            !needsHlsAdStrip &&
+            !needsDiskCache &&
+            !needsCompanionAudio;
+        final shouldOpenLocalProxy =
+            (!isLive || hasNonDefaultHeaders) && !canDirectPassthrough;
         if (shouldOpenLocalProxy) {
-          final cacheLimitMb = storage.diskCacheMaxMb;
           if (DiskBlockCache.instance.maxBytes !=
               (cacheLimitMb <= 0 ? 0 : cacheLimitMb * 1024 * 1024)) {
             await DiskBlockCache.instance.setCapacityMb(cacheLimitMb);
@@ -2681,11 +3339,9 @@ class MacosHeadlessCoreBridge {
             target: parsedUri,
             headers: headers,
             isLive: isLive,
-            removeHlsAds: !isLive && storage.hlsAdStripEnabled,
+            removeHlsAds: needsHlsAdStrip,
             adHosts: effectiveAdHosts,
-            enableDiskCache: !isLive &&
-                cacheLimitMb > 0 &&
-                !parsedUri.path.toLowerCase().endsWith('.m3u8'),
+            enableDiskCache: needsDiskCache,
             isCancelled: () => bundle.cancelled || isCancelled(),
           );
         }

@@ -225,8 +225,10 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertNotIn("FlutterViewController", swift_text)
         self.assertNotIn("FlutterView", swift_text)
 
-        # 4. Deduplicated top-level imports (including both OpenGL and OpenGL.GL3) & native features
+        # 4. Deduplicated top-level imports (including OpenGL, OpenGL.GL3, CryptoKit, ImageIO) & native features
         for required in (
+            "import CryptoKit\n",
+            "import ImageIO\n",
             "import OpenGL\n",
             "import OpenGL.GL3\n",
             'FlutterEngine(name: "marco_headless_core", project: nil, allowHeadlessExecution: true)',
@@ -241,6 +243,9 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "CAOpenGLLayer",
             "CVDisplayLink",
             "MarcoCinemaTopBar",
+            "MarcoAmbientBackdropStore",
+            "MarcoSpatialHoverCardModifier",
+            "MarcoPosterDecodeTier",
             ".scrollClipDisabled()",
             "self.titlebarAppearsTransparent = true",
             "toolbarStyle = .preference",
@@ -347,6 +352,47 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             ):
                 self.assertIn(key, ent)
             self.assertTrue((fake_root / "assets" / "logo_mark.png").is_file())
+            for brand_png in (
+                "brand-horizontal-dark.png",
+                "brand-horizontal-light.png",
+                "logo_mark.png",
+            ):
+                self.assertTrue(
+                    (fake_root / "assets" / "brand" / brand_png).is_file(),
+                    f"Expected synced official brand PNG {brand_png} in assets/brand/",
+                )
+            self.assertNotIn(
+                "ATSApplicationFontsPath",
+                (runner / "Info.plist").read_text(encoding="utf-8"),
+                "ATSApplicationFontsPath must not be injected when assets/fonts has no font files",
+            )
+
+    def test_optional_brand_fonts_bundling_and_idempotency(self):
+        with tempfile.TemporaryDirectory(prefix="marco-macos-fonts-") as tmp:
+            fake_root = Path(tmp) / "macos_project"
+            runner = fake_root / "macos" / "Runner"
+            runner.mkdir(parents=True)
+            (runner / "Info.plist").write_text(SAMPLE_INFO_PLIST, encoding="utf-8")
+            (runner / "MainFlutterWindow.swift").write_text(SAMPLE_MAIN_FLUTTER_WINDOW, encoding="utf-8")
+            (runner / "AppDelegate.swift").write_text(SAMPLE_APP_DELEGATE, encoding="utf-8")
+            fonts_dir = fake_root / "assets" / "fonts"
+            fonts_dir.mkdir(parents=True)
+            (fonts_dir / "MarcoDisplay.otf").write_bytes(b"OTTO-placeholder")
+
+            orig_root = prepare_platform.ROOT
+            try:
+                prepare_platform.ROOT = fake_root
+                prepare_platform.main()
+                first_plist = (runner / "Info.plist").read_text(encoding="utf-8")
+                prepare_platform.main()
+                second_plist = (runner / "Info.plist").read_text(encoding="utf-8")
+            finally:
+                prepare_platform.ROOT = orig_root
+
+            self.assertEqual(first_plist, second_plist, "Font Info.plist injection must be idempotent")
+            self.assertTrue((runner / "Fonts" / "MarcoDisplay.otf").is_file())
+            self.assertEqual(first_plist.count("ATSApplicationFontsPath"), 1)
+            self.assertIn("<string>Fonts</string>", first_plist)
 
     def test_native_architecture_feature_contracts(self):
         native_dir = prepare_platform.MACOS_NATIVE_DIR
@@ -389,11 +435,23 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("MarcoCinemaTopBar", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoNativePlayerView(", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoImmersiveBrandWordmark", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoBrandAssetLoader", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoBrandSplashHeader", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("brand-horizontal-dark", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("brand-horizontal-light", all_swift["MarcoNativeShellView.swift"])
         self.assertIn('Text(" Movie")', all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoSourcePickerPopover", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("marco_hide_unsupported_sources", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("隐藏受限源", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoDepotPickerPopover", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoQuickAddPopover", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("ambientGlowColor", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoAmbientBackdropStore.shared", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn(".drawingGroup()", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoSpatialHoverCardModifier", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("func marcoSpatialHoverCard(", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoActiveHoverMouseTracker", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("NSTrackingArea", all_swift["MarcoNativeShellView.swift"])
         self.assertNotIn(".onContinuousHover", all_swift["MarcoNativeShellView.swift"])
         self.assertIn(".scrollClipDisabled()", all_swift["MarcoDiscoverAndCatalogViews.swift"])
         self.assertIn("smartHeroFraming: true", all_swift["MarcoDiscoverAndCatalogViews.swift"])
@@ -404,6 +462,8 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("syncNetdiskToAllSources", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("toolbarStyle = .preference", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("MarcoAboutWindowController", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("MarcoBrandLogoGlyph", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("MarcoImmersiveBrandWordmark", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("NSApp.mainMenu", all_swift["MarcoMenuBarAndWindow.swift"])
         self.assertIn("openAboutPanel", all_swift["MarcoMenuBarAndWindow.swift"])
         self.assertIn("import Combine", all_swift["MarcoLiveAndSearchViews.swift"])
@@ -414,25 +474,99 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("MarcoCloudDriveTileCard", all_swift["MarcoDetailAndLibraryViews.swift"])
         self.assertIn("nonisolated func cookiesDidChange", all_swift["MarcoWebAuthAndSniffer.swift"])
 
-        # Bidirectional core JSON bridge + HD poster, backdrop, episode meta & netdisk sync RPCs
-        self.assertIn("marco_movie/native_core", all_swift["MarcoCoreBridge.swift"])
-        self.assertIn('"onCoreEvent"', all_swift["MarcoCoreBridge.swift"])
-        self.assertIn('"resolvePoster"', all_swift["MarcoCoreBridge.swift"])
-        self.assertIn('"resolveHeroBackdrop"', all_swift["MarcoCoreBridge.swift"])
-        self.assertIn('"fetchEpisodeMetadata"', all_swift["MarcoCoreBridge.swift"])
-        self.assertIn('"netdiskSyncToAllSources"', all_swift["MarcoCoreBridge.swift"])
+        # Official macOS brand asset pack & pubspec registration
+        pubspec_text = (prepare_platform.ROOT / "pubspec.yaml").read_text(encoding="utf-8")
+        self.assertIn("- assets/brand/", pubspec_text)
+        for brand_png in (
+            "brand-horizontal-dark.png",
+            "brand-horizontal-light.png",
+            "logo_mark.png",
+        ):
+            self.assertTrue(
+                (prepare_platform.ROOT / "assets" / "brand" / brand_png).is_file(),
+                f"Expected macos/assets/brand/{brand_png} to be bundled",
+            )
 
-        # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + AVPlayerView fallback
+        # Bidirectional core JSON bridge + ImageIO LRU poster cache + decoupled ambient store + optimistic detail seed
+        core_swift = all_swift["MarcoCoreBridge.swift"]
+        for required in (
+            "import CryptoKit",
+            "import ImageIO",
+            "marco_movie/native_core",
+            '"onCoreEvent"',
+            '"resolvePoster"',
+            '"resolveHeroBackdrop"',
+            '"fetchEpisodeMetadata"',
+            '"netdiskSyncToAllSources"',
+            "enum MarcoPosterDecodeTier",
+            "CGImageSourceCreateThumbnailAtIndex",
+            "kCGImageSourceThumbnailMaxPixelSize",
+            "func cachedImageSync(",
+            "static func normalizedColorKey(",
+            "func cachedDominantColor(",
+            "func registerColorAliases(",
+            "final class MarcoAmbientBackdropStore",
+            "func focusPoster(",
+            "@Published var detailSeedVideo: MarcoVideo?",
+        ):
+            self.assertIn(required, core_swift)
+        app_store_section = core_swift.split("final class MarcoAppStore:", 1)[1]
+        self.assertNotIn(
+            "@Published var ambientGlowColor",
+            app_store_section,
+            "MarcoAppStore.ambientGlowColor must not be @Published so hover never triggers full-app re-diffs",
+        )
+
+        # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves (Tasks 1 & 7)
+        discover_swift = all_swift["MarcoDiscoverAndCatalogViews.swift"]
+        for required in (
+            "MarcoDiscoverAmbientBackdropWash",
+            "MarcoCollectionPortalsSection",
+            "MarcoCollectionPortalCard",
+            "MarcoCollectionDetailSheet",
+            "MarcoSpotlightLandscapeShelf",
+            "MarcoTop10RankingShelf",
+            "MarcoHeroSubjectVerticalAlignment",
+        ):
+            self.assertIn(required, discover_swift)
+        self.assertNotIn(".padding(.top, 64)", discover_swift)
+
+        # 0ms Optimistic Detail View + 610pt+ Full-Bleed Hero + Shimmer Episodes (Task 6)
+        detail_swift = all_swift["MarcoDetailAndLibraryViews.swift"]
+        for required in (
+            "MarcoShimmerBar",
+            "MarcoDetailEpisodesShimmerSkeleton",
+            "MarcoDetailErrorRecoveryCard",
+            "MarcoDetailHeroBackdropLayer",
+        ):
+            self.assertIn(required, detail_swift)
+        self.assertNotIn(".padding(.top, 64)", detail_swift)
+
+        # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + Zero-Redraw Timeline State (Task 4)
         self.assertIn("CAOpenGLLayer", all_swift["MarcoLibmpvBridge.swift"])
         self.assertIn("CVDisplayLink", all_swift["MarcoLibmpvBridge.swift"])
         self.assertIn("mpv_render_context_create", all_swift["MarcoLibmpvBridge.swift"])
-        self.assertIn("videotoolbox", all_swift["MarcoNativePlayerEngine.swift"])
-        self.assertIn("bt.2390", all_swift["MarcoNativePlayerEngine.swift"])
-        self.assertIn("AVPlayerView", all_swift["MarcoNativePlayerView.swift"])
+        engine_swift = all_swift["MarcoNativePlayerEngine.swift"]
+        for required in (
+            "videotoolbox",
+            "bt.2390",
+            "MarcoAtomicPlaybackClock",
+            "MarcoPlayerTimelineState",
+            "demuxer-max-bytes",
+            "demuxer-readahead-secs",
+            "network-timeout",
+        ):
+            self.assertIn(required, engine_swift)
+        player_view_swift = all_swift["MarcoNativePlayerView.swift"]
+        self.assertIn("AVPlayerView", player_view_swift)
+        self.assertIn("timelineState", player_view_swift)
+        self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
 
-        # Native TimelineView(.animation) + Canvas Danmaku layer
-        self.assertIn("TimelineView(.animation", all_swift["MarcoDanmakuCanvasView.swift"])
-        self.assertIn("Canvas", all_swift["MarcoDanmakuCanvasView.swift"])
+        # Native TimelineView(.animation) + Lock-Free Clock Provider + Canvas Danmaku layer
+        danmaku_swift = all_swift["MarcoDanmakuCanvasView.swift"]
+        self.assertIn("TimelineView(.animation", danmaku_swift)
+        self.assertIn("Canvas", danmaku_swift)
+        self.assertIn("clockProvider", danmaku_swift)
 
         # Window bounds memory & display sync preserved in MarcoMenuBarAndWindow.swift
         win_ext = all_swift["MarcoMenuBarAndWindow.swift"]

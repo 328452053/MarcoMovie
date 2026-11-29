@@ -7,6 +7,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import QuartzCore
+import os
 
 // MARK: - Playback Backend Kind
 
@@ -15,6 +16,265 @@ enum MarcoPlayerBackendKind: String, CaseIterable {
   case avPlayer = "AVPlayer (回退)"
 
   var displayName: String { rawValue }
+}
+
+// MARK: - Lock-Free/Unfair-Lock Atomic Playback Clock & Decoupled Timeline State
+
+struct MarcoPlaybackClockSnapshot: Sendable {
+  var positionSeconds: Double = 0
+  var durationSeconds: Double = 0
+  var bufferedSeconds: Double = 0
+  var videoFps: Double = 0
+  var cacheSpeedBytesPerSec: Double = 0
+  var mediaTimestamp: CFTimeInterval = CACurrentMediaTime()
+  var isPlaying: Bool = false
+  var isBuffering: Bool = false
+  var isScrubbing: Bool = false
+  var scrubSeconds: Double = 0
+  var playbackRate: Double = 1.0
+}
+
+/// Thread-safe playback clock backed by `OSAllocatedUnfairLock` (macOS 14.0+).
+/// Updated directly from libmpv's background event queue and AVPlayer observers
+/// with zero SwiftUI `@Published` mutations so 60/120Hz Danmaku Canvas and
+/// full-screen playback operate with zero parent view redraws.
+final class MarcoAtomicPlaybackClock: Sendable {
+  private let storage = OSAllocatedUnfairLock(initialState: MarcoPlaybackClockSnapshot())
+
+  func snapshot() -> MarcoPlaybackClockSnapshot {
+    storage.withLock { $0 }
+  }
+
+  /// Returns smoothly interpolated live playback timestamp in seconds for 60/120Hz
+  /// display-clock consumers (Danmaku Canvas & HUD scrub bar).
+  func interpolatedPosition(at now: CFTimeInterval = CACurrentMediaTime()) -> Double {
+    storage.withLock { state in
+      if state.isScrubbing {
+        return max(0.0, state.scrubSeconds.isFinite ? state.scrubSeconds : state.positionSeconds)
+      }
+      guard state.isPlaying && !state.isBuffering else {
+        return max(0.0, state.positionSeconds)
+      }
+      let elapsed = max(0.0, min(0.85, now - state.mediaTimestamp))
+      let advanced = state.positionSeconds + elapsed * state.playbackRate
+      if state.durationSeconds > 0 {
+        return min(state.durationSeconds, max(0.0, advanced))
+      }
+      return max(0.0, advanced)
+    }
+  }
+
+  func currentPosition() -> Double {
+    storage.withLock { $0.positionSeconds }
+  }
+
+  func currentDuration() -> Double {
+    storage.withLock { $0.durationSeconds }
+  }
+
+  func currentBufferedPosition() -> Double {
+    storage.withLock { $0.bufferedSeconds }
+  }
+
+  func currentVideoFps() -> Double {
+    storage.withLock { $0.videoFps }
+  }
+
+  func currentCacheSpeedBytesPerSec() -> Double {
+    storage.withLock { $0.cacheSpeedBytesPerSec }
+  }
+
+  /// Updates the anchor from libmpv/AVPlayer `time-pos` ticks using gentle phase-locking
+  /// during steady playback so 120Hz ProMotion Danmaku has zero micro-jitter.
+  func updatePosition(_ position: Double, now: CFTimeInterval = CACurrentMediaTime()) {
+    let safePos = position.isFinite ? max(0.0, position) : 0.0
+    storage.withLock { state in
+      if state.isPlaying && !state.isBuffering && !state.isScrubbing {
+        let elapsed = max(0.0, min(0.85, now - state.mediaTimestamp))
+        let predicted = state.positionSeconds + elapsed * state.playbackRate
+        let drift = safePos - predicted
+        if abs(drift) < 0.14 {
+          state.positionSeconds = max(0.0, predicted + drift * 0.35)
+        } else {
+          state.positionSeconds = safePos
+        }
+      } else {
+        state.positionSeconds = safePos
+      }
+      state.mediaTimestamp = now
+    }
+  }
+
+  func setPositionImmediate(_ position: Double, now: CFTimeInterval = CACurrentMediaTime()) {
+    let safePos = position.isFinite ? max(0.0, position) : 0.0
+    storage.withLock { state in
+      state.positionSeconds = safePos
+      state.mediaTimestamp = now
+    }
+  }
+
+  func updateDuration(_ duration: Double) {
+    let safeDur = duration.isFinite ? max(0.0, duration) : 0.0
+    storage.withLock { state in
+      state.durationSeconds = safeDur
+    }
+  }
+
+  func updateBufferedPosition(_ buffered: Double) {
+    let safeBuf = buffered.isFinite ? max(0.0, buffered) : 0.0
+    storage.withLock { state in
+      state.bufferedSeconds = safeBuf
+    }
+  }
+
+  func updateVideoFps(_ fps: Double) {
+    guard fps.isFinite && fps > 0 else { return }
+    storage.withLock { state in
+      state.videoFps = fps
+    }
+  }
+
+  func updateCacheSpeed(_ bytesPerSec: Double) {
+    let safeSpeed = bytesPerSec.isFinite ? max(0.0, bytesPerSec) : 0.0
+    storage.withLock { state in
+      state.cacheSpeedBytesPerSec = safeSpeed
+    }
+  }
+
+  func updatePlaybackState(
+    isPlaying: Bool? = nil,
+    isBuffering: Bool? = nil,
+    playbackRate: Double? = nil,
+    now: CFTimeInterval = CACurrentMediaTime()
+  ) {
+    storage.withLock { state in
+      if state.isPlaying && !state.isBuffering && !state.isScrubbing {
+        let elapsed = max(0.0, min(0.85, now - state.mediaTimestamp))
+        let advanced = state.positionSeconds + elapsed * state.playbackRate
+        state.positionSeconds = state.durationSeconds > 0
+          ? min(state.durationSeconds, max(0.0, advanced))
+          : max(0.0, advanced)
+      }
+      if let playing = isPlaying {
+        state.isPlaying = playing
+      }
+      if let buffering = isBuffering {
+        state.isBuffering = buffering
+      }
+      if let rate = playbackRate, rate.isFinite {
+        state.playbackRate = min(4.0, max(0.25, rate))
+      }
+      state.mediaTimestamp = now
+    }
+  }
+
+  func setScrubbing(
+    _ scrubbing: Bool,
+    scrubSeconds: Double? = nil,
+    now: CFTimeInterval = CACurrentMediaTime()
+  ) {
+    storage.withLock { state in
+      state.isScrubbing = scrubbing
+      if let sec = scrubSeconds, sec.isFinite {
+        state.scrubSeconds = max(0.0, sec)
+      }
+      if !scrubbing {
+        state.mediaTimestamp = now
+      }
+    }
+  }
+
+  func reset(
+    initialPosition: Double = 0,
+    playbackRate: Double = 1.0,
+    now: CFTimeInterval = CACurrentMediaTime()
+  ) {
+    let safePos = initialPosition.isFinite ? max(0.0, initialPosition) : 0.0
+    let safeRate = playbackRate.isFinite ? min(4.0, max(0.25, playbackRate)) : 1.0
+    storage.withLock { state in
+      state.positionSeconds = safePos
+      state.durationSeconds = 0
+      state.bufferedSeconds = 0
+      state.videoFps = 0
+      state.cacheSpeedBytesPerSec = 0
+      state.mediaTimestamp = now
+      state.isPlaying = false
+      state.isBuffering = false
+      state.isScrubbing = false
+      state.scrubSeconds = safePos
+      state.playbackRate = safeRate
+    }
+  }
+}
+
+/// Dedicated high-frequency playback telemetry store observed ONLY by compact leaf HUD views
+/// (scrub bar, time readout, FPS badge, buffering speed pill) so `MarcoNativePlayerView`
+/// performs zero SwiftUI view recomputations during uninterrupted playback.
+@MainActor
+final class MarcoPlayerTimelineState: ObservableObject {
+  @Published var position: Double = 0
+  @Published var bufferedPosition: Double = 0
+  @Published var duration: Double = 0
+  @Published var videoFps: Double = 0
+  @Published var fpsText: String = ""
+  @Published var cacheSpeedBytesPerSec: Double = 0
+  @Published var bitrateKbps: Double = 0
+  @Published var isScrubbing: Bool = false
+  @Published var scrubTime: Double = 0
+
+  func reset(initialPosition: Double = 0) {
+    let clamped = initialPosition.isFinite ? max(0, initialPosition) : 0
+    if position != clamped { position = clamped }
+    if bufferedPosition != 0 { bufferedPosition = 0 }
+    if duration != 0 { duration = 0 }
+    if videoFps != 0 { videoFps = 0 }
+    if !fpsText.isEmpty { fpsText = "" }
+    if cacheSpeedBytesPerSec != 0 { cacheSpeedBytesPerSec = 0 }
+    if bitrateKbps != 0 { bitrateKbps = 0 }
+    if isScrubbing { isScrubbing = false }
+    if scrubTime != clamped { scrubTime = clamped }
+  }
+
+  func applySnapshot(_ snap: MarcoPlaybackClockSnapshot, force: Bool = false) {
+    let clampedPos = snap.positionSeconds.isFinite ? max(0, snap.positionSeconds) : 0
+    if force || abs(position - clampedPos) >= 0.04 {
+      if position != clampedPos {
+        position = clampedPos
+      }
+    }
+    let clampedDur = snap.durationSeconds.isFinite ? max(0, snap.durationSeconds) : 0
+    if force || abs(duration - clampedDur) >= 0.05 {
+      if duration != clampedDur {
+        duration = clampedDur
+      }
+    }
+    let clampedBuf = snap.bufferedSeconds.isFinite ? max(0, snap.bufferedSeconds) : 0
+    if force || abs(bufferedPosition - clampedBuf) >= 0.1 {
+      if bufferedPosition != clampedBuf {
+        bufferedPosition = clampedBuf
+      }
+    }
+    let clampedFps = snap.videoFps.isFinite && snap.videoFps > 0 ? snap.videoFps : 0
+    if force || abs(videoFps - clampedFps) >= 0.05 {
+      if videoFps != clampedFps {
+        videoFps = clampedFps
+      }
+      let nextFpsText = clampedFps > 0 ? String(format: "%.2f fps", clampedFps) : ""
+      if fpsText != nextFpsText {
+        fpsText = nextFpsText
+      }
+    }
+    let clampedSpeed = snap.cacheSpeedBytesPerSec.isFinite ? max(0, snap.cacheSpeedBytesPerSec) : 0
+    if force || abs(cacheSpeedBytesPerSec - clampedSpeed) >= 512 || (clampedSpeed == 0 && cacheSpeedBytesPerSec != 0) {
+      if cacheSpeedBytesPerSec != clampedSpeed {
+        cacheSpeedBytesPerSec = clampedSpeed
+      }
+      let nextKbps = (clampedSpeed * 8.0) / 1000.0
+      if bitrateKbps != nextKbps {
+        bitrateKbps = nextKbps
+      }
+    }
+  }
 }
 
 // MARK: - Pure Swift Subtitle Lift Geometry (Port of SubtitleLayoutGeometry)
@@ -203,6 +463,7 @@ final class MarcoLibmpvEngine {
 
   private let library: MarcoLibmpvLibrary
   private weak var renderLayer: MarcoMpvOpenGLLayer?
+  private let playbackClock: MarcoAtomicPlaybackClock
   private let eventQueue = DispatchQueue(
     label: "com.pilipala.marcomovie.mpv.events",
     qos: .userInitiated
@@ -224,6 +485,7 @@ final class MarcoLibmpvEngine {
   private var pendingResumeSec: Double = 0
   private var currentIsLive: Bool = false
   private var didEmitEndedForCurrentLoad: Bool = false
+  private var lastReportedDuration: Double = 0
   private var lastVideoWidth: Int = 0
   private var lastVideoHeight: Int = 0
   private var lastVideoCodec: String = ""
@@ -234,7 +496,7 @@ final class MarcoLibmpvEngine {
 
   var callbacks = MarcoEngineCallbacks()
 
-  init?(layer: MarcoMpvOpenGLLayer) {
+  init?(layer: MarcoMpvOpenGLLayer, playbackClock: MarcoAtomicPlaybackClock = MarcoAtomicPlaybackClock()) {
     guard let lib = MarcoLibmpvLibrary.shared else {
       return nil
     }
@@ -244,6 +506,7 @@ final class MarcoLibmpvEngine {
 
     self.library = lib
     self.renderLayer = layer
+    self.playbackClock = playbackClock
     self.handle = mpv
 
     configurePreInitOptions(mpv)
@@ -269,10 +532,11 @@ final class MarcoLibmpvEngine {
   }
 
   private func configurePreInitOptions(_ mpv: OpaquePointer) {
-    // VideoToolbox hardware decoding + libmpv OpenGL render API + CoreAudio
+    // Zero-copy VideoToolbox hardware decoding + libmpv OpenGL render API + CoreAudio
     library.setOptionString(mpv, name: "vo", value: "libmpv")
     library.setOptionString(mpv, name: "hwdec", value: "videotoolbox")
     library.setOptionString(mpv, name: "hwdec-codecs", value: "all")
+    library.setOptionString(mpv, name: "vd-lavc-threads", value: "0")
     library.setOptionString(mpv, name: "ao", value: "coreaudio")
 
     // 4K HDR dynamic tone-mapping (BT.2390 + perceptual gamut mapping + EDR/colorspace hint)
@@ -289,17 +553,24 @@ final class MarcoLibmpvEngine {
     library.setOptionString(mpv, name: "sub-pos", value: "100")
     library.setOptionString(mpv, name: "blend-subtitles", value: "no")
 
-    // Network & Demuxer resilience (4K remux / HLS / local proxy)
+    // Zero-stutter cache, HTTP keep-alive & demuxer resilience (4K remux / HLS / local proxy)
     library.setOptionString(mpv, name: "cache", value: "yes")
-    library.setOptionString(mpv, name: "demuxer-max-bytes", value: "120MiB")
-    library.setOptionString(mpv, name: "demuxer-max-back-bytes", value: "40MiB")
+    library.setOptionString(mpv, name: "cache-pause-initial", value: "no")
+    library.setOptionString(mpv, name: "demuxer-max-bytes", value: "128MiB")
+    library.setOptionString(mpv, name: "demuxer-max-back-bytes", value: "32MiB")
+    library.setOptionString(mpv, name: "demuxer-readahead-secs", value: "20")
+    library.setOptionString(
+      mpv,
+      name: "stream-lavf-o",
+      value: "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
+    )
     library.setOptionString(
       mpv,
       name: "demuxer-lavf-o",
-      value: "protocol_whitelist=[file,http,https,tcp,tls,crypto,data]"
+      value: "protocol_whitelist=[file,http,https,tcp,tls,crypto,data],reconnect=1,reconnect_streamed=1,reconnect_delay_max=4,multiple_requests=1"
     )
     library.setOptionString(mpv, name: "tls-verify", value: "no")
-    library.setOptionString(mpv, name: "network-timeout", value: "20")
+    library.setOptionString(mpv, name: "network-timeout", value: "8")
 
     // Desktop player lifecycle defaults
     library.setOptionString(mpv, name: "keep-open", value: "yes")
@@ -367,6 +638,7 @@ final class MarcoLibmpvEngine {
       : 0.0
     currentIsLive = resolution.isLive
     didEmitEndedForCurrentLoad = false
+    lastReportedDuration = 0
     lastVideoWidth = 0
     lastVideoHeight = 0
     lastVideoCodec = ""
@@ -377,6 +649,7 @@ final class MarcoLibmpvEngine {
     stateLock.unlock()
 
     applyHeaders(resolution.headers)
+    applyDirectPlaybackTuning(url: trimmedUrl, isLive: resolution.isLive)
     applyVideoSync(
       mode: videoSyncMode,
       tscale: tscale,
@@ -393,6 +666,39 @@ final class MarcoLibmpvEngine {
       library.setPropertyString(mpv, name: "audio-files", value: "")
       library.setPropertyBool(mpv, name: "pause", value: false)
       library.commandAsync(mpv, args: ["loadfile", trimmedUrl, "replace"])
+    }
+  }
+
+  /// Fast-start demuxer tuning for direct `.m3u8`/`.flv`/`.ts` streams and live channels
+  /// so playback starts decoding immediately while preserving full probe depth for `.mp4`/`.mkv`/Blu-ray.
+  private func applyDirectPlaybackTuning(url: String, isLive: Bool) {
+    let lowerPath: String
+    if let parsed = URL(string: url) {
+      lowerPath = parsed.path.lowercased()
+    } else {
+      lowerPath = url.split(separator: "?").first.map(String.init)?.lowercased() ?? url.lowercased()
+    }
+    let isFastStreamingContainer = lowerPath.hasSuffix(".m3u8")
+      || lowerPath.hasSuffix(".flv")
+      || lowerPath.hasSuffix(".ts")
+
+    _ = withActiveHandle { mpv in
+      library.setPropertyString(mpv, name: "hwdec", value: "videotoolbox")
+      library.setPropertyString(mpv, name: "cache-pause-initial", value: "no")
+      if isLive {
+        library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "8")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "1048576")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "1.5")
+      } else if isFastStreamingContainer {
+        library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "2097152")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "2.0")
+      } else {
+        // Keep full demuxer analysis for MP4/MKV/remux so embedded PGS/ASS & Atmos tracks are always discovered.
+        library.setPropertyString(mpv, name: "demuxer-readahead-secs", value: "20")
+        library.setPropertyString(mpv, name: "demuxer-lavf-probesize", value: "0")
+        library.setPropertyString(mpv, name: "demuxer-lavf-analyzeduration", value: "0")
+      }
     }
   }
 
@@ -447,6 +753,7 @@ final class MarcoLibmpvEngine {
 
   func seek(to seconds: Double) {
     let clamped = max(0.0, seconds.isFinite ? seconds : 0.0)
+    playbackClock.setPositionImmediate(clamped)
     _ = withActiveHandle { mpv in
       library.commandAsync(mpv, args: ["seek", String(format: "%.3f", clamped), "absolute"])
     }
@@ -689,6 +996,7 @@ final class MarcoLibmpvEngine {
         library.commandAsync(mpv, args: ["audio-add", externalAudio, "select"])
       }
       if resumeSec > 1.0 {
+        playbackClock.setPositionImmediate(resumeSec)
         library.commandAsync(mpv, args: ["seek", String(format: "%.3f", resumeSec), "absolute"])
       }
       refreshAndEmitTrackList(handle: mpv)
@@ -736,29 +1044,36 @@ final class MarcoLibmpvEngine {
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let value = ptr.assumingMemoryBound(to: Double.self).pointee
       guard value.isFinite && value >= 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        self?.callbacks.onPositionChanged?(value)
-      }
+      // Update atomic clock directly on eventQueue (zero main-thread hops during playback!)
+      playbackClock.updatePosition(value)
 
     case "duration":
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let value = ptr.assumingMemoryBound(to: Double.self).pointee
       guard value.isFinite && value >= 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        self?.callbacks.onDurationChanged?(value)
+      playbackClock.updateDuration(value)
+      stateLock.lock()
+      let shouldNotify = (lastReportedDuration <= 0 && value > 0) || abs(value - lastReportedDuration) >= 0.25
+      if shouldNotify {
+        lastReportedDuration = value
+      }
+      stateLock.unlock()
+      if shouldNotify {
+        DispatchQueue.main.async { [weak self] in
+          self?.callbacks.onDurationChanged?(value)
+        }
       }
 
     case "demuxer-cache-time":
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let value = ptr.assumingMemoryBound(to: Double.self).pointee
       guard value.isFinite && value >= 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        self?.callbacks.onBufferedPositionChanged?(value)
-      }
+      playbackClock.updateBufferedPosition(value)
 
     case "pause":
       guard prop.format == MPV_FORMAT_FLAG, let ptr = prop.data else { return }
       let paused = ptr.assumingMemoryBound(to: Int32.self).pointee != 0
+      playbackClock.updatePlaybackState(isPlaying: !paused)
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onPausedChanged?(paused)
       }
@@ -766,6 +1081,7 @@ final class MarcoLibmpvEngine {
     case "paused-for-cache":
       guard prop.format == MPV_FORMAT_FLAG, let ptr = prop.data else { return }
       let buffering = ptr.assumingMemoryBound(to: Int32.self).pointee != 0
+      playbackClock.updatePlaybackState(isBuffering: buffering)
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onBufferingChanged?(buffering)
       }
@@ -789,6 +1105,7 @@ final class MarcoLibmpvEngine {
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let spd = ptr.assumingMemoryBound(to: Double.self).pointee
       guard spd.isFinite && spd > 0 else { return }
+      playbackClock.updatePlaybackState(playbackRate: spd)
       DispatchQueue.main.async { [weak self] in
         self?.callbacks.onSpeedChanged?(spd)
       }
@@ -836,17 +1153,13 @@ final class MarcoLibmpvEngine {
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let fps = ptr.assumingMemoryBound(to: Double.self).pointee
       guard fps.isFinite && fps > 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        self?.callbacks.onFpsChanged?(fps)
-      }
+      playbackClock.updateVideoFps(fps)
 
     case "cache-speed":
       guard prop.format == MPV_FORMAT_DOUBLE, let ptr = prop.data else { return }
       let speedBytes = ptr.assumingMemoryBound(to: Double.self).pointee
       guard speedBytes.isFinite && speedBytes >= 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        self?.callbacks.onCacheSpeedChanged?(speedBytes)
-      }
+      playbackClock.updateCacheSpeed(speedBytes)
 
     case "eof-reached":
       guard prop.format == MPV_FORMAT_FLAG, let ptr = prop.data else { return }
@@ -1042,6 +1355,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
   let player = AVPlayer()
   var callbacks = MarcoEngineCallbacks()
 
+  private let playbackClock: MarcoAtomicPlaybackClock
   private var timeObserver: Any?
   private var statusObservation: NSKeyValueObservation?
   private var timeControlObservation: NSKeyValueObservation?
@@ -1065,7 +1379,8 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
   private var lastVideoHeight: Int = 0
   private var lastVideoCodec: String = ""
 
-  override init() {
+  init(playbackClock: MarcoAtomicPlaybackClock = MarcoAtomicPlaybackClock()) {
+    self.playbackClock = playbackClock
     super.init()
     player.actionAtItemEnd = .pause
     installPlayerObservers()
@@ -1082,7 +1397,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
       guard let self = self else { return }
       let sec = CMTimeGetSeconds(time)
       if sec.isFinite && sec >= 0 {
-        self.callbacks.onPositionChanged?(sec)
+        self.playbackClock.updatePosition(sec)
       }
     }
 
@@ -1091,12 +1406,15 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
         guard let self = self else { return }
         switch avPlayer.timeControlStatus {
         case .playing:
+          self.playbackClock.updatePlaybackState(isPlaying: true, isBuffering: false)
           self.callbacks.onPausedChanged?(false)
           self.callbacks.onBufferingChanged?(false)
           self.callbacks.onFirstFrameReady?()
         case .waitingToPlayAtSpecifiedRate:
+          self.playbackClock.updatePlaybackState(isBuffering: true)
           self.callbacks.onBufferingChanged?(true)
         case .paused:
+          self.playbackClock.updatePlaybackState(isPlaying: false, isBuffering: false)
           self.callbacks.onPausedChanged?(true)
           self.callbacks.onBufferingChanged?(false)
         @unknown default:
@@ -1180,6 +1498,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
     durationObservation = item.observe(\.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
       let sec = CMTimeGetSeconds(observedItem.duration)
       guard sec.isFinite && sec > 0 else { return }
+      self?.playbackClock.updateDuration(sec)
       DispatchQueue.main.async { [weak self] in
         guard let self = self, self.loadGeneration == gen else { return }
         self.callbacks.onDurationChanged?(sec)
@@ -1196,10 +1515,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
         }
       }
       guard maxBufferedEnd > 0 else { return }
-      DispatchQueue.main.async { [weak self] in
-        guard let self = self, self.loadGeneration == gen else { return }
-        self.callbacks.onBufferedPositionChanged?(maxBufferedEnd)
-      }
+      self?.playbackClock.updateBufferedPosition(maxBufferedEnd)
     }
 
     presentationSizeObservation = item.observe(\.presentationSize, options: [.new]) { [weak self] observedItem, _ in
@@ -1290,7 +1606,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
           )
         }
         if nominalFps > 0 {
-          self.callbacks.onFpsChanged?(nominalFps)
+          self.playbackClock.updateVideoFps(nominalFps)
         }
         self.emitCurrentTracks(item: item)
       }
@@ -1336,6 +1652,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
   }
 
   func setPaused(_ paused: Bool) {
+    playbackClock.updatePlaybackState(isPlaying: !paused)
     if paused {
       player.pause()
     } else {
@@ -1345,6 +1662,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
 
   func seek(to seconds: Double) {
     let clamped = max(0.0, seconds.isFinite ? seconds : 0.0)
+    playbackClock.setPositionImmediate(clamped)
     let target = CMTime(seconds: clamped, preferredTimescale: 600)
     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
   }
@@ -1370,6 +1688,7 @@ final class MarcoAvPlayerFallbackEngine: NSObject {
 
   func setSpeed(_ speed: Double) {
     desiredSpeed = min(4.0, max(0.25, speed.isFinite ? speed : 1.0))
+    playbackClock.updatePlaybackState(playbackRate: desiredSpeed)
     player.defaultRate = Float(desiredSpeed)
     if player.timeControlStatus == .playing {
       player.rate = Float(desiredSpeed)
@@ -1499,16 +1818,13 @@ private final class MarcoWakeLockManager: @unchecked Sendable {
 
 @MainActor
 final class MarcoPlayerController: ObservableObject {
-  // MARK: Published State
+  // MARK: Published Low-Frequency Control State (Zero High-Frequency Telemetry Here)
 
   @Published private(set) var backendKind: MarcoPlayerBackendKind
   @Published private(set) var isPlaying: Bool = false
   @Published private(set) var isBuffering: Bool = false
   @Published private(set) var isLoading: Bool = false
   @Published private(set) var hasFirstFrame: Bool = false
-  @Published private(set) var position: Double = 0
-  @Published private(set) var duration: Double = 0
-  @Published private(set) var bufferedPosition: Double = 0
   @Published var volume: Double = 100
   @Published var isMuted: Bool = false
   @Published var speed: Double = 1.0
@@ -1522,13 +1838,17 @@ final class MarcoPlayerController: ObservableObject {
   @Published private(set) var videoHeight: Int = 0
   @Published private(set) var videoCodec: String = ""
   @Published private(set) var hdrBadge: String = ""
-  @Published private(set) var fpsText: String = ""
-  @Published private(set) var cacheSpeedBytesPerSec: Double = 0
   @Published private(set) var chapters: [MarcoBlurayChapter] = []
   @Published private(set) var removedAdSegments: Int = 0
   @Published var errorMessage: String? = nil
   @Published var statusHint: String? = nil
-  @Published var hudVisible: Bool = true
+  @Published var hudVisible: Bool = true {
+    didSet {
+      if oldValue != hudVisible {
+        hudVisibleForTimelinePublishing = hudVisible
+      }
+    }
+  }
   @Published var isEpisodesDrawerOpen: Bool = false
   @Published var isDanmuPopoverOpen: Bool = false
   @Published private(set) var skipCountdownLabel: String? = nil
@@ -1536,6 +1856,37 @@ final class MarcoPlayerController: ObservableObject {
   @Published private(set) var sleepTimerLabel: String? = nil
   @Published private(set) var sleepTimerMinutes: Int? = nil
   @Published var sleepAtEndOfEpisode: Bool = false
+
+  // MARK: Decoupled High-Frequency Telemetry & Lock-Free Display Clock (NOT @Published)
+
+  let timelineState = MarcoPlayerTimelineState()
+  let playbackClock: MarcoAtomicPlaybackClock
+
+  /// Controls whether high-frequency playback telemetry (`position`, `bufferedPosition`, `fps`,
+  /// `cacheSpeed`) is pushed to `timelineState`. When `false` (and not loading/buffering),
+  /// publishing is completely paused so full-screen playback performs zero SwiftUI redraws.
+  var hudVisibleForTimelinePublishing: Bool = true {
+    didSet {
+      if oldValue != hudVisibleForTimelinePublishing {
+        syncTimelinePublishingState()
+      }
+    }
+  }
+
+  func setTimelinePublishingActive(_ active: Bool) {
+    hudVisibleForTimelinePublishing = active
+  }
+
+  /// Non-`@Published` live telemetry getters backed by `playbackClock` for imperative callers.
+  var position: Double { playbackClock.currentPosition() }
+  var duration: Double { playbackClock.currentDuration() }
+  var bufferedPosition: Double { playbackClock.currentBufferedPosition() }
+  var videoFps: Double { playbackClock.currentVideoFps() }
+  var fpsText: String {
+    let fps = playbackClock.currentVideoFps()
+    return fps > 0 ? String(format: "%.2f fps", fps) : ""
+  }
+  var cacheSpeedBytesPerSec: Double { playbackClock.currentCacheSpeedBytesPerSec() }
 
   // MARK: Native Surface & Callbacks
 
@@ -1563,6 +1914,7 @@ final class MarcoPlayerController: ObservableObject {
   var onProgressTick: ((Double, Double, Bool) -> Void)?
   var onNextEpisodeRequested: (() -> Void)?
   var onPreviousEpisodeRequested: (() -> Void)?
+  var onClockDiscontinuity: (@MainActor () -> Void)?
 
   // MARK: Internal Engine & Timers
 
@@ -1593,6 +1945,9 @@ final class MarcoPlayerController: ObservableObject {
   private var skipCountdownTask: Task<Void, Never>?
   private var sleepTimerTask: Task<Void, Never>?
   private var statusHintTask: Task<Void, Never>?
+  private var timelinePublishTask: Task<Void, Never>?
+  private var playbackMaintenanceTask: Task<Void, Never>?
+  private var isTornDown: Bool = false
 
   private var lastViewportSize: CGSize = .zero
   private var lastHudVisibleForSubPos: Bool = true
@@ -1601,18 +1956,20 @@ final class MarcoPlayerController: ObservableObject {
   private var lastReportedProgressTimestamp: TimeInterval = 0
 
   init() {
+    let clock = MarcoAtomicPlaybackClock()
+    self.playbackClock = clock
     let hostView = MarcoMpvVideoNSView(frame: .zero)
     _ = hostView.layer
     self.mpvHostView = hostView
 
     if let mpvLayer = hostView.mpvLayer,
-       let mpvEngine = MarcoLibmpvEngine(layer: mpvLayer) {
+       let mpvEngine = MarcoLibmpvEngine(layer: mpvLayer, playbackClock: clock) {
       self.libmpvEngine = mpvEngine
       self.avFallbackEngine = nil
       self.backendKind = .libmpv
       wireEngineCallbacks()
     } else {
-      let avEngine = MarcoAvPlayerFallbackEngine()
+      let avEngine = MarcoAvPlayerFallbackEngine(playbackClock: clock)
       self.libmpvEngine = nil
       self.avFallbackEngine = avEngine
       self.backendKind = .avPlayer
@@ -1625,13 +1982,13 @@ final class MarcoPlayerController: ObservableObject {
       return
     }
     if let mpvLayer = mpvHostView.mpvLayer,
-       let mpvEngine = MarcoLibmpvEngine(layer: mpvLayer) {
+       let mpvEngine = MarcoLibmpvEngine(layer: mpvLayer, playbackClock: playbackClock) {
       libmpvEngine = mpvEngine
       avFallbackEngine = nil
       backendKind = .libmpv
     } else {
       libmpvEngine = nil
-      avFallbackEngine = MarcoAvPlayerFallbackEngine()
+      avFallbackEngine = MarcoAvPlayerFallbackEngine(playbackClock: playbackClock)
       backendKind = .avPlayer
     }
     wireEngineCallbacks()
@@ -1639,21 +1996,13 @@ final class MarcoPlayerController: ObservableObject {
 
   private func wireEngineCallbacks() {
     let callbacks = MarcoEngineCallbacks(
-      onPositionChanged: { [weak self] pos in
-        Task { @MainActor [weak self] in
-          self?.handlePositionUpdate(pos)
-        }
-      },
+      onPositionChanged: nil,
       onDurationChanged: { [weak self] dur in
         Task { @MainActor [weak self] in
           self?.handleDurationUpdate(dur)
         }
       },
-      onBufferedPositionChanged: { [weak self] buffered in
-        Task { @MainActor [weak self] in
-          self?.bufferedPosition = max(0, buffered)
-        }
-      },
+      onBufferedPositionChanged: nil,
       onPausedChanged: { [weak self] paused in
         Task { @MainActor [weak self] in
           self?.handlePausedUpdate(paused)
@@ -1661,7 +2010,11 @@ final class MarcoPlayerController: ObservableObject {
       },
       onBufferingChanged: { [weak self] buffering in
         Task { @MainActor [weak self] in
-          self?.isBuffering = buffering
+          guard let self = self else { return }
+          if self.isBuffering != buffering {
+            self.isBuffering = buffering
+            self.syncTimelinePublishingState()
+          }
         }
       },
       onVolumeChanged: { [weak self] vol in
@@ -1675,7 +2028,10 @@ final class MarcoPlayerController: ObservableObject {
       },
       onMutedChanged: { [weak self] muted in
         Task { @MainActor [weak self] in
-          self?.isMuted = muted
+          guard let self = self else { return }
+          if self.isMuted != muted {
+            self.isMuted = muted
+          }
         }
       },
       onSpeedChanged: { [weak self] spd in
@@ -1708,29 +2064,29 @@ final class MarcoPlayerController: ObservableObject {
           }
         }
       },
-      onFpsChanged: { [weak self] fps in
-        Task { @MainActor [weak self] in
-          guard let self = self, fps > 0 else { return }
-          self.fpsText = String(format: "%.2f fps", fps)
-        }
-      },
-      onCacheSpeedChanged: { [weak self] bytesPerSec in
-        Task { @MainActor [weak self] in
-          self?.cacheSpeedBytesPerSec = max(0, bytesPerSec)
-        }
-      },
+      onFpsChanged: nil,
+      onCacheSpeedChanged: nil,
       onFileLoaded: { [weak self] in
         Task { @MainActor [weak self] in
           guard let self = self else { return }
           self.isLoading = false
           self.errorMessage = nil
+          self.syncTimelinePublishingState()
+          self.evaluateSkipWindows()
         }
       },
       onFirstFrameReady: { [weak self] in
         Task { @MainActor [weak self] in
           guard let self = self else { return }
-          self.hasFirstFrame = true
-          self.isLoading = false
+          if !self.hasFirstFrame {
+            self.hasFirstFrame = true
+          }
+          if self.isLoading {
+            self.isLoading = false
+          }
+          self.syncTimelinePublishingState()
+          self.onClockDiscontinuity?()
+          self.evaluateSkipWindows()
         }
       },
       onPlaybackEnded: { [weak self] in
@@ -1744,6 +2100,9 @@ final class MarcoPlayerController: ObservableObject {
           self.isLoading = false
           self.isBuffering = false
           self.isPlaying = false
+          self.playbackClock.updatePlaybackState(isPlaying: false, isBuffering: false)
+          self.stopPlaybackMaintenanceTimer()
+          self.syncTimelinePublishingState()
           self.wakeLock.setActive(false)
           self.errorMessage = message
         }
@@ -1762,6 +2121,7 @@ final class MarcoPlayerController: ObservableObject {
     displayInfo: MarcoDisplayRefreshInfo,
     shaderPaths: [String] = []
   ) {
+    isTornDown = false
     ensureEngineReady()
     cancelSkipCountdownInternal(markHandled: false)
 
@@ -1787,13 +2147,14 @@ final class MarcoPlayerController: ObservableObject {
     introSkipHandledForEpisode = resolution.resumePositionMs > max(2000, effectiveSkipIntroSec * 1000)
     outroSkipHandledForEpisode = false
 
+    let initialPosition = resolution.isLive ? 0 : Double(max(0, resolution.resumePositionMs)) / 1000.0
+    playbackClock.reset(initialPosition: initialPosition, playbackRate: resolvedSpeed)
+    timelineState.reset(initialPosition: initialPosition)
+
     errorMessage = nil
     isLoading = true
     isBuffering = false
     hasFirstFrame = false
-    position = resolution.isLive ? 0 : Double(max(0, resolution.resumePositionMs)) / 1000.0
-    duration = 0
-    bufferedPosition = 0
     audioTracks = []
     subtitleTracks = []
     activeAudioTrackId = "auto"
@@ -1802,11 +2163,12 @@ final class MarcoPlayerController: ObservableObject {
     videoHeight = 0
     videoCodec = ""
     hdrBadge = ""
-    fpsText = ""
-    cacheSpeedBytesPerSec = 0
     chapters = resolution.chapters
     removedAdSegments = resolution.removedAdSegments
     lastReportedProgressTimestamp = 0
+
+    syncTimelinePublishingState()
+    onClockDiscontinuity?()
 
     if let mpv = libmpvEngine {
       mpv.load(
@@ -1836,6 +2198,7 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   func setPaused(_ paused: Bool) {
+    playbackClock.updatePlaybackState(isPlaying: !paused)
     if let mpv = libmpvEngine {
       mpv.setPaused(paused)
     } else if let av = avFallbackEngine {
@@ -1844,33 +2207,57 @@ final class MarcoPlayerController: ObservableObject {
     isPlaying = !paused
     wakeLock.setActive(!paused)
     if paused {
+      stopPlaybackMaintenanceTimer()
+      flushTimelineSnapshot(force: true)
+      onClockDiscontinuity?()
       emitProgressIfValid(paused: true, force: true)
+    } else {
+      startPlaybackMaintenanceTimerIfNeeded()
+      syncTimelinePublishingState()
     }
+  }
+
+  func setScrubbing(_ scrubbing: Bool, scrubSeconds: Double? = nil) {
+    let resolvedSec = scrubSeconds ?? playbackClock.interpolatedPosition()
+    playbackClock.setScrubbing(scrubbing, scrubSeconds: resolvedSec)
+    if timelineState.isScrubbing != scrubbing {
+      timelineState.isScrubbing = scrubbing
+    }
+    if resolvedSec.isFinite && timelineState.scrubTime != max(0, resolvedSec) {
+      timelineState.scrubTime = max(0, resolvedSec)
+    }
+    onClockDiscontinuity?()
   }
 
   func seek(to seconds: Double) {
     guard !isLive else { return }
-    let upper = duration > 0 ? duration : max(0, seconds)
+    let dur = playbackClock.currentDuration()
+    let upper = dur > 0 ? dur : max(0, seconds)
     let clamped = min(upper, max(0, seconds.isFinite ? seconds : 0))
-    position = clamped
+    playbackClock.setPositionImmediate(clamped)
     if let mpv = libmpvEngine {
       mpv.seek(to: clamped)
     } else if let av = avFallbackEngine {
       av.seek(to: clamped)
     }
+    flushTimelineSnapshot(force: true)
+    onClockDiscontinuity?()
     emitProgressIfValid(paused: !isPlaying, force: true)
   }
 
   func seekRelative(_ deltaSeconds: Double) {
     guard !isLive, deltaSeconds.isFinite else { return }
-    let next = max(0, position + deltaSeconds)
-    let clamped = duration > 0 ? min(duration, next) : next
-    position = clamped
+    let dur = playbackClock.currentDuration()
+    let next = max(0, playbackClock.interpolatedPosition() + deltaSeconds)
+    let clamped = dur > 0 ? min(dur, next) : next
+    playbackClock.setPositionImmediate(clamped)
     if let mpv = libmpvEngine {
       mpv.seekRelative(deltaSeconds)
     } else if let av = avFallbackEngine {
       av.seekRelative(deltaSeconds)
     }
+    flushTimelineSnapshot(force: true)
+    onClockDiscontinuity?()
     let sign = deltaSeconds >= 0 ? "+" : ""
     flashStatusHint("\(sign)\(Int(deltaSeconds.rounded())) 秒 · \(MarcoFormatters.duration(clamped))", durationSeconds: 1.4)
     emitProgressIfValid(paused: !isPlaying, force: true)
@@ -1904,6 +2291,7 @@ final class MarcoPlayerController: ObservableObject {
   func setSpeed(_ value: Double) {
     let clamped = min(4.0, max(0.25, value.isFinite ? value : 1.0))
     speed = clamped
+    playbackClock.updatePlaybackState(playbackRate: clamped)
     libmpvEngine?.setSpeed(clamped)
     avFallbackEngine?.setSpeed(clamped)
     let label = abs(clamped - 1.0) < 0.01 ? "1.0x 正常倍速" : String(format: "%.2gx 倍速", clamped)
@@ -2160,8 +2548,13 @@ final class MarcoPlayerController: ObservableObject {
   // MARK: - Teardown
 
   func teardown() {
+    isTornDown = true
     emitProgressIfValid(paused: true, force: true)
     cancelSkipCountdownInternal(markHandled: false)
+    timelinePublishTask?.cancel()
+    timelinePublishTask = nil
+    playbackMaintenanceTask?.cancel()
+    playbackMaintenanceTask = nil
     sleepTimerTask?.cancel()
     sleepTimerTask = nil
     statusHintTask?.cancel()
@@ -2169,11 +2562,13 @@ final class MarcoPlayerController: ObservableObject {
     sleepTimerLabel = nil
     sleepTimerMinutes = nil
     sleepAtEndOfEpisode = false
+    onClockDiscontinuity = nil
 
     wakeLock.release()
     isPlaying = false
     isBuffering = false
     isLoading = false
+    playbackClock.updatePlaybackState(isPlaying: false, isBuffering: false)
 
     libmpvEngine?.shutdown()
     libmpvEngine = nil
@@ -2181,37 +2576,120 @@ final class MarcoPlayerController: ObservableObject {
     avFallbackEngine = nil
   }
 
-  // MARK: - Internal Event Handlers
+  // MARK: - Decoupled Timeline Publishing & Low-Frequency Maintenance Timers
 
-  private func handlePositionUpdate(_ pos: Double) {
-    position = pos
-    evaluateSkipWindows()
-    emitProgressIfValid(paused: !isPlaying, force: false)
+  private var shouldPublishTimeline: Bool {
+    guard !isTornDown else { return false }
+    return hudVisibleForTimelinePublishing || isLoading || isBuffering
   }
 
+  private func flushTimelineSnapshot(force: Bool = false) {
+    var snap = playbackClock.snapshot()
+    snap.positionSeconds = playbackClock.interpolatedPosition()
+    timelineState.applySnapshot(snap, force: force)
+  }
+
+  private func syncTimelinePublishingState() {
+    if shouldPublishTimeline {
+      flushTimelineSnapshot(force: true)
+      if timelinePublishTask == nil {
+        timelinePublishTask = Task { @MainActor [weak self] in
+          while !Task.isCancelled {
+            let intervalNs: UInt64
+            if let current = self {
+              intervalNs = (current.isPlaying || current.isLoading || current.isBuffering)
+                ? 125_000_000   // ~8 Hz smooth HUD scrub & telemetry updates
+                : 500_000_000   // 2 Hz idle poll while paused with HUD visible
+            } else {
+              return
+            }
+            try? await Task.sleep(nanoseconds: intervalNs)
+            guard !Task.isCancelled, let current = self else { return }
+            guard current.shouldPublishTimeline else {
+              current.timelinePublishTask = nil
+              return
+            }
+            current.flushTimelineSnapshot(force: false)
+          }
+        }
+      }
+    } else {
+      timelinePublishTask?.cancel()
+      timelinePublishTask = nil
+    }
+  }
+
+  private func startPlaybackMaintenanceTimerIfNeeded() {
+    guard !isTornDown, isPlaying, playbackMaintenanceTask == nil else { return }
+    playbackMaintenanceTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        let intervalNs: UInt64
+        if let current = self, current.isPlaying, !current.isTornDown {
+          let hasPendingSkipWindow = !current.isLive && (
+            (!current.introSkipHandledForEpisode && current.effectiveSkipIntroSec > 0)
+              || (!current.outroSkipHandledForEpisode && current.effectiveSkipOutroSec > 0)
+          )
+          intervalNs = hasPendingSkipWindow ? 1_000_000_000 : 2_500_000_000
+        } else {
+          self?.playbackMaintenanceTask = nil
+          return
+        }
+        try? await Task.sleep(nanoseconds: intervalNs)
+        guard !Task.isCancelled, let current = self, current.isPlaying, !current.isTornDown else {
+          self?.playbackMaintenanceTask = nil
+          return
+        }
+        current.evaluateSkipWindows()
+        current.emitProgressIfValid(paused: false, force: false)
+      }
+    }
+  }
+
+  private func stopPlaybackMaintenanceTimer() {
+    playbackMaintenanceTask?.cancel()
+    playbackMaintenanceTask = nil
+  }
+
+  // MARK: - Internal Event Handlers
+
   private func handleDurationUpdate(_ dur: Double) {
-    duration = dur
+    playbackClock.updateDuration(dur)
+    if shouldPublishTimeline {
+      flushTimelineSnapshot(force: true)
+    }
     evaluateSkipWindows()
   }
 
   private func handlePausedUpdate(_ paused: Bool) {
     let playingNow = !paused
+    playbackClock.updatePlaybackState(isPlaying: playingNow)
     if isPlaying != playingNow {
       isPlaying = playingNow
       wakeLock.setActive(playingNow)
       if paused {
+        stopPlaybackMaintenanceTimer()
+        if shouldPublishTimeline {
+          flushTimelineSnapshot(force: true)
+        }
+        onClockDiscontinuity?()
         emitProgressIfValid(paused: true, force: true)
+      } else {
+        startPlaybackMaintenanceTimerIfNeeded()
+        syncTimelinePublishingState()
+        evaluateSkipWindows()
       }
     }
   }
 
   private func evaluateSkipWindows() {
-    guard !isLive, isPlaying, duration > 30 else { return }
+    let currentDur = playbackClock.currentDuration()
+    let currentPos = playbackClock.interpolatedPosition()
+    guard !isLive, isPlaying, currentDur > 30 else { return }
 
     if !introSkipHandledForEpisode,
        effectiveSkipIntroSec > 0,
-       Double(effectiveSkipIntroSec) + 15.0 < duration,
-       position < Double(effectiveSkipIntroSec) - 1.5 {
+       Double(effectiveSkipIntroSec) + 15.0 < currentDur,
+       currentPos < Double(effectiveSkipIntroSec) - 1.5 {
       introSkipHandledForEpisode = true
       startSkipCountdown(
         kind: .intro(targetSec: Double(effectiveSkipIntroSec)),
@@ -2223,8 +2701,8 @@ final class MarcoPlayerController: ObservableObject {
 
     if !outroSkipHandledForEpisode,
        effectiveSkipOutroSec > 0,
-       Double(effectiveSkipOutroSec) + 30.0 < duration,
-       position >= duration - Double(effectiveSkipOutroSec) {
+       Double(effectiveSkipOutroSec) + 30.0 < currentDur,
+       currentPos >= currentDur - Double(effectiveSkipOutroSec) {
       outroSkipHandledForEpisode = true
       startSkipCountdown(
         kind: .outro,
@@ -2237,6 +2715,9 @@ final class MarcoPlayerController: ObservableObject {
   private func handlePlaybackEnded() {
     isPlaying = false
     isBuffering = false
+    playbackClock.updatePlaybackState(isPlaying: false, isBuffering: false)
+    stopPlaybackMaintenanceTimer()
+    syncTimelinePublishingState()
     wakeLock.setActive(false)
     cancelSkipCountdownInternal(markHandled: true)
     emitProgressIfValid(paused: true, force: true)
@@ -2254,12 +2735,14 @@ final class MarcoPlayerController: ObservableObject {
   }
 
   private func emitProgressIfValid(paused: Bool, force: Bool) {
-    guard !isLive, duration > 0, position >= 0 else { return }
+    let currentDur = playbackClock.currentDuration()
+    let currentPos = playbackClock.interpolatedPosition()
+    guard !isLive, currentDur > 0, currentPos >= 0 else { return }
     let now = Date().timeIntervalSinceReferenceDate
     if !force && (now - lastReportedProgressTimestamp) < 5.0 {
       return
     }
     lastReportedProgressTimestamp = now
-    onProgressTick?(position, duration, paused)
+    onProgressTick?(currentPos, currentDur, paused)
   }
 }
