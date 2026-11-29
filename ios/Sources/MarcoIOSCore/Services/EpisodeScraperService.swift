@@ -1568,9 +1568,13 @@ public enum EpisodeScraperService {
             }
         }
 
+        let normTarget = CuratedDiscoveryService.normalizeMatchKey(title)
         guard let picked = bestCandidate,
               (CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: picked.title) > 0
-                  || SeriesScraperService.areWorkTitlesCompatible(title, picked.title))
+                  || (!normTarget.isEmpty && {
+                      let normPicked = CuratedDiscoveryService.normalizeMatchKey(picked.title)
+                      return !normPicked.isEmpty && (normPicked.contains(normTarget) || normTarget.contains(normPicked))
+                  }()))
         else {
             return []
         }

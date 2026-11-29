@@ -1438,11 +1438,16 @@ public enum JarDexAnalyzer {
                     units.append(UInt16(b0))
                 } else if (b0 & 0xE0) == 0xC0, p < raw.count {
                     let b1 = Int(raw[p]); p += 1
-                    units.append(UInt16(((b0 & 0x1F) << 6) | (b1 & 0x3F)))
+                    let part0 = (b0 & 0x1F) << 6
+                    let part1 = b1 & 0x3F
+                    units.append(UInt16(part0 | part1))
                 } else if (b0 & 0xF0) == 0xE0, p + 1 < raw.count {
                     let b1 = Int(raw[p]); p += 1
                     let b2 = Int(raw[p]); p += 1
-                    units.append(UInt16(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)))
+                    let part0 = (b0 & 0x0F) << 12
+                    let part1 = (b1 & 0x3F) << 6
+                    let part2 = b2 & 0x3F
+                    units.append(UInt16(part0 | part1 | part2))
                 }
             }
             return String(utf16CodeUnits: units, count: units.count)
