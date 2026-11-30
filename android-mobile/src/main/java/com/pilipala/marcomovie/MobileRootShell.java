@@ -117,6 +117,21 @@ final class MobileRootShell {
     boolean isSideRailLayout;
     int activeDockPosition = DOCK_POS_BOTTOM;
     private int renderedDockPref = DOCK_POS_AUTO;
+    private int hiddenDockTab;
+    private boolean unifiedDock;
+
+    /** Stable tab IDs in display order. Detached search is rendered separately. */
+    static int[] dockTabs(int hidden, boolean includeSearch) {
+        int end = includeSearch ? TAB_SEARCH + 1 : TAB_SEARCH;
+        boolean hideOne = hidden >= TAB_HOME && hidden < TAB_SEARCH;
+        int[] tabs = new int[end - (hideOne ? 1 : 0)];
+        int pos = 0;
+        for (int tab = TAB_HOME; tab < end; tab++) {
+            if (!hideOne || tab != hidden) tabs[pos++] = tab;
+        }
+        return tabs;
+    }
+
     private FrameLayout sideRailWrap;
     private int lastRenderedTab = -1;
     private int lastInsetTop;
@@ -582,6 +597,12 @@ final class MobileRootShell {
     }
 
     static void show(MainActivity a) {
+        if (a != null
+                && a.mobileShell == null
+                && activeTab == TAB_HOME
+                && a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == TAB_HOME) {
+            activeTab = TAB_LIVE;
+        }
         if (a != null && a.mobileShell != null && a.mobileShell.contentContainer != null) {
             if (activeTab == TAB_LIVE) {
                 MobileLivePage.captureForRelayout();
@@ -622,6 +643,8 @@ final class MobileRootShell {
                 || a.isPortrait() != renderedPortrait
                 || MobileTheme.isDark(a) != renderedDark
                 || a.mobileAccentColor() != renderedAccent
+                || a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) != hiddenDockTab
+                || (a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1) != unifiedDock
                 || a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO)
                         != renderedDockPref
                 || currentEffectiveDockPosition(a) != activeDockPosition
@@ -662,8 +685,9 @@ final class MobileRootShell {
             switchTab(TAB_SETTINGS);
             return true;
         }
-        if (activeTab != TAB_HOME) {
-            switchTab(TAB_HOME);
+        int landingTab = hiddenDockTab == TAB_HOME ? TAB_LIVE : TAB_HOME;
+        if (activeTab != landingTab) {
+            switchTab(landingTab);
             return true;
         }
         return false;
@@ -954,6 +978,8 @@ final class MobileRootShell {
         MobileTheme.Palette p = MobileTheme.of(a);
         renderedDark = p.isDark;
         renderedAccent = p.accent;
+        hiddenDockTab = a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1);
+        unifiedDock = a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1;
         dockCollapsed = false;
         dockCollapseFullHide = false;
         dockCollapseSpring = null;
@@ -1221,7 +1247,6 @@ final class MobileRootShell {
     }
 
     private FrameLayout buildFloatingHorizontalDock(MobileTheme.Palette p, boolean isTopDock) {
-        boolean unifiedFiveBar = a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1;
         float dockElev = a.dp(p.isDark ? 10f : 6f);
         int availW = a.windowWidth();
 
@@ -1246,14 +1271,10 @@ final class MobileRootShell {
         mainCapsule = navTrack;
         activeNavTrack = navTrack;
 
-        int tabCount = unifiedFiveBar ? 5 : 4;
-        int fourCellW =
-                Math.max(
-                        a.dp(54),
-                        Math.min(
-                                a.dp(66),
-                                (availW - a.dp(32) - a.dp(10) - a.dp(56) - a.dp(14)) / 4));
-        for (int i = 0; i < tabCount; i++) {
+        int[] tabs = dockTabs(hiddenDockTab, unifiedDock);
+        int cellWidth =
+                Math.max(1, Math.min(a.dp(66), (availW - a.dp(32 + 10 + 56 + 14)) / tabs.length));
+        for (int i : tabs) {
             final int idx = i;
             LinearLayout cell = a.vertical();
             cell.setGravity(Gravity.CENTER);
@@ -1278,14 +1299,14 @@ final class MobileRootShell {
 
             bindDockTabQuickGestures(cell, idx);
             LinearLayout.LayoutParams cellLp =
-                    unifiedFiveBar
+                    unifiedDock
                             ? new LinearLayout.LayoutParams(0, a.dp(52), 1f)
-                            : new LinearLayout.LayoutParams(fourCellW, a.dp(52));
+                            : new LinearLayout.LayoutParams(cellWidth, a.dp(52));
             mainCapsule.addView(cell, cellLp);
         }
 
-        if (unifiedFiveBar) {
-            int barW = Math.min(Math.max(a.dp(280), availW - a.dp(32)), a.dp(384));
+        if (unifiedDock) {
+            int barW = Math.min(Math.max(1, availW - a.dp(32)), a.dp(14 + 74 * tabs.length));
             expandedDockLayer.addView(mainCapsule, new LinearLayout.LayoutParams(barW, a.dp(64)));
         } else {
             expandedDockLayer.addView(mainCapsule, new LinearLayout.LayoutParams(-2, a.dp(64)));
@@ -1293,6 +1314,7 @@ final class MobileRootShell {
             // Detached "+1" Material 3 Expressive Morphing Search FAB (56dp circle -> squircle)
             FrameLayout sWrap = new FrameLayout(a);
             sWrap.setTag("mobile-nav-search");
+            sWrap.setContentDescription(TAB_NAMES[TAB_SEARCH]);
             sWrap.setBackground(MobileTheme.dockFrostBg(a, 28f));
             UiCompat.setElevation(sWrap, dockElev);
 
@@ -1347,8 +1369,9 @@ final class MobileRootShell {
         collapsedPill = miniExpand;
         collapsedDockLayer.addView(miniExpand, new LinearLayout.LayoutParams(-2, a.dp(46)));
 
-        if (!unifiedFiveBar) {
+        if (!unifiedDock) {
             FrameLayout miniSearch = new FrameLayout(a);
+            miniSearch.setContentDescription(TAB_NAMES[TAB_SEARCH]);
             miniSearch.setBackground(MobileTheme.dockFrostBg(a, 23f));
             UiCompat.setElevation(miniSearch, dockElev);
             collapsedSearchIcon = MobileIcons.create(a, MobileIcons.IC_SEARCH, 19f, p.textPrimary);
@@ -1375,7 +1398,7 @@ final class MobileRootShell {
         UiCompat.setElevation(rail, a.dp(p.isDark ? 10f : 6f));
         activeNavTrack = rail;
 
-        for (int i = 0; i < 5; i++) {
+        for (int i : dockTabs(hiddenDockTab, true)) {
             final int tabIdx = i;
             LinearLayout cell = a.vertical();
             cell.setGravity(Gravity.CENTER);
@@ -2159,7 +2182,9 @@ final class MobileRootShell {
         boolean switched = prevTab >= 0 && prevTab != index;
 
         if (activeNavTrack != null) {
-            activeNavTrack.setActiveIndex(index, switched);
+            View selected = index >= 0 && index < tabItemViews.length ? tabItemViews[index] : null;
+            activeNavTrack.setActiveIndex(
+                    selected == null ? -1 : activeNavTrack.indexOfChild(selected), switched);
         }
         if (switched) {
             performTabHaptic(activeNavTrack != null ? activeNavTrack : shellRoot);

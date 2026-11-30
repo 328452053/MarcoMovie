@@ -139,7 +139,7 @@ final class MobileSettingsScreen {
         int sub = MobileRootShell.settingsSubPage;
 
         if (sub == 0) {
-            renderRootOverview(shell, body);
+            renderRootOverview(shell, body, sv);
             restorePendingScrollIfNeeded(a, body, sv);
             return;
         }
@@ -234,7 +234,8 @@ final class MobileSettingsScreen {
     // =========================================================================
     // ROOT OVERVIEW: 3 CLUSTERS · 7 ENTRIES + INSTANT GROUPED SEARCH
     // =========================================================================
-    private static void renderRootOverview(final MobileRootShell shell, final LinearLayout body) {
+    private static void renderRootOverview(
+            final MobileRootShell shell, final LinearLayout body, final ScrollView sv) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
 
@@ -429,7 +430,8 @@ final class MobileSettingsScreen {
                                                         shell,
                                                         MobileSettingsIndex.SUB_SERVICES,
                                                         "")),
-                                "ms-grp-5")));
+                                "ms-grp-5"),
+                        tmdbPersonalApiRow(shell, sv)));
 
         // Cluster 3 — 互联与系统
         String syncVal = CloudSyncDialog.compactSettingsBadge(a);
@@ -660,6 +662,48 @@ final class MobileSettingsScreen {
                             true));
         }
         homeNavRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-nav-hidden-tab",
+                        MobileIcons.IC_MENU,
+                        TINT_BLUE,
+                        "隐藏 Dock 入口",
+                        Prefs.NAV_HIDDEN_TAB,
+                        new String[] {"全部显示", "隐藏发现", "隐藏直播", "隐藏我的", "隐藏设置（可从「我的」进入）"},
+                        new String[] {"全部显示", "发现", "直播", "我的", "设置"},
+                        new int[] {
+                            -1,
+                            MobileRootShell.TAB_HOME,
+                            MobileRootShell.TAB_LIVE,
+                            MobileRootShell.TAB_LIBRARY,
+                            MobileRootShell.TAB_SETTINGS
+                        },
+                        -1,
+                        true));
+        int hiddenTab = a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1);
+        boolean compactDock =
+                hiddenTab >= MobileRootShell.TAB_HOME && hiddenTab < MobileRootShell.TAB_SEARCH;
+        homeNavRows.add(
+                mobileIntRow(
+                        shell,
+                        sv,
+                        "ms-nav-style",
+                        MobileIcons.IC_SEARCH,
+                        TINT_BLUE,
+                        isLargeOrFoldable ? "横向导航栏形态" : "底部导航栏形态",
+                        Prefs.NAV_STYLE,
+                        new String[] {
+                            compactDock ? "3+1 分离搜索" : "4+1 分离搜索",
+                            compactDock ? "四栏一体（含搜索）" : "五栏一体（含搜索）"
+                        },
+                        new String[] {
+                            compactDock ? "3+1 分离" : "4+1 分离", compactDock ? "四栏一体" : "五栏一体"
+                        },
+                        new int[] {0, 1},
+                        0,
+                        true));
+        homeNavRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
@@ -709,8 +753,7 @@ final class MobileSettingsScreen {
         boolean reducedMotion = a.prefs.getBoolean(Prefs.REDUCED, false);
         boolean coverAmbient = a.mobilePrefs().getBoolean(Prefs.COVER_AMBIENT, true);
         boolean nonDefaultDetails =
-                a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) != 0
-                        || a.mobilePrefs().getInt(Prefs.NAV_SCROLL_BEHAVIOR, 1) != 1
+                a.mobilePrefs().getInt(Prefs.NAV_SCROLL_BEHAVIOR, 1) != 1
                         || !coverAmbient
                         || reducedTransparency
                         || reducedMotion;
@@ -719,26 +762,11 @@ final class MobileSettingsScreen {
                         EXPANDED_ADVANCED.contains(102),
                         nonDefaultDetails,
                         activeHighlightKey,
-                        "ms-nav-style",
                         "ms-nav-scroll",
                         "ms-cover-ambient",
                         "ms-glass-toggle",
                         "ms-reduced-motion");
         List<View> navDetailRows = new ArrayList<>();
-        navDetailRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-style",
-                        MobileIcons.IC_MENU,
-                        TINT_BLUE,
-                        isLargeOrFoldable ? "横向导航栏形态" : "底部导航栏形态",
-                        Prefs.NAV_STYLE,
-                        new String[] {"4+1 分离搜索", "五栏一体胶囊"},
-                        new String[] {"4+1 分离", "五栏一体"},
-                        new int[] {0, 1},
-                        0,
-                        true));
         navDetailRows.add(
                 mobileIntRow(
                         shell,
@@ -2050,22 +2078,7 @@ final class MobileSettingsScreen {
                         Prefs.TMDB_ENABLED,
                         true,
                         null));
-        trackerRows.add(
-                tagged(
-                        MobileSectionGroup.navRow(
-                                a,
-                                MobileIcons.IC_STAR,
-                                TINT_BLUE,
-                                "TMDB 密钥",
-                                TmdbService.isConfigured(a) ? "已启用" : "配置",
-                                () ->
-                                        promptSingleSecret(
-                                                shell,
-                                                sv,
-                                                "TMDB 影片资料",
-                                                "API Key 或 API Read Access Token",
-                                                Prefs.SECRET_TMDB_API_KEY)),
-                        "ms-tmdb-key"));
+        trackerRows.add(tmdbPersonalApiRow(shell, sv));
         addSection(a, body, "追剧日历与影片资料", null, trackerRows);
 
         // Section ③: AI 观影实验室
@@ -4072,35 +4085,90 @@ final class MobileSettingsScreen {
         return btn;
     }
 
-    private static void promptSingleSecret(
-            final MobileRootShell shell,
-            final ScrollView sv,
-            String title,
-            String tip,
-            final String secretKey) {
+    private static View tmdbPersonalApiRow(MobileRootShell shell, ScrollView sv) {
+        MainActivity a = shell.a;
+        boolean saved = !a.secretsPrefs().getString(Prefs.SECRET_TMDB_API_KEY, "").trim().isEmpty();
+        return tagged(
+                MobileSectionGroup.navRow(
+                        a,
+                        MobileIcons.IC_STAR,
+                        TINT_BLUE,
+                        "TMDB 个人 API",
+                        saved ? "已填写" : "未填写",
+                        () -> showTmdbPersonalApi(shell, sv, saved)),
+                "ms-tmdb-key");
+    }
+
+    private static void showTmdbPersonalApi(MobileRootShell shell, ScrollView sv, boolean saved) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout box = a.vertical();
         box.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
+        box.addView(
+                mobileToggleRow(
+                        a,
+                        "tmdb-api-use",
+                        MobileIcons.IC_STAR,
+                        TINT_GREEN,
+                        "使用 TMDB 影片资料",
+                        Prefs.TMDB_ENABLED,
+                        true,
+                        () -> reloadPreservingScroll(shell, sv)));
+        a.gap(box, 10);
         final EditText input =
-                formField(a, box, tip, "API Key", a.secretsPrefs().getString(secretKey, ""), true);
+                formField(
+                        a,
+                        box,
+                        "API Key 或 API Read Access Token",
+                        saved ? "输入新密钥以替换" : "粘贴你的个人密钥",
+                        "",
+                        true);
         final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
-        Runnable onSave =
+        Runnable finish =
                 () -> {
-                    a.secretsPrefs()
-                            .edit()
-                            .putString(secretKey, input.getText().toString().trim())
-                            .apply();
                     if (hRef[0] != null) hRef[0].dismiss();
-                    a.toast("密钥已保存");
                     reloadPreservingScroll(shell, sv);
                 };
-        box.addView(
-                buildSheetActionPill(a, p, "保存密钥", true, onSave),
-                new LinearLayout.LayoutParams(-1, a.dp(44)));
+        Runnable onSave =
+                () -> {
+                    String value = input.getText().toString().trim();
+                    if (!value.isEmpty()) {
+                        a.secretsPrefs().edit().putString(Prefs.SECRET_TMDB_API_KEY, value).apply();
+                        a.toast("TMDB 个人密钥已保存");
+                    } else if (!saved) {
+                        input.setError("请先填写 API Key 或 Read Access Token");
+                        return;
+                    }
+                    finish.run();
+                };
+        box.addView(a.text("获取密钥：登录 TMDB 官网，打开「账户设置 → API」，复制密钥或读取令牌。", 13f, p.textSecondary));
+        if (saved) {
+            a.gap(box, 8);
+            box.addView(
+                    buildSheetActionPill(
+                            a,
+                            p,
+                            "移除已保存的密钥",
+                            false,
+                            () ->
+                                    MobileBottomSheet.showConfirm(
+                                            a,
+                                            "移除 TMDB 个人密钥？",
+                                            "之后可以重新填写。",
+                                            "移除",
+                                            true,
+                                            () -> {
+                                                a.secretsPrefs()
+                                                        .edit()
+                                                        .remove(Prefs.SECRET_TMDB_API_KEY)
+                                                        .apply();
+                                                finish.run();
+                                            })),
+                    new LinearLayout.LayoutParams(-1, a.dp(44)));
+        }
         hRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, title, "保存在本机应用私有偏好中，不加密，不随系统备份或云同步上传", "保存", onSave, box, false);
+                        a, "TMDB 个人 API", "密钥保存在本机应用私有空间，用于获取影片资料。", "保存", onSave, box, true);
     }
 
     // =========================================================================

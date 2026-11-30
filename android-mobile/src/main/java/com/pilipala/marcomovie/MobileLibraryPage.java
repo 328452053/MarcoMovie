@@ -44,6 +44,15 @@ final class MobileLibraryPage {
         title.setTypeface(null, Typeface.BOLD);
         topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        if (a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == MobileRootShell.TAB_SETTINGS) {
+            MobileIcons.IconView settings =
+                    MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textPrimary);
+            settings.setContentDescription("设置");
+            settings.setOnClickListener(
+                    v -> MobileRootShell.openTab(a, MobileRootShell.TAB_SETTINGS));
+            topRow.addView(settings, new LinearLayout.LayoutParams(a.dp(44), a.dp(44)));
+        }
+
         LinearLayout cloudPill = a.row();
         cloudPill.setTag("library-cloud-drives");
         cloudPill.setGravity(Gravity.CENTER_VERTICAL);

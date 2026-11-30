@@ -62,7 +62,18 @@ final class MobileSettingsIndex {
                 "深色 浅色 跟随系统 日夜 夜间 日间 主题 暗黑 亮色 theme dark light");
         add(SUB_APPEARANCE, "ms-accent", "外观与导航", "主题强调色", "配色 主题色 蔚蓝 绯红 翡翠 霓紫 琥珀 石墨 强调色");
         add(SUB_APPEARANCE, "ms-ui-scale", "外观与导航", "界面整体缩放", "字号 放大 缩小 比例 dpi 缩放");
-        add(SUB_APPEARANCE, "ms-nav-style", "外观与导航", "底部导航栏形态", "底栏 搜索按钮 分离 胶囊 导航 4+1 五栏一体");
+        add(
+                SUB_APPEARANCE,
+                "ms-nav-style",
+                "外观与导航",
+                "底部导航栏形态",
+                "Dock 底栏 搜索按钮 分离 胶囊 导航 3+1 4+1 四栏一体 五栏一体");
+        add(
+                SUB_APPEARANCE,
+                "ms-nav-hidden-tab",
+                "外观与导航",
+                "隐藏 Dock 入口",
+                "底部导航栏 图标 关闭 恢复 显示 发现 直播 我的 设置");
         addTabletOnly(
                 SUB_APPEARANCE,
                 "ms-tablet-dock-pos",
@@ -194,7 +205,12 @@ final class MobileSettingsIndex {
                 "网盘、追剧与 AI 助手",
                 "一键同步网盘 Cookie",
                 "网盘 cookie token 一键同步 多仓 夸克 阿里 百度 uc 115");
-        add(SUB_SERVICES, "ms-tmdb-key", "网盘、追剧与 AI 助手", "TMDB 密钥", "电影 元数据 影片资料 评分 海报 API Token");
+        add(
+                SUB_SERVICES,
+                "ms-tmdb-key",
+                "网盘、追剧与 AI 助手",
+                "TMDB 个人 API",
+                "TMBD 个人密钥 申请 填写 电影 元数据 影片资料 评分 海报 API Key Read Access Token");
         add(SUB_SERVICES, "ms-alist", "网盘、追剧与 AI 助手", "AList 网盘挂载", "alist webdav 挂载 网盘");
         add(SUB_SERVICES, "ms-emby", "网盘、追剧与 AI 助手", "Emby 私有媒体库", "emby 媒体库 服务器 挂载");
         add(

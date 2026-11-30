@@ -1,3 +1,7 @@
+## 2026-11-30 Android 手机 / 平板 0.7.10
+
+- 设置首页新增 TMDB 个人 API 入口。Dock 可隐藏一个主入口，搜索可独立显示或并入四键导航栏。[完整更新说明](docs/releases/android-mobile-v0.7.10.md)
+
 ## 2026-11-30 Android 手机 / 平板 0.7.9
 
 - 更新「我的」与追剧日历、小窗详情面板、哔哩哔哩合集登录、网盘账号同步和播放手势。[完整更新说明](docs/releases/android-mobile-v0.7.9.md)

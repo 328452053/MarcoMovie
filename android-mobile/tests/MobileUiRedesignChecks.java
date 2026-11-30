@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -1549,6 +1550,26 @@ public final class MobileUiRedesignChecks {
                 "Pillar 8 craft guard: Episode sort is strictly per-show (zero global EPISODES_DESCENDING persistence)");
 
         // Dock long-press & long-press-slide quick actions across all 5 tabs
+        for (int hidden : new int[] {-1, 0, 1, 2, 3, 4, 99}) {
+            for (boolean withSearch : new boolean[] {false, true}) {
+                int[] tabs = MobileRootShell.dockTabs(hidden, withSearch);
+                List<Integer> expected = new ArrayList<>();
+                for (int tab = MobileRootShell.TAB_HOME;
+                        tab <= MobileRootShell.TAB_SETTINGS;
+                        tab++) {
+                    if (tab != hidden) expected.add(tab);
+                }
+                if (withSearch) expected.add(MobileRootShell.TAB_SEARCH);
+                List<Integer> actual = new ArrayList<>();
+                for (int tab : tabs) actual.add(tab);
+                check(
+                        actual.equals(expected),
+                        "Dock order and retained search: hidden="
+                                + hidden
+                                + ", unified="
+                                + withSearch);
+            }
+        }
         boolean allDockTabsHaveActions = true;
         for (int tab = 0; tab <= 4; tab++) {
             List<MobileRootShell.DockQuickAction> acts = MobileRootShell.quickActionsForTab(tab);
