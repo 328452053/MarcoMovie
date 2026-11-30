@@ -747,6 +747,10 @@ final class SettingsScreen {
             String title = v.title == null ? "" : v.title.trim();
             String id = v.id == null ? "" : v.id.toLowerCase(java.util.Locale.ROOT);
             String act = v.action == null ? "" : v.action.toLowerCase(java.util.Locale.ROOT);
+            if ("bili".equals(target)
+                    && (BiliPlayback.removesAccount(title)
+                            || BiliPlayback.removesAccount(act)
+                            || BiliPlayback.removesAccount(id))) continue;
             if (title.contains("清除") || title.contains("重置") || id.contains("clear")) {
                 continue;
             }
@@ -2100,8 +2104,7 @@ final class SettingsScreen {
                 dmSummary,
                 "setting-danmu-panel",
                 () -> {
-                    android.app.AlertDialog dlg =
-                            DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
+                    android.app.Dialog dlg = DanmuSettingsPanel.showDialog(a, a.isTvDevice(), null);
                     dlg.setOnDismissListener(
                             d -> {
                                 if (!a.isFinishing()

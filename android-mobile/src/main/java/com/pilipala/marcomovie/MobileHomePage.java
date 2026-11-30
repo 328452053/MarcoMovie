@@ -1038,7 +1038,7 @@ final class MobileHomePage {
                     }
                 };
         syncHeroHeaderPolarity.run();
-        shell.bindScrollBehavior(sv, syncHeroHeaderPolarity);
+        shell.bindReturnToTop(page, sv, syncHeroHeaderPolarity);
 
         final Runnable[] applyHeroLayoutMode = {
             () -> {
@@ -2931,7 +2931,7 @@ final class MobileHomePage {
                     a.applyMobileSystemBars(false, overHero);
                 };
         syncPolarity.run();
-        shell.bindScrollBehavior(sv, syncPolarity);
+        shell.bindReturnToTop(page, sv, syncPolarity);
 
         final int sideRailPx = shell.isSideRailLayout ? a.dp(90) : 0;
         final int contentPx = Math.max(a.dp(240), a.windowWidth() - sideRailPx);

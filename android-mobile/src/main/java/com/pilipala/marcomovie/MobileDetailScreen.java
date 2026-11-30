@@ -50,6 +50,22 @@ import java.util.regex.Pattern;
 final class MobileDetailScreen {
     private MobileDetailScreen() {}
 
+    /** The player's existing show/detach lifecycle also owns the compact detail layout. */
+    private static final class InlineSlot extends FrameLayout {
+        Runnable onDisplayChanged;
+
+        InlineSlot(MainActivity activity) {
+            super(activity);
+        }
+
+        @Override
+        public void setVisibility(int visibility) {
+            boolean changed = getVisibility() != visibility;
+            super.setVisibility(visibility);
+            if (changed && onDisplayChanged != null) onDisplayChanged.run();
+        }
+    }
+
     private static int activeTmdbId = 0;
     private static boolean activeTmdbIsTv = true;
     private static final Map<Integer, TmdbService.EpisodeStill> activeTmdbEpisodes =
@@ -911,6 +927,7 @@ final class MobileDetailScreen {
         private int ambientColor;
         private Bitmap rawBitmap;
         private Bitmap blurredBitmap;
+        private boolean inlinePoster;
         private float scrollProgress = 0f;
         private int blurStartY;
         private int revision = 0;
@@ -933,6 +950,11 @@ final class MobileDetailScreen {
             this.ambientColor = initAmbient;
             this.blurStartY = Math.round(posterWindowHeight * 0.56f);
             maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        }
+
+        void setInlinePoster(boolean inline) {
+            inlinePoster = inline;
+            invalidate();
         }
 
         void setBlurStartY(int y) {
@@ -1036,6 +1058,16 @@ final class MobileDetailScreen {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
+
+            if (inlinePoster) {
+                canvas.drawColor(ambientColor);
+                if (rawBitmap != null && !rawBitmap.isRecycled()) {
+                    configureCenterCropMatrix(rawBitmap, w, h);
+                    bitmapPaint.setAlpha(255);
+                    canvas.drawBitmap(rawBitmap, drawMatrix, bitmapPaint);
+                }
+                return;
+            }
 
             MobileTheme.Palette p = MobileTheme.of(a);
             int scrimBase = p.isDark ? ambientColor : 0xFF0A0B0E;
@@ -1309,7 +1341,7 @@ final class MobileDetailScreen {
         }
 
         LinearLayout outerStack = a.vertical();
-        FrameLayout inlineSlot = new FrameLayout(a);
+        InlineSlot inlineSlot = new InlineSlot(a);
         inlineSlot.setTag("detail-inline-slot");
         inlineSlot.setVisibility(View.GONE);
         outerStack.addView(inlineSlot, new LinearLayout.LayoutParams(-1, -2));
@@ -1404,6 +1436,14 @@ final class MobileDetailScreen {
         lowerLp.topMargin = -a.dp(16);
         mainCol.addView(lowerBody, lowerLp);
 
+        // This title belongs to the poster overlay, outside the scrolling detail surface.
+        TextView posterTitle = a.text(listing.title, 23, Color.WHITE);
+        posterTitle.setTag("detail-inline-title");
+        posterTitle.setTypeface(null, Typeface.BOLD);
+        posterTitle.setGravity(Gravity.CENTER);
+        posterTitle.setMaxLines(3);
+        posterTitle.setEllipsize(TextUtils.TruncateAt.END);
+
         // Ratings + Site Badge Row (Day/Night adaptive semantic pills, zero white border!)
         HorizontalScrollView ratingScroll = new HorizontalScrollView(a);
         ratingScroll.setHorizontalScrollBarEnabled(false);
@@ -1438,6 +1478,46 @@ final class MobileDetailScreen {
         siteBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         siteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         ratingRow.addView(siteBadge);
+        if (TmdbService.isConfigured(a)) {
+            TmdbService.enrichDetailAsync(
+                    a,
+                    listing.title,
+                    SeasonParser.parseSeasonMeta(listing.title).seasonNumber,
+                    meta -> {
+                        if (meta == null) return;
+                        activeTmdbId = meta.tmdbId;
+                        activeTmdbIsTv = meta.isTv;
+                        activeTmdbEpisodes.putAll(meta.episodes);
+                        TextView tmdb =
+                                a.text(
+                                        meta.voteAverage > 0
+                                                ? String.format(
+                                                        Locale.US, "TMDB %.1f", meta.voteAverage)
+                                                : "TMDB",
+                                        11.5f,
+                                        p.accent);
+                        tmdb.setPadding(a.dp(7), a.dp(4), a.dp(7), a.dp(4));
+                        ratingRow.addView(tmdb);
+                        tmdb.setOnClickListener(
+                                view ->
+                                        new android.app.AlertDialog.Builder(a)
+                                                .setTitle(
+                                                        meta.title
+                                                                + (meta.releaseYear.isEmpty()
+                                                                        ? ""
+                                                                        : " · " + meta.releaseYear))
+                                                .setMessage(
+                                                        android.text.TextUtils.join(
+                                                                        "\n\n",
+                                                                        java.util.Arrays.asList(
+                                                                                meta.genres,
+                                                                                meta.overview,
+                                                                                meta.castLine))
+                                                                .trim())
+                                                .setPositiveButton("关闭", null)
+                                                .show());
+                    });
+        }
 
         updateRatingBadges(doubanBadge, rtBadge, listing, 0.0);
 
@@ -1472,6 +1552,56 @@ final class MobileDetailScreen {
         LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(-1, -2);
         detailsLp.topMargin = a.dp(16);
         lowerBody.addView(detailsBody, detailsLp);
+
+        final int[] beforeInlineScroll = {0};
+        final InlineDetailSheet[] inlineSheet = {null};
+        inlineSlot.onDisplayChanged =
+                () -> {
+                    boolean playingInline = inlineSlot.getVisibility() == View.VISIBLE;
+                    backdropView.setInlinePoster(playingInline);
+                    lowerBody.setPadding(
+                            lowerBody.getPaddingLeft(),
+                            playingInline ? 0 : a.dp(18),
+                            lowerBody.getPaddingRight(),
+                            lowerBody.getPaddingBottom());
+                    detailsLp.topMargin = playingInline ? 0 : a.dp(16);
+                    detailsBody.setLayoutParams(detailsLp);
+                    ratingScroll.setVisibility(playingInline ? View.GONE : View.VISIBLE);
+                    playBtnWrap.setVisibility(playingInline ? View.GONE : View.VISIBLE);
+                    lowerBody.removeView(synopsisWrap);
+                    lowerBody.addView(
+                            synopsisWrap,
+                            playingInline
+                                    ? lowerBody.getChildCount()
+                                    : lowerBody.indexOfChild(playBtnWrap) + 1,
+                            synLp);
+                    View download = detailsBody.findViewWithTag("inline-episode-download");
+                    if (download != null)
+                        download.setVisibility(playingInline ? View.VISIBLE : View.GONE);
+
+                    if (playingInline) {
+                        beforeInlineScroll[0] = scrollView.getScrollY();
+                        scrollView.setVisibility(View.GONE);
+                        if (inlineSheet[0] == null) {
+                            inlineSheet[0] = new InlineDetailSheet(a, posterTitle);
+                            stageFrame.addView(
+                                    inlineSheet[0], new FrameLayout.LayoutParams(-1, -1));
+                        }
+                        mainCol.removeView(lowerBody);
+                        inlineSheet[0].open(lowerBody);
+                        a.scroll = inlineSheet[0].contentScroll;
+                    } else if (inlineSheet[0] != null) {
+                        inlineSheet[0].close(lowerBody);
+                        mainCol.addView(lowerBody, lowerLp);
+                        a.scroll = scrollView;
+                        scrollView.setVisibility(View.VISIBLE);
+                        scrollView.post(
+                                () -> {
+                                    if (inlineSlot.getVisibility() != View.VISIBLE)
+                                        scrollView.scrollTo(0, beforeInlineScroll[0]);
+                                });
+                    }
+                };
 
         // 3. Floating Top Navigation Bar over Dark Hero Scrim
         //    Left: Circular Back button (preserves a.glass(backBtn, 999))
@@ -1598,7 +1728,7 @@ final class MobileDetailScreen {
                                             MobileFavoritePostcard.peekBitmapFromView(posterHook));
                                 } else {
                                     MobileFavoritePostcard.dismissActive();
-                                    a.toast("已从片库移除");
+                                    a.toast("已取消收藏");
                                 }
                             });
                 });
@@ -1643,6 +1773,7 @@ final class MobileDetailScreen {
                     activeVideoRef[0] = v;
                     syncFavStyle.run();
                     titleView.setText(v.title);
+                    posterTitle.setText(v.title);
                     if (!Objects.equals(v.poster, listing.poster)
                             && v.poster != null
                             && !v.poster.isEmpty()) {
@@ -2204,86 +2335,31 @@ final class MobileDetailScreen {
                         ? ""
                         : targetVideo.title.replaceAll("\\s+第[一二三四五六七八九十0-9]+季$", "").trim();
         final String effectiveQuery = query.isEmpty() ? targetVideo.title : query;
+        final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         final List<Cms.Site> searchTargets = candidates.subList(0, Math.min(8, candidates.size()));
 
         a.submitPage(
                 () -> {
-                    Cms.Site bestSite = null;
-                    Cms.Video bestMatch = null;
-                    int bestScore = 0;
-
-                    for (Cms.Site site : searchTargets) {
-                        if (a.isFinishing() || ticket != a.generation) return;
-                        try {
-                            List<Cms.Video> found =
-                                    Cms.listing(a.engine(site).search(effectiveQuery, 1)).videos;
-                            for (Cms.Video cand : found) {
-                                int sc =
-                                        MobileCuratedDiscovery.titleMatchScore(
-                                                targetVideo.title, cand.title);
-                                if (sc >= 60 && sc > bestScore) {
-                                    bestScore = sc;
-                                    bestSite = site;
-                                    bestMatch = cand;
-                                }
-                            }
-                            if (bestScore >= 100) break;
-                        } catch (Throwable ignored) {
-                        }
-                    }
-
-                    Cms.Video resolved = null;
-                    Cms.Site resolvedSite = bestSite;
-                    if (bestSite != null && bestMatch != null) {
-                        try {
-                            Cms.Listing detailListing =
-                                    Cms.listing(a.engine(bestSite).detail(bestMatch.id));
-                            Cms.Video detailed =
-                                    detailListing.videos.isEmpty()
-                                            ? null
-                                            : detailListing.videos.get(0);
-                            if (detailed != null && detailed.lines != null) {
-                                for (java.util.Iterator<Cms.Line> it = detailed.lines.iterator();
-                                        it.hasNext(); ) {
-                                    if (it.next().episodes.isEmpty()) it.remove();
-                                }
-                                if (!detailed.lines.isEmpty()) {
-                                    if (detailed.title == null || detailed.title.trim().isEmpty()) {
-                                        detailed.title = targetVideo.title;
-                                    }
-                                    if (detailed.poster == null
-                                            || detailed.poster.trim().isEmpty()) {
-                                        detailed.poster = targetVideo.poster;
-                                    }
-                                    if (detailed.year == null || detailed.year.trim().isEmpty()) {
-                                        detailed.year = targetVideo.year;
-                                    }
-                                    if (detailed.area == null || detailed.area.trim().isEmpty()) {
-                                        detailed.area = targetVideo.area;
-                                    }
-                                    if (detailed.actor == null || detailed.actor.trim().isEmpty()) {
-                                        detailed.actor = targetVideo.actor;
-                                    }
-                                    if (detailed.description == null
-                                            || detailed.description.trim().isEmpty()) {
-                                        detailed.description = targetVideo.description;
-                                    }
-                                    if (detailed.remarks == null
-                                            || detailed.remarks.trim().isEmpty()) {
-                                        detailed.remarks = targetVideo.remarks;
-                                    }
-                                    resolved = detailed;
-                                }
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-
-                    final Cms.Site finalSite = resolvedSite;
-                    final Cms.Video finalVideo = resolved;
+                    CuratedSourceRace.Match match =
+                            CuratedSourceRace.find(
+                                    searchTargets,
+                                    a.details,
+                                    candidate ->
+                                            matchPlayable(
+                                                    a,
+                                                    context,
+                                                    candidate,
+                                                    effectiveQuery,
+                                                    targetVideo),
+                                    20000);
+                    final Cms.Site finalSite = match == null ? null : match.site;
+                    final Cms.Video finalVideo = match == null ? null : match.video;
                     a.ui.post(
                             () -> {
-                                if (a.isFinishing() || ticket != a.generation) return;
+                                if (a.isFinishing()
+                                        || ticket != a.generation
+                                        || !context.matches(a.config, a.privateMode, a.engineEpoch))
+                                    return;
                                 if (finalSite != null && finalVideo != null) {
                                     activeSiteRef[0] = finalSite;
                                     siteBadge.setText(finalSite.name);
@@ -2312,6 +2388,62 @@ final class MobileDetailScreen {
                                 detailsBody.addView(searchCta, lp);
                             });
                 });
+    }
+
+    private static CuratedSourceRace.Match matchPlayable(
+            MainActivity a,
+            TvSearchContext context,
+            Cms.Site site,
+            String query,
+            Cms.Video targetVideo)
+            throws Exception {
+        SourceEngine engine = SourceController.engine(a, site, context);
+        Cms.Video best = null;
+        int score = 0;
+        for (Cms.Video item : Cms.listing(engine.search(query, 1)).videos) {
+            int value = MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
+            if (value >= 60 && value > score) {
+                best = item;
+                score = value;
+            }
+        }
+        if (best == null) return null;
+        RequestScope.checkCurrent();
+        String id = best.id;
+        String key = context.engineEpoch + ":" + site.key.length() + ":" + site.key + id;
+        String raw = a.detailCache.get(key);
+        if (raw == null) raw = a.detailFlights.get(key, () -> engine.detail(id));
+        List<Cms.Video> result = Cms.listing(raw).videos;
+        if (result.isEmpty()) return null;
+        Cms.Video detailed = result.get(0);
+        for (java.util.Iterator<Cms.Line> it = detailed.lines.iterator(); it.hasNext(); )
+            if (it.next().episodes.isEmpty()) it.remove();
+        if (detailed.lines.isEmpty()) return null;
+        RequestScope.checkCurrent();
+        if (!context.matches(a.config, a.privateMode, a.engineEpoch)) return null;
+        a.detailCache.put(key, raw);
+        if (detailed.title == null || detailed.title.trim().isEmpty()) {
+            detailed.title = targetVideo.title;
+        }
+        if (detailed.poster == null || detailed.poster.trim().isEmpty()) {
+            detailed.poster = targetVideo.poster;
+        }
+        if (detailed.year == null || detailed.year.trim().isEmpty()) {
+            detailed.year = targetVideo.year;
+        }
+        if (detailed.area == null || detailed.area.trim().isEmpty()) {
+            detailed.area = targetVideo.area;
+        }
+        if (detailed.actor == null || detailed.actor.trim().isEmpty()) {
+            detailed.actor = targetVideo.actor;
+        }
+        if (detailed.description == null || detailed.description.trim().isEmpty()) {
+            detailed.description = targetVideo.description;
+        }
+        if (detailed.remarks == null || detailed.remarks.trim().isEmpty()) {
+            detailed.remarks = targetVideo.remarks;
+        }
+        return new CuratedSourceRace.Match(site, detailed, score);
     }
 
     private static void populateHeroPills(
@@ -2599,6 +2731,39 @@ final class MobileDetailScreen {
             panel.addView(bodyHost, new LinearLayout.LayoutParams(-1, -2));
         }
 
+        Cms.Episode accountEp =
+                a.activeLine == line && line.episodes.contains(a.activeEpisode)
+                        ? a.activeEpisode
+                        : hasExplicitEpisodeOnLine
+                                ? line.episodes.get(selectedEpisodeIndex)
+                                : line.episodes.isEmpty() ? null : line.episodes.get(0);
+        if (accountEp != null && BiliPlayback.matches(site, line, accountEp)) {
+            TextView account = a.text("哔哩哔哩账号", 13, p.accent);
+            account.setTag("detail-bili-account");
+            account.setGravity(Gravity.CENTER_VERTICAL);
+            account.setPadding(a.dp(4), 0, a.dp(12), 0);
+            bodyHost.addView(account, new LinearLayout.LayoutParams(-2, a.dp(44)));
+            int accountPage = a.generation;
+            Runnable play =
+                    () -> {
+                        if (a.generation != accountPage
+                                || a.isFinishing()
+                                || !account.isAttachedToWindow()) return;
+                        a.biliGuestGeneration = accountPage;
+                        a.biliGuestLine = new java.lang.ref.WeakReference<>(line);
+                        handleDetailEpisodeTap(
+                                a,
+                                site,
+                                video,
+                                line,
+                                accountEp,
+                                line.episodes.indexOf(accountEp) + 1,
+                                true);
+                    };
+            account.setOnClickListener(
+                    view -> BiliPlayback.offer(a, site, accountEp, false, play, play, () -> {}));
+        }
+
         // 1. Header Row: Season Selector + Cleaner + (multi-episode only: Sort & All-Episodes)
         LinearLayout headerRow = a.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2642,6 +2807,23 @@ final class MobileDetailScreen {
                                     discoveredLabels));
         }
         headerRow.addView(seasonBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView inlineDownload = a.text("下载", 13, p.accent);
+        inlineDownload.setTag("inline-episode-download");
+        inlineDownload.setContentDescription("下载剧集");
+        inlineDownload.setGravity(Gravity.CENTER);
+        View inlineSlot = a.root != null ? a.root.findViewWithTag("detail-inline-slot") : null;
+        inlineDownload.setVisibility(
+                inlineSlot != null && inlineSlot.getVisibility() == View.VISIBLE
+                        ? View.VISIBLE
+                        : View.GONE);
+        inlineDownload.setOnClickListener(
+                v -> {
+                    View download =
+                            a.root != null ? a.root.findViewWithTag("episodes-download") : null;
+                    if (download != null) download.performClick();
+                });
+        headerRow.addView(inlineDownload, new LinearLayout.LayoutParams(a.dp(44), a.dp(44)));
 
         // Episode Name Purifier Pill (Local Regex / AI when unlocked / Raw)
         final boolean aiUnlocked = renderAiUnlocked;

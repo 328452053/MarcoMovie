@@ -732,7 +732,7 @@ final class NetdiskStore {
                 || WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com");
     }
 
-    private static boolean isExtendedNetdiskShareHost(String rawUrl) {
+    static boolean isExtendedNetdiskShareHost(String rawUrl) {
         String host = WatchHistory.extractLowerHost(rawUrl);
         if (host.isEmpty()) return false;
         return WatchHistory.hostEqualsOrSubdomain(host, "115.com")

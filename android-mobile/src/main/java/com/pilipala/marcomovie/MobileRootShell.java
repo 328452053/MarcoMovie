@@ -59,7 +59,7 @@ final class MobileRootShell {
 
     private static final String FEATURE_HINGE_ANGLE = "android.hardware.sensor.hinge_angle";
 
-    private static final String[] TAB_NAMES = {"发现", "直播", "片库", "设置", "搜索"};
+    private static final String[] TAB_NAMES = {"发现", "直播", "我的", "设置", "搜索"};
     private static final int[] TAB_ICON_IDS = {
         MobileIcons.IC_DISCOVER,
         MobileIcons.IC_LIVE,
@@ -714,6 +714,28 @@ final class MobileRootShell {
             statusBarVeil.setAlpha(clamped);
             statusBarVeil.setVisibility(clamped > 0.01f ? View.VISIBLE : View.INVISIBLE);
         }
+    }
+
+    void bindReturnToTop(FrameLayout host, ScrollView scroll, Runnable onScrollExtra) {
+        MobileTheme.Palette p = MobileTheme.of(a);
+        TextView toTop = a.text("↑ 回顶部", 13, p.accent);
+        toTop.setContentDescription("回到顶部");
+        toTop.setGravity(Gravity.CENTER);
+        toTop.setBackground(MobileTheme.cardBg(a, 999));
+        toTop.setVisibility(View.GONE);
+        FrameLayout.LayoutParams params =
+                new FrameLayout.LayoutParams(a.dp(86), a.dp(44), Gravity.BOTTOM | Gravity.RIGHT);
+        params.rightMargin = a.dp(12);
+        params.bottomMargin = a.navigationBarHeight() + a.dp(74);
+        host.addView(toTop, params);
+        toTop.setOnClickListener(v -> scroll.smoothScrollTo(0, 0));
+        bindScrollBehavior(
+                scroll,
+                () -> {
+                    if (onScrollExtra != null) onScrollExtra.run();
+                    toTop.setVisibility(
+                            scroll.getScrollY() >= a.dp(100) ? View.VISIBLE : View.GONE);
+                });
     }
 
     void bindScrollBehavior(final ScrollView sv) {

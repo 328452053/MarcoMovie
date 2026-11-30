@@ -306,6 +306,19 @@ final class MobileSearchPage {
 
     private MobileSearchPage() {}
 
+    static Map<String, Cms.Config> snapshotCachedDepotConfigs() {
+        synchronized (DEPOT_CONFIG_CACHE) {
+            return new LinkedHashMap<String, Cms.Config>(DEPOT_CONFIG_CACHE);
+        }
+    }
+
+    static void putCachedDepotConfig(String url, Cms.Config cfg) {
+        if (url == null || url.trim().isEmpty() || cfg == null) return;
+        synchronized (DEPOT_CONFIG_CACHE) {
+            DEPOT_CONFIG_CACHE.put(url.trim(), cfg);
+        }
+    }
+
     static int resolveSearchGridColumns(float rightPaneWidthDp) {
         if (rightPaneWidthDp >= 560f) return 4;
         if (rightPaneWidthDp >= 380f) return 3;
@@ -1457,6 +1470,12 @@ final class MobileSearchPage {
         final int[] activeTab = {hasDepots ? 0 : 1};
         final LinearLayout bodyHost = a.vertical();
 
+        final List<Cms.Site> scopeSites = new ArrayList<>();
+        for (Cms.Site site : a.config.sites) {
+            if (site != null && a.available(site) && site.searchable) scopeSites.add(site);
+        }
+        final int[] pageIndex = {0};
+        final int pageSize = 12;
         final Runnable[] renderCards = new Runnable[1];
         renderCards[0] =
                 () -> {
@@ -1465,8 +1484,39 @@ final class MobileSearchPage {
                     int gap = a.dp(8);
                     LinearLayout row = null;
                     int colIdx = 0;
-                    if (activeTab[0] == 0 && hasDepots) {
-                        for (int i = 0; i < depots.length(); i++) {
+                    boolean showDepots = activeTab[0] == 0 && hasDepots;
+                    int count = showDepots ? depots.length() : scopeSites.size();
+                    int pages = Math.max(1, (count + pageSize - 1) / pageSize);
+                    int start = pageIndex[0] * pageSize;
+                    int end = Math.min(count, start + pageSize);
+                    if (pages > 1) {
+                        LinearLayout pager = a.row();
+                        for (int delta : new int[] {-1, 0, 1}) {
+                            TextView button =
+                                    a.text(
+                                            delta < 0
+                                                    ? "上一页"
+                                                    : delta > 0
+                                                            ? "下一页"
+                                                            : (pageIndex[0] + 1) + " / " + pages,
+                                            13,
+                                            p.textPrimary);
+                            button.setGravity(Gravity.CENTER);
+                            pager.addView(button, new LinearLayout.LayoutParams(0, a.dp(44), 1f));
+                            if (delta == 0) continue;
+                            int target = pageIndex[0] + delta;
+                            button.setEnabled(target >= 0 && target < pages);
+                            button.setAlpha(button.isEnabled() ? 1f : 0.35f);
+                            button.setOnClickListener(
+                                    v -> {
+                                        pageIndex[0] = target;
+                                        renderCards[0].run();
+                                    });
+                        }
+                        bodyHost.addView(pager);
+                    }
+                    if (showDepots) {
+                        for (int i = start; i < end; i++) {
                             JSONObject dep = depots.optJSONObject(i);
                             if (dep == null) continue;
                             final String dUrl = dep.optString("url", "").trim();
@@ -1501,8 +1551,8 @@ final class MobileSearchPage {
                             colIdx++;
                         }
                     } else {
-                        for (final Cms.Site s : a.config.sites) {
-                            if (s == null || !a.available(s) || !s.searchable) continue;
+                        for (int i = start; i < end; i++) {
+                            final Cms.Site s = scopeSites.get(i);
                             final boolean checked = SELECTED_SITE_KEYS.contains(s.key);
                             if (row == null || colIdx >= cols) {
                                 row = a.row();
@@ -1549,6 +1599,7 @@ final class MobileSearchPage {
                             activeTab[0],
                             idx -> {
                                 activeTab[0] = idx;
+                                pageIndex[0] = 0;
                                 renderCards[0].run();
                             });
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
@@ -1590,11 +1641,7 @@ final class MobileSearchPage {
                             if (!u.isEmpty()) SELECTED_DEPOT_URLS.add(u);
                         }
                     } else {
-                        for (Cms.Site s : a.config.sites) {
-                            if (s != null && a.available(s) && s.searchable) {
-                                SELECTED_SITE_KEYS.add(s.key);
-                            }
-                        }
+                        for (Cms.Site s : scopeSites) SELECTED_SITE_KEYS.add(s.key);
                     }
                     renderCards[0].run();
                     if (onUpdated != null) onUpdated.run();

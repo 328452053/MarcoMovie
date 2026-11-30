@@ -19,6 +19,7 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
+    int cloudFilePlaySequence;
     final ExecutorService worker = Executors.newFixedThreadPool(4);
     final ExecutorService details = Executors.newFixedThreadPool(4);
     final DetailCache detailCache = new DetailCache();
@@ -71,6 +72,10 @@ public final class MainActivity extends Activity {
     TvMarkerHost markerHost;
     Cms.Line activeLine;
     Cms.Episode activeEpisode;
+    // A guest choice lasts only while viewing this title and line.
+    int biliAuthRequest;
+    int biliGuestGeneration = -1;
+    java.lang.ref.WeakReference<Cms.Line> biliGuestLine = new java.lang.ref.WeakReference<>(null);
     int resumeAt;
     WatchHistory.Entry playingBookmark;
     WatchHistory.Entry historyFallbackBookmark;
@@ -1200,9 +1205,11 @@ public final class MainActivity extends Activity {
     void togglePlayerOrientation() {
         if (isTvDevice() || playerLocked) return;
         if (isPortrait()) {
+            PlaybackController.setShortDramaMode(this, false);
             setRequestedOrientation(
                     android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         } else {
+            PlaybackController.setShortDramaMode(this, true);
             setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         }
         if (playerChrome != null) playerChrome.relayout();
@@ -2870,6 +2877,31 @@ public final class MainActivity extends Activity {
     }
 
     void notice(String s) {
+        if (!isTvDevice()) {
+            if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
+            MobileTheme.Palette p = MobileTheme.of(this);
+            LinearLayout box = vertical();
+            box.setPadding(dp(2), dp(2), dp(2), dp(2));
+            TextView msg = text(s == null ? "" : s, 14.5f, p.textPrimary);
+            msg.setLineSpacing(dp(4), 1f);
+            box.addView(msg, new LinearLayout.LayoutParams(-1, -2));
+            gap(box, 18);
+            final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
+            TextView ok = text("知道了", 15f, p.accentOnFill);
+            ok.setTypeface(null, android.graphics.Typeface.BOLD);
+            ok.setGravity(android.view.Gravity.CENTER);
+            ok.setMinimumHeight(dp(46));
+            ok.setPadding(dp(16), dp(12), dp(16), dp(12));
+            ok.setBackground(bg(p.accent, 14));
+            MobileMotion.bindPress(ok, 0.96f);
+            ok.setOnClickListener(
+                    v -> {
+                        if (hRef[0] != null) hRef[0].dismiss();
+                    });
+            box.addView(ok, new LinearLayout.LayoutParams(-1, -2));
+            hRef[0] = MobileBottomSheet.showHandle(this, "提示", null, null, null, box, true);
+            return;
+        }
         new AppDialog.Builder(this).setMessage(s).setPositiveButton("知道了", null).show();
     }
 
@@ -3019,6 +3051,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == MobileProfile.PICK_AVATAR || request == MobileProfile.PICK_PRIVATE_AVATAR) {
+            if (result == RESULT_OK
+                    && data != null
+                    && data.getData() != null
+                    && privateMode == (request == MobileProfile.PICK_PRIVATE_AVATAR)) {
+                MobileProfile.importAvatar(this, data.getData());
+            }
+            return;
+        }
         if (request == REQ_PICK_QR_IMAGE) {
             MobileQrScannerDialog.UriCallback cb = pendingQrImageCallback;
             pendingQrImageCallback = null;

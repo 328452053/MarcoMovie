@@ -639,6 +639,7 @@ public final class MainActivity extends Activity {
     MobileInlinePlayer inlinePlayer;
     SharedPreferences prefs = new MemPrefs();
     SharedPreferences mobilePrefsObj = new MemPrefs();
+    SharedPreferences secretPrefsObj = new MemPrefs();
     Cms.Line activeLine;
     Cms.Episode activeEpisode;
     int resumeAt;
@@ -686,6 +687,7 @@ public final class MainActivity extends Activity {
     boolean isReducedTransparency() { return false; }
     boolean available(Cms.Site s) { return s != null; }
     SharedPreferences mobilePrefs() { return mobilePrefsObj; }
+    SharedPreferences secretsPrefs() { return secretPrefsObj; }
     List<WatchHistory.Entry> watchHistory() { return new ArrayList<>(historyEntries); }
     int dp(float v) { return Math.round(v * 3f); }
     int windowWidth() { return 1080; }

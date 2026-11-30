@@ -194,8 +194,8 @@ public final class MobileEmbyAccounts {
                         InputType.TYPE_CLASS_TEXT,
                         false);
 
-        final Switch syncSwitch = addSwitchCard(a, p, form, "同步", "是否允许云端同步", initAllowSync);
-        final Switch httpsSwitch = addSwitchCard(a, p, form, "协议", "HTTPS", initHttps);
+        final SwitchToggle syncSwitch = addSwitchCard(a, p, form, "同步", "是否允许云端同步", initAllowSync);
+        final SwitchToggle httpsSwitch = addSwitchCard(a, p, form, "协议", "HTTPS", initHttps);
 
         final EditText hostInput =
                 addLabeledField(
@@ -223,25 +223,22 @@ public final class MobileEmbyAccounts {
 
         final boolean[] programmaticFieldUpdate = new boolean[] {false};
         httpsSwitch.setOnCheckedChangeListener(
-                new CompoundButton.OnCheckedChangeListener() {
-                    @Override
-                    public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        if (programmaticFieldUpdate[0]) return;
-                        String curPort = portInput.getText().toString().trim();
-                        if (isChecked && (curPort.isEmpty() || "8096".equals(curPort))) {
-                            programmaticFieldUpdate[0] = true;
-                            portInput.setText("8920");
-                            portInput.setSelection(portInput.getText().length());
-                            programmaticFieldUpdate[0] = false;
-                        } else if (!isChecked
-                                && (curPort.isEmpty()
-                                        || "8920".equals(curPort)
-                                        || "443".equals(curPort))) {
-                            programmaticFieldUpdate[0] = true;
-                            portInput.setText("8096");
-                            portInput.setSelection(portInput.getText().length());
-                            programmaticFieldUpdate[0] = false;
-                        }
+                isChecked -> {
+                    if (programmaticFieldUpdate[0]) return;
+                    String curPort = portInput.getText().toString().trim();
+                    if (isChecked && (curPort.isEmpty() || "8096".equals(curPort))) {
+                        programmaticFieldUpdate[0] = true;
+                        portInput.setText("8920");
+                        portInput.setSelection(portInput.getText().length());
+                        programmaticFieldUpdate[0] = false;
+                    } else if (!isChecked
+                            && (curPort.isEmpty()
+                                    || "8920".equals(curPort)
+                                    || "443".equals(curPort))) {
+                        programmaticFieldUpdate[0] = true;
+                        portInput.setText("8096");
+                        portInput.setSelection(portInput.getText().length());
+                        programmaticFieldUpdate[0] = false;
                     }
                 });
 
@@ -613,7 +610,15 @@ public final class MobileEmbyAccounts {
         }
     }
 
-    private static Switch addSwitchCard(
+    private interface SwitchToggle {
+        boolean isChecked();
+
+        void setChecked(boolean checked);
+
+        void setOnCheckedChangeListener(UiWidgets.BooleanAction listener);
+    }
+
+    private static SwitchToggle addSwitchCard(
             Activity a,
             MobileTheme.Palette p,
             LinearLayout parent,
@@ -630,7 +635,7 @@ public final class MobileEmbyAccounts {
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(a, 14), dp(a, 10), dp(a, 12), dp(a, 10));
+        row.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
         row.setBackgroundDrawable(roundedRect(p.bgSubtle, dp(a, 14), p.hairline, dp(a, 1)));
 
         TextView title = new TextView(a);
@@ -639,14 +644,65 @@ public final class MobileEmbyAccounts {
         title.setTextColor(p.textPrimary);
         row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        Switch sw = new Switch(a);
-        sw.setChecked(checked);
-        row.addView(sw, new LinearLayout.LayoutParams(-2, -2));
+        final SwitchToggle toggle;
+        if (a instanceof MainActivity) {
+            final MainActivity ma = (MainActivity) a;
+            final UiWidgets.IosSwitchView iosSw = new UiWidgets.IosSwitchView(ma, checked);
+            final UiWidgets.BooleanAction[] cb = new UiWidgets.BooleanAction[1];
+            row.addView(iosSw, new LinearLayout.LayoutParams(dp(a, 48), dp(a, 28)));
+            row.setOnClickListener(
+                    v -> {
+                        boolean next = !iosSw.isChecked();
+                        iosSw.setChecked(next, !MobileMotion.isReduced(ma));
+                        if (cb[0] != null) cb[0].onToggle(next);
+                    });
+            toggle =
+                    new SwitchToggle() {
+                        @Override
+                        public boolean isChecked() {
+                            return iosSw.isChecked();
+                        }
+
+                        @Override
+                        public void setChecked(boolean next) {
+                            iosSw.setChecked(next, false);
+                        }
+
+                        @Override
+                        public void setOnCheckedChangeListener(UiWidgets.BooleanAction listener) {
+                            cb[0] = listener;
+                        }
+                    };
+        } else {
+            final Switch sw = new Switch(a);
+            sw.setChecked(checked);
+            row.addView(sw, new LinearLayout.LayoutParams(-2, -2));
+            toggle =
+                    new SwitchToggle() {
+                        @Override
+                        public boolean isChecked() {
+                            return sw.isChecked();
+                        }
+
+                        @Override
+                        public void setChecked(boolean next) {
+                            sw.setChecked(next);
+                        }
+
+                        @Override
+                        public void setOnCheckedChangeListener(UiWidgets.BooleanAction listener) {
+                            sw.setOnCheckedChangeListener(
+                                    (btn, isChecked) -> {
+                                        if (listener != null) listener.onToggle(isChecked);
+                                    });
+                        }
+                    };
+        }
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(a, 10);
         parent.addView(row, lp);
-        return sw;
+        return toggle;
     }
 
     private static EditText addLabeledField(

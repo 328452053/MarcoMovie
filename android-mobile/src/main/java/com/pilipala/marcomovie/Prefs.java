@@ -104,6 +104,7 @@ final class Prefs {
     static final String WEBDAV_USER = "webdav_user";
     static final String WEBDAV_PASS = "webdav_pass";
     static final String WEBDAV_AUTO = "webdav_auto";
+    static final String WEBDAV_INTERVAL_MINUTES = "webdav_interval_minutes";
     static final String WEBDAV_SYNC_SUBS = "webdav_sync_subs";
     static final String SYNC_TOMBSTONES = "sync_tombstones";
     static final String SYNC_LAST_TIME = "sync_last_time";

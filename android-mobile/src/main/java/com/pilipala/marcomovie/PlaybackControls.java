@@ -619,7 +619,12 @@ final class PlaybackControls {
         subtitle.setUserDefaultStyle();
         subtitle.setPadding(a.dp(40), 0, a.dp(40), a.dp(12));
         FrameLayout.LayoutParams caption = new FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM);
-        caption.bottomMargin = a.dp(168);
+        caption.bottomMargin =
+                a.dp(
+                        a.isTvDevice()
+                                ? 168
+                                : Prefs.clampSubtitleBottom(
+                                        a.prefs.getInt(Prefs.SUBTITLE_BOTTOM, 24)));
         mountMediaOverlaysInZOrder(
                 a.playbackLayer, danmaku, new FrameLayout.LayoutParams(-1, -1), subtitle, caption);
         DanmuSettingsPanel.DanmuConfig initialDanmuCfg =
@@ -789,6 +794,15 @@ final class PlaybackControls {
             } else {
                 progress.addView(timeline, new LinearLayout.LayoutParams(-1, a.dp(30)));
             }
+        }
+        if (!a.isTvDevice()) {
+            a.playbackLayer
+                    .getViewTreeObserver()
+                    .addOnGlobalLayoutListener(
+                            () -> {
+                                if (a.playbackControls == this && a.controlsVisible)
+                                    alignMobileCaptions(true);
+                            });
         }
         timeline.setOnSeekBarChangeListener(
                 new SeekBar.OnSeekBarChangeListener() {
@@ -1742,19 +1756,21 @@ final class PlaybackControls {
         pill.setGravity(Gravity.CENTER_VERTICAL);
         pill.setClickable(true);
         pill.setFocusable(false);
-        pill.setPadding(a.dp(10), 0, a.dp(10), 0);
+        float padH = currentMobileLandscape ? 10f : 7.5f;
+        pill.setPadding(a.dp(padH), 0, a.dp(padH), 0);
         GradientDrawable bg = a.bg(0x26FFFFFF, 999);
         bg.setStroke(MobileTheme.hairlinePx(a), 0x24FFFFFF);
         pill.setBackground(bg);
 
         if (icon > 0) {
-            MobileIcons.IconView iv = MobileIcons.create(a, icon, 14f, 0xEBF3F5F9);
+            float icDp = currentMobileLandscape ? 14f : 13f;
+            MobileIcons.IconView iv = MobileIcons.create(a, icon, icDp, 0xEBF3F5F9);
             iv.setStrokeWidthUnits(1.9f);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-            ilp.rightMargin = a.dp(4);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(icDp), a.dp(icDp));
+            ilp.rightMargin = a.dp(currentMobileLandscape ? 4 : 3);
             pill.addView(iv, ilp);
         }
-        TextView tv = a.text(text, 12f, 0xFFF3F5F9);
+        TextView tv = a.text(text, currentMobileLandscape ? 12f : 11.5f, 0xFFF3F5F9);
         tv.setTypeface(
                 android.graphics.Typeface.create(
                         "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -1899,7 +1915,11 @@ final class PlaybackControls {
             mobileDanmuIcon.setTint(on ? 0xFFFFFFFF : 0xB8E5E7EB);
         }
         if (mobileDanmuLabel != null) {
-            mobileDanmuLabel.setText(on ? "弹幕 开" : "弹幕 关");
+            if (currentMobileLandscape) {
+                mobileDanmuLabel.setText(on ? "弹幕 开" : "弹幕 关");
+            } else {
+                mobileDanmuLabel.setText("弹幕");
+            }
             mobileDanmuLabel.setTextColor(on ? 0xFFFFFFFF : 0xB8E5E7EB);
             mobileDanmuLabel.setTypeface(
                     android.graphics.Typeface.create(
@@ -1977,8 +1997,8 @@ final class PlaybackControls {
         if (mobileLandscape != currentMobileLandscape || dockOverlay.getChildCount() == 0) {
             currentMobileLandscape = mobileLandscape;
             rebuildToolDock(mobileLandscape);
-            updateLabels();
         }
+        updateLabels();
         Button fsTool = buttons.get("fullscreen-tool");
         if (fsTool != null) {
             fsTool.setText(mobileLandscape ? "竖屏" : "全屏");
@@ -2016,12 +2036,17 @@ final class PlaybackControls {
                                     .getInt(
                                             Prefs.MOBILE_HUD_TOGGLES,
                                             MobilePlayerHudButtons.TOGGLE_ALL));
+            boolean portraitRailActive =
+                    !mobileLandscape
+                            && a.playerChrome != null
+                            && a.playerChrome.isPortraitRailShown();
             boolean showSteppers =
-                    shouldShowEpisodeSteppers(live, epCount)
+                    !portraitRailActive
+                            && shouldShowEpisodeSteppers(live, epCount)
                             && MobilePlayerHudButtons.isToggleEnabled(
                                     hudToggles, MobilePlayerHudButtons.TOGGLE_LEFT_STEPPERS);
 
-            // Left cluster: [IC_PREV_EP] [IC_NEXT_EP] + Dual-segment Danmaku capsule [弹幕 开/关 | 设置]
+            // Left cluster: [IC_PREV_EP] [IC_NEXT_EP] + Dual-segment Danmaku capsule
             FrameLayout prevBtn =
                     buildMobileDeckIconBtn(
                             MobileIcons.IC_PREV_EP,
@@ -2047,7 +2072,7 @@ final class PlaybackControls {
             nextBtn.setVisibility(showSteppers ? View.VISIBLE : View.GONE);
             mobileNextBtn = nextBtn;
             LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(pillH, pillH);
-            nextLp.rightMargin = a.dp(8);
+            nextLp.rightMargin = a.dp(mobileLandscape ? 8 : 6);
             deckRow.addView(nextBtn, nextLp);
 
             boolean showDanmu =
@@ -2064,15 +2089,24 @@ final class PlaybackControls {
                 dmToggleHalf.setGravity(Gravity.CENTER_VERTICAL);
                 dmToggleHalf.setClickable(true);
                 dmToggleHalf.setFocusable(false);
-                dmToggleHalf.setPadding(a.dp(9), 0, a.dp(8), 0);
+                dmToggleHalf.setPadding(
+                        a.dp(mobileLandscape ? 9 : 7), 0, a.dp(mobileLandscape ? 8 : 6), 0);
                 mobileDanmuIcon =
-                        MobileIcons.create(a, MobileIcons.IC_DANMAKU, 14.5f, MainActivity.WHITE);
+                        MobileIcons.create(
+                                a,
+                                MobileIcons.IC_DANMAKU,
+                                mobileLandscape ? 14.5f : 13.5f,
+                                MainActivity.WHITE);
                 mobileDanmuIcon.setStrokeWidthUnits(1.9f);
-                LinearLayout.LayoutParams dmIconLp =
-                        new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
-                dmIconLp.rightMargin = a.dp(4);
+                int dmIcPx = a.dp(mobileLandscape ? 15 : 13.5f);
+                LinearLayout.LayoutParams dmIconLp = new LinearLayout.LayoutParams(dmIcPx, dmIcPx);
+                dmIconLp.rightMargin = a.dp(mobileLandscape ? 4 : 3);
                 dmToggleHalf.addView(mobileDanmuIcon, dmIconLp);
-                mobileDanmuLabel = a.text("弹幕 关", 12f, MainActivity.WHITE);
+                mobileDanmuLabel =
+                        a.text(
+                                mobileLandscape ? "弹幕 关" : "弹幕",
+                                mobileLandscape ? 12f : 11.5f,
+                                MainActivity.WHITE);
                 mobileDanmuLabel.setTypeface(
                         android.graphics.Typeface.create(
                                 "sans-serif-medium", android.graphics.Typeface.NORMAL));
@@ -2089,14 +2123,15 @@ final class PlaybackControls {
                         divider,
                         new LinearLayout.LayoutParams(MobileTheme.hairlinePx(a), a.dp(14)));
 
-                TextView dmSettingsHalf = a.text("设置", 11.5f, 0xE6E5E7EB);
+                TextView dmSettingsHalf = a.text(mobileLandscape ? "设置" : "设", 11.5f, 0xE6E5E7EB);
                 dmSettingsHalf.setTag("mobile-danmaku-settings");
                 dmSettingsHalf.setGravity(Gravity.CENTER);
                 dmSettingsHalf.setIncludeFontPadding(false);
                 dmSettingsHalf.setSingleLine(true);
                 dmSettingsHalf.setClickable(true);
                 dmSettingsHalf.setFocusable(false);
-                dmSettingsHalf.setPadding(a.dp(8), 0, a.dp(10), 0);
+                dmSettingsHalf.setPadding(
+                        a.dp(mobileLandscape ? 8 : 6.5f), 0, a.dp(mobileLandscape ? 10 : 7.5f), 0);
                 MobileMotion.bindPress(dmSettingsHalf, 0.92f);
                 dmSettingsHalf.setOnClickListener(
                         v -> {
@@ -2108,7 +2143,7 @@ final class PlaybackControls {
                 mobileDanmuCapsule.addView(dmSettingsHalf, new LinearLayout.LayoutParams(-2, -1));
 
                 LinearLayout.LayoutParams dmCapLp = new LinearLayout.LayoutParams(-2, pillH);
-                dmCapLp.rightMargin = a.dp(8);
+                dmCapLp.rightMargin = a.dp(mobileLandscape ? 8 : 4);
                 deckRow.addView(mobileDanmuCapsule, dmCapLp);
                 syncMobileDanmakuCapsule();
             } else {
@@ -2120,7 +2155,7 @@ final class PlaybackControls {
             // Flexible spacer spreads left & right clusters in landscape while staying compact on
             // narrow portrait
             View flexSpacer = new View(a);
-            flexSpacer.setMinimumWidth(a.dp(6));
+            flexSpacer.setMinimumWidth(a.dp(mobileLandscape ? 6 : 4));
             deckRow.addView(flexSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
             // Right cluster: customizable bottom HUD pills (add/remove + reorder)
@@ -2141,7 +2176,7 @@ final class PlaybackControls {
                 if (pill == null) continue;
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, pillH);
                 if (i + 1 < keys.size()) {
-                    plp.rightMargin = a.dp(6);
+                    plp.rightMargin = a.dp(mobileLandscape ? 6 : 4);
                 }
                 deckRow.addView(pill, plp);
             }
@@ -3701,7 +3736,7 @@ final class PlaybackControls {
                         : new VideoTrackOption.SelectionState(true, -1, -1, "");
         final String activeRes = vtState.decodedResolution;
 
-        if (qCount == 0 && videoTracks.isEmpty()) {
+        if (qCount == 0 && videoTracks.size() < 2) {
             message(
                     activeRes.isEmpty()
                             ? "当前流未提供可切换的画质或视频轨道。"
@@ -3717,7 +3752,7 @@ final class PlaybackControls {
             items.add("片源画质 · " + qName + (q == currentQualityIdx ? "（当前）" : ""));
         }
         final int vTrackStart = items.size();
-        if (!videoTracks.isEmpty()) {
+        if (videoTracks.size() > 1) {
             items.add(vtState.formatAutoOptionLabel(videoTracks));
             for (int t = 0; t < videoTracks.size(); t++) {
                 VideoTrackOption opt = videoTracks.get(t);
@@ -3725,11 +3760,11 @@ final class PlaybackControls {
             }
         }
         int selected =
-                !videoTracks.isEmpty()
+                videoTracks.size() > 1
                         ? (vTrackStart + vtState.menuSelectedOffset())
                         : (qCount > 0 ? qStart + currentQualityIdx : -1);
         String title =
-                !videoTracks.isEmpty()
+                videoTracks.size() > 1
                         ? ("画质与视频轨 · " + vtState.policySummary(videoTracks))
                         : (activeRes.isEmpty() ? "画质与视频轨" : ("画质与视频轨 · 当前解码 " + activeRes));
         choose(
@@ -3779,7 +3814,7 @@ final class PlaybackControls {
                         return;
                     }
                     int vtChoice = idx - vTrackStart;
-                    if (!videoTracks.isEmpty()
+                    if (videoTracks.size() > 1
                             && vtChoice >= 0
                             && vtChoice <= videoTracks.size()
                             && a.player != null
@@ -3795,7 +3830,7 @@ final class PlaybackControls {
                         a.toast(
                                 chosen == null
                                         ? "已切换为自动优选视频轨"
-                                        : ("已切换视频轨：" + chosen.formatLabel()));
+                                        : ("已请求视频轨：" + chosen.formatLabel()));
                         if (a.playerChrome != null) a.playerChrome.update();
                         a.ui.postDelayed(
                                 () -> {
@@ -3990,6 +4025,18 @@ final class PlaybackControls {
 
         // Group 2: Playback utilities
         List<View> playRows = new ArrayList<>();
+        if (!live) {
+            boolean inShortDrama = PlaybackController.isShortDramaMode(a) || a.isPortrait();
+            playRows.add(
+                    buildMobileMoreToolRow(
+                            inShortDrama ? MobileIcons.IC_FULLSCREEN : MobileIcons.IC_SHORT_DRAMA,
+                            inShortDrama ? "切换横屏影院模式" : "短剧竖屏模式",
+                            inShortDrama ? "当前竖屏" : "竖屏单手播放",
+                            () -> {
+                                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                a.togglePlayerOrientation();
+                            }));
+        }
         if (!a.privateMode && !a.isCast()) {
             playRows.add(
                     buildMobileMoreToolRow(
@@ -4358,7 +4405,7 @@ final class PlaybackControls {
                             a.toast(
                                     chosen == null
                                             ? "已切换为自动优选画质"
-                                            : ("已切换视频轨：" + chosen.formatLabel()));
+                                            : ("已请求视频轨：" + chosen.formatLabel()));
                             if (a.playerChrome != null) a.playerChrome.update();
                             a.ui.postDelayed(
                                     () -> {
@@ -4864,8 +4911,7 @@ final class PlaybackControls {
         hideButtonTooltip(true);
         if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
         final Dialog[] holder = new Dialog[1];
-        android.app.AlertDialog dlg =
-                DanmuSettingsPanel.showDialog(a, a.isTvDevice(), this::onDanmuConfigUpdated);
+        Dialog dlg = DanmuSettingsPanel.showDialog(a, a.isTvDevice(), this::onDanmuConfigUpdated);
         holder[0] = dlg;
         dlg.setOnDismissListener(
                 d -> {
@@ -7316,8 +7362,13 @@ final class PlaybackControls {
                                     .getInt(
                                             Prefs.MOBILE_HUD_TOGGLES,
                                             MobilePlayerHudButtons.TOGGLE_ALL));
+            boolean portraitRailActive =
+                    !currentMobileLandscape
+                            && a.playerChrome != null
+                            && a.playerChrome.isPortraitRailShown();
             boolean showSteppers =
-                    shouldShowEpisodeSteppers(isLive, epCount)
+                    !portraitRailActive
+                            && shouldShowEpisodeSteppers(isLive, epCount)
                             && MobilePlayerHudButtons.isToggleEnabled(
                                     hudToggles, MobilePlayerHudButtons.TOGGLE_LEFT_STEPPERS);
             int stepVis = showSteppers ? View.VISIBLE : View.GONE;
@@ -7978,6 +8029,10 @@ final class PlaybackControls {
             subtitle.setTranslationY(0f);
             return;
         }
+        if (!a.isTvDevice()) {
+            alignMobileCaptions(visible);
+            return;
+        }
         int targetPx =
                 visible
                         ? a.dp(
@@ -7996,5 +8051,28 @@ final class PlaybackControls {
                     .setInterpolator(MotionTokens.createStandardInterpolator())
                     .start();
         }
+    }
+
+    private void alignMobileCaptions(boolean visible) {
+        if (subtitle.isPreviewActive()) return;
+        float shift = 0;
+        if (visible
+                && timeline != null
+                && timeline.getHeight() > 0
+                && timeline.isShown()
+                && a.playbackLayer != null
+                && subtitle.getHeight() > 0) {
+            int[] bar = new int[2], layer = new int[2];
+            timeline.getLocationInWindow(bar);
+            a.playbackLayer.getLocationInWindow(layer);
+            int trackY = bar[1] - layer[1] + timeline.getHeight() / 2;
+            int textArea = subtitle.getHeight() - subtitle.delegate.getPaddingBottom();
+            float naturalBottom =
+                    subtitle.getTop()
+                            + textArea
+                            - textArea * (0.02f + subtitle.getSubtitleBottomDp() / 650f);
+            shift = Math.min(0f, trackY - a.dp(8) - naturalBottom);
+        }
+        if (Math.abs(subtitle.getTranslationY() - shift) > 0.5f) subtitle.setTranslationY(shift);
     }
 }

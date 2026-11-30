@@ -18,11 +18,14 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -77,12 +80,18 @@ final class AccountPanel {
         new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸原画 / 阿里4K", "LoginShow", "aliyuntoken")
     };
 
+    private static final DriveSpec BILI =
+            new DriveSpec("bili", "哔哩哔哩", "B站", "B站 Cookie", "bili", "bili");
+
     private static final DriveSpec[] EXTENDED_DRIVES = {
-        new DriveSpec("115", "115网盘", "115网盘", "115 扫码 / Cookie 登录", "pan115", "115pancookie"),
-        new DriveSpec("189", "天翼云盘", "天翼189", "天翼云盘扫码 / 账号登录", "pan189", "tianyilogin"),
-        new DriveSpec("139", "移动云盘", "移动139", "移动云盘扫码 / Cookie 登录", "pan139", "ydyuncookie"),
-        new DriveSpec("123", "123云盘", "123网盘", "123云盘账号 / 凭据登录", "pan123manual", "pan123login"),
-        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "迅雷云盘扫码 / 账号登录", "thunder", "panxunleiuser")
+        new DriveSpec("115", "115网盘", "115网盘", "115 Cookie / 扫码", "pan115", "115pancookie"),
+        new DriveSpec("pikpak", "光鸭网盘", "PikPak", "光鸭 Cookie / Token", "pikpak", "pikpak"),
+        new DriveSpec("189", "天翼云盘", "天翼189", "天翼 Cookie / 账号", "pan189", "tianyilogin"),
+        new DriveSpec("139", "移动云盘", "移动139", "移动云盘 Cookie", "pan139", "ydyuncookie"),
+        new DriveSpec(
+                "123", "123云盘", "123网盘", "123云盘 Cookie / Token", "pan123manual", "pan123login"),
+        new DriveSpec("thunder", "迅雷云盘", "迅雷网盘", "迅雷 Cookie / 账号", "thunder", "panxunleiuser"),
+        BILI
     };
 
     private AccountPanel() {}
@@ -206,7 +215,9 @@ final class AccountPanel {
     static void recordObservedSpiderRow(MainActivity a, String accountLabel, String statusLabel) {
         if (a == null || a.prefs == null || accountLabel == null) return;
         String key = null;
-        if (accountLabel.contains("夸父") || accountLabel.contains("夸克")) {
+        if (BiliPlayback.label(accountLabel)) {
+            key = "bili";
+        } else if (accountLabel.contains("夸父") || accountLabel.contains("夸克")) {
             key = "quark";
         } else if (accountLabel.contains("优汐")
                 || accountLabel.toUpperCase(Locale.ROOT).contains("UC")) {
@@ -249,6 +260,10 @@ final class AccountPanel {
     static boolean isDriveLoggedIn(MainActivity a, String driveKey) {
         if (a == null || driveKey == null) return false;
         if (NetdiskStore.isLoggedIn(a, driveKey)) return true;
+        boolean bili = "bili".equals(driveKey);
+        if (bili
+                ? BiliPlayback.hasSessionMarker(NetdiskCookieSync.getDriveCredential(a, driveKey))
+                : NetdiskCookieSync.hasExtendedVaultCredential(a, driveKey)) return true;
         if (a.prefs != null) {
             int obs = a.prefs.getInt(PREF_LOGIN_PREFIX + configScopePrefix(a) + driveKey, -1);
             if (obs >= 0) return obs == 1;
@@ -267,6 +282,12 @@ final class AccountPanel {
             if (isDriveLoggedIn(a, d.key)) count++;
         }
         return count;
+    }
+
+    private static boolean hasAccountFile(File file, String key) {
+        if (!file.isFile() || file.length() <= 8) return false;
+        return !"bili".equals(key)
+                || BiliPlayback.hasSessionMarker(NetdiskCookieSync.readTextFile(file, 16384));
     }
 
     private static boolean hasNonEmptyCookieFile(MainActivity a, String driveKey) {
@@ -309,6 +330,9 @@ final class AccountPanel {
                                 "alipan.txt"
                             };
                     break;
+                case "bili":
+                    names = new String[] {"bili.txt", "bili_cookie.txt", "bilibili.txt"};
+                    break;
                 case "115":
                     names = new String[] {"115.txt", "115_cookie.txt", "pan115.txt"};
                     break;
@@ -328,9 +352,9 @@ final class AccountPanel {
                 if (root == null || !root.isDirectory()) continue;
                 for (String name : names) {
                     File f = new File(root, name);
-                    if (f.isFile() && f.length() > 8) return true;
+                    if (hasAccountFile(f, driveKey)) return true;
                     File tvSub = new File(new File(root, "TV"), name);
-                    if (tvSub.isFile() && tvSub.length() > 8) return true;
+                    if (hasAccountFile(tvSub, driveKey)) return true;
                 }
             }
         } catch (Throwable ignored) {
@@ -1012,6 +1036,7 @@ final class AccountPanel {
         final boolean hasCatPaw = CatPawSettings.available(a);
         final LinearLayout bannerHolder = a.vertical();
         final LinearLayout drivesHolder = a.vertical();
+        final LinearLayout extendedHolder = a.vertical();
         final Runnable[] refreshRef = new Runnable[1];
 
         FrameLayout pageRoot =
@@ -1043,6 +1068,7 @@ final class AccountPanel {
                     bannerHolder.removeAllViews();
                     bannerHolder.addView(buildPriorityOrderBanner(a, configSite, refreshRef[0]));
                     populateDriveCards(a, drivesHolder, configSite);
+                    populateExtendedDriveSection(a, extendedHolder, configSite);
                 };
         activePageRefresh = refreshRef[0];
 
@@ -1094,12 +1120,17 @@ final class AccountPanel {
         body.addView(bannerHolder, new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 14);
 
-        // Card Group B: 4 Stacked Two-Tier Drive Cards (夸父 / 优汐 / 嘟嘟 / 阿狸)
+        // Card Group B: 4 Core Drive Cards
         populateDriveCards(a, drivesHolder, configSite);
         body.addView(drivesHolder, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(body, 8);
+        a.gap(body, 6);
 
-        // Card Group C: Secondary Grouped Settings Card (网页配置 / 手动填参 / Emby / AList / CatPaw)
+        // Card Group C: Extended 7 Drives Native Section (115 / 光鸭 / 天翼 / 移动 / 123 / 迅雷 / B站)
+        populateExtendedDriveSection(a, extendedHolder, configSite);
+        body.addView(extendedHolder, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(body, 14);
+
+        // Card Group D: Secondary Grouped Settings Card
         body.addView(buildSecondarySettingsCard(a, configSite, hasCatPaw));
 
         if (!MobileMotion.isReduced(a)) {
@@ -1159,14 +1190,71 @@ final class AccountPanel {
         row.addView(switchBtn, sLp);
         banner.addView(row, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView hint =
-                a.text(
-                        "播放含多网盘线路的影片时按以上盘序默认拉取；一次扫码自动同步至本机「我的云盘」与已识别配置中心，无需存储权限",
-                        11.5f,
-                        p.textSecondary);
+        TextView hint = a.text("线路默认按以上盘序拉取；已登录账号可一键穿透同步至所有订阅与多仓", 11.5f, p.textSecondary);
         hint.setLineSpacing(a.dp(2), 1f);
-        hint.setPadding(0, a.dp(6), 0, 0);
+        hint.setPadding(0, a.dp(6), 0, a.dp(10));
         banner.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+
+        int readyCount = NetdiskCookieSync.countConfiguredDrives(a);
+        String syncLabel =
+                readyCount > 0 ? ("一键同步到所有订阅源（含多仓）· " + readyCount + " 盘就绪") : "一键同步到所有订阅源（含多仓）";
+        final LinearLayout syncAllBtn = a.row();
+        syncAllBtn.setTag("netdisk-sync-all-sources");
+        syncAllBtn.setGravity(Gravity.CENTER);
+        syncAllBtn.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
+        syncAllBtn.setBackground(a.bg(p.accent, 12));
+        VectorGlyphView syncIc = new VectorGlyphView(a, ICON_REFRESH, p.accentOnFill);
+        LinearLayout.LayoutParams silp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+        silp.rightMargin = a.dp(6);
+        syncAllBtn.addView(syncIc, silp);
+        final TextView syncTv = a.text(syncLabel, 13f, p.accentOnFill);
+        syncTv.setTypeface(null, Typeface.BOLD);
+        syncTv.setSingleLine(true);
+        syncTv.setEllipsize(TextUtils.TruncateAt.END);
+        syncAllBtn.addView(syncTv, new LinearLayout.LayoutParams(-2, -2));
+        MobileMotion.bindPress(syncAllBtn, 0.97f);
+        final boolean[] syncing = {false};
+        syncAllBtn.setOnClickListener(
+                v -> {
+                    if (syncing[0]) return;
+                    syncing[0] = true;
+                    syncTv.setText("正在穿透同步所有订阅与多仓…");
+                    syncAllBtn.setAlpha(0.72f);
+                    NetdiskCookieSync.syncAllSourcesAsync(
+                            a,
+                            true,
+                            report -> {
+                                syncing[0] = false;
+                                if (!syncAllBtn.isAttachedToWindow()) return;
+                                syncAllBtn.setAlpha(1f);
+                                if (report == null) {
+                                    syncTv.setText(syncLabel);
+                                    a.toast("同步失败，请稍后重试");
+                                    return;
+                                }
+                                if (report.driveCount <= 0) {
+                                    syncTv.setText("一键同步到所有订阅源（含多仓）");
+                                    a.toast("暂无已配置网盘 Cookie，请先登录或填写凭据");
+                                } else {
+                                    syncTv.setText(
+                                            "一键同步到所有订阅源（含多仓）· " + report.driveCount + " 盘就绪");
+                                    String msg =
+                                            "已同步 "
+                                                    + report.driveCount
+                                                    + " 个网盘至 "
+                                                    + report.subscriptionCount
+                                                    + " 个订阅"
+                                                    + (report.depotCount > 0
+                                                            ? ("、" + report.depotCount + " 个多仓子源")
+                                                            : "")
+                                                    + "（共 "
+                                                    + report.siteCount
+                                                    + " 个站点）";
+                                    a.toast(msg);
+                                }
+                            });
+                });
+        banner.addView(syncAllBtn, new LinearLayout.LayoutParams(-1, -2));
         return banner;
     }
 
@@ -1232,27 +1320,21 @@ final class AccountPanel {
         LinearLayout infoCol = a.vertical();
         LinearLayout nameRow = a.row();
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView aliasTv = a.text(drive.tvAlias, 15f, p.textPrimary);
+        TextView aliasTv = a.text(drive.providerName, 15.5f, p.textPrimary);
         aliasTv.setTypeface(null, Typeface.BOLD);
         aliasTv.setSingleLine(true);
         nameRow.addView(aliasTv);
-
-        TextView providerTv = a.text(drive.providerName, 12f, p.textSecondary);
-        providerTv.setSingleLine(true);
-        providerTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(-2, -2);
-        pvLp.leftMargin = a.dp(6);
-        nameRow.addView(providerTv, pvLp);
         infoCol.addView(nameRow);
 
-        TextView lineTv = a.text(drive.lineSubtitle, 12f, p.textSecondary);
+        String tileSub = loggedIn ? ("已授权 · 支持我的文件与全源线路自动匹配") : ("未登录 · 支持扫码授权或手动填写凭据");
+        TextView lineTv = a.text(tileSub, 11.5f, p.textSecondary);
         lineTv.setSingleLine(true);
         lineTv.setEllipsize(TextUtils.TruncateAt.END);
         lineTv.setPadding(0, a.dp(3), 0, 0);
         infoCol.addView(lineTv);
         topRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String badgeText = loggedIn ? (enabled ? "已登录 · 启用" : "已登录") : "未登录";
+        String badgeText = loggedIn ? "已登录" : "未登录";
         TextView statusPill = a.text(badgeText, 11f, loggedIn ? p.success : p.textSecondary);
         statusPill.setTypeface(null, Typeface.BOLD);
         statusPill.setSingleLine(true);
@@ -1270,6 +1352,26 @@ final class AccountPanel {
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-2, -2);
         spLp.leftMargin = a.dp(8);
         topRow.addView(statusPill, spLp);
+
+        if (loggedIn) {
+            TextView logoutBtn = a.text("退出", 11.5f, p.danger);
+            logoutBtn.setTypeface(null, Typeface.BOLD);
+            logoutBtn.setPadding(a.dp(8), a.dp(4), a.dp(2), a.dp(4));
+            logoutBtn.setOnClickListener(
+                    v ->
+                            MobileBottomSheet.showConfirm(
+                                    a,
+                                    "退出" + drive.providerName + "？",
+                                    "将从本机及所有已同步的订阅源中清除该网盘登录凭据。",
+                                    "退出登录",
+                                    true,
+                                    () ->
+                                            NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                                    a,
+                                                    drive.key,
+                                                    AccountPanel::refreshActivePage)));
+            topRow.addView(logoutBtn, new LinearLayout.LayoutParams(-2, -2));
+        }
 
         tile.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1365,6 +1467,365 @@ final class AccountPanel {
         return btn;
     }
 
+    private static void populateExtendedDriveSection(
+            final MainActivity a, final LinearLayout container, final Cms.Site configSite) {
+        container.removeAllViews();
+        final MobileTheme.Palette p = MobileTheme.of(a);
+
+        TextView secHeader = a.text("扩展网盘凭据", 12.5f, p.textSecondary);
+        secHeader.setTypeface(null, Typeface.BOLD);
+        secHeader.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(8));
+        container.addView(secHeader);
+
+        LinearLayout card = a.vertical();
+        card.setBackground(MobileTheme.cardBg(a, 16));
+        for (int i = 0; i < EXTENDED_DRIVES.length; i++) {
+            final DriveSpec d = EXTENDED_DRIVES[i];
+            if (i > 0) card.addView(buildGroupedDivider(a));
+            boolean configured = isDriveLoggedIn(a, d.key);
+            card.addView(
+                    buildGroupedRow(
+                            a,
+                            ICON_CLOUD,
+                            configured ? p.success : p.textSecondary,
+                            d.tvAlias,
+                            configured ? "已配置 · 点击管理或同步" : "未配置 · 点击填入 Cookie / 扫码",
+                            () -> showMobileExtendedDriveSheet(a, d, configSite)));
+        }
+        container.addView(card, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    static void openBiliSourceAccount(MainActivity a, Cms.Site center, Runnable retry) {
+        if (center == null) {
+            showMobileExtendedDriveSheet(a, BILI, null, retry);
+            return;
+        }
+        // Some source plugins own the QR dialog and don't expose a completion callback.
+        // Retry only after the viewer confirms they finished there.
+        MobileBottomSheet.showConfirm(a, "返回哔哩哔哩合集", "完成片源登录后，可继续刚才选择的这一集。", "重试本集", false, retry);
+        dispatchDriveLoginAction(a, center, BILI, false);
+    }
+
+    private static void showMobileExtendedDriveSheet(
+            final MainActivity a, final DriveSpec drive, final Cms.Site configSite) {
+        showMobileExtendedDriveSheet(a, drive, configSite, null);
+    }
+
+    private static void showMobileExtendedDriveSheet(
+            final MainActivity a,
+            final DriveSpec drive,
+            final Cms.Site configSite,
+            final Runnable afterSave) {
+        if (a == null || a.isFinishing() || drive == null) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final String currentVal = NetdiskCookieSync.getDriveCredential(a, drive.key);
+        final boolean hasCurrent = !currentVal.isEmpty();
+
+        LinearLayout body = a.vertical();
+        body.setTag("mobile-extended-drive-sheet-" + drive.key);
+
+        TextView hint =
+                a.text(
+                        "填入 " + drive.tvAlias + " 的 Cookie 或授权 Token 后，将自动写入本地凭据库并同步至所有订阅源与多仓。",
+                        12.5f,
+                        p.textSecondary);
+        hint.setLineSpacing(a.dp(3), 1f);
+        body.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(body, 12);
+
+        final EditText input = new EditText(a);
+        if (drive == BILI) {
+            input.setInputType(
+                    android.text.InputType.TYPE_CLASS_TEXT
+                            | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            input.setHint(hasCurrent ? "已有 B 站凭据，留空可重新同步" : "输入 B 站账号凭据");
+        } else {
+            input.setText(currentVal);
+            input.setHint(NetdiskCookieSync.credentialFieldHintForDrive(drive.key));
+        }
+        input.setTextSize(13.5f);
+        input.setTextColor(p.textPrimary);
+        input.setHintTextColor(p.textTertiary);
+        input.setMinLines(3);
+        input.setMaxLines(6);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
+        input.setBackground(MobileTheme.outlinedBg(a, p.bgSubtle, p.hairline, 12));
+        body.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(body, 14);
+
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+        TextView saveBtn = a.text("保存并同步全部订阅源", 14.5f, p.accentOnFill);
+        saveBtn.setTypeface(null, Typeface.BOLD);
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
+        saveBtn.setBackground(a.bg(p.accent, 14));
+        MobileMotion.bindPress(saveBtn, 0.97f);
+        saveBtn.setOnClickListener(
+                v -> {
+                    String raw = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (drive == BILI && raw.isEmpty() && hasCurrent) raw = currentVal;
+                    if (!NetdiskCookieSync.saveDirectExtendedCredential(
+                            a,
+                            drive.key,
+                            raw,
+                            report -> {
+                                if (report == null || report.driveCount == 0) {
+                                    a.toast("凭据已保存，同步失败，可在云盘中心重新同步");
+                                    return;
+                                }
+                                a.toast(drive.tvAlias + " 已同步");
+                                if (afterSave != null) afterSave.run();
+                            })) {
+                        a.toast("凭据格式无效，请粘贴完整的 Cookie 或 Token");
+                        return;
+                    }
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    a.toast(drive.tvAlias + " 已保存，正在同步");
+                    refreshActivePage();
+                });
+        body.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));
+
+        if (configSite != null) {
+            a.gap(body, 8);
+            TextView pluginBtn = a.text("调用当前订阅插件扫码", 13.5f, p.textPrimary);
+            pluginBtn.setTypeface(null, Typeface.BOLD);
+            pluginBtn.setGravity(Gravity.CENTER);
+            pluginBtn.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+            pluginBtn.setBackground(MobileTheme.subtleBg(a, 14));
+            MobileMotion.bindPress(pluginBtn, 0.97f);
+            pluginBtn.setOnClickListener(
+                    v -> {
+                        if (handleRef[0] != null) handleRef[0].dismiss();
+                        dispatchDriveLoginAction(a, configSite, drive, false);
+                    });
+            body.addView(pluginBtn, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        if (hasCurrent) {
+            a.gap(body, 8);
+            TextView clearBtn = a.text("清除该网盘凭据", 13.5f, p.danger);
+            clearBtn.setTypeface(null, Typeface.BOLD);
+            clearBtn.setGravity(Gravity.CENTER);
+            clearBtn.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+            clearBtn.setBackground(
+                    MobileTheme.outlinedBg(
+                            a,
+                            MobileTheme.withAlpha(p.danger, p.isDark ? 0x24 : 0x12),
+                            MobileTheme.withAlpha(p.danger, 0x55),
+                            14));
+            MobileMotion.bindPress(clearBtn, 0.97f);
+            clearBtn.setOnClickListener(
+                    v -> {
+                        if (handleRef[0] != null) handleRef[0].dismiss();
+                        NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                a, drive.key, AccountPanel::refreshActivePage);
+                    });
+            body.addView(clearBtn, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        handleRef[0] =
+                MobileBottomSheet.showHandle(
+                        a, drive.tvAlias, drive.lineSubtitle, null, null, body, true);
+    }
+
+    static void showMobileConfigCenterSheet(final MainActivity a) {
+        if (a == null || a.isFinishing()) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final List<Cms.Site> centers = findAllConfigCenterSites(a);
+        if (centers.isEmpty()) {
+            a.toast("当前订阅未检测到配置中心站点");
+            return;
+        }
+        final Cms.Site[] activeRef = {centers.get(0)};
+        final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
+
+        LinearLayout root = a.vertical();
+        root.setTag("mobile-config-center-sheet");
+
+        final LinearLayout contentHost = a.vertical();
+        final Runnable[] renderBody = new Runnable[1];
+
+        if (centers.size() > 1) {
+            HorizontalScrollView hScroll = new HorizontalScrollView(a);
+            hScroll.setHorizontalScrollBarEnabled(false);
+            final LinearLayout tabRow = a.row();
+            tabRow.setGravity(Gravity.CENTER_VERTICAL);
+            final Runnable[] refreshTabs = new Runnable[1];
+            refreshTabs[0] =
+                    () -> {
+                        tabRow.removeAllViews();
+                        for (int i = 0; i < centers.size(); i++) {
+                            final Cms.Site site = centers.get(i);
+                            boolean selected =
+                                    activeRef[0] != null && site.key.equals(activeRef[0].key);
+                            TextView pill =
+                                    a.text(
+                                            site.name,
+                                            12.5f,
+                                            selected ? p.accentOnFill : p.textPrimary);
+                            pill.setTypeface(null, Typeface.BOLD);
+                            pill.setSingleLine(true);
+                            pill.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+                            pill.setBackground(
+                                    selected ? a.bg(p.accent, 999) : MobileTheme.subtleBg(a, 999));
+                            pill.setOnClickListener(
+                                    v -> {
+                                        activeRef[0] = site;
+                                        if (a.prefs != null) {
+                                            a.prefs
+                                                    .edit()
+                                                    .putString(
+                                                            Prefs.ACCOUNT_CONFIG_CENTER_KEY,
+                                                            site.key)
+                                                    .apply();
+                                        }
+                                        refreshTabs[0].run();
+                                        renderBody[0].run();
+                                    });
+                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+                            plp.rightMargin = a.dp(8);
+                            tabRow.addView(pill, plp);
+                        }
+                    };
+            refreshTabs[0].run();
+            hScroll.addView(tabRow);
+            LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(-1, -2);
+            hslp.bottomMargin = a.dp(12);
+            root.addView(hScroll, hslp);
+        }
+
+        renderBody[0] =
+                () -> {
+                    contentHost.removeAllViews();
+                    final Cms.Site targetSite = activeRef[0];
+                    String apiLower =
+                            targetSite != null && targetSite.api != null
+                                    ? targetSite.api.toLowerCase(Locale.ROOT)
+                                    : "";
+
+                    // Section 1: Native Drive & Order Management
+                    LinearLayout mainCard = a.vertical();
+                    mainCard.setBackground(MobileTheme.cardBg(a, 16));
+                    mainCard.addView(
+                            buildGroupedRow(
+                                    a,
+                                    ICON_SORT,
+                                    p.accent,
+                                    "多网盘优先顺序",
+                                    NetdiskStore.formatOrderBanner(NetdiskStore.getOrder(a)),
+                                    () -> {
+                                        if (handleRef[0] != null) handleRef[0].dismiss();
+                                        PersonalNetdiskBrowser.showDriveOrderSheet(
+                                                a, AccountPanel::refreshActivePage);
+                                    }));
+                    mainCard.addView(buildGroupedDivider(a));
+                    mainCard.addView(
+                            buildGroupedRow(
+                                    a,
+                                    ICON_REFRESH,
+                                    0xff10b981,
+                                    "同步 Cookie 至全部订阅源与多仓",
+                                    "当前已就绪 " + NetdiskCookieSync.countConfiguredDrives(a) + " 个网盘",
+                                    () -> {
+                                        if (handleRef[0] != null) handleRef[0].dismiss();
+                                        NetdiskCookieSync.syncAllSourcesAsync(
+                                                a,
+                                                true,
+                                                report -> {
+                                                    if (report != null && report.driveCount > 0) {
+                                                        a.toast(
+                                                                "已同步 "
+                                                                        + report.driveCount
+                                                                        + " 个网盘至 "
+                                                                        + report.subscriptionCount
+                                                                        + " 个订阅 / "
+                                                                        + report.depotCount
+                                                                        + " 个多仓");
+                                                    } else {
+                                                        a.toast("暂无已配置网盘 Cookie");
+                                                    }
+                                                });
+                                    }));
+                    contentHost.addView(mainCard, new LinearLayout.LayoutParams(-1, -2));
+                    a.gap(contentHost, 12);
+
+                    // Section 2: Extended Drives (native MobileBottomSheet)
+                    TextView extHead = a.text("扩展网盘配置", 12f, p.textSecondary);
+                    extHead.setTypeface(null, Typeface.BOLD);
+                    extHead.setPadding(a.dp(4), 0, a.dp(4), a.dp(6));
+                    contentHost.addView(extHead);
+                    LinearLayout extCard = a.vertical();
+                    extCard.setBackground(MobileTheme.cardBg(a, 16));
+                    for (int i = 0; i < EXTENDED_DRIVES.length; i++) {
+                        final DriveSpec d = EXTENDED_DRIVES[i];
+                        if (i > 0) extCard.addView(buildGroupedDivider(a));
+                        boolean ok = isDriveLoggedIn(a, d.key);
+                        extCard.addView(
+                                buildGroupedRow(
+                                        a,
+                                        ICON_CLOUD,
+                                        ok ? p.success : p.textSecondary,
+                                        d.tvAlias,
+                                        ok ? "已配置 · 点击编辑或同步" : "未配置",
+                                        () -> {
+                                            if (handleRef[0] != null) handleRef[0].dismiss();
+                                            showMobileExtendedDriveSheet(a, d, targetSite);
+                                        }));
+                    }
+                    contentHost.addView(extCard, new LinearLayout.LayoutParams(-1, -2));
+                    a.gap(contentHost, 12);
+
+                    // Section 3: Plugin-specific actions (Native MobileBottomSheet, no TV Home
+                    // hijack)
+                    LinearLayout extraCard = a.vertical();
+                    extraCard.setBackground(MobileTheme.cardBg(a, 16));
+                    extraCard.addView(
+                            buildGroupedRow(
+                                    a,
+                                    ICON_PENCIL,
+                                    0xff8b5cf6,
+                                    "全局弹幕样式与过滤",
+                                    "使用移动端原生弹幕配置面板",
+                                    () -> {
+                                        if (handleRef[0] != null) handleRef[0].dismiss();
+                                        DanmuSettingsPanel.showDialog(a, false, null);
+                                    }));
+                    if (apiLower.contains("panconfig")
+                            || apiLower.contains("wexconfig")
+                            || apiLower.contains("wexokconfig")) {
+                        final String clearCode =
+                                apiLower.contains("panconfig") ? "clear" : "clearpan";
+                        extraCard.addView(buildGroupedDivider(a));
+                        extraCard.addView(
+                                buildGroupedRow(
+                                        a,
+                                        ICON_REFRESH,
+                                        0xfff59e0b,
+                                        "清理配置中心插件缓存",
+                                        "清理当前订阅插件产生的临时网盘缓存",
+                                        () -> {
+                                            if (handleRef[0] != null) handleRef[0].dismiss();
+                                            try {
+                                                CspEngine.syncAllPluginActivities(a);
+                                                PluginDialogStyler.watch(a);
+                                                a.sourceAction(targetSite, clearCode);
+                                            } catch (Throwable t) {
+                                                a.toast("清理缓存失败：" + a.message(t));
+                                            }
+                                        }));
+                    }
+                    contentHost.addView(extraCard, new LinearLayout.LayoutParams(-1, -2));
+                };
+
+        renderBody[0].run();
+        root.addView(contentHost, new LinearLayout.LayoutParams(-1, -2));
+
+        String subtitle =
+                activeRef[0] != null ? ("当前站点：" + activeRef[0].name + "（原生移动端面板）") : "原生移动端配置中心";
+        handleRef[0] = MobileBottomSheet.showHandle(a, "订阅配置中心", subtitle, null, null, root, true);
+    }
+
     private static View buildSecondarySettingsCard(
             final MainActivity a, final Cms.Site configSite, final boolean hasCatPaw) {
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -1411,8 +1872,10 @@ final class AccountPanel {
                             ICON_SORT,
                             0xff8b5cf6,
                             "网盘搜索结果排序",
-                            "自定义多网盘聚合检索时的画质与网盘展示先后",
-                            () -> runSafeAccountAction(a, "panSourceSortShow")));
+                            "自定义多网盘线路展示先后顺序",
+                            () ->
+                                    PersonalNetdiskBrowser.showDriveOrderSheet(
+                                            a, AccountPanel::refreshActivePage)));
 
             card.addView(buildGroupedDivider(a));
             card.addView(
@@ -1421,8 +1884,8 @@ final class AccountPanel {
                             ICON_CLOUD,
                             p.accent,
                             "订阅内置配置中心面板",
-                            "打开订阅自带的扩展配置中心（支持 115 / 天翼 / 移动 / 123 等扩展盘）",
-                            () -> runSafeAccountAction(a, "LoginShow")));
+                            "原生查看并管理当前订阅的配置中心与扩展功能",
+                            () -> showMobileConfigCenterSheet(a)));
         }
 
         if (hasCatPaw) {

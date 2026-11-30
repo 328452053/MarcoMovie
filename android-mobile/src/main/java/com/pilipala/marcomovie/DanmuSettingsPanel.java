@@ -2,6 +2,7 @@
 package com.pilipala.marcomovie;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
@@ -635,7 +636,7 @@ public final class DanmuSettingsPanel {
         DanmuSourceManager.syncFromServerUrlsText(context, config.serverUrls);
     }
 
-    public static AlertDialog showDialog(
+    public static Dialog showDialog(
             Context context, boolean isTv, OnConfigChangedListener listener) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int winW = dm.widthPixels;
@@ -653,18 +654,29 @@ public final class DanmuSettingsPanel {
                                 Math.round((isTv ? 460f : 300f) * d),
                                 winW - Math.round((isTv ? 84f : 28f) * d)));
         final boolean compactLandscape = !isTv && winW > winH;
-        final int maxDialogH =
-                Math.max(
-                        Math.round(200f * d),
-                        Math.min(
-                                Math.round(winH * (isTv ? 0.90f : 0.86f)),
-                                winH - Math.round(24f * d)));
+        final boolean useSheet = !isTv && context instanceof MainActivity;
+        final int maxDialogH;
+        if (useSheet) {
+            MainActivity ma = (MainActivity) context;
+            int sheetCap =
+                    MobileBottomSheet.computeSafeSheetMaxHeightPx(
+                            winH, ma.statusBarHeight(), ma.navigationBarHeight());
+            maxDialogH = Math.max(Math.round(200f * d), sheetCap - Math.round(44f * d));
+        } else {
+            maxDialogH =
+                    Math.max(
+                            Math.round(200f * d),
+                            Math.min(
+                                    Math.round(winH * (isTv ? 0.90f : 0.86f)),
+                                    winH - Math.round(24f * d)));
+        }
         final int maxBodyH =
                 Math.max(
                         Math.round(140f * d),
                         maxDialogH
                                 - Math.round((isTv ? 80f : (compactLandscape ? 92f : 138f)) * d));
-        final AlertDialog[] dialogRef = new AlertDialog[1];
+        final Dialog[] dialogRef = new Dialog[1];
+        final MobileBottomSheet.SheetHandle[] sheetRef = new MobileBottomSheet.SheetHandle[1];
         final View[] initialFocusRef = new View[1];
         final View panel =
                 buildPanelView(
@@ -674,7 +686,8 @@ public final class DanmuSettingsPanel {
                         new Runnable() {
                             @Override
                             public void run() {
-                                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                                if (sheetRef[0] != null) sheetRef[0].dismiss();
+                                else if (dialogRef[0] != null) dialogRef[0].dismiss();
                             }
                         },
                         initialFocusRef,
@@ -695,6 +708,15 @@ public final class DanmuSettingsPanel {
                 panel,
                 new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (useSheet) {
+            MobileBottomSheet.SheetHandle handle =
+                    MobileBottomSheet.showHandle(
+                            (MainActivity) context, null, null, null, null, bounded, false);
+            sheetRef[0] = handle;
+            dialogRef[0] = handle.dialog;
+            return handle.dialog;
+        }
 
         AlertDialog dialog =
                 new AlertDialog.Builder(context, R.style.MarcoAlertDialogTheme)

@@ -50,6 +50,8 @@ public final class MobileIos077ParityChecks {
                         : new File(System.getProperty("java.io.tmpdir"), "ios077-parity-work");
         if (!workDir.exists()) workDir.mkdirs();
 
+        testBiliCollectionLogin();
+        testMobilePersonalLibraryChanges();
         test1NetdiskAuthConfigCenterAndWebServer(workDir);
         test2PersonalNetdiskLibraryAndAccountIsolation();
         test3EmbyAndAlistConnectors();
@@ -64,6 +66,146 @@ public final class MobileIos077ParityChecks {
         test11NetdiskDrivePriorityOrderAndPlaybackSelection();
 
         System.out.println("PASS ALL MobileIos077ParityChecks (" + passedCount + " suites passed)");
+    }
+
+    private static void testBiliCollectionLogin() throws Exception {
+        Cms.Site site = new Cms.Site();
+        site.name = "综合片源";
+        Cms.Line line = new Cms.Line();
+        line.name = "正片";
+        line.rawName = "哔哩哔哩合集";
+        Cms.Episode ep = new Cms.Episode();
+        ep.url = "opaque";
+        check(BiliPlayback.matches(site, line, ep), "Bili raw collection flag with opaque episode");
+        check(BiliPlayback.authError(site, line, ep, "请先登录"), "Bili plugin requires login");
+        check(
+                "bili".equals(PluginDialogStyler.detectDriveKeyFromLabel("B站 扫码登录")),
+                "Bili QR action");
+        check(
+                !BiliPlayback.hasSessionMarker("buvid3=guest-fixture")
+                        && !BiliPlayback.hasSessionMarker("SESSDATA=;")
+                        && BiliPlayback.hasSessionMarker("buvid3=guest; SESSDATA=fixture-session"),
+                "guest cookie cannot suppress Bili login");
+        Cms.Site center = new Cms.Site();
+        center.type = 1;
+        center.api = "https://config.example/panconfig.json";
+        check(
+                !new JsonCmsEngine(center).supportsCustomAction(),
+                "JSON config cards dispatch through detail");
+        center.type = 4;
+        check(
+                !new HttpT4Engine(center).supportsCustomAction(),
+                "T4 config cards dispatch through detail");
+        center.api = "csp_PanConfig";
+        check(
+                "direct:bili".equals(AccountPanel.resolveDirectDriveRoute(center, "bili")),
+                "plugin Bili login action");
+        check(
+                PluginDialogStyler.isDirectDriveLoginTarget("bili", "哔哩哔哩 未登录")
+                        && !PluginDialogStyler.isDirectDriveLoginTarget("bili", "退出 B 站登录"),
+                "forward to login only");
+        Cms.Video logout = new Cms.Video();
+        logout.title = "退出哔哩哔哩登录";
+        Cms.Video login = new Cms.Video();
+        login.title = "登录哔哩哔哩账号";
+        check(
+                SettingsScreen.findDirectDriveCard(Arrays.asList(logout, login), "bili") == login,
+                "dynamic config center selects login even when logout is listed first");
+        line.rawName = "正片";
+        check(!BiliPlayback.matches(site, line, ep), "generic source does not prompt for Bili");
+        check(!BiliPlayback.authError(site, line, ep, "请先登录"), "other account failure");
+        check(
+                BiliPlayback.authError(site, line, ep, "请登录哔哩哔哩账号"),
+                "provider-specific plugin response");
+        String video = "https://www.bilibili.com/video/BV1xx411c7mD";
+        check(
+                (video + "?p=4").equals(BiliPlayback.watchUrl(video + "?utm=1&p=4&from=qa")),
+                "preserve original part and discard tracking parameters");
+        java.net.URI publicWatch = java.net.URI.create(video);
+        java.net.URI withUserInfo =
+                new java.net.URI(
+                        publicWatch.getScheme(),
+                        "fixture-user",
+                        publicWatch.getHost(),
+                        -1,
+                        publicWatch.getPath(),
+                        null,
+                        null);
+        check(
+                BiliPlayback.watchUrl("https://www.bilibili.com.evil.test/video/BV1xx411c7mD")
+                                .isEmpty()
+                        && BiliPlayback.watchUrl(withUserInfo.toString()).isEmpty(),
+                "reject lookalike and userinfo watch URLs");
+        site.name = "B站合集";
+        ep.url = "https://pan.quark.cn/s/fixture";
+        line.episodes.add(ep);
+        check(!BiliPlayback.matches(site, line, ep), "explicit cloud-drive asset takes precedence");
+        passedCount++;
+    }
+
+    private static void testMobilePersonalLibraryChanges() throws Exception {
+        java.util.TimeZone shanghai = java.util.TimeZone.getTimeZone("Asia/Shanghai");
+        check(
+                TrackingRatingService.airWeekday("2026-11-29T18:30:00.000Z", shanghai) == 1,
+                "Sunday UTC premiere belongs to Monday locally");
+        check(TrackingRatingService.airWeekday("invalid", shanghai) == 0, "unscheduled != today");
+        check(
+                "三体2".equals(EpisodeNameCleaner.danmuSearchTitle("[4K]三体2.S02E09.1080p.mkv")),
+                "danmu filtering keeps the number in the title");
+        check(
+                "The 100".equals(EpisodeNameCleaner.danmuSearchTitle("The 100 - 第12集【网盘】")),
+                "danmu filtering keeps English words and spacing");
+        check("uc".equals(NetdiskStore.detectDriveKeyFromLineName("ＵＣＰＡＮ｜原畫")), "fullwidth UC");
+        check(
+                "quark".equals(NetdiskStore.detectDriveKeyFromLineName("QK-备用")),
+                "abbreviated Quark");
+        check(NetdiskStore.detectDriveKeyFromLineName("Product").isEmpty(), "ASCII alias boundary");
+        java.util.Map<String, String> vault = new java.util.HashMap<>();
+        vault.put("quark", "__puus=fixture_quark_123456; __pus=fixture_123456");
+        String input = "{\"quark\":{\"cookie\":\"\"},\"token\":\"\",\"api\":\"keep\"}";
+        org.json.JSONObject enriched =
+                new org.json.JSONObject(
+                        NetdiskCookieSync.enrichExtJson(input, "Product", "", vault));
+        check(
+                vault.get("quark").equals(enriched.getJSONObject("quark").getString("cookie"))
+                        && enriched.getString("token").isEmpty(),
+                "only explicit provider slot enriched");
+        java.util.List<Cms.Site> targets =
+                java.util.Arrays.asList(new Cms.Site(), new Cms.Site(), new Cms.Site());
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(3);
+        java.util.concurrent.CountDownLatch slow = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+        try {
+            CuratedSourceRace.Match hit =
+                    CuratedSourceRace.find(
+                            targets,
+                            pool,
+                            site -> {
+                                if (site == targets.get(0)) {
+                                    slow.countDown();
+                                    try {
+                                        Thread.sleep(30000);
+                                    } finally {
+                                        stopped.countDown();
+                                    }
+                                }
+                                if (site == targets.get(1)) return null;
+                                slow.await();
+                                return new CuratedSourceRace.Match(site, new Cms.Video(), 100);
+                            },
+                            2000);
+            check(
+                    hit != null && hit.site == targets.get(2),
+                    "playable exact hit finishes before slow source");
+            check(
+                    stopped.await(2, java.util.concurrent.TimeUnit.SECONDS),
+                    "unused source cancelled");
+        } finally {
+            pool.shutdownNow();
+        }
+        pass(
+                "Local weekday, filename filtering, provider aliases, scoped credentials and parallel playable match");
     }
 
     private static void check(boolean cond, String msg) {
@@ -2463,6 +2605,26 @@ public final class MobileIos077ParityChecks {
             qqParser.type = 1;
             qqParser.flags.add("qq");
             List<Cms.Parse> parses = Collections.singletonList(qqParser);
+
+            Cms.Config scope = new Cms.Config();
+            scope.flags.add("first");
+            scope.parses.add(qqParser);
+            check(
+                    ExternalParserResolver.declaredParserLine(scope, " FIRST ")
+                            && ExternalParserResolver.declaredParserLine(scope, "qq")
+                            && !ExternalParserResolver.declaredParserLine(scope, "other")
+                            && !ExternalParserResolver.declaredParserLine(new Cms.Config(), "qq"),
+                    "CMS and spider parser lines use their own configured flags");
+
+            String signedStream = base + "/stream?sig=fixture";
+            check(
+                    !ExternalParserResolver.inferMissingParserFlag(
+                                    new JSONObject().put("parse", 0), signedStream, scope, "qq")
+                            && !ExternalParserResolver.inferMissingParserFlag(
+                                    new JSONObject(), base + "/fixture.m3u8", scope, "qq")
+                            && ExternalParserResolver.inferMissingParserFlag(
+                                    new JSONObject(), base + "/watch/1", scope, "qq"),
+                    "Honor explicit direct playback and infer only missing parser flags");
 
             // Production gate: parse=1, jx=0, no playPrefix MUST route BOTH opaque episode ID and
             // normal web page through ExternalParserResolver!

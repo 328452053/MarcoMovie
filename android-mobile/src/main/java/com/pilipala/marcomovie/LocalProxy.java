@@ -374,6 +374,88 @@ public final class LocalProxy implements Closeable {
         }
     }
 
+    static File resolveSandboxedTvFile(String requestPath, List<File> allowedTvRoots) {
+        if (requestPath == null || allowedTvRoots == null || allowedTvRoots.isEmpty()) return null;
+        if (!requestPath.startsWith("/file/")) return null;
+        String rel = requestPath.substring("/file/".length());
+        try {
+            rel = URLDecoder.decode(rel, "UTF-8");
+        } catch (Exception ignored) {
+        }
+        rel = rel.trim();
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        if (rel.isEmpty() || rel.contains("..") || rel.contains("\\") || rel.indexOf('\0') >= 0) {
+            return null;
+        }
+        if (rel.regionMatches(true, 0, "TV/", 0, 3)) {
+            rel = rel.substring(3);
+        }
+        if (rel.isEmpty() || rel.startsWith("/")) return null;
+        String lower = rel.toLowerCase(Locale.ROOT);
+        if (!NetdiskCookieSync.isAccountFileName(lower)) return null;
+        for (File root : allowedTvRoots) {
+            if (root == null || !root.isDirectory()) continue;
+            try {
+                String rootCanon = root.getCanonicalPath();
+                File candidate = new File(root, rel);
+                String candCanon = candidate.getCanonicalPath();
+                if (candCanon.startsWith(rootCanon + File.separator)
+                        && candidate.isFile()
+                        && candidate.length() <= 512L * 1024L) {
+                    return candidate;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean serveLocalTvFile(
+            String path, String method, String requestToken, OutputStream out) throws IOException {
+        if (!NetdiskCookieSync.hasFileGrant(path, requestToken)) {
+            simple(out, 403, "Forbidden");
+            return false;
+        }
+        List<File> roots = new ArrayList<>();
+        if (app != null) {
+            if (app.getFilesDir() != null) roots.add(new File(app.getFilesDir(), "TV"));
+            File extFiles = app.getExternalFilesDir(null);
+            if (extFiles != null) roots.add(new File(extFiles, "TV"));
+            if (app.getCacheDir() != null) roots.add(new File(app.getCacheDir(), "TV"));
+        }
+        File target = resolveSandboxedTvFile(path, roots);
+        if (target == null) {
+            simple(out, 404, "Not found");
+            return false;
+        }
+        byte[] data = new byte[(int) target.length()];
+        try (FileInputStream fis = new FileInputStream(target)) {
+            int off = 0;
+            while (off < data.length) {
+                int r = fis.read(data, off, data.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+            if (off < data.length) data = Arrays.copyOf(data, off);
+        }
+        String contentType =
+                target.getName().toLowerCase(Locale.ROOT).endsWith(".json")
+                        ? "application/json; charset=utf-8"
+                        : "text/plain; charset=utf-8";
+        out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: "
+                                + contentType
+                                + "\r\nContent-Length: "
+                                + data.length
+                                + "\r\nConnection: close\r\n\r\n")
+                        .getBytes("US-ASCII"));
+        if (!"HEAD".equalsIgnoreCase(method)) {
+            out.write(data);
+        }
+        out.flush();
+        return false;
+    }
+
     private boolean serveSingleRequest(
             String requestLine,
             InputStream in,
@@ -399,7 +481,13 @@ public final class LocalProxy implements Closeable {
                         && (method.equals("GET") || method.equals("HEAD"));
         boolean isDiskCacheRoute =
                 path.startsWith("/kcache/") && (method.equals("GET") || method.equals("HEAD"));
-        if (!isProxyRoute && !isActionRoute && !isHlsRoute && !isDiskCacheRoute) {
+        boolean isLocalTvFileRoute =
+                path.startsWith("/file/") && (method.equals("GET") || method.equals("HEAD"));
+        if (!isProxyRoute
+                && !isActionRoute
+                && !isHlsRoute
+                && !isDiskCacheRoute
+                && !isLocalTvFileRoute) {
             AppLog.w("LocalProxy", "404 route method=" + method + " path=" + path, null);
             simple(out, 404, "Not found");
             return false;
@@ -468,7 +556,7 @@ public final class LocalProxy implements Closeable {
                     String key = URLDecoder.decode(p[0], "UTF-8");
                     String value = p.length == 2 ? URLDecoder.decode(p[1], "UTF-8") : "";
                     if (queryParams.containsKey(key)
-                            && Arrays.asList("do", "site", "sitekey", "_mm_token")
+                            && Arrays.asList("do", "site", "sitekey", "_mm_token", "grant")
                                     .contains(key.toLowerCase(Locale.ROOT))) duplicateQuery = true;
                     queryParams.put(key, value);
                     params.put(key, value);
@@ -567,6 +655,10 @@ public final class LocalProxy implements Closeable {
             }
             return handler.handle(path, method, queryParams, headers, out);
         }
+        if (isLocalTvFileRoute) {
+            return serveLocalTvFile(
+                    path, method, duplicateQuery ? null : queryParams.get("grant"), out);
+        }
         if (isActionRoute
                 || (("danmaku".equalsIgnoreCase(params.get("do"))
                                 || "danmu".equalsIgnoreCase(params.get("do")))
@@ -646,7 +738,7 @@ public final class LocalProxy implements Closeable {
             Map<String, String> scriptParams = new LinkedHashMap<>(params);
             for (Map.Entry<String, String> header : headers.entrySet()) {
                 String key = header.getKey().toLowerCase(Locale.ROOT);
-                if (!Arrays.asList("do", "site", "sitekey", "_mm_token").contains(key))
+                if (!Arrays.asList("do", "site", "sitekey", "_mm_token", "grant").contains(key))
                     scriptParams.put(key, header.getValue());
             }
             scriptParams.put("do", queryParams.get("do").toLowerCase(Locale.ROOT));
