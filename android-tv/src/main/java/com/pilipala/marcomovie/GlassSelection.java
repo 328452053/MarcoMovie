@@ -53,7 +53,7 @@ final class GlassSelection {
                                 1,
                                 1,
                                 navigationLens
-                                        ? new int[] {0x42e6f0ff, 0x1ac6d8ec, 0x29d6e8ff}
+                                        ? new int[] {0x78e6f0ff, 0x45c6d8ec, 0x57d6e8ff}
                                         : new int[] {0x2affffff, 0x16ffffff, 0x1effffff},
                                 new float[] {0, .55f, 1},
                                 Shader.TileMode.CLAMP)

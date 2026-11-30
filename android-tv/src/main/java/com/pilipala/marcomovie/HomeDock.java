@@ -559,23 +559,13 @@ final class HomeDock {
                 cell.rightMargin = cellGap;
                 rail.addView(pillItem, cell);
                 pillItem.setOnClickListener(v -> actions[index].run());
-                final FocusMotion.SpringHandle pillSpring =
-                        FocusMotion.bindCustomSpring(
-                                a,
-                                pillItem,
-                                1.05f,
-                                p -> {
-                                    int base =
-                                            pillItem.isSelected() ? MainActivity.WHITE : 0xbce2ebf7;
-                                    int next = FocusMotion.lerpColor(base, MainActivity.WHITE, p);
-                                    if (lbl.getCurrentTextColor() != next) lbl.setTextColor(next);
-                                    glyph.invalidate();
-                                });
                 pillItem.setOnFocusChangeListener(
                         (v, focused) -> {
-                            pillSpring.setFocused(focused);
+                            lbl.setTextColor(
+                                    focused || pillItem.isSelected()
+                                            ? MainActivity.WHITE
+                                            : 0xbce2ebf7);
                             if (focused) selection.select(pillItem);
-                            updateTopFocusBoost(contains(a.getCurrentFocus()));
                         });
                 continue;
             }
@@ -603,10 +593,12 @@ final class HomeDock {
             rail.addView(icon, cell);
             icon.setOnClickListener(v -> actions[index].run());
             final FocusMotion.SpringHandle iconSpring =
-                    FocusMotion.bindCustomSpring(a, icon, 1.05f, p -> icon.invalidate());
+                    a.isTvDevice()
+                            ? null
+                            : FocusMotion.bindCustomSpring(a, icon, 1.05f, p -> icon.invalidate());
             icon.setOnFocusChangeListener(
                     (v, focused) -> {
-                        iconSpring.setFocused(focused);
+                        if (iconSpring != null) iconSpring.setFocused(focused);
                         if (focused) selection.select(icon);
                     });
         }
@@ -679,21 +671,10 @@ final class HomeDock {
 
         ImageView mark = new ImageView(a);
         mark.setTag("home-brand-mark");
-        mark.setImageResource(R.drawable.logo_mark);
+        mark.setContentDescription("Marco Movie");
+        mark.setImageResource(R.drawable.mm_brand_horizontal);
         mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int side = a.dp(Math.round(28 * fitScale));
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(side, side);
-        iconLp.rightMargin = a.dp(Math.round(9 * fitScale));
-        pill.addView(mark, iconLp);
-
-        brandText = a.text("Marco Movie", 16f * fitScale, MainActivity.WHITE);
-        brandText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, a.dp(16f * fitScale));
-        brandText.setTag("home-brand-word");
-        brandText.setTypeface(null, Typeface.BOLD);
-        brandText.setSingleLine(true);
-        brandText.setIncludeFontPadding(false);
-        UiCompat.setShadowLayer(brandText, a.dp(8), 0, a.dp(2), 0xb8000000);
-        pill.addView(brandText);
+        pill.addView(mark, new LinearLayout.LayoutParams(a.dp(130 * fitScale), a.dp(32 * fitScale)));
         return pill;
     }
 
@@ -707,7 +688,7 @@ final class HomeDock {
         int marginPx = a.dp(sideMarginDp);
         int minGapPx = a.dp(16);
         int available = rootW - marginPx * 2 - minGapPx;
-        int needed = brandW + railW;
+        int needed = Math.round(brandW * 1.07f) + railW;
         float nextOverflow = needed > available && available > 0 ? available / (float) needed : 1f;
         nextOverflow = Math.max(0.65f, Math.min(1f, nextOverflow));
         if (Math.abs(nextOverflow - runtimeOverflowScale) > 0.01f) {
@@ -719,6 +700,8 @@ final class HomeDock {
     private void updateTopFocusBoost(boolean focused) {
         if (!tvTopLabeled || topFocused == focused) return;
         topFocused = focused;
+        rail.setBackground(TvGlassTier.createLiquidCapsule(a, a.dp(999), TvGlassTier.currentTier(a), focused));
+        applyTopGeometry(displayedTopProgress);
         rail.invalidate();
         updateTopTargetState(lastScrollY, true);
     }
@@ -863,11 +846,12 @@ final class HomeDock {
             topScrim.setAlpha(scrimAlpha);
         }
         if (topBrandPill != null) {
-            if (Math.abs(topBrandPill.getScaleX() - targetScale) > 0.001f) {
-                topBrandPill.setScaleX(targetScale);
+            float brandScale = topFocused ? Math.min(targetScale * 1.07f, runtimeOverflowScale * 1.07f) : targetScale;
+            if (Math.abs(topBrandPill.getScaleX() - brandScale) > 0.001f) {
+                topBrandPill.setScaleX(brandScale);
             }
-            if (Math.abs(topBrandPill.getScaleY() - targetScale) > 0.001f) {
-                topBrandPill.setScaleY(targetScale);
+            if (Math.abs(topBrandPill.getScaleY() - brandScale) > 0.001f) {
+                topBrandPill.setScaleY(brandScale);
             }
             if (Math.abs(topBrandPill.getTranslationY() - targetTy) > 0.01f) {
                 topBrandPill.setTranslationY(targetTy);

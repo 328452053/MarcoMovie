@@ -309,14 +309,14 @@ final class NetdiskCookieSync {
         if (rawKey == null) return null;
         String k = rawKey.trim().toLowerCase(Locale.ROOT);
         if (k.isEmpty()) return null;
-        if (k.contains("quark") || k.contains("kuake")) return "quark";
+        if (k.contains("quark") || k.contains("kuake") || k.contains("夸克")) return "quark";
         if (k.equals("uc")
                 || k.startsWith("uc_")
                 || k.startsWith("uc\n")
                 || k.contains("uccookie")
                 || k.contains("ucpan")) return "uc";
         if (k.contains("pikpak") || k.contains("guangya")) return "pikpak";
-        if (k.contains("ali_token")
+        if (k.contains("阿里") || k.contains("ali_token")
                 || k.contains("alitoken")
                 || k.contains("alipan")
                 || k.contains("aliyun")
@@ -324,13 +324,13 @@ final class NetdiskCookieSync {
                 || k.equals("ali")
                 || k.startsWith("ali\n")
                 || k.equals("token")) return "ali";
-        if (k.contains("baidu") || k.contains("bd_cookie") || k.contains("bduss")) return "baidu";
+        if (k.contains("百度") || k.contains("baidu") || k.contains("bd_cookie") || k.contains("bduss")) return "baidu";
         if (k.contains("115") || k.contains("pan115")) return "115";
-        if (k.contains("189") || k.contains("tianyi") || k.equals("ty_auth")) return "189";
-        if (k.contains("139") || k.contains("ydyun") || k.contains("yun139") || k.equals("yd_auth"))
+        if (k.contains("天翼") || k.contains("189") || k.contains("tianyi") || k.equals("ty_auth")) return "189";
+        if (k.contains("移动云") || k.contains("139") || k.contains("ydyun") || k.contains("yun139") || k.equals("yd_auth"))
             return "139";
         if (k.contains("123") || k.contains("pan123")) return "123";
-        if (k.contains("thunder") || k.contains("xunlei")) return "thunder";
+        if (k.contains("迅雷") || k.contains("thunder") || k.contains("xunlei")) return "thunder";
         if (k.contains("bili")) return "bili";
         return null;
     }
@@ -564,8 +564,9 @@ final class NetdiskCookieSync {
             } else if (v instanceof String) {
                 String rawVal = ((String) v).trim();
                 String drive = driveForJsonOrPrefKey(k);
-                if (drive == null && !parentKey.isEmpty() && isCredentialLikeKey(k)) {
-                    drive = driveForJsonOrPrefKey(parentKey);
+                if (!parentKey.isEmpty() && isCredentialLikeKey(k)) {
+                    String owner = driveForJsonOrPrefKey(parentKey);
+                    if (owner != null) drive = owner;
                 }
                 if (drive != null) {
                     String normalized = normalizeCredentialValue(drive, rawVal);
@@ -886,14 +887,36 @@ final class NetdiskCookieSync {
 
             for (String k : keys) {
                 Object valObj = obj.opt(k);
+                if (valObj instanceof JSONObject) {
+                    String provider = detectDriveHint(k, "");
+                    if (provider != null) {
+                        JSONObject nested = (JSONObject) valObj;
+                        String replacement = vault.get(provider);
+                        if (!isValidCredentialForDrive(provider, replacement)) continue;
+                        Iterator<String> fields = nested.keys();
+                        while (fields.hasNext()) {
+                            String field = fields.next();
+                            String lower = field.toLowerCase(Locale.ROOT);
+                            String declared = driveForJsonOrPrefKey(field);
+                            boolean matches = "ali".equals(provider)
+                                    ? (lower.equals("token") || lower.equals("refresh_token") || lower.equals("refreshtoken"))
+                                    : (lower.equals("cookie") || lower.equals("cookies") || lower.equals("ck"));
+                            if (!matches && !(provider.equals(declared) && isCredentialLikeKey(field))) continue;
+                            Object old = nested.opt(field);
+                            if (old instanceof String && ((String) old).trim().isEmpty()) {
+                                nested.put(field, replacement);
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if (!(valObj instanceof String)) continue;
                 String cur = ((String) valObj).trim();
                 if (!cur.isEmpty() && !"null".equalsIgnoreCase(cur)) continue;
-                String drive = driveForJsonOrPrefKey(k);
-                if (drive == null
-                        && ("cookie".equalsIgnoreCase(k) || "token".equalsIgnoreCase(k))) {
-                    drive = detectDriveHint(siteName, siteApi);
-                }
+                if (!isCredentialLikeKey(k)) continue;
+                boolean generic = "cookie".equalsIgnoreCase(k) || "token".equalsIgnoreCase(k);
+                String drive = generic ? detectDriveHint(siteName, siteApi) : driveForJsonOrPrefKey(k);
                 if (drive != null) {
                     String vaulted = vault.get(drive);
                     if (isValidCredentialForDrive(drive, vaulted)) {
@@ -909,31 +932,27 @@ final class NetdiskCookieSync {
     }
 
     private static String detectDriveHint(String siteName, String siteApi) {
-        String combined =
-                ((siteName == null ? "" : siteName) + " " + (siteApi == null ? "" : siteApi))
-                        .toLowerCase(Locale.ROOT);
-        if (combined.contains("quark") || combined.contains("夸克") || combined.contains("夸父"))
-            return "quark";
-        if (combined.contains("ucpan")
-                || combined.contains("优汐")
-                || combined.contains("uc4k")
-                || combined.contains("uc")) return "uc";
-        if (combined.contains("pikpak")
-                || combined.contains("guangya")
-                || combined.contains("光鸭")
-                || combined.contains("光雅")
-                || combined.contains("派克")) return "pikpak";
-        if (combined.contains("ali") || combined.contains("阿里") || combined.contains("阿狸"))
-            return "ali";
-        if (combined.contains("baidu") || combined.contains("百度") || combined.contains("嘟嘟"))
-            return "baidu";
-        if (combined.contains("115")) return "115";
-        if (combined.contains("189") || combined.contains("天翼")) return "189";
-        if (combined.contains("139") || combined.contains("移动云")) return "139";
-        if (combined.contains("123")) return "123";
-        if (combined.contains("thunder") || combined.contains("迅雷")) return "thunder";
-        if (combined.contains("bili") || combined.contains("哔哩")) return "bili";
-        return null;
+        String api = siteApi == null ? "" : siteApi.trim();
+        String combined = (siteName == null ? "" : siteName) + " "
+                + (api.startsWith("csp_") ? api.substring(4) : "");
+        String lower = combined.toLowerCase(Locale.ROOT);
+        String[][] aliases = {
+            {"quark", "quark", "kuake", "夸克", "夸父"}, {"uc", "ucpan", "uc4k", "优汐", "优视网盘"},
+            {"pikpak", "pikpak", "guangya", "光鸭", "光雅", "派克"},
+            {"ali", "alipan", "aliyun", "alydrive", "阿里", "阿狸", "阿盘"},
+            {"baidu", "baidu", "百度", "嘟嘟"}, {"115", "115"}, {"189", "189", "天翼"},
+            {"139", "139", "移动云", "移动网盘", "和彩云"}, {"123", "123"},
+            {"thunder", "thunder", "xunlei", "迅雷"}, {"bili", "bilibili", "哔哩"}
+        };
+        String found = null;
+        for (String[] names : aliases) {
+            boolean matches = java.util.regex.Pattern.compile("(?<![a-z0-9])" + names[0] + "(?![a-z0-9])").matcher(lower).find();
+            for (int i = 1; !matches && i < names.length; i++) matches = lower.contains(names[i]);
+            if (!matches) continue;
+            if (found != null) return null;
+            found = names[0];
+        }
+        return found;
     }
 
     private static void addUniqueDir(List<File> list, File dir) {
@@ -1062,6 +1081,22 @@ final class NetdiskCookieSync {
                     String k2 = drive + "_cookie\n" + primaryField;
                     if (sp.contains(k2) && !cred.equals(sp.getString(k2, ""))) {
                         ed.putString(k2, cred);
+                        changed = true;
+                    }
+                }
+                // Some JS lines store the login under their localized provider namespace.
+                for (Map.Entry<String, ?> existing : sp.getAll().entrySet()) {
+                    String key = existing.getKey();
+                    int split = key.lastIndexOf('\n');
+                    if (split < 1 || !(existing.getValue() instanceof String)) continue;
+                    String drive = detectDriveHint(key.substring(0, split), "");
+                    if (drive == null) continue;
+                    String field = key.substring(split + 1);
+                    if (!(("ali".equals(drive) && ("token".equals(field) || "refresh_token".equals(field)))
+                            || (!"ali".equals(drive) && "cookie".equals(field)))) continue;
+                    String credential = vault.get(drive);
+                    if (isValidCredentialForDrive(drive, credential) && !credential.equals(existing.getValue())) {
+                        ed.putString(key, credential);
                         changed = true;
                     }
                 }

@@ -837,7 +837,7 @@ final class AccountPanel {
     }
 
     private static void showTvDialog(final MainActivity a, final View anchor) {
-        final Dialog dialog = new Dialog(a);
+        final Dialog dialog = new TvRemoteDialog(a);
         a.accountDialog = dialog;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (dialog.getWindow() != null) {
@@ -860,6 +860,9 @@ final class AccountPanel {
         final Cms.Site[] activeSiteRef =
                 new Cms.Site[] {allConfigCenters.isEmpty() ? null : allConfigCenters.get(0)};
 
+        int panelW = Math.min(a.dp(1080), a.windowWidth() - Math.min(a.dp(72), a.windowWidth() / 10));
+        int panelH = a.windowHeight() - Math.min(a.dp(48), a.windowHeight() / 10);
+        int gridColumns = Math.max(1, Math.min(3, (panelW - a.dp(48)) / a.dp(208)));
         LinearLayout panel = a.vertical();
         panel.setTag("account-panel");
         panel.setPadding(a.dp(24), a.dp(18), a.dp(24), a.dp(14));
@@ -871,13 +874,13 @@ final class AccountPanel {
                         new int[] {0xf724242b, 0xfa15161b});
         cardBg.setCornerRadius(a.dp(24));
         cardBg.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-        panel.setBackground(cardBg);
+        panel.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a)) : cardBg);
 
         // Header row: title + storage permission pill
         LinearLayout headRow = a.row();
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titleCol = a.vertical();
-        TextView heading = a.text("网盘与配置中心", 21, MainActivity.WHITE);
+        TextView heading = a.text("网盘与配置中心", 28, MainActivity.WHITE);
         heading.setTypeface(null, Typeface.BOLD);
         titleCol.addView(heading);
         final TextView note = a.text("", 12f, MainActivity.MUTED);
@@ -939,12 +942,12 @@ final class AccountPanel {
         final Runnable[] refreshDriveStatesRef = new Runnable[1];
         final Runnable[] reloadEmbeddedConfigRef = new Runnable[1];
 
-        // 5x2 Unified Cloud Drive Cards Grid (click -> anchored QR bubble; MENU/long-press ->
-        // actions)
-        for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += 2) {
+        // Keep provider actions and status together as the available TV viewport changes.
+        for (int rowIdx = 0; rowIdx < DRIVES.length; rowIdx += gridColumns) {
             LinearLayout gridRow = a.row();
+            gridRow.setWeightSum(gridColumns);
             gridRow.setClipChildren(false);
-            for (int col = 0; col < 2; col++) {
+            for (int col = 0; col < gridColumns; col++) {
                 int idx = rowIdx + col;
                 if (idx >= DRIVES.length) break;
                 final DriveSpec drive = DRIVES[idx];
@@ -1000,14 +1003,15 @@ final class AccountPanel {
                 driveCard.setSingleLine(false);
                 driveCard.setMaxLines(2);
                 driveCard.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                driveCard.setTextSize(12.5f);
+                driveCard.setTextSize(15f);
+                TvPageSurface.button(a, driveCard, 15);
                 driveCard.setLineSpacing(a.dp(2), 1f);
                 driveCard.setPadding(a.dp(14), a.dp(7), a.dp(14), a.dp(7));
-                driveCard.setMinHeight(a.dp(50));
-                driveCard.setMinimumHeight(a.dp(50));
+                driveCard.setMinHeight(a.dp(64));
+                driveCard.setMinimumHeight(a.dp(64));
                 driveButtons.put(drive.key, driveCard);
                 LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, -2, 1f);
-                if (col == 0) dLp.rightMargin = a.dp(10);
+                if (col + 1 < gridColumns) dLp.rightMargin = a.dp(10);
                 dLp.bottomMargin = a.dp(7);
                 gridRow.addView(driveCard, dLp);
             }
@@ -1034,34 +1038,15 @@ final class AccountPanel {
                                         ? drive.providerName
                                         : (drive.providerName + " · " + drive.tvAlias);
                         String stateBadge = loggedIn ? "✓ 已登录 · 点击重新扫码" : "未登录 · 点击扫码登录";
-                        btn.setText(titleLine + "\n" + stateBadge);
-                        final int cardNormal = loggedIn ? 0x2a30d158 : 0x18ffffff;
-                        final int cardFg = loggedIn ? 0xffe8fff0 : MainActivity.WHITE;
-                        boolean focused = btn.hasFocus();
-                        FocusMotion.style(
-                                a,
-                                btn,
-                                focused,
-                                cardNormal,
-                                MainActivity.WHITE,
-                                16,
-                                cardFg,
-                                MainActivity.DARK,
-                                false,
-                                1.015f);
-                        btn.setOnFocusChangeListener(
-                                (v, f) ->
-                                        FocusMotion.style(
-                                                a,
-                                                btn,
-                                                f,
-                                                cardNormal,
-                                                MainActivity.WHITE,
-                                                16,
-                                                cardFg,
-                                                MainActivity.DARK,
-                                                false,
-                                                1.015f));
+                        android.text.SpannableString label =
+                                new android.text.SpannableString(titleLine + "\n" + stateBadge);
+                        label.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
+                                0, titleLine.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        label.setSpan(new android.text.style.RelativeSizeSpan(.76f),
+                                titleLine.length() + 1, label.length(),
+                                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        btn.setText(label);
+                        btn.setSelected(loggedIn);
                     }
                 };
         refreshDriveStatesRef[0].run();
@@ -1071,7 +1056,8 @@ final class AccountPanel {
         String[] actions = {"syncAllSources", "pushCkShow", "panSortShow", "panSourceSortShow"};
         LinearLayout actRow = a.row();
         actRow.setClipChildren(false);
-        actRow.setWeightSum(labels.length);
+        int actionColumns = gridColumns == 1 ? 2 : labels.length;
+        actRow.setWeightSum(actionColumns);
         for (int c = 0; c < labels.length; c++) {
             final String action = actions[c];
             final android.widget.Button item =
@@ -1097,26 +1083,20 @@ final class AccountPanel {
             item.setEllipsize(TextUtils.TruncateAt.END);
             item.setTextSize(13f);
             item.setPadding(a.dp(10), 0, a.dp(10), 0);
-            item.setBackground(a.bg(0x1effffff, 14));
-            item.setOnFocusChangeListener(
-                    (v, f) ->
-                            FocusMotion.style(
-                                    a,
-                                    item,
-                                    f,
-                                    0x1effffff,
-                                    MainActivity.WHITE,
-                                    14,
-                                    MainActivity.WHITE,
-                                    MainActivity.DARK,
-                                    false,
-                                    1.015f));
+            TvPageSurface.button(a, item, 20);
             LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-            if (c + 1 < labels.length) aLp.rightMargin = a.dp(10);
+            if ((c + 1) % actionColumns != 0) aLp.rightMargin = a.dp(10);
             aLp.bottomMargin = a.dp(8);
             actRow.addView(item, aLp);
+            if ((c + 1) % actionColumns == 0 || c + 1 == labels.length) {
+                body.addView(actRow, new LinearLayout.LayoutParams(-1, -2));
+                if (c + 1 < labels.length) {
+                    actRow = a.row();
+                    actRow.setClipChildren(false);
+                    actRow.setWeightSum(actionColumns);
+                }
+            }
         }
-        body.addView(actRow, new LinearLayout.LayoutParams(-1, -2));
 
         // Embedded Auto-Compatible Subscription Source Config Center Section (Item 7)
         final LinearLayout configEmbedBox = a.vertical();
@@ -1636,9 +1616,7 @@ final class AccountPanel {
         scroller.addView(body, new ScrollView.LayoutParams(-1, -2));
         scrollViewport.addView(scroller, new FrameLayout.LayoutParams(-1, -1));
 
-        int panelW = Math.min(a.dp(780), a.windowWidth() - a.dp(56));
-        int maxBodyH = Math.max(a.dp(240), a.windowHeight() - a.dp(152));
-        panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, maxBodyH));
+        panel.addView(scrollViewport, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         a.gap(panel, 8);
         LinearLayout footer = a.row();
@@ -1668,7 +1646,7 @@ final class AccountPanel {
             window.getDecorView().setTag("app-dialog");
             window.getDecorView().setMinimumWidth(0);
             window.setBackgroundDrawableResource(android.R.color.transparent);
-            window.setLayout(panelW, WindowManager.LayoutParams.WRAP_CONTENT);
+            window.setLayout(panelW, panelH);
             window.setGravity(Gravity.CENTER);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.dimAmount = .58f;

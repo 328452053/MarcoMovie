@@ -1110,7 +1110,6 @@ public final class Cms {
         String taggedOrigin = optSafeString(root, Warehouse.ORIGIN, "").trim();
         if (!taggedOrigin.isEmpty()) origin = taggedOrigin;
         if (sites == null || sites.length() == 0) throw new IOException("配置中没有 sites 来源列表");
-        if (sites.length() > 2500) throw new IOException("来源超过 2500 个限制");
         Config out = new Config();
         out.raw = text;
         out.origin = origin == null ? "" : origin;

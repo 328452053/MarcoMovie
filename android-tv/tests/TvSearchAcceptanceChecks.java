@@ -103,7 +103,156 @@ public final class TvSearchAcceptanceChecks {
         return out;
     }
 
+    private static void sourceChecks() throws Exception {
+        Cms.Site first = site("alpha", "同名源");
+        Cms.Site second = site("beta", "同名源");
+        Cms.Config config = new Cms.Config();
+        config.origin = "fixture:subscription-a";
+        List<Cms.Site> both = Arrays.asList(first, second);
+        TvSourceCheck store = new TvSourceCheck();
+        String key = store.id(config, first);
+        Set<String> skipped = Collections.singleton(key);
+        check(key.matches("[0-9a-f]{64}"), "check identities omit raw source data");
+        check(store.included(config, both, skipped).equals(Collections.singletonList(second)),
+                "filter by source identity even when two sources have the same display name");
+        check(store.included(config, Collections.singletonList(first), skipped).isEmpty(),
+                "an entirely excluded group stays empty");
+        check(store.included(config, both, Collections.emptySet()).equals(both),
+                "restoring an exclusion makes the source searchable again");
+        Cms.Config other = new Cms.Config();
+        other.origin = "fixture:subscription-b";
+        check(!store.id(other, first).equals(key), "subscription switch isolates probe state");
+        Cms.Site replacement = site("alpha", "同名源");
+        replacement.api = "fixture:replacement";
+        check(!store.id(config, replacement).equals(key), "edited endpoint starts untested");
+        check(TvSourceCheck.parse("{\"list\":[]}").isEmpty(), "empty search list is a valid response");
+        check(TvSourceCheck.parse("{\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"西游记\"}]}").size() == 1,
+                "normal source returns a parsed playable-title record");
+        for (String raw : Arrays.asList("<html>bad gateway</html>", "{\"error\":\"bad gateway\"}")) {
+            try { TvSourceCheck.parse(raw); throw new AssertionError("invalid payload accepted"); }
+            catch (Exception failure) { check(TvSourceCheck.error(failure) == TvSourceCheck.State.FAILED,
+                    "invalid HTML or JSON does not qualify as a responsive listing"); }
+        }
+        try { TvSourceCheck.parse("{\"code\":401,\"list\":[]}"); throw new AssertionError("401 accepted"); }
+        catch (Exception auth) { check(TvSourceCheck.error(auth) == TvSourceCheck.State.AUTH,
+                "an authentication response with an empty list stays distinct"); }
+        check(TvSourceCheck.error(new java.io.IOException(new java.net.SocketTimeoutException()))
+                == TvSourceCheck.State.TIMEOUT, "nested socket timeout stays retryable");
+        check(!TvSourceCheck.State.AUTH.failedOrTimedOut() && !TvSourceCheck.State.EMPTY.failedOrTimedOut()
+                && TvSourceCheck.State.TIMEOUT.failedOrTimedOut(), "bulk skip preserves login and empty responses");
+        check(TvSourceCheck.Result.read(new TvSourceCheck.Result(TvSourceCheck.State.EMPTY, 34).encode()).ms == 34
+                && TvSourceCheck.Result.read("bad").state == TvSourceCheck.State.UNTESTED,
+                "stored result round trip and corrupt record recovery");
+
+        testFullSourcePass();
+        for (String bad : Arrays.asList("{\"code\":503,\"list\":[]}", "{\"success\":false,\"list\":[]}")) {
+            try { TvSourceCheck.parse(bad); throw new AssertionError("error envelope accepted"); }
+            catch (Exception failure) {
+                check(TvSourceCheck.error(failure) == TvSourceCheck.State.FAILED,
+                        "an error response with a list does not pass one-click verification");
+            }
+        }
+
+        List<String> called = Collections.synchronizedList(new ArrayList<String>());
+        CountDownLatch done = new CountDownLatch(1);
+        try (SearchCoordinator search = new SearchCoordinator((s, term) -> {
+                called.add(s.key);
+                return Collections.emptyList();
+            }, (s, videos, result) -> done.countDown())) {
+            search.start(store.included(config, both, skipped), "西游记");
+            check(done.await(4, TimeUnit.SECONDS) && called.equals(Collections.singletonList(second.key)),
+                    "the search worker never invokes the excluded source");
+        }
+    }
+
+    private static void testFullSourcePass() {
+        Cms.Config config = new Cms.Config();
+        config.spider = "fixture:shared-plugin";
+        Map<Cms.Site, String> ids = new IdentityHashMap<>();
+        Map<Cms.Site, TvSourceCheck.Result> results = new IdentityHashMap<>();
+        Set<String> skipped = new HashSet<>(Arrays.asList("outside", "source-0"));
+        String pass = "test-pass";
+        for (int i = 0; i < 1510; i++) {
+            Cms.Site s = site("source-" + i, "同名");
+            s.api = i < 5 ? "https://example.invalid/search" : "https://example.invalid/" + i;
+            if (i == 2) s.headers.put("Cookie", "fixture-other-account");
+            if (i == 3) s.ext = "fixture-other-rule";
+            if (i == 4) s.playUrl = "fixture:other-parser";
+            if (i >= 5 && i <= 8) { s.type = 3; s.api = "csp_fixture"; }
+            TvSourceCheck.State state = i == 0 || i == 8 ? TvSourceCheck.State.EMPTY
+                    : i == 9 ? TvSourceCheck.State.TIMEOUT : TvSourceCheck.State.HIT;
+            String evidence = i == 5 || i == 6 ? "recordsA" : i == 7 ? "recordsB" : "";
+            config.sites.add(s);
+            ids.put(s, s.key);
+            results.put(s, new TvSourceCheck.Result(state, 50, pass, evidence));
+        }
+        Cms.Site emptyNative = config.sites.get(8);
+        results.put(emptyNative, new TvSourceCheck.Result(TvSourceCheck.State.EMPTY, 8, pass, "native-empty-v1"));
+        check(new TvSourceCheck.Result(TvSourceCheck.State.ENGINE_EXIT, 1, pass, "").checkedIn(pass)
+                && TvSourceCheck.State.ENGINE_EXIT.failedOrTimedOut()
+                && !TvSourceCheck.State.ENGINE_EXIT.responsive(), "an acknowledged interrupted native request is retryable and excluded");
+        Cms.Site tail = config.sites.get(1509);
+        TvSourceCheck.Result last = results.get(tail);
+        results.put(tail, new TvSourceCheck.Result(TvSourceCheck.State.BUSY, 0, pass, ""));
+        check(TvSourceCheck.finishFullPass(config, config.sites, ids, results, pass, skipped) == -1
+                && skipped.size() == 2, "a queued but unattempted source prevents applying a partial pass");
+        results.put(tail, new TvSourceCheck.Result(TvSourceCheck.State.HIT, 20, "older-pass", ""));
+        check(TvSourceCheck.finishFullPass(config, config.sites, ids, results, pass, skipped) == -1,
+                "stale results cannot complete a fresh pass");
+        results.put(tail, TvSourceCheck.Result.read(last.encode()));
+        check(TvSourceCheck.finishFullPass(config, config.sites, ids, results, pass, skipped) == 2,
+                "all 1510 entries are assessed before two duplicate routes are dropped");
+        check(skipped.equals(new HashSet<>(Arrays.asList("outside", "source-0", "source-6", "source-9"))),
+                "keeps distinct credentials, playback parsers, extension rules and script results");
+        results.put(config.sites.get(0), new TvSourceCheck.Result(TvSourceCheck.State.HIT, 8, pass, ""));
+        TvSourceCheck.finishFullPass(config, config.sites, ids, results, pass, skipped);
+        check(!skipped.contains("source-0") && skipped.contains("source-1"), "recovered faster duplicate becomes the representative");
+        check(TvSourceCheck.Result.read("HIT:27").state == TvSourceCheck.State.HIT
+                && !TvSourceCheck.Result.read("HIT:27").checkedIn(pass), "legacy health remains visible without proving this pass");
+    }
+
+    private static void testAllMergedSitesAreProbed() throws Exception {
+        List<SubscriptionManager.SourceBundle> bundles = new ArrayList<>();
+        for (String group : Arrays.asList("a", "b")) {
+            JSONArray sites = new JSONArray();
+            for (int i = 0; i < 1500; i++) {
+                sites.put(new JSONObject().put("key", group + i).put("name", group + i)
+                        .put("type", 1).put("api", "https://fixture.invalid/search/" + i));
+            }
+            bundles.add(new SubscriptionManager.SourceBundle(group, "https://fixture.invalid/" + group,
+                    new JSONObject().put("sites", sites).toString(), 1L));
+        }
+        Cms.Config config = SubscriptionManager.mergeSources(bundles).config;
+        check(config.sites.size() == 3000, "both imported subscriptions reach the check list in full");
+        TvSourceCheck store = new TvSourceCheck();
+        Map<Cms.Site, String> ids = new IdentityHashMap<>();
+        Map<Cms.Site, TvSourceCheck.Result> seen = Collections.synchronizedMap(new IdentityHashMap<>());
+        for (Cms.Site site : config.sites) ids.put(site, store.id(config, site));
+        CountDownLatch done = new CountDownLatch(ids.size());
+        AtomicInteger started = new AtomicInteger();
+        String pass = "complete-3000";
+        try (SearchCoordinator runner = new SearchCoordinator((site, term) -> {
+            started.incrementAndGet();
+            return Collections.emptyList();
+        }, (site, videos, status) -> {
+            TvSourceCheck.State state = status == SearchCoordinator.Outcome.EMPTY
+                    ? TvSourceCheck.State.EMPTY : TvSourceCheck.State.BUSY;
+            seen.put(site, new TvSourceCheck.Result(state, 1, pass, ""));
+            done.countDown();
+        }, 8000, 120000, 1, 3)) {
+            runner.start(config.sites, TvSourceCheck.TERM);
+            check(done.await(60, TimeUnit.SECONDS) && started.get() == 3000 && seen.size() == 3000,
+                    "bounded workers actually invoke all 3000 sites before filtering");
+        }
+        Set<String> skipped = new HashSet<>();
+        check(TvSourceCheck.finishFullPass(config, config.sites, ids, seen, pass, skipped) == 1500
+                && store.included(config, config.sites, skipped).size() == 1500,
+                "one representative per matching imported endpoint remains searchable");
+    }
+
     public static void main(String[] args) throws Exception {
+        sourceChecks();
+        testAllMergedSitesAreProbed();
         Path repoRoot = Paths.get(args.length > 0 ? args[0] : ".");
         Path casesPath =
                 args.length > 1 && !args[1].isEmpty()

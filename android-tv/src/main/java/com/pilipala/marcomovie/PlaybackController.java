@@ -1766,7 +1766,7 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key));
+        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -1882,10 +1882,7 @@ final class PlaybackController {
                                     boolean preferIjk =
                                             engPref == 2
                                                     || (engPref == 0
-                                                            && (ep.media.optBoolean("live")
-                                                                    || ep.media.optInt(
-                                                                                    "playerType", 0)
-                                                                            == 2));
+                                                            && ep.media.optInt("playerType", 0) == 2);
                                     if (!ep.media.optBoolean("_systemErrorFallback")
                                             && !systemContainerUnsupported
                                             && (ep.media.optBoolean("_systemFallback")

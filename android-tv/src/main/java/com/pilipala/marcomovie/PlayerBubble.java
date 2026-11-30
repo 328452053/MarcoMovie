@@ -119,7 +119,7 @@ final class PlayerBubble {
             }
         }
 
-        Dialog dialog = new Dialog(a);
+        Dialog dialog = new TvRemoteDialog(a);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout shell = a.vertical();
         shell.setTag("player-bubble");
@@ -140,7 +140,7 @@ final class PlayerBubble {
         glass.setStroke(
                 modernTv ? Math.max(1, Math.round(u * .75f)) : a.dp(1),
                 modernTv ? 0xff3b4456 : 0x38ffffff);
-        panel.setBackground(glass);
+        panel.setBackground(modernTv ? TvGlassTier.createLiquidPanel(a, u * 18f, TvGlassTier.currentTier(a)) : glass);
         // Avoid expensive GPU ambient/spot shadow pass on Android 9 TV Dialog panels.
         if (!modernTv) {
             UiCompat.setElevation(panel, a.dp(8));
@@ -475,6 +475,7 @@ final class PlayerBubble {
             window.setGravity(Gravity.TOP | Gravity.LEFT);
             if (a.isTvDevice()) {
                 window.setWindowAnimations(0);
+                TvGlassTier.frostWindow(a, window);
             }
             shell.measure(
                     View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),

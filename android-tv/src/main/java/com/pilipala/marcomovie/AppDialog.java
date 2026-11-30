@@ -10,7 +10,7 @@ import android.widget.*;
 import java.util.*;
 
 /** Shared app-owned dialog chrome for lists, confirmations, text and forms. */
-final class AppDialog extends Dialog {
+final class AppDialog extends TvRemoteDialog {
     final MainActivity a;
     final Map<Integer, Button> actions = new HashMap<>();
     final View anchor;
@@ -437,6 +437,7 @@ final class AppDialog extends Dialog {
         w.getDecorView().setMinimumWidth(0);
         w.setLayout(width, needOuterScroll ? dialogMaxH : -2);
         w.setGravity(Gravity.CENTER);
+        TvGlassTier.frostWindow(a, w);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         WindowManager.LayoutParams attrs = w.getAttributes();
         attrs.dimAmount = a.isTvDevice() ? .5f : .62f;

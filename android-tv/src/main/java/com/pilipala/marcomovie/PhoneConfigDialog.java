@@ -82,6 +82,31 @@ final class PhoneConfigDialog {
         }
     }
 
+    private void importPhoneFile(String text) throws Exception {
+        String json = text.trim();
+        if (json.startsWith("\ufeff")) json = json.substring(1).trim();
+        if (!json.startsWith("{")) throw new java.io.IOException("请选择 JSON 配置文件");
+        Cms.Config config = Cms.parseConfig(json, "");
+        if (config.sites.isEmpty() && config.depots.length() == 0) throw new java.io.IOException("配置为空");
+        CountDownLatch applied = new CountDownLatch(1);
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        a.ui.post(() -> {
+            try {
+                if (server.expired() || a.isFinishing() || a.phoneConfig != this)
+                    throw new java.io.IOException("Session closed");
+                a.saveConfig(config, "");
+                finished = true;
+                if (dialog != null) dialog.dismiss();
+            } catch (Exception e) {
+                failure.set(e);
+            } finally {
+                applied.countDown();
+            }
+        });
+        applied.await();
+        if (failure.get() != null) throw failure.get();
+    }
+
     void show() {
         if (!a.isTvDevice()) {
             MobileShell.showMobileImportDialog(a);
@@ -178,15 +203,15 @@ final class PhoneConfigDialog {
                                             throw new java.io.IOException("Apply timeout");
                                         if (failure.get() != null) throw failure.get();
                                     },
-                                    CloudSyncDialog.lanSyncHandler(a))
-                            .withBindHandler(CloudSyncDialog.lanBindHandler(a, null));
+                                    null)
+                            .withFileImporter(this::importPhoneFile);
             String address = server.address(ip);
-            String qrPayload = server.bindQrAddress(ip);
+            String qrPayload = address;
             LinearLayout panel = a.vertical();
             panel.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
             TextView note =
                     a.text(
-                            "手机与电视连接同一网络，扫码可粘贴 1 个或多个配置地址（每行一个，支持 分组名,网址），多源导入将自动按源分组。",
+                            "手机与电视连接同一网络，扫码可粘贴 1 个或多个配置地址（每行一个，支持 分组名,网址），也可选择手机上的 JSON 配置文件。",
                             15,
                             MainActivity.MUTED);
             panel.addView(note);
@@ -210,6 +235,10 @@ final class PhoneConfigDialog {
             url.setPadding(0, a.dp(10), 0, 0);
             panel.addView(url);
             LinearLayout mountRow = a.row();
+            mountRow.addView(a.button("电视本地文件", "config-file", () -> {
+                if (dialog != null) dialog.dismiss();
+                a.pickConfig();
+            }), new LinearLayout.LayoutParams(-2, a.dp(40)));
             mountRow.setGravity(android.view.Gravity.CENTER);
             android.widget.Button emby =
                     a.button(

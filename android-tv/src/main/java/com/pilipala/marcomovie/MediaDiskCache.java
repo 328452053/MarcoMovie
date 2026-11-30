@@ -269,7 +269,8 @@ public final class MediaDiskCache {
                 }
                 continue;
             }
-            long endBlock = end / (long) BLOCK_SIZE;
+            // Bound filesystem lookups before the first byte, even for an open-ended UHD seek.
+            long endBlock = Math.min(end / (long) BLOCK_SIZE, blockIndex + 63);
             long lastMissBlock = blockIndex;
             while (lastMissBlock + 1L <= endBlock
                     && !hasCachedBlock(entryDir, lastMissBlock + 1L)) {
@@ -362,6 +363,7 @@ public final class MediaDiskCache {
                         try {
                             writeAtomically(target, data);
                             touchMeta(entryDir);
+                            if ((blockIndex & 63L) == 0L) scheduleTrimAsync();
                         } catch (Throwable ignored) {
                         } finally {
                             pendingBlocks.remove(key, data);
@@ -387,7 +389,7 @@ public final class MediaDiskCache {
                 Math.min(meta.contentLength - 1L, (lastMissBlock + 1L) * (long) BLOCK_SIZE - 1L);
         if (missStart > alignEnd) return startPos;
         String rangeSpec =
-                endPos >= meta.contentLength - 1L
+                alignEnd == meta.contentLength - 1L
                         ? ("bytes=" + missStart + "-")
                         : ("bytes=" + missStart + "-" + alignEnd);
 

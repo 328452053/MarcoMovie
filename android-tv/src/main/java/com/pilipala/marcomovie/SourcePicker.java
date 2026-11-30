@@ -1921,7 +1921,7 @@ final class SourcePicker {
             this.cardGap = cardGap;
 
             this.dialog =
-                    new Dialog(a) {
+                    new TvRemoteDialog(a) {
                         @Override
                         public boolean dispatchKeyEvent(KeyEvent event) {
                             if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -1952,11 +1952,7 @@ final class SourcePicker {
             panel.setClipChildren(false);
             panel.setClipToPadding(false);
             if (tv) {
-                // Opaque GPU-rendered rounded dark surface avoids both GlassworkSurface's
-                // software drawBehind stall and full-panel alpha blending on Mali-450.
-                panel.setBackground(
-                        TvV17Surface.rounded(
-                                0xff141c27, a.dp(22), 0xff3b4c62, Math.max(1, a.dp(1))));
+                panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(22), TvGlassTier.currentTier(a)));
             } else {
                 a.glass(panel, 22);
             }
@@ -2505,6 +2501,11 @@ final class SourcePicker {
                                     blp.leftMargin = a.dp(7);
                                     grpRow.addView(batchBtn, blp);
                                     groupPillButtons.add(batchBtn);
+                                }
+                                for (int pi = 0; pi < groupPillButtons.size(); pi++) {
+                                    View pill = groupPillButtons.get(pi);
+                                    pill.setNextFocusLeftId(groupPillButtons.get(Math.max(0, pi - 1)).getId());
+                                    pill.setNextFocusRightId(groupPillButtons.get(Math.min(groupPillButtons.size() - 1, pi + 1)).getId());
                                 }
                             }
                             if (rebuiltPills || !activeGroup.equals(lastStyledActiveGroup)) {

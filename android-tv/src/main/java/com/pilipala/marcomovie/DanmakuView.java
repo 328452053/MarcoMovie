@@ -363,7 +363,7 @@ final class DanmakuView extends View implements AutoCloseable {
     }
 
     int getEffectiveMaxRows() {
-        return tvMode ? tvPacingMonitor.getEffectiveMaxRows() : configuredMaxRows;
+        return configuredMaxRows;
     }
 
     static String decodeResponseStream(InputStream rawStream, String encoding) throws IOException {
@@ -777,7 +777,7 @@ final class DanmakuView extends View implements AutoCloseable {
         int alpha = Math.max(0, Math.min(255, Math.round(opacity * 255f)));
         strokePaint.setAlpha(Math.min(255, Math.round(alpha * 0.90f)));
 
-        int rowCap = tvMode ? tvPacingMonitor.getEffectiveMaxRows() : configuredMaxRows;
+        int rowCap = configuredMaxRows;
         int itemCap = tvMode ? tvPacingMonitor.getEffectiveMaxItems() : 120;
         long scrollDurationMs = LayoutEngine.computeScrollDurationMs(tvMode, speedMultiplier);
         float bottomSafeInsetPx =

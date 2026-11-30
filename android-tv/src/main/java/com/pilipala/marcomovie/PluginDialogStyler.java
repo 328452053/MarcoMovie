@@ -653,6 +653,7 @@ final class PluginDialogStyler {
         return cur;
     }
 
+    private static boolean dispatchingDismissBack;
     private static void dismissPluginDecor(ViewGroup decor, ViewGroup content) {
         if (decor == null || !decor.isAttachedToWindow()) return;
         try {
@@ -666,8 +667,14 @@ final class PluginDialogStyler {
             }
             KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK);
             KeyEvent up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
-            decor.dispatchKeyEvent(down);
-            decor.dispatchKeyEvent(up);
+            if (dispatchingDismissBack) return;
+            dispatchingDismissBack = true;
+            try {
+                decor.dispatchKeyEvent(down);
+                decor.dispatchKeyEvent(up);
+            } finally {
+                dispatchingDismissBack = false;
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -691,7 +698,7 @@ final class PluginDialogStyler {
 
     private static View findDismissButton(View v, int depth) {
         if (v == null || depth > 12) return null;
-        if (v instanceof Button && v.getVisibility() == View.VISIBLE) {
+        if (v instanceof Button && v.isEnabled()) {
             int id = v.getId();
             String label = textOf((TextView) v);
             if (id == android.R.id.button2 || isCancelLabel(label)) {
@@ -946,7 +953,7 @@ final class PluginDialogStyler {
                         decor.setFocusableInTouchMode(true);
                         decor.setOnKeyListener(
                                 (v, keyCode, event) -> {
-                                    if (keyCode == KeyEvent.KEYCODE_BACK
+                                    if (!dispatchingDismissBack && keyCode == KeyEvent.KEYCODE_BACK
                                             && event.getAction() == KeyEvent.ACTION_UP) {
                                         dismissPluginDecor(decor, content);
                                         return true;
@@ -1120,7 +1127,7 @@ final class PluginDialogStyler {
         squareBg.setColor(0xf5191d28);
         squareBg.setCornerRadius(a.dp(16));
         squareBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
-        cardRoot.setBackground(squareBg);
+        cardRoot.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a)));
         cardRoot.setPadding(pad, pad, pad, pad);
         cardRoot.setMinimumWidth(0);
         cardRoot.setMinimumHeight(0);
@@ -1163,7 +1170,7 @@ final class PluginDialogStyler {
         cardRoot.setFocusableInTouchMode(true);
         cardRoot.setOnKeyListener(
                 (v, keyCode, event) -> {
-                    if ((keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)
+                    if (!dispatchingDismissBack && (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)
                             && event.getAction() == KeyEvent.ACTION_UP) {
                         dismissPluginDecor(decor, content);
                         return true;
@@ -1328,7 +1335,7 @@ final class PluginDialogStyler {
                             new int[] {0xf524242a, 0xf816161b});
             glassCard.setCornerRadius(a.dp(24));
             glassCard.setStroke(Math.max(1, a.dp(0.9f)), 0x34ffffff);
-            cardRoot.setBackground(glassCard);
+            cardRoot.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(24), TvGlassTier.currentTier(a)) : glassCard);
             boolean tv = a.isTvDevice();
             cardRoot.setPadding(
                     a.dp(tv ? 20 : 16), a.dp(tv ? 16 : 16), a.dp(tv ? 20 : 16), a.dp(tv ? 14 : 14));

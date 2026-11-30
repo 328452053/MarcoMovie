@@ -321,7 +321,7 @@ final class HomeScreen {
         sourceSize.leftMargin = a.dp(14);
         heading.addView(source, sourceSize);
         if (a.isTvDevice()) {
-            filterToggle = pill("筛选  ⌄", "home-filters", this::showFilters);
+            filterToggle = pill("筛选", "home-filters", this::showFilters);
             filterToggle.setPadding(
                     a.dp(Math.round(14 * navScale)), 0, a.dp(Math.round(14 * navScale)), 0);
             UiCompat.setDefaultFocusHighlightEnabled(filterToggle, false);
@@ -1431,8 +1431,8 @@ final class HomeScreen {
         splitRow.addView(dividerCol, new LinearLayout.LayoutParams(-2, -2));
 
         LinearLayout dramaCol = a.vertical();
-        dramaCol.setClipChildren(false);
-        dramaCol.setClipToPadding(false);
+        dramaCol.setClipChildren(true);
+        dramaCol.setClipToPadding(true);
         buildCuratedShelf(
                 dramaCol, "近期热剧", "home-curated-drama", hotDramas, curatedDramaCards, true, true);
         splitRow.addView(dramaCol, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -1553,7 +1553,7 @@ final class HomeScreen {
                     (entry.title == null ? "" : entry.title)
                             + " · "
                             + formatCuratedHistoryBadge(entry));
-            card.setOnClickListener(v -> CatalogScreen.resumeHistoryPlaybackDirect(a, entry));
+            card.setOnClickListener(v -> a.resumeHistory(entry));
             final Runnable[] pendingPrefetch = new Runnable[1];
             card.setOnFocusChangeListener(
                     (v, f) -> {
@@ -1586,7 +1586,7 @@ final class HomeScreen {
         float density = Math.max(0.5f, a.getResources().getDisplayMetrics().density);
         int winHDp = Math.round(a.windowHeight() / density);
         int heroHeightDp =
-                fullBleedTvHero ? Math.max(304, Math.min(390, Math.round(winHDp * 0.59f))) : 256;
+                fullBleedTvHero ? Math.round(winHDp * 0.76f) : Math.round(winHDp * 0.70f);
         curatedHeroHeightPx = fullBleedTvHero ? a.dp(heroHeightDp) : 0;
 
         final FrameLayout hero = new FrameLayout(a);
@@ -1810,7 +1810,7 @@ final class HomeScreen {
                                         });
                             };
                     boolean hasMem =
-                            ImmersivePoster.hasFeatheredHeroInCache(item, heroTargetW, heroTargetH);
+                            ImmersivePoster.hasFeatheredHeroInCache(a, item, heroTargetW, heroTargetH);
                     boolean hasDisk = ImmersivePoster.hasDiskWideBackdrop(a, item);
                     if (hasMem) {
                         loadHeroNow.run();
@@ -2545,7 +2545,7 @@ final class HomeScreen {
         if (!show) return;
         String base =
                 state.selectedFilters.isEmpty() ? "筛选" : "筛选 · " + state.selectedFilters.size();
-        filterToggle.setText(base + (state.filtersExpanded ? "  ⌃" : "  ⌄"));
+        filterToggle.setText(base);
         filterToggle.setContentDescription(
                 base + "，按确认键" + (state.filtersExpanded ? "收起筛选" : "展开筛选"));
         styleFilterToggle(filterToggle.hasFocus());
@@ -2557,6 +2557,18 @@ final class HomeScreen {
         return focusTag.startsWith("home-video:")
                 || "home-more".equals(focusTag)
                 || "home-earlier".equals(focusTag);
+    }
+
+    boolean returnLibraryToCategories() {
+        if (!active() || a.root == null || a.scroll == null) return false;
+        View focus = a.getCurrentFocus();
+        String tag = focus == null ? "" : String.valueOf(focus.getTag());
+        if (!tag.startsWith("home-video:") && !"home-more".equals(tag) && !"home-earlier".equals(tag)) return false;
+        View category = selectedTab();
+        if (category == null || !category.isShown() || !category.requestFocus()) return false;
+        if (a.current != null && category.getTag() != null) a.current.focus = String.valueOf(category.getTag());
+        category.requestRectangleOnScreen(new android.graphics.Rect(0, 0, category.getWidth(), category.getHeight()), true);
+        return true;
     }
 
     boolean canTriggerFilterTripleUp() {

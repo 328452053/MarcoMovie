@@ -1725,7 +1725,7 @@ public class MoviePlayer {
                         String am = af.sampleMimeType.toLowerCase(Locale.ROOT);
                         int ch = af.channelCount;
                         String chTag =
-                                ch >= 8
+                                ch == 8
                                         ? " 7.1"
                                         : ch == 6
                                                 ? " 5.1"
@@ -1955,9 +1955,9 @@ public class MoviePlayer {
         if (options.optBoolean("live", false)) {
             item.setLiveConfiguration(
                     new MediaItem.LiveConfiguration.Builder()
-                            .setTargetOffsetMs(3500)
+                            .setTargetOffsetMs(8000)
                             .setMinPlaybackSpeed(0.97f)
-                            .setMaxPlaybackSpeed(1.04f)
+                            .setMaxPlaybackSpeed(1.0f)
                             .build());
         }
         java.util.List<MediaItem.SubtitleConfiguration> tracks = new java.util.ArrayList<>();

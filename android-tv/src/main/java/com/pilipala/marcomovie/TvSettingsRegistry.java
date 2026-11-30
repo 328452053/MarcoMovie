@@ -176,6 +176,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "settings-import",
                     "settings-source-manager",
+                    "settings-source-check",
                     "settings-refresh-subs",
                     "settings-live-import",
                     "settings-live-epg",

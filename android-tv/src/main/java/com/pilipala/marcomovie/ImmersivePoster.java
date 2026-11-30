@@ -327,7 +327,8 @@ final class ImmersivePoster extends FrameLayout {
                             if (name.startsWith("tv_wide_v1_")
                                     || name.startsWith("tv_wide_v2_")
                                     || name.startsWith("tv_wide_v3_")
-                                    || name.startsWith("tv_wide_v4_")) {
+                                    || name.startsWith("tv_wide_v4_")
+                                    || name.startsWith("tv_wide_v5_")) {
                                 // Delete legacy cached images (v4 lacked W/R official poster
                                 // ranking)
                                 f.delete();
@@ -713,29 +714,79 @@ final class ImmersivePoster extends FrameLayout {
         return out;
     }
 
-    static boolean hasFeatheredHeroInCache(Cms.Video item, int viewWidthPx, int viewHeightPx) {
+    private static String wideCacheKey(boolean tmdb, String title, String year, boolean series) {
+        return (tmdb ? "tmdb2#" : "wide#") + (series ? "tv#" : "movie#")
+                + title.toLowerCase(Locale.ROOT) + "#" + year;
+    }
+
+    private static boolean preferTmdb(MainActivity a) {
+        return !a.privateMode && TmdbArtwork.configured(a);
+    }
+
+    private static File wideCacheFile(MainActivity a, String key) {
+        return new File(a.getCacheDir(), "tv_backdrop_v2_" + Integer.toHexString(key.hashCode()) + ".img");
+    }
+
+    private static Bitmap readCachedWide(MainActivity a, String key) {
+        Bitmap wide = WIDE_MEM_CACHE.get(key);
+        if (wide != null && !wide.isRecycled()) return wide;
+        File file = wideCacheFile(a, key);
+        if (!file.isFile()) return null;
+        wide = decodeWideBytes(readFileBytes(file));
+        if (wide != null) WIDE_MEM_CACHE.put(key, wide);
+        return wide;
+    }
+
+    private interface ArtworkRequest {
+        boolean cancelled();
+    }
+
+    // Keep fallback stills separately so a recovered TMDB connection can upgrade them.
+    private static Bitmap resolveLandscape(MainActivity a, boolean tmdb, String title, String year,
+            String actor, String director, boolean series, ArtworkRequest request) {
+        String tmdbKey = wideCacheKey(true, title, year, series);
+        String fallbackKey = wideCacheKey(false, title, year, series);
+        for (int stage = tmdb ? 0 : 1; stage < 5; stage++) {
+            if (request.cancelled()) return null;
+            String key = stage == 0 ? tmdbKey : fallbackKey;
+            if (stage <= 1) {
+                Bitmap cached = readCachedWide(a, key);
+                if (cached != null) return cached;
+            }
+            for (String candidate : landscapeCandidates(a, stage, title, year, actor, director, series)) {
+                if (request.cancelled()) return null;
+                byte[] bytes = downloadLandscapeBytes(candidate);
+                if (request.cancelled()) return null;
+                Bitmap wide = decodeWideBytes(bytes);
+                if (wide == null) continue;
+                writeFileBytesAtomically(wideCacheFile(a, key), bytes);
+                WIDE_MEM_CACHE.put(key, wide);
+                return wide;
+            }
+        }
+        return null;
+    }
+
+    static boolean hasFeatheredHeroInCache(MainActivity a, Cms.Video item, int viewWidthPx, int viewHeightPx) {
         if (item == null || item.title == null) return false;
         String cleanTitle = normalizeTitleForBackdrop(item.title);
         if (cleanTitle.isEmpty()) return false;
         String cleanYear = extractFourDigitYear(item.year);
-        String cacheKey = (cleanTitle + "#" + cleanYear).toLowerCase(Locale.ROOT);
+        String cacheKey = wideCacheKey(preferTmdb(a), cleanTitle, cleanYear, !"电影".equals(item.tag));
         String featheredKey = cacheKey + "@" + viewWidthPx + "x" + viewHeightPx;
         Bitmap cached = HERO_FEATHERED_CACHE.get(featheredKey);
         return cached != null && !cached.isRecycled();
     }
 
-    static boolean hasDiskWideBackdrop(android.content.Context context, Cms.Video item) {
-        if (context == null || item == null || item.title == null) return false;
+    static boolean hasDiskWideBackdrop(MainActivity a, Cms.Video item) {
+        if (a == null || item == null || item.title == null) return false;
         String cleanTitle = normalizeTitleForBackdrop(item.title);
         if (cleanTitle.isEmpty()) return false;
         String cleanYear = extractFourDigitYear(item.year);
-        String cacheKey = (cleanTitle + "#" + cleanYear).toLowerCase(Locale.ROOT);
+        String cacheKey = wideCacheKey(preferTmdb(a), cleanTitle, cleanYear, !"电影".equals(item.tag));
         Bitmap mem = WIDE_MEM_CACHE.get(cacheKey);
         if (mem != null && !mem.isRecycled()) return true;
-        File diskFile =
-                new File(
-                        context.getCacheDir(),
-                        "tv_wide_v5_" + Integer.toHexString(cacheKey.hashCode()) + ".img");
+        File diskFile = wideCacheFile(a, cacheKey);
         return diskFile.isFile() && diskFile.length() > 8192L;
     }
 
@@ -751,8 +802,7 @@ final class ImmersivePoster extends FrameLayout {
 
     /**
      * Lightweight hardware-accelerated loader for the full-bleed Home Hero ImageView. Reuses the
-     * same verified W -> R -> Bilibili horizontal_cover -> S ranking and WIDE_MEM_CACHE /
-     * tv_wide_v5_ disk cache, compositing a bottom-feathered exact-aspect bitmap off the UI thread
+     * same landscape artwork as the detail page, compositing an exact-aspect bitmap off the UI thread
      * so the hero blends seamlessly into {@link HomeAmbient} with zero saveLayer.
      */
     private static Bitmap decodeHeroPreviewBytes(byte[] bytes) {
@@ -814,7 +864,8 @@ final class ImmersivePoster extends FrameLayout {
         if (item.poster != null && item.poster.contains("fixture.test")) return;
 
         final String cleanYear = extractFourDigitYear(item.year);
-        final String cacheKey = (cleanTitle + "#" + cleanYear).toLowerCase(Locale.ROOT);
+        final boolean tmdb = preferTmdb(a);
+        final String cacheKey = wideCacheKey(tmdb, cleanTitle, cleanYear, !"电影".equals(item.tag));
         final String featheredKey = cacheKey + "@" + viewWidthPx + "x" + viewHeightPx;
         if (target != null) {
             Bitmap featheredCached = HERO_FEATHERED_CACHE.get(featheredKey);
@@ -850,111 +901,61 @@ final class ImmersivePoster extends FrameLayout {
                             || Thread.currentThread().isInterrupted()) return;
                     if (requestSeq != null && token != requestSeq[0]) return;
                     try {
-                        Bitmap wide = WIDE_MEM_CACHE.get(cacheKey);
-                        if ((wide == null || wide.isRecycled()) && !cleanYear.isEmpty()) {
-                            wide = WIDE_MEM_CACHE.get((cleanTitle + "#").toLowerCase(Locale.ROOT));
-                        }
-                        if (wide == null || wide.isRecycled()) {
-                            File diskFile =
-                                    new File(
-                                            a.getCacheDir(),
-                                            "tv_wide_v5_"
-                                                    + Integer.toHexString(cacheKey.hashCode())
-                                                    + ".img");
-                            if (diskFile.exists() && diskFile.length() > 8192) {
-                                wide = decodeWideBytes(readFileBytes(diskFile));
-                                if (wide != null) {
-                                    WIDE_MEM_CACHE.put(cacheKey, wide);
-                                } else {
-                                    diskFile.delete();
-                                }
-                            }
-                            if (wide == null) {
-                                // Show an instant feathered preview from local poster cache
-                                // (upgraded or raw URL) while multi-hop 16:9 lookup runs.
-                                if (target != null && !fallbackPosterUrl.isEmpty()) {
-                                    byte[] previewBytes =
+                        Bitmap wide = readCachedWide(a, cacheKey);
+                        if (wide == null) {
+                            // Show an instant feathered preview from local poster cache
+                            // (upgraded or raw URL) while multi-hop 16:9 lookup runs.
+                            if (target != null && !fallbackPosterUrl.isEmpty()) {
+                                byte[] previewBytes =
+                                        ImageLoader.readDiskCachedPoster(
+                                                a,
+                                                ImageLoader.upgradePosterUrl(
+                                                        fallbackPosterUrl, false));
+                                if (previewBytes == null) {
+                                    previewBytes =
                                             ImageLoader.readDiskCachedPoster(
-                                                    a,
-                                                    ImageLoader.upgradePosterUrl(
-                                                            fallbackPosterUrl, false));
-                                    if (previewBytes == null) {
-                                        previewBytes =
-                                                ImageLoader.readDiskCachedPoster(
-                                                        a, fallbackPosterUrl);
-                                    }
-                                    if (previewBytes != null && previewBytes.length > 256) {
-                                        Bitmap previewRaw = decodeHeroPreviewBytes(previewBytes);
-                                        if (previewRaw != null && !previewRaw.isRecycled()) {
-                                            final Bitmap previewFeathered =
-                                                    composeFeatheredHeroBitmap(
-                                                            previewRaw, viewWidthPx, viewHeightPx);
-                                            if (previewFeathered != null) {
-                                                final int p0 = HomeAmbient.sample(previewRaw, 0);
-                                                final int p1 =
-                                                        HomeAmbient.harmonizeSecondary(
-                                                                p0,
-                                                                HomeAmbient.sample(previewRaw, 1));
-                                                a.ui.post(
-                                                        () -> {
-                                                            if (generation != a.generation
-                                                                    || a.isFinishing()
-                                                                    || (requestSeq != null
-                                                                            && token
-                                                                                    != requestSeq[
-                                                                                            0])) {
-                                                                return;
-                                                            }
-                                                            target.setTag(null);
-                                                            target.setImageBitmap(previewFeathered);
-                                                            if (colorsCallback != null) {
-                                                                colorsCallback.onHeroColors(p0, p1);
-                                                            }
-                                                        });
-                                            }
+                                                    a, fallbackPosterUrl);
+                                }
+                                if (previewBytes != null && previewBytes.length > 256) {
+                                    Bitmap previewRaw = decodeHeroPreviewBytes(previewBytes);
+                                    if (previewRaw != null && !previewRaw.isRecycled()) {
+                                        final Bitmap previewFeathered =
+                                                composeFeatheredHeroBitmap(
+                                                        previewRaw, viewWidthPx, viewHeightPx);
+                                        if (previewFeathered != null) {
+                                            final int p0 = HomeAmbient.sample(previewRaw, 0);
+                                            final int p1 =
+                                                    HomeAmbient.harmonizeSecondary(
+                                                            p0,
+                                                            HomeAmbient.sample(previewRaw, 1));
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (generation != a.generation
+                                                                || a.isFinishing()
+                                                                || (requestSeq != null
+                                                                        && token
+                                                                                != requestSeq[
+                                                                                        0])) {
+                                                            return;
+                                                        }
+                                                        target.setTag(null);
+                                                        target.setImageBitmap(previewFeathered);
+                                                        if (colorsCallback != null) {
+                                                            colorsCallback.onHeroColors(p0, p1);
+                                                        }
+                                                    });
                                         }
                                     }
                                 }
-                                if (Thread.currentThread().isInterrupted()
-                                        || (requestSeq != null && token != requestSeq[0])) {
-                                    return;
-                                }
-                                Set<String> candidates = new LinkedHashSet<>();
-                                collectVerifiedDoubanOfficialLandscape(
-                                        cleanTitle,
-                                        cleanYear,
-                                        rawActor,
-                                        rawDirector,
-                                        likelyTvSeries,
-                                        candidates);
-                                if (candidates.isEmpty()
-                                        && !Thread.currentThread().isInterrupted()
-                                        && (requestSeq == null || token == requestSeq[0])) {
-                                    collectVerifiedBilibiliHorizontalCovers(
-                                            cleanTitle, cleanYear, candidates);
-                                }
-                                if (candidates.isEmpty()
-                                        && !Thread.currentThread().isInterrupted()
-                                        && (requestSeq == null || token == requestSeq[0])) {
-                                    collectVerifiedDoubanStillsFallback(
-                                            cleanTitle, cleanYear, likelyTvSeries, candidates);
-                                }
-                                for (String candidate : candidates) {
-                                    if (generation != a.generation
-                                            || a.isFinishing()
-                                            || Thread.currentThread().isInterrupted()) return;
-                                    if (requestSeq != null && token != requestSeq[0]) return;
-                                    byte[] data = downloadImageBytes(candidate, 5500);
-                                    if (data == null || data.length < 10240) continue;
-                                    Bitmap decoded = decodeWideBytes(data);
-                                    if (decoded != null) {
-                                        writeFileBytesAtomically(diskFile, data);
-                                        WIDE_MEM_CACHE.put(cacheKey, decoded);
-                                        wide = decoded;
-                                        break;
-                                    }
-                                }
                             }
+                            if (Thread.currentThread().isInterrupted()
+                                    || (requestSeq != null && token != requestSeq[0])) {
+                                return;
+                            }
+                            wide = resolveLandscape(a, tmdb, cleanTitle, cleanYear, rawActor, rawDirector,
+                                    likelyTvSeries, () -> Thread.currentThread().isInterrupted()
+                                            || generation != a.generation || a.isFinishing()
+                                            || (requestSeq != null && token != requestSeq[0]));
                         }
                         if (wide == null && !fallbackPosterUrl.isEmpty()) {
                             if (Thread.currentThread().isInterrupted()
@@ -966,7 +967,7 @@ final class ImmersivePoster extends FrameLayout {
                         }
                         if (wide == null || wide.isRecycled()) return;
                         if (target == null) {
-                            if (viewWidthPx > 0
+                            if ((!tmdb || WIDE_MEM_CACHE.get(cacheKey) == wide) && viewWidthPx > 0
                                     && viewHeightPx > 0
                                     && HERO_FEATHERED_CACHE.get(featheredKey) == null) {
                                 Bitmap feathered =
@@ -984,7 +985,9 @@ final class ImmersivePoster extends FrameLayout {
                         final Bitmap feathered =
                                 composeFeatheredHeroBitmap(wide, viewWidthPx, viewHeightPx);
                         if (feathered == null) return;
-                        HERO_FEATHERED_CACHE.put(featheredKey, feathered);
+                        if (!tmdb || WIDE_MEM_CACHE.get(cacheKey) == wide) {
+                            HERO_FEATHERED_CACHE.put(featheredKey, feathered);
+                        }
                         final int c0 = HomeAmbient.sample(wide, 0);
                         final int c1 =
                                 HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sample(wide, 1));
@@ -1026,11 +1029,9 @@ final class ImmersivePoster extends FrameLayout {
         if ("选集响应样本".equals(cleanTitle) || "独立调度".equals(cleanTitle)) return;
 
         final String cleanYear = extractFourDigitYear(rawYear);
-        final String cacheKey = (cleanTitle + "#" + cleanYear).toLowerCase(Locale.ROOT);
+        final boolean tmdb = preferTmdb(a);
+        final String cacheKey = wideCacheKey(tmdb, cleanTitle, cleanYear, likelyTvSeries);
         Bitmap memCached = WIDE_MEM_CACHE.get(cacheKey);
-        if (memCached == null && !cleanYear.isEmpty()) {
-            memCached = WIDE_MEM_CACHE.get((cleanTitle + "#").toLowerCase(Locale.ROOT));
-        }
         if (memCached != null && !memCached.isRecycled()) {
             applyWideBitmap(memCached);
             return;
@@ -1046,58 +1047,14 @@ final class ImmersivePoster extends FrameLayout {
                 () -> {
                     if (token != hdRevision || generation != a.generation) return;
                     try {
-                        File diskFile =
-                                new File(
-                                        a.getCacheDir(),
-                                        "tv_wide_v5_"
-                                                + Integer.toHexString(cacheKey.hashCode())
-                                                + ".img");
-                        if (diskFile.exists() && diskFile.length() > 8192) {
-                            Bitmap diskBmp = decodeWideBytes(readFileBytes(diskFile));
-                            if (diskBmp != null) {
-                                WIDE_MEM_CACHE.put(cacheKey, diskBmp);
-                                postWideBitmap(diskBmp, token, generation);
-                                return;
-                            }
-                            diskFile.delete();
-                        }
 
-                        Set<String> candidates = new LinkedHashSet<>();
-                        // 1. Primary authoritative source: Douban official HD wallpapers (type=W)
-                        //    and landscape official posters (type=R)
-                        collectVerifiedDoubanOfficialLandscape(
-                                cleanTitle,
-                                cleanYear,
-                                rawActor,
-                                rawDirector,
-                                likelyTvSeries,
-                                candidates);
-                        // 2. Secondary authoritative source: Bilibili official horizontal_cover
-                        //    (verified by exact title + year, skipping random episode screenshots)
-                        if (candidates.isEmpty()) {
-                            collectVerifiedBilibiliHorizontalCovers(
-                                    cleanTitle, cleanYear, candidates);
+                        Bitmap wide = resolveLandscape(a, tmdb, cleanTitle, cleanYear, rawActor, rawDirector,
+                                likelyTvSeries, () -> Thread.currentThread().isInterrupted()
+                                        || token != hdRevision || generation != a.generation);
+                        if (wide != null) {
+                            postWideBitmap(wide, token, generation);
+                            return;
                         }
-                        // 3. Fallback: strictly filtered & ranked Douban official 16:9 stills
-                        //    (type=S, rejecting BTS/event/press/subtitle frames)
-                        if (candidates.isEmpty()) {
-                            collectVerifiedDoubanStillsFallback(
-                                    cleanTitle, cleanYear, likelyTvSeries, candidates);
-                        }
-
-                        for (String candidate : candidates) {
-                            if (token != hdRevision || generation != a.generation) return;
-                            byte[] data = downloadImageBytes(candidate, 5500);
-                            if (data == null || data.length < 10240) continue;
-                            Bitmap wide = decodeWideBytes(data);
-                            if (wide != null) {
-                                writeFileBytesAtomically(diskFile, data);
-                                WIDE_MEM_CACHE.put(cacheKey, wide);
-                                postWideBitmap(wide, token, generation);
-                                return;
-                            }
-                        }
-
                         // 3. Verified portrait HD fallback if no 16:9 still is available and source
                         //    poster failed or is missing/small.
                         if (token != hdRevision || generation != a.generation) return;
@@ -1195,13 +1152,16 @@ final class ImmersivePoster extends FrameLayout {
                 return null;
             }
             BitmapFactory.Options opts = new BitmapFactory.Options();
-            int targetW = lowRamBudget ? 960 : 1280;
-            int targetH = lowRamBudget ? 540 : 720;
+            int targetW = lowRamBudget ? 960 : 1920;
+            int targetH = lowRamBudget ? 540 : 1080;
             int sample = 1;
             while ((bounds.outWidth / (sample * 2)) >= targetW
                     && (bounds.outHeight / (sample * 2)) >= targetH) {
                 sample *= 2;
             }
+            long pixelBudget = (long) targetW * targetH * 5 / 4;
+            while ((long) (bounds.outWidth / sample) * (bounds.outHeight / sample) > pixelBudget)
+                sample *= 2;
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
@@ -1354,7 +1314,7 @@ final class ImmersivePoster extends FrameLayout {
 
                         for (String candidate : candidates) {
                             if (generation != a.generation || a.isFinishing()) return;
-                            byte[] data = downloadImageBytes(candidate, 5500);
+                            byte[] data = downloadLandscapeBytes(candidate);
                             if (data == null || data.length < 12288) continue;
                             Bitmap hdBmp = decodePortraitHdBytes(data);
                             if (hdBmp != null) {
@@ -2855,20 +2815,34 @@ final class ImmersivePoster extends FrameLayout {
         return result;
     }
 
+    private static Set<String> landscapeCandidates(MainActivity a, int stage, String title, String year,
+            String actor, String director, boolean tv) {
+        Set<String> urls = new LinkedHashSet<>();
+        if (stage == 0) {
+            TmdbArtwork.collect(a, title, year, tv, urls);
+        } else if (stage <= 2) {
+            collectVerifiedDoubanOfficialLandscape(title, year, actor, director, tv, urls,
+                    stage == 1 ? "R" : "W");
+        } else if (stage == 3) {
+            collectVerifiedBilibiliHorizontalCovers(title, year, urls);
+        } else {
+            collectVerifiedDoubanStillsFallback(title, year, tv, urls);
+        }
+        return urls;
+    }
+
     private static void collectVerifiedDoubanOfficialLandscape(
             String title,
             String year,
             String actor,
             String director,
             boolean likelyTvSeries,
-            Set<String> out) {
+            Set<String> out, String photoType) {
         try {
             java.util.List<DoubanCandidate> cands = findVerifiedDoubanSubjects(title, year);
             if (cands.isEmpty()) return;
 
-            // Strict priority: type=W (official HD wallpapers) -> type=R (official landscape
-            // posters)
-            String[] officialTypes = {"W", "R"};
+            String[] officialTypes = {photoType};
             for (int cIdx = 0; cIdx < Math.min(2, cands.size()) && out.isEmpty(); cIdx++) {
                 DoubanCandidate cand = cands.get(cIdx);
                 String bestId = cand.id;
@@ -3058,6 +3032,15 @@ final class ImmersivePoster extends FrameLayout {
                 conn.disconnect();
             }
         }
+    }
+
+    private static byte[] downloadLandscapeBytes(String url) {
+        byte[] data = downloadImageBytes(url, 5500);
+        if ((data == null || data.length < 10240) && !Thread.currentThread().isInterrupted()
+                && url.startsWith("https://image.tmdb.org/t/p/original/")) {
+            data = downloadImageBytes(url.replace("/t/p/original/", "/t/p/w1280/"), 3500);
+        }
+        return data;
     }
 
     private static byte[] downloadImageBytes(String urlStr, int timeoutMs) {

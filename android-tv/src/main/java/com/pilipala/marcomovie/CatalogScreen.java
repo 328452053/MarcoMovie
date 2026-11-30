@@ -481,8 +481,8 @@ final class CatalogScreen {
 
     static void prefetchHistoryEntry(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null || a.privateMode || "live".equals(e.site)) return;
-        Cms.Site site = findSiteByKey(a.config, e.site);
-        if (site == null || !a.available(site)) return;
+        Cms.Site site = resolvePreferredHistorySite(a, e);
+        if (site == null) return;
         String id =
                 (e.id == null
                                         || e.id.trim().isEmpty()
@@ -500,183 +500,6 @@ final class CatalogScreen {
         v.title = e.title == null ? "" : e.title;
         v.poster = e.poster == null ? "" : e.poster;
         SourceController.prefetchDetail(a, site, v);
-    }
-
-    /**
-     * Direct-to-player resume used by Home TV's "未完待续" shelf: resolves the saved site & episode
-     * behind an immediate loading overlay and launches fullscreen playback at {@code e.resume()},
-     * failing over to alternative sources if the original link expired.
-     */
-    static void resumeHistoryPlaybackDirect(final MainActivity a, final WatchHistory.Entry e) {
-        if (a == null || e == null || a.isFinishing() || a.playbackLoading != null) return;
-        if ("live".equals(e.site)) {
-            resumeHistory(a, e);
-            return;
-        }
-        if (a.config == null) {
-            resumeHistory(a, e);
-            return;
-        }
-        final Cms.Site resolvedSite = resolvePreferredHistorySite(a, e);
-        if (resolvedSite == null) {
-            // Check whether multiSourceStore wants an enable/disambiguate prompt.
-            if (a.isTvDevice()
-                    && a.multiSourceStore != null
-                    && a.configStore != null
-                    && !a.privateMode) {
-                try {
-                    TvMultiSourceStore.State msState = a.multiSourceStore.readState();
-                    if (msState.initialized) {
-                        ConfigLibrary lib = new ConfigLibrary(a.configStore.directory);
-                        TvMultiSourceStore.SiteResolution res =
-                                a.multiSourceStore.resolveStoredSiteKey(e.site, a.config, lib);
-                        if (res.status
-                                        == TvMultiSourceStore.SiteResolution
-                                                .STATUS_DISABLED_SUBSCRIPTION
-                                || res.status
-                                        == TvMultiSourceStore.SiteResolution.STATUS_DISABLED_SITE
-                                || res.status
-                                        == TvMultiSourceStore.SiteResolution.STATUS_AMBIGUOUS) {
-                            resumeHistory(a, e);
-                            return;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            if (e.title != null
-                    && !e.title.trim().isEmpty()
-                    && hasAlternativeHistorySources(a, e.site)) {
-                resumeHistoryFromAlternativeSources(a, e, e.site, "原片源不在当前订阅中", false);
-                return;
-            }
-            if (e.title != null && !e.title.trim().isEmpty()) {
-                Cms.Video fallbackVideo = new Cms.Video();
-                fallbackVideo.title = e.title.trim();
-                fallbackVideo.poster = e.poster == null ? "" : e.poster;
-                TvDetailHost.openCurated(a, fallbackVideo);
-                return;
-            }
-            a.notice("这条记录的来源已不可用，记录仍保留在本机。");
-            return;
-        }
-
-        final String targetId =
-                (e.id == null
-                                        || e.id.trim().isEmpty()
-                                        || "0".equals(e.id.trim())
-                                        || "1".equals(e.id.trim()))
-                                && e.shareUrl != null
-                                && !e.shareUrl.trim().isEmpty()
-                        ? e.shareUrl.trim()
-                        : (e.id == null ? "" : e.id.trim());
-        final WatchHistory.Entry forwarded = WatchHistory.cloneEntry(e);
-        if (forwarded != null && resolvedSite.key != null && !resolvedSite.key.isEmpty()) {
-            if (!resolvedSite.key.equals(e.site) && e.id != null && !e.id.isEmpty()) {
-                a.pendingHistoryMigration =
-                        new WatchHistory.PendingMigration(e.key(), resolvedSite.key, e.id);
-            }
-            forwarded.site = resolvedSite.key;
-        }
-        final int ticket = a.generation;
-        if (targetId.isEmpty() || "0".equals(targetId) || "1".equals(targetId)) {
-            if (hasAlternativeHistorySources(a, resolvedSite.key)) {
-                resumeHistoryFromAlternativeSources(
-                        a, forwarded, resolvedSite.key, "正在为您定位续播片源", false);
-                return;
-            }
-            openHistoryOnSite(a, e, resolvedSite);
-            return;
-        }
-
-        PlaybackController.showPlaybackLoading(a);
-        final MainActivity.Done<Cms.Video> launchVideo =
-                ready -> {
-                    if (ticket != a.generation || a.isFinishing()) return;
-                    if (ready == null) {
-                        PlaybackController.clearPlaybackLoading(a);
-                        if (hasAlternativeHistorySources(a, resolvedSite.key)) {
-                            resumeHistoryFromAlternativeSources(
-                                    a, forwarded, resolvedSite.key, "原片源暂无可播放线路", false);
-                        } else {
-                            openHistoryOnSite(a, e, resolvedSite);
-                        }
-                        return;
-                    }
-                    if (ready.id == null || ready.id.trim().isEmpty()) ready.id = targetId;
-                    if (ready.title == null || ready.title.trim().isEmpty()) ready.title = e.title;
-                    if (ready.poster == null || ready.poster.trim().isEmpty()) {
-                        ready.poster = e.poster;
-                    }
-                    HistoryResumeMatcher.EpisodeMatch matched =
-                            HistoryResumeMatcher.matchEpisode(ready, forwarded);
-                    Cms.Line targetLine = matched != null ? matched.line : null;
-                    Cms.Episode targetEp = matched != null ? matched.episode : null;
-                    if ((targetLine == null || targetEp == null)
-                            && ready.lines != null
-                            && !ready.lines.isEmpty()) {
-                        String prefLine =
-                                a.prefs != null ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
-                        int prefIdx =
-                                SourcePreferences.matchPreferredLineIndex(ready.lines, prefLine);
-                        Cms.Line candidateLine =
-                                (prefIdx >= 0 && prefIdx < ready.lines.size())
-                                        ? ready.lines.get(prefIdx)
-                                        : null;
-                        if (candidateLine == null
-                                || candidateLine.episodes == null
-                                || candidateLine.episodes.isEmpty()) {
-                            for (Cms.Line ln : ready.lines) {
-                                if (ln != null && ln.episodes != null && !ln.episodes.isEmpty()) {
-                                    candidateLine = ln;
-                                    break;
-                                }
-                            }
-                        }
-                        if (candidateLine != null
-                                && candidateLine.episodes != null
-                                && !candidateLine.episodes.isEmpty()) {
-                            int eIdx =
-                                    Math.max(
-                                            0,
-                                            Math.min(
-                                                    forwarded != null ? forwarded.index : 0,
-                                                    candidateLine.episodes.size() - 1));
-                            targetLine = candidateLine;
-                            targetEp = candidateLine.episodes.get(eIdx);
-                        }
-                    }
-                    PlaybackController.clearPlaybackLoading(a);
-                    if (targetLine == null || targetEp == null) {
-                        if (hasAlternativeHistorySources(a, resolvedSite.key)) {
-                            resumeHistoryFromAlternativeSources(
-                                    a, forwarded, resolvedSite.key, "原片源暂无可播放线路", false);
-                        } else {
-                            openHistoryOnSite(a, e, resolvedSite);
-                        }
-                        return;
-                    }
-                    a.historyFallbackBookmark = forwarded;
-                    a.historyFallbackInFlight = false;
-                    a.resumeAt = forwarded.resume();
-                    a.resolvePlayer(resolvedSite, ready, targetLine, targetEp);
-                };
-
-        SourceController.loadDetail(
-                a,
-                resolvedSite,
-                targetId,
-                launchVideo,
-                error -> {
-                    if (ticket != a.generation || a.isFinishing()) return;
-                    PlaybackController.clearPlaybackLoading(a);
-                    if (hasAlternativeHistorySources(a, resolvedSite.key)) {
-                        resumeHistoryFromAlternativeSources(
-                                a, forwarded, resolvedSite.key, "原片源加载失败", false);
-                    } else {
-                        openHistoryOnSite(a, e, resolvedSite);
-                    }
-                });
     }
 
     private static Cms.Site findSiteByKey(Cms.Config cfg, String key) {
@@ -1364,6 +1187,12 @@ final class CatalogScreen {
      * immediate cold entry into Watch History stays well below 50 ms on all frames with {@code
      * grid_children == 0} and zero Home startup delay.
      */
+    private static int historyColumns(MainActivity a) {
+        int available = Math.max(1, a.windowWidth() - a.dp(92));
+        int preferred = a.prefs.getInt(Prefs.HOME_COLUMNS, 5);
+        return Math.max(1, Math.min(Math.min(8, Math.max(4, preferred)), available / Math.max(1, a.dp(132))));
+    }
+
     static void prewarmTvHistoryThemeAsync(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode) return;
         try {
@@ -1381,13 +1210,9 @@ final class CatalogScreen {
                                     Class.forName(TvHistoryGridAdapter.class.getName());
                                     Class.forName(TvFocusFrame.class.getName());
                                     final int columns =
-                                            Math.max(
-                                                    4,
-                                                    Math.min(
-                                                            6,
-                                                            a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
+                                            historyColumns(a);
                                     final int availPx =
-                                            Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                            Math.max(1, a.windowWidth() - a.dp(92));
                                     final int cellPx = Math.max(a.dp(116), availPx / columns);
                                     final int sideMargin = a.dp(4);
                                     final int padH = a.dp(5);
@@ -1581,7 +1406,7 @@ final class CatalogScreen {
         FrameLayout hostRoot = new FrameLayout(a);
         hostRoot.setClipChildren(false);
         hostRoot.setClipToPadding(false);
-        hostRoot.setBackgroundColor(0xff0d0f14);
+        TvPageSurface.applyBackdrop(a, hostRoot, HomeAmbient.effectiveBgMode(a));
 
         LinearLayout hostBody = a.vertical();
         hostBody.setClipChildren(false);
@@ -1812,8 +1637,8 @@ final class CatalogScreen {
                         }
                         try {
                             final int columns =
-                                    Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-                            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+                                    historyColumns(a);
+                            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
                             final int cellPx = Math.max(a.dp(116), availPx / columns);
                             final int sideMargin = a.dp(4);
                             final int padH = a.dp(5);
@@ -1987,8 +1812,8 @@ final class CatalogScreen {
             return;
         }
         if (a.isTvDevice()) {
-            final int columns = Math.max(4, Math.min(6, a.prefs.getInt(Prefs.HOME_COLUMNS, 6)));
-            final int availPx = Math.max(a.dp(720), a.windowWidth() - a.dp(92));
+            final int columns = historyColumns(a);
+            final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
             final int cellPx = Math.max(a.dp(116), availPx / columns);
             final int sideMargin = a.dp(4);
             final int padH = a.dp(5);

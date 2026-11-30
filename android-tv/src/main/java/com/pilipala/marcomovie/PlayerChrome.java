@@ -63,7 +63,7 @@ final class PlayerChrome {
             seekHint,
             wallClock,
             persistentClock,
-            cardTitleView;
+            cardDimensionsView;
     final Button fsBtn;
     final StateGlyph state;
     final View tvMinimalPauseBadge;
@@ -378,7 +378,7 @@ final class PlayerChrome {
             String label = badges.get(i);
             if (label == null || label.isEmpty()) continue;
             TextView pill = a.text(label, 9f, 0xffcfd6e2);
-            pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 8.8f);
+            pill.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 10f);
             pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
             if (android.os.Build.VERSION.SDK_INT >= 21) {
                 pill.setLetterSpacing(0.03f);
@@ -412,7 +412,8 @@ final class PlayerChrome {
                     || upper.contains("TRUEHD")
                     || upper.contains("DTS")
                     || upper.contains("DD+")
-                    || upper.contains("DOLBY AUDIO")) {
+                    || upper.contains("DOLBY AUDIO")
+                    || upper.startsWith("AAC") || upper.startsWith("FLAC") || upper.startsWith("OPUS")) {
                 fillArgb = 0x2e0a84ff;
                 strokeArgb = 0x665ac8fa;
                 textArgb = 0xff93e2ff;
@@ -596,20 +597,34 @@ final class PlayerChrome {
                             a, modernUnit(a) * 19f, TvGlassTier.currentTier(a), true));
             UiCompat.setElevation(dock, vp(a, 10));
 
+            if (live) {
+                TextView channel = a.text(video.title, 21, MainActivity.WHITE);
+                channel.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                channel.setSingleLine(true);
+                channel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                dock.addView(channel, new LinearLayout.LayoutParams(-1, -2));
+                if (a.liveSession != null && a.liveSession.source != null) {
+                    LiveCatalog.Source feed = a.liveSession.source;
+                    TextView source = a.text(feed.owner + "  ·  " + feed.name, 12, 0xffc4cad3);
+                    source.setSingleLine(true);
+                    source.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    dock.addView(source, new LinearLayout.LayoutParams(-1, -2));
+                }
+            }
             LinearLayout headerRow = a.row();
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
             headerRow.setClipChildren(false);
             headerRow.setClipToPadding(false);
-            cardTitleView = a.text(formatCardTitle(video, episode), 14.5f, 0xfff5f7fb);
-            cardTitleView.setTag("player-card-title");
-            cardTitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 14.5f);
-            cardTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            cardTitleView.setIncludeFontPadding(false);
-            cardTitleView.setSingleLine(true);
-            cardTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            cardDimensionsView = a.text("", 14.5f, 0xfff5f7fb);
+            cardDimensionsView.setTag("player-card-dimensions");
+            cardDimensionsView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 14.5f);
+            cardDimensionsView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            cardDimensionsView.setIncludeFontPadding(false);
+            cardDimensionsView.setSingleLine(true);
+            cardDimensionsView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(0, -2, 1);
             ctLp.rightMargin = vp(a, 14);
-            headerRow.addView(cardTitleView, ctLp);
+            headerRow.addView(cardDimensionsView, ctLp);
 
             actionHost = a.row();
             actionHost.setTag("player-action-host");
@@ -666,7 +681,7 @@ final class PlayerChrome {
         } else {
             actionHost = null;
             badgeRow = null;
-            cardTitleView = null;
+            cardDimensionsView = null;
             progress = a.vertical();
             progress.setTag("player-progress");
             progress.setMotionEventSplittingEnabled(false);
@@ -1084,7 +1099,7 @@ final class PlayerChrome {
             UiCompat.setShadowLayer(hudProgressView, u * 3.2f, 0, u * 1.0f, 0xc0000000);
             String initElapsed =
                     live
-                            ? "直播"
+                            ? "LIVE"
                             : PlaybackController.formatTime(
                                     a.playingBookmark != null ? a.playingBookmark.position : 0);
             String initTotal =
@@ -1095,6 +1110,12 @@ final class PlayerChrome {
                                     : "--:--");
             lastHudProgressKey = initElapsed + "/" + initTotal;
             hudProgressView.setText(formatTvHudProgress(initElapsed, initTotal));
+            if (live) {
+                hudProgressView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                hudProgressView.setTextColor(0xffffffff);
+                hudProgressView.setPadding(vp(a, 9), vp(a, 2), vp(a, 9), vp(a, 2));
+                hudProgressView.setBackground(chromeSurface(0xe6ac2437, 7, 0x60ffffff));
+            }
             tvTopRightHud.addView(hudProgressView, new LinearLayout.LayoutParams(-2, -2));
 
             hudDivider = new View(a);
@@ -1602,8 +1623,8 @@ final class PlayerChrome {
             if (wallClock != null) {
                 wallClock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 15.0f);
             }
-            if (cardTitleView != null) {
-                cardTitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 14.5f);
+            if (cardDimensionsView != null) {
+                cardDimensionsView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 14.5f);
             }
             if (a.playClock != null) {
                 a.playClock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 11.0f);
@@ -2130,8 +2151,9 @@ final class PlayerChrome {
         String lineName = line == null || line.name == null ? "" : line.name;
         String epName = episode == null || episode.name == null ? "" : episode.name;
         episodeLabel.setText(epName + (lineName.isEmpty() ? "" : "  ·  " + lineName));
-        if (cardTitleView != null) {
-            cardTitleView.setText(formatCardTitle(chromeVideo, episode));
+        if (cardDimensionsView != null) {
+            cardDimensionsView.setText("");
+            renderBadgePills(java.util.Collections.emptyList());
         }
         resolution.setText("分辨率读取中");
         String loadingSub =
@@ -2208,8 +2230,8 @@ final class PlayerChrome {
         if (tvTopRightHud == null || hudProgressView == null || !hudEnabled) return;
         String elapsed;
         String total;
-        if (live && durationMs <= 0) {
-            elapsed = "直播";
+        if (isLiveStream) {
+            elapsed = "LIVE";
             total = "";
         } else {
             elapsed = PlaybackController.formatTime(Math.max(0, displayPosMs));
@@ -2382,9 +2404,13 @@ final class PlayerChrome {
             if (!res.contentEquals(resolution.getText())) {
                 resolution.setText(res);
             }
-            if (modernTv) {
+            if (modernTv && cardDimensionsView != null) {
                 java.util.List<String> badges = a.player.mediaBadges();
-                if (badges != null && !badges.isEmpty()) renderBadgePills(badges);
+                int width = a.player.getVideoWidth();
+                int height = a.player.getVideoHeight();
+                String dimensions = width > 0 && height > 0 ? width + " × " + height : "";
+                if (!dimensions.contentEquals(cardDimensionsView.getText())) cardDimensionsView.setText(dimensions);
+                renderBadgePills(badges == null ? java.util.Collections.emptyList() : badges);
             }
         }
         if (a.playStatus != null) {
@@ -2399,12 +2425,6 @@ final class PlayerChrome {
                         terminalError || (!a.prepared && !loading) || !compact
                                 ? View.VISIBLE
                                 : View.GONE);
-            }
-        }
-        if (modernTv && cardTitleView != null && a.activeEpisode != null) {
-            String expected = formatCardTitle(chromeVideo, a.activeEpisode);
-            if (!expected.contentEquals(cardTitleView.getText())) {
-                cardTitleView.setText(expected);
             }
         }
         if (a.playbackControls != null) {

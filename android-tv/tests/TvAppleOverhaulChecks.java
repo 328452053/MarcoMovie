@@ -47,6 +47,29 @@ public final class TvAppleOverhaulChecks {
                         == TvGlassTier.TIER_BALANCED,
                 "Manual Cinema on low-RAM TV safely caps at TIER_BALANCED");
 
+        org.json.JSONArray movies = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("id", 7).put("media_type", "movie").put("title", "同名").put("release_date", "2019-01-01"))
+                .put(new org.json.JSONObject().put("id", 9).put("media_type", "movie").put("title", "同名").put("release_date", "2024-02-01"));
+        check(TmdbArtwork.match(movies, "同名", "2024", false).getInt("id") == 9, "TMDB matches exact title and release year");
+        check(TmdbArtwork.match(movies, "同名", "", false) == null, "ambiguous remakes without a year are skipped");
+        check(TmdbArtwork.match(movies, "同名续集", "2024", false) == null, "TMDB rejects partial title");
+        org.json.JSONArray gallery = new org.json.JSONArray()
+                .put(new org.json.JSONObject().put("width", 1920).put("height", 1080).put("iso_639_1", "zh").put("file_path", "/cover.jpg"))
+                .put(new org.json.JSONObject().put("width", 3840).put("height", 2160).put("file_path", "/landscape.jpg"))
+                .put(new org.json.JSONObject().put("width", 1920).put("height", 1080).put("file_path", "//other.example/file.jpg"));
+        TmdbArtwork.Images images = TmdbArtwork.rank(gallery);
+        check(images.ranked.size() == 2 && images.ranked.get(0).endsWith("/original/cover.jpg"), "TMDB prefers high resolution localized art");
+        check(images.ranked.get(1).endsWith("/original/landscape.jpg"), "TMDB includes textless original backdrops");
+        gallery.put(new org.json.JSONObject().put("width", 1280).put("height", 720).put("iso_639_1", "zh").put("file_path", "/small.jpg"));
+        gallery.put(new org.json.JSONObject().put("width", 1500).put("height", 2250).put("file_path", "/portrait.jpg"));
+        images = TmdbArtwork.rank(gallery);
+        check(images.ranked.size() == 3 && images.ranked.get(2).endsWith("/small.jpg"),
+                "HD textless art precedes small localized art and portrait cards are excluded");
+        String trace = "\"other\" prio=5\n  at other.example.Foo.run(Foo.java:1)\n\"main\" prio=5\n  at app.example.Sample.line(Sample.java:30)\n"
+                + "  at https://invalid.example/secrets(args)\n\"worker\" prio=5\n  at x.Other.run(Native Method)";
+        check(CrashReportStore.mainThreadFrames(new java.io.ByteArrayInputStream(trace.getBytes("UTF-8")))
+                .equals("\n  at app.example.Sample.line"), "ANR excerpts preserve only main-thread method names");
+
         // 2. TvFocusSound PCM WAV synthesis & throttle
         byte[] tickWav = TvFocusSound.buildTickWavBytes(false);
         byte[] confirmWav = TvFocusSound.buildTickWavBytes(true);
@@ -175,9 +198,10 @@ public final class TvAppleOverhaulChecks {
                 searchSrc.contains("right.setClipChildren(true)")
                         && searchSrc.contains("filterScrollView.setClipChildren(true)")
                         && searchSrc.contains("suggestionScroll.setClipChildren(true)")
-                        && searchSrc.contains("syncTvPinyinBarVisibility()"),
-                "GlobalSearchScreen clips horizontal filter/suggestion scrollers and collapses"
-                        + " empty pinyin bar");
+                        && searchSrc.contains("syncTvPinyinBarVisibility()")
+                        && searchSrc.contains("left.addView(pinyinSlot,")
+                        && searchSrc.contains("titleSlot.addView(tvLeftSuggestionScroll,"),
+                "TV search clips horizontal scrollers and keeps fixed candidate slots above the keys");
 
         String posterCardSrc =
                 new String(
@@ -589,10 +613,10 @@ public final class TvAppleOverhaulChecks {
                                         java.util.Arrays.asList(h1, h2), true)
                                 .isEmpty()
                         && "▶ 第15集".equals(HomeScreen.formatCuratedHistoryBadge(h1))
-                        && catSrc.contains("static void resumeHistoryPlaybackDirect(")
-                        && homeSrc.contains("CatalogScreen.resumeHistoryPlaybackDirect("),
-                "Home side-by-side 未完待续 shelf displays at most 2 recent records and resumes"
-                        + " playback directly");
+                        && catSrc.contains("a.detail(selected, listing)")
+                        && homeSrc.contains("a.resumeHistory(entry)"),
+                "Home side-by-side 未完待续 shelf displays at most 2 recent records and opens"
+                        + " the saved detail");
 
         // 12. Shelf & catalog clicks always open Detail screen directly, never Search (Item 4)
         Cms.Site doubanSite = new Cms.Site();

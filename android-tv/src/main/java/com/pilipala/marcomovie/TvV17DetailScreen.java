@@ -97,6 +97,7 @@ final class TvV17DetailScreen {
         this.site = site;
         this.video = video;
 
+        boolean showArtwork = a.prefs.getBoolean(Prefs.TV_DETAIL_ARTWORK, true);
         int initialAmbient = MobileDetailScreen.defaultAmbientForTitle(video.title);
         view = new FrameLayout(a);
         view.setTag("tv-v17-detail");
@@ -114,6 +115,10 @@ final class TvV17DetailScreen {
                 cover,
                 new FrameLayout.LayoutParams(a.dp(260), a.dp(390), Gravity.TOP | Gravity.START));
 
+        if (!showArtwork) {
+            cover.setVisibility(View.GONE);
+            cover.backdrop.setVisibility(View.GONE);
+        }
         scroll = new TvScrollView(a);
         scroll.setTag("detail-scroll");
         scroll.readingMode = true;
@@ -147,7 +152,7 @@ final class TvV17DetailScreen {
         int targetTitleTopDp = Math.round(screenHeightDp * 0.36f);
         int breathingDp = Math.max(72, Math.min(220, targetTitleTopDp - 58));
         View breathingRoom = new View(a);
-        content.addView(breathingRoom, new LinearLayout.LayoutParams(1, a.dp(breathingDp)));
+        content.addView(breathingRoom, new LinearLayout.LayoutParams(1, a.dp(showArtwork ? breathingDp : 12)));
 
         int maxHeroWidthDp = Math.max(220, Math.round(screenWidthDp) - sidePadDp * 2);
         int desiredHeroDp =
@@ -406,7 +411,7 @@ final class TvV17DetailScreen {
                 verifiedBackdrop != null && !verifiedBackdrop.trim().isEmpty()
                         ? verifiedBackdrop.trim()
                         : video.poster;
-        cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+        if (showArtwork) cover.load(artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
 
         ImmersivePoster.resolveMediaRatings(
                 a,
@@ -438,7 +443,8 @@ final class TvV17DetailScreen {
                         populateCast(details.cast);
                     }
                     if (!details.posterUrl.isEmpty()
-                            && cover.backdrop.wideBitmap == null
+                            && cover.getVisibility() == View.VISIBLE
+                && cover.backdrop.wideBitmap == null
                             && (cover.backdrop.rawBitmap == null
                                     || cover.backdrop.rawBitmap.isRecycled())) {
                         a.poster(details.posterUrl, cover.image, true);
@@ -588,6 +594,7 @@ final class TvV17DetailScreen {
                     ImmersivePoster.parseCastNamesFallback(this.video.director, this.video.actor));
         }
         if (this.video != null
+                && cover.getVisibility() == View.VISIBLE
                 && cover.backdrop.wideBitmap == null
                 && this.video.poster != null
                 && !this.video.poster.trim().isEmpty()) {

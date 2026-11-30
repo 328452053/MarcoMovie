@@ -1022,7 +1022,7 @@ final class PlaybackControls {
         LinearLayout row = a.row();
         boolean live = "live".equals(site.key);
         String savedToolbarOrder =
-                a.prefs != null ? a.prefs.getString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "") : "";
+                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         if (a.isTvDevice()) {
             populateTvToolbarButtons(row, savedToolbarOrder, live);
         } else {
@@ -1164,7 +1164,7 @@ final class PlaybackControls {
         if (!a.isTvDevice() || dockOverlay == null) return;
         boolean live = "live".equals(site.key);
         String savedToolbarOrder =
-                a.prefs != null ? a.prefs.getString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "") : "";
+                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         hideButtonTooltip(true);
         buttons.clear();
         lastFocusedModernButton = null;
@@ -3278,6 +3278,35 @@ final class PlaybackControls {
                 onCancelBack);
     }
 
+    void openExternalPlayer() {
+        if (resolved == null || !Cms.isHttp(resolved.url) || resolved.media.optJSONObject("drm") != null
+                || !resolved.media.optString("drmScheme", "").isEmpty()) {
+            message("当前资源需要应用内播放");
+            return;
+        }
+        android.net.Uri uri = android.net.Uri.parse(resolved.url);
+        if (uri.getUserInfo() != null || uri.getQueryParameter("_mm_token") != null) {
+            message("该资源使用应用内专用连接");
+            return;
+        }
+        if (!resolved.headers.isEmpty() || (site != null && !Cms.inheritedHeaders(site.api, resolved.url, site.headers).isEmpty())) {
+            message("该线路需要专用请求头，请选择内置播放器");
+            return;
+        }
+        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, "video/*");
+        if (intent.resolveActivity(a.getPackageManager()) == null) {
+            message("电视上没有能打开此视频的其他播放器");
+            return;
+        }
+        try {
+            a.startActivity(android.content.Intent.createChooser(intent, "用其他播放器打开本集"));
+            if (a.playing) a.togglePlayback();
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            message("所选播放器无法打开此资源");
+        }
+    }
+
     void engine() {
         engine(null);
     }
@@ -3292,11 +3321,13 @@ final class PlaybackControls {
                     "Exo 播放器 (Media3 · 默认)",
                     "MPV 高画质内核 (libmpv · HDR / Anime4K / ASS)",
                     "IJK 兼容模式 (Media3 + FFmpeg)",
-                    "系统播放器 (Android Native)"
+                    "系统播放器 (Android Native)",
+                    "用电视上其他播放器打开本集"
                 },
                 selected,
                 i -> {
-                    if (i >= 0 && i < vals.length) {
+                    if (i == vals.length) openExternalPlayer();
+                    else if (i >= 0 && i < vals.length) {
                         a.prefs.edit().putInt(Prefs.PLAYER_ENGINE, vals[i]).apply();
                         updateLabels();
                         reload(true);
@@ -3358,7 +3389,8 @@ final class PlaybackControls {
             (decMode == 1 ? "✓ " : "") + "解码方式 · 设备硬件解码 (HW)",
             (decMode == 2 ? "✓ " : "") + "解码方式 · 软件解码优先 (SW)",
             "画面输出 · " + (outMode == 0 ? "保真输出 (HDR)" : "兼容输出 (调色)"),
-            "Anime4K 实时超分 (MPV) · " + (anime4k ? "已开启" : "已关闭")
+            "Anime4K 实时超分 (MPV) · " + (anime4k ? "已开启" : "已关闭"),
+            "用电视上其他播放器打开本集"
         };
         int curIdx = engMode == 3 ? 1 : (engMode == 2 ? 2 : (engMode == 1 ? 3 : 0));
         choose(
@@ -3381,7 +3413,7 @@ final class PlaybackControls {
                         a.prefs.edit().putBoolean(Prefs.ANIME4K_ENABLED, !anime4k).apply();
                         message(!anime4k ? "已开启 Anime4K 实时超分（MPV 内核生效）" : "已关闭 Anime4K 实时超分");
                         if (engMode == 3) reload(true);
-                    }
+                    } else if (i == 9) openExternalPlayer();
                 },
                 onCancelBack);
     }
@@ -4222,7 +4254,7 @@ final class PlaybackControls {
                     onSelect);
             return;
         }
-        final Dialog drawer = new Dialog(a);
+        final Dialog drawer = new TvRemoteDialog(a);
         drawer.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (drawer.getWindow() != null) {
             drawer.getWindow().getDecorView().setTag("app-dialog");
@@ -4243,7 +4275,7 @@ final class PlaybackControls {
         sheet.setPadding(a.dp(22), a.dp(24), a.dp(22), a.dp(24));
         android.graphics.drawable.GradientDrawable bg = a.bg(0xf2151d1a, 24);
         bg.setStroke(a.dp(1), 0x38ffffff);
-        sheet.setBackground(bg);
+        sheet.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
         sheet.setClickable(true);
 
         TextView head = a.text("字幕颜色与样式（抽屉菜单）", 18, MainActivity.WHITE);
@@ -4319,7 +4351,7 @@ final class PlaybackControls {
 
     static void showSubtitleAdjuster(
             MainActivity a, SubtitleOverlayView liveSub, Runnable onChanged) {
-        final Dialog dlg = new Dialog(a);
+        final Dialog dlg = new TvRemoteDialog(a);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         if (dlg.getWindow() != null) {
             dlg.getWindow().getDecorView().setTag("app-dialog");
@@ -4669,7 +4701,7 @@ final class PlaybackControls {
             tvPanel.setPadding(a.dp(22), a.dp(16), a.dp(22), a.dp(16));
             android.graphics.drawable.GradientDrawable bg = a.bg(0xe4141c19, 22);
             bg.setStroke(a.dp(1), 0x40ffffff);
-            tvPanel.setBackground(bg);
+            tvPanel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
 
             LinearLayout headerRow = a.row();
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5574,7 +5606,7 @@ final class PlaybackControls {
         final int cardWidth =
                 resolveSkipDialogWidthPx(a.windowWidth(), a.dp(tv ? 452 : 368), a.dp(tv ? 96 : 36));
 
-        final Dialog dlg = new Dialog(a);
+        final Dialog dlg = new TvRemoteDialog(a);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final PlaybackControls owner = a.playbackControls;
         if (owner != null) {
@@ -5596,7 +5628,7 @@ final class PlaybackControls {
                         new int[] {0xf723252d, 0xfa15161c});
         bg.setCornerRadius(a.dp(20));
         bg.setStroke(Math.max(1, a.dp(0.9f)), 0x36ffffff);
-        card.setBackground(bg);
+        card.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)) : bg);
 
         // Header row: compact title + live time readout
         LinearLayout headRow = a.row();

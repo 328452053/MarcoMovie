@@ -788,7 +788,7 @@ final class NetdiskQrBubble {
         cardBg.setColor(0xf5191d28);
         cardBg.setCornerRadius(a.dp(16));
         cardBg.setStroke(Math.max(1, a.dp(1)), 0x46ffffff);
-        card.setBackground(cardBg);
+        card.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(16), TvGlassTier.currentTier(a)) : cardBg);
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
         UiCompat.setDefaultFocusHighlightEnabled(card, false);
