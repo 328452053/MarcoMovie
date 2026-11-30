@@ -94,6 +94,8 @@ jobs:
           python android-tv/tests/run_live_checks.py
           python android-tv/tests/run_seek_checks.py
           python android-tv/tests/run_review_fix_checks.py
+          python android-tv/tests/run_tv_v17_review_fix_checks.py
+          python android-tv/tests/run_tv_stability_checks.py
           python android-tv/tests/run_update_checks.py
           python android-tv/tests/run_tv_input_checks.py
           python android-tv/tests/run_local_package_checks.py
