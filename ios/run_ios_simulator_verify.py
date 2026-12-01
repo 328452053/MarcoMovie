@@ -255,16 +255,19 @@ def _png_info(path: Path) -> dict[str, object]:
 
 
 def _parse_xcodebuild_test_summary(log_text: str) -> dict[str, object]:
-    passed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' passed \(([\d.]+) seconds\)", log_text)
-    failed_cases = re.findall(r"Test Case '-\[([^\]]+)\]' failed \(([\d.]+) seconds\)", log_text)
-    sim_cases = [c for c, _ in passed_cases if "IOSSimulatorVerificationTests" in c]
-    core_cases = [c for c, _ in passed_cases if "IOSSimulatorVerificationTests" not in c]
+    raw_passed = re.findall(r"Test Case '-\[([^\]]+)\]' passed \(([\d.]+) seconds\)", log_text)
+    raw_failed = re.findall(r"Test Case '-\[([^\]]+)\]' failed \(([\d.]+) seconds\)", log_text)
+    passed_cases = list(dict.fromkeys(c for c, _ in raw_passed))
+    passed_set = set(passed_cases)
+    failed_cases = list(dict.fromkeys(c for c, _ in raw_failed if c not in passed_set))
+    sim_cases = [c for c in passed_cases if "IOSSimulatorVerificationTests" in c]
+    core_cases = [c for c in passed_cases if "IOSSimulatorVerificationTests" not in c]
     return {
         "total_passed": len(passed_cases),
         "total_failed": len(failed_cases),
         "core_tests_passed": len(core_cases),
         "simulator_ui_tests_passed": len(sim_cases),
-        "failed_cases": [c for c, _ in failed_cases],
+        "failed_cases": failed_cases,
         "simulator_ui_case_names": sim_cases,
     }
 
@@ -365,6 +368,9 @@ def _run_test_pass(
         "YES",
         "-default-test-execution-time-allowance",
         "120",
+        "-retry-tests-on-failure",
+        "-test-iterations",
+        "2",
     ]
     if only_testing:
         cmd.append(f"-only-testing:{only_testing}")

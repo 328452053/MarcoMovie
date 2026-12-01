@@ -115,6 +115,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         isPad: Bool,
         wantLandscape: Bool
     ) async -> SimHostContainerViewController {
+        // Allow any previous test's defer rootViewController restoration / orientation transition to settle cleanly.
+        await settle(seconds: 0.20)
         let screenBounds = window.screen.bounds
         let shortSide = min(screenBounds.width, screenBounds.height)
         let longSide = max(screenBounds.width, screenBounds.height)
@@ -135,30 +137,44 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 UITraitCollection(userInterfaceIdiom: .phone),
             ])
 
+        if let existingPresented = window.rootViewController?.presentedViewController {
+            existingPresented.dismiss(animated: false)
+            await settle(seconds: 0.1)
+        }
+
         let host = SimHostContainerViewController(
             embeddedController: controller,
             targetOrientations: targetMask,
             overrideTraits: overrideTraits
         )
-        window.rootViewController = host
-        window.makeKeyAndVisible()
+        UIView.performWithoutAnimation {
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+        }
 
         if #available(iOS 16.0, *) {
             host.setNeedsUpdateOfSupportedInterfaceOrientations()
-            let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
-            scene.requestGeometryUpdate(prefs) { _ in }
-            await settle(seconds: 0.35)
+            let needsOrientationChange = (wantLandscape != scene.interfaceOrientation.isLandscape)
+            if needsOrientationChange {
+                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
+                scene.requestGeometryUpdate(prefs) { _ in }
+                await settle(seconds: 0.45)
+            } else {
+                await settle(seconds: 0.15)
+            }
         }
 
-        if (wantLandscape && window.bounds.width < window.bounds.height)
-            || (!wantLandscape && window.bounds.width > window.bounds.height)
-        {
-            window.frame = CGRect(origin: .zero, size: targetSize)
-            window.bounds = CGRect(origin: .zero, size: targetSize)
+        UIView.performWithoutAnimation {
+            if (wantLandscape && window.bounds.width < window.bounds.height)
+                || (!wantLandscape && window.bounds.width > window.bounds.height)
+            {
+                window.frame = CGRect(origin: .zero, size: targetSize)
+                window.bounds = CGRect(origin: .zero, size: targetSize)
+            }
+            host.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
         }
-        host.view.frame = window.bounds
-        window.setNeedsLayout()
-        window.layoutIfNeeded()
         await settle(seconds: 0.25)
         return host
     }
