@@ -650,7 +650,12 @@ final class NetdiskCookieSync {
                 String drive = entry.getKey();
                 String cred = entry.getValue();
                 if (!isValidCredentialForDrive(drive, cred)) continue;
-                for (String fileName : writeTargetsForDrive(drive)) {
+                java.util.Set<String> names = new java.util.LinkedHashSet<>(
+                        java.util.Arrays.asList(writeTargetsForDrive(drive)));
+                for (String alias : exactFilesForDrive(drive)) {
+                    if (new File(dir, alias).isFile()) names.add(alias);
+                }
+                for (String fileName : names) {
                     File out = new File(dir, fileName);
                     if (writeTextIfChanged(out, cred)) {
                         written++;
@@ -717,53 +722,22 @@ final class NetdiskCookieSync {
             if (!createIfMissing) return false;
             obj = new JSONObject();
         }
-        boolean modified = false;
-        for (Map.Entry<String, String> entry : vault.entrySet()) {
-            String drive = entry.getKey();
-            String cred = entry.getValue();
-            if (!isValidCredentialForDrive(drive, cred)) continue;
-            String[] keys = canonicalJsonKeysForDrive(drive);
-            if (keys.length == 0) continue;
-
-            // Update any matching existing key in this JSON, and when createIfMissing is true,
-            // populate every canonical alias key (e.g. pan115_cookie + 115_cookie) so PG / 真心 /
-            // Wex / 饭太硬 spiders all match regardless of alias choice.
-            boolean updatedExistingKey = false;
-            for (String k : keys) {
-                if (obj.has(k) || createIfMissing) {
-                    String cur = obj.optString(k, "").trim();
-                    if (cur.startsWith("http://127.0.0.1") || cur.startsWith("https://127.0.0.1")) {
-                        // Keep loopback /file/ pointers untouched; the pointed file is already
-                        // synced.
-                        updatedExistingKey = true;
-                        continue;
-                    }
-                    if (!cred.equals(cur)) {
-                        try {
-                            obj.put(k, cred);
+        boolean modified;
+        try {
+            modified = enrichCredentialFields(obj, null, vault, 0);
+            if (createIfMissing) {
+                for (Map.Entry<String, String> entry : vault.entrySet()) {
+                    if (!isValidCredentialForDrive(entry.getKey(), entry.getValue())) continue;
+                    for (String alias : canonicalJsonKeysForDrive(entry.getKey())) {
+                        if (!obj.has(alias) || obj.isNull(alias)) {
+                            obj.put(alias, entry.getValue());
                             modified = true;
-                        } catch (Throwable ignored) {
                         }
                     }
-                    updatedExistingKey = true;
                 }
             }
-            if (createIfMissing && !updatedExistingKey) {
-                try {
-                    obj.put(keys[0], cred);
-                    modified = true;
-                } catch (Throwable ignored) {
-                }
-            } else if (createIfMissing && !cred.equals(obj.optString(keys[0], "").trim())) {
-                String curPrimary = obj.optString(keys[0], "").trim();
-                if (!curPrimary.startsWith("http://127.0.0.1")) {
-                    try {
-                        obj.put(keys[0], cred);
-                        modified = true;
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
+        } catch (Exception malformed) {
+            return false;
         }
         if (!modified && file.isFile()) return false;
         return writeTextIfChanged(file, obj.toString());
@@ -824,6 +798,7 @@ final class NetdiskCookieSync {
                     Object v = obj.opt(k);
                     if (!(v instanceof String)) continue;
                     String s = (String) v;
+                    if (scriptStorageDrive(k, '\n') == null && !isCredentialLikeKey(k)) continue;
                     String mapped = mapTokenPointerUrl(s, localProxyPort);
                     if (!s.equals(mapped)) {
                         obj.put(k, mapped);
@@ -861,6 +836,20 @@ final class NetdiskCookieSync {
             String targetName =
                     lower.endsWith("pan_config.json") ? "pan_config.json" : "tokenm.json";
             return "http://127.0.0.1:" + localProxyPort + "/file/TV/" + targetName;
+        }
+        if (!lower.contains("://") && !lower.startsWith("/")
+                && !lower.contains("..") && !lower.contains("\\") && !lower.contains("?")) {
+            String name = lower.substring(lower.lastIndexOf('/') + 1);
+            if (lower.equals(name) || lower.equals("./" + name)
+                    || lower.equals("tv/" + name) || lower.equals("./tv/" + name)) {
+                for (String drive : SUPPORTED_DRIVES) {
+                    for (String alias : writeTargetsForDrive(drive)) {
+                        if (alias.equals(name)) {
+                            return "http://127.0.0.1:" + localProxyPort + "/file/TV/" + alias;
+                        }
+                    }
+                }
+            }
         }
         return rawPointer;
     }

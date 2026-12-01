@@ -1052,6 +1052,23 @@ final class SourcePicker {
         return (innerDp >= (360f * safeF) && safeF <= 1.25f) ? 2 : 1;
     }
 
+    static int tvSiteColumns(int width, int gap, int horizontalPadding,
+            int minimumCardWidth, android.text.TextPaint paint, java.util.List<SiteRow> rows) {
+        float needed = minimumCardWidth;
+        for (SiteRow row : rows) {
+            needed = Math.max(needed, paint.measureText(row.name) + horizontalPadding);
+        }
+        return adaptiveTvSiteColumns(width, gap, minimumCardWidth, needed, rows.size());
+    }
+
+    static int adaptiveTvSiteColumns(int width, int gap, int minimumCardWidth,
+            float needed, int count) {
+        for (int columns = Math.min(4, count); columns > 2; columns--) {
+            if (columns * needed + (columns - 1) * gap <= width) return columns;
+        }
+        return width >= 2 * minimumCardWidth + gap && count > 1 ? 2 : 1;
+    }
+
     static int computeFooterColumns(
             int innerWidthPx, int maxButtonNeededPx, int gapPx, int buttonCount) {
         int count = Math.max(1, buttonCount);
@@ -2296,7 +2313,7 @@ final class SourcePicker {
                                     if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN
                                             && ev.getAction() == KeyEvent.ACTION_DOWN) {
                                         int total = siteAdapter.getItemCount();
-                                        if (position >= 0 && position + columns >= total) {
+                                        if (position >= 0 && position + sitesLm.getSpanCount() >= total) {
                                             btnManageSubs.requestFocus();
                                             return true;
                                         }
@@ -2304,7 +2321,7 @@ final class SourcePicker {
                                     if (keyCode == KeyEvent.KEYCODE_DPAD_UP
                                             && ev.getAction() == KeyEvent.ACTION_DOWN
                                             && position >= 0
-                                            && position < columns) {
+                                            && position < sitesLm.getSpanCount()) {
                                         if (!groupPillButtons.isEmpty()) {
                                             groupPillButtons.get(0).requestFocus();
                                         } else {
@@ -2518,6 +2535,13 @@ final class SourcePicker {
                         long tPillsEnd = android.os.SystemClock.elapsedRealtimeNanos();
 
                         java.util.List<SiteRow> curItems = nextSnap.rowsForGroup(activeGroup);
+                        if (tv) {
+                            TextView measure = a.text("", 16.5f, MainActivity.WHITE);
+                            measure.setTypeface(null, Typeface.BOLD);
+                            int span = tvSiteColumns(innerWidth, cardGap * 2, a.dp(32),
+                                    a.dp(132), measure.getPaint(), curItems);
+                            if (sitesLm.getSpanCount() != span) sitesLm.setSpanCount(span);
+                        }
                         siteAdapter.submit(curItems, "全部".equals(activeGroup));
                         boolean empty = curItems.isEmpty();
                         linesEmptyView.setVisibility(empty ? View.VISIBLE : View.GONE);

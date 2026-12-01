@@ -134,8 +134,7 @@ final class TvV17DetailScreen {
         float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
         float screenHeightDp = a.windowHeight() / density;
         float screenWidthDp = a.windowWidth() / density;
-        int sidePadDp =
-                screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+        int sidePadDp = heroSidePaddingDp(screenWidthDp);
         content = a.vertical();
         content.setPadding(a.dp(sidePadDp), a.dp(26), a.dp(sidePadDp), a.dp(64));
         content.setClipChildren(false);
@@ -149,8 +148,7 @@ final class TvV17DetailScreen {
 
         // Balanced upper artwork breathing window (~38-42% viewport) so title, nameplate badges,
         // synopsis, play/episodes buttons and last-played caption all sit cleanly above the fold.
-        int targetTitleTopDp = Math.round(screenHeightDp * 0.36f);
-        int breathingDp = Math.max(72, Math.min(220, targetTitleTopDp - 58));
+        int breathingDp = heroBreathingDp(screenHeightDp);
         View breathingRoom = new View(a);
         content.addView(breathingRoom, new LinearLayout.LayoutParams(1, a.dp(showArtwork ? breathingDp : 12)));
 
@@ -849,6 +847,14 @@ final class TvV17DetailScreen {
         }
 
         nameplateRow.setVisibility(nameplateRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    static int heroSidePaddingDp(float screenWidthDp) {
+        return screenWidthDp < 640f ? Math.max(20, Math.round(screenWidthDp * 0.048f)) : 56;
+    }
+
+    static int heroBreathingDp(float screenHeightDp) {
+        return Math.max(72, Math.min(220, Math.round(screenHeightDp * 0.36f) - 58));
     }
 
     private void applyRatings(double dbScore, int rtPercent) {

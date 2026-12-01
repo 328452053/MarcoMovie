@@ -1807,7 +1807,11 @@ final class PlaybackController {
         a.playbackControls =
                 new PlaybackControls(
                         a, a.playerChrome.dock, a.playerChrome.progress, surface, s, v, ep);
-        if (!a.isTvDevice()) TouchPlayerGesture.attach(a, surface);
+        if (!a.isTvDevice()) {
+            TouchPlayerGesture.attach(a, surface);
+        } else {
+            a.playerChrome.enableTvTouch(surface);
+        }
         final PlaybackControls controls = a.playbackControls;
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {

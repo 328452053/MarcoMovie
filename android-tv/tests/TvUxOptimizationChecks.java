@@ -3392,6 +3392,12 @@ public final class TvUxOptimizationChecks {
                         && HomeScreen.curatedShelfHydrateDelayMs(false) <= 600L,
                 "HomeScreen hydrates deferred curated shelf cards within 600ms instead of 5000ms");
 
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 150f, 24) == 4,
+                "short TV source labels allow four columns");
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 216f, 24) == 3,
+                "medium TV source labels allow three columns");
+        check(SourcePicker.adaptiveTvSiteColumns(720, 12, 132, 310f, 24) == 2,
+                "long TV source labels stay in two columns");
         String imgSrc = readJavaSource("ImageLoader.java");
         String posterSrc = readJavaSource("ImmersivePoster.java");
         check(

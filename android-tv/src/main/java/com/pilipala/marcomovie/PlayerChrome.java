@@ -1292,6 +1292,40 @@ final class PlayerChrome {
         }
     }
 
+    private Button tvTouchBack;
+    private boolean tvTouchActive;
+
+    void enableTvTouch(View surface) {
+        Button back = DetailScreen.glassNavButton(a, "‹ 返回", "tv-touch-player-back",
+                false, a::onBackPressed);
+        back.setFocusable(false);
+        back.setVisibility(View.GONE);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, a.dp(44),
+                Gravity.TOP | Gravity.LEFT);
+        position.setMargins(a.dp(26), a.dp(24), 0, 0);
+        overlay.addView(back, position);
+        tvTouchBack = back;
+        // Keep the remote layout until the player surface receives a tap.
+        surface.setOnClickListener(v -> {
+            if (a.miniMode) {
+                a.expandPlayback();
+            } else {
+                boolean show = !tvTouchActive || !a.controlsVisible || progressOnlyMode;
+                tvTouchActive = true;
+                a.showControls(show);
+                updateTvTouchBack();
+            }
+        });
+        surface.setFocusable(false);
+    }
+
+    private void updateTvTouchBack() {
+        if (tvTouchBack != null) {
+            tvTouchBack.setVisibility(tvTouchActive && a.controlsVisible && !progressOnlyMode
+                    && !a.miniMode ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private void cancelActiveTouchGesture() {
         if (a.touchPlayerGesture != null) {
             a.touchPlayerGesture.cancelActiveGesture();
@@ -2356,6 +2390,7 @@ final class PlayerChrome {
     }
 
     void update() {
+        updateTvTouchBack();
         if (a.prepared && !overlayState.waitingForFirstFrame) {
             overlayState.loading = false;
         }

@@ -47,6 +47,8 @@ final class TmdbArtwork {
 
     static final class Images {
         final List<String> ranked = new ArrayList<>();
+        String portrait = "";
+        boolean backdropsLoaded;
         long expires;
     }
 
@@ -102,32 +104,52 @@ final class TmdbArtwork {
     }
 
     static void collect(MainActivity a, String title, String year, boolean series, Set<String> out) {
-        if (a.privateMode || !configured(a) || Thread.currentThread().isInterrupted()) return;
+        Images images = lookup(a, title, year, series, true);
+        if (images != null) out.addAll(images.ranked);
+    }
+
+    static String findPortrait(MainActivity a, String title, String year, boolean series) {
+        Images images = lookup(a, title, year, series, false);
+        return images == null ? "" : images.portrait;
+    }
+
+    private static Images lookup(MainActivity a, String title, String year, boolean series, boolean needBackdrops) {
+        if (a.privateMode || !configured(a) || Thread.currentThread().isInterrupted()) return null;
         long now = android.os.SystemClock.elapsedRealtime();
         String key = title + "#" + year + "#" + series;
         synchronized (cache) {
             Images hit = cache.get(key);
-            if (hit != null && hit.expires > now) { out.addAll(hit.ranked); return; }
+            if (hit != null && hit.expires > now && (!needBackdrops || hit.backdropsLoaded)) return hit;
         }
-        if (now < retryAfter) return;
+        if (now < retryAfter) return null;
         try {
             String encrypted = storage(a).getString(KEY, "");
             String token = SecureStorage.decrypt(encrypted);
-            if (token == null || token.isEmpty()) return;
+            if (token == null || token.isEmpty()) return null;
             JSONObject search = api(a, "/search/multi?language=zh-CN&include_adult=false&query="
                     + URLEncoder.encode(title, "UTF-8"), token);
             JSONObject item = match(search.optJSONArray("results"), title, year, series);
             Images images = new Images();
             if (item != null && !Thread.currentThread().isInterrupted()) {
                 String route = "/" + item.getString("media_type") + "/" + item.getLong("id") + "/images";
-                images = rank(api(a, route, token).optJSONArray("backdrops"));
+                if (needBackdrops) images = rank(api(a, route, token).optJSONArray("backdrops"));
+                String path = item.optString("poster_path");
+                if (path.matches("/[a-zA-Z0-9_-]{1,100}\\.(jpg|png|webp)")) {
+                    images.portrait = "https://image.tmdb.org/t/p/w500" + path;
+                }
             }
+            images.backdropsLoaded = item == null || needBackdrops;
             images.expires = now + 30L * 60 * 1000;
-            if (!encrypted.equals(storage(a).getString(KEY, "")) || a.privateMode) return;
-            synchronized (cache) { cache.put(key, images); }
-            out.addAll(images.ranked);
+            if (!encrypted.equals(storage(a).getString(KEY, "")) || a.privateMode) return null;
+            synchronized (cache) {
+                Images prior = cache.get(key);
+                if (prior == null || prior.expires <= now || images.backdropsLoaded
+                        || !prior.backdropsLoaded) cache.put(key, images);
+            }
+            return images;
         } catch (Exception unavailable) {
             if (!Thread.currentThread().isInterrupted()) retryAfter = Math.max(retryAfter, now + 15000);
+            return null;
         }
     }
 

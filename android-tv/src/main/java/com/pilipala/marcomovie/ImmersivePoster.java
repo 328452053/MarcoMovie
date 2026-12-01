@@ -737,6 +737,37 @@ final class ImmersivePoster extends FrameLayout {
         return wide;
     }
 
+    private static final java.util.concurrent.ExecutorService CURATED_PORTRAIT_POOL =
+            newBoundedBackgroundPool(2, "curated-portrait");
+
+    static void loadCuratedPortrait(MainActivity a, Cms.Video item, ImageView target, int generation) {
+        String title = normalizeTitleForBackdrop(item.title);
+        if (title.isEmpty()) return;
+        String year = extractFourDigitYear(item.year);
+        CURATED_PORTRAIT_POOL.execute(() -> {
+            if (generation != a.generation || a.isFinishing()) return;
+            String poster = TmdbArtwork.findPortrait(a, title, year, likelySeries(item));
+            if (poster.isEmpty()) {
+                for (DoubanCandidate candidate : findVerifiedDoubanSubjects(title, year)) {
+                    if (candidate.imgUrl.isEmpty()) continue;
+                    poster = candidate.imgUrl;
+                    break;
+                }
+            }
+            if (poster.isEmpty()) return;
+            String address = poster;
+            a.ui.post(() -> {
+                if (generation != a.generation || !target.isAttachedToWindow()
+                        || target.getDrawable() != null) return;
+                ImageLoader.loadPosterBitmap(a, address, target.getWidth(), target.getHeight(),
+                        generation, 0, target, bitmap -> {
+                            if (generation == a.generation && target.isAttachedToWindow()
+                                    && target.getDrawable() == null) target.setImageBitmap(bitmap);
+                        });
+            });
+        });
+    }
+
     static boolean likelySeries(Cms.Video item) {
         if ("电影".equals(item.tag)) return false;
         if (item.tag != null && item.tag.contains("剧")) return true;

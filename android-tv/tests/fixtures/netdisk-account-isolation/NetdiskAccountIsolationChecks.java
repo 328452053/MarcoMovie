@@ -104,6 +104,18 @@ public final class NetdiskAccountIsolationChecks {
         require(
                 accountA.equals(prefsB.getString(STORAGE_KEY, "")),
                 "explicit confirmation shares A");
+        Path sharedConfig = diskA.resolveSibling("pan_config.json");
+        Files.write(sharedConfig, ("{\"quark\":{\"ck\":\"expired\",\"mode\":\"native\"},\"note\":\"keep\"}")
+                .getBytes(StandardCharsets.UTF_8));
+        confirm.invoke(null, a);
+        AppDialog.positive.onClick(null, -1);
+        org.json.JSONObject saved = new org.json.JSONObject(
+                new String(Files.readAllBytes(sharedConfig), StandardCharsets.UTF_8));
+        require(accountA.equals(saved.getJSONObject("quark").getString("ck")),
+                "unified configuration retains its nested provider schema");
+        require("native".equals(saved.getJSONObject("quark").getString("mode"))
+                        && "keep".equals(saved.getString("note")),
+                "provider configuration options are preserved");
         require(originalPointer.equals(two.ext), "sharing keeps the imported source definition clean");
         require(NetdiskCookieSync.approvedExt(a, a.config, two).toString()
                         .equals("http://127.0.0.1:45678/file/TV/tokenm.json"),
