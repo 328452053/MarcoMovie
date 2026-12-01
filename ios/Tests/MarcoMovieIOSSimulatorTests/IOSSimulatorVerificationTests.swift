@@ -3684,17 +3684,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         let preselectedAbnormal = sitePicker.enterSelectiveCleanModeForTesting()
         XCTAssertTrue(sitePicker.isMultiSelectModeForTesting, "Selective clean must enter multi-select mode")
-        XCTAssertGreaterThanOrEqual(preselectedAbnormal, 2, "Selective clean must pre-select both dead and empty demo sites")
+        XCTAssertEqual(preselectedAbnormal, 2, "Selective clean must pre-select both dead and empty demo sites")
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 2)
         XCTAssertNotNil(
             findView(accessibilityIdentifier: "marco.sitepicker.quick_select_bar", in: sitePicker.view),
             "Multi-select mode must mount marco.sitepicker.quick_select_bar"
         )
-        sitePicker.applyQuickSelectForTesting("dead")
-        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
-        sitePicker.applyQuickSelectForTesting("empty")
-        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
         sitePicker.applyQuickSelectForTesting("invert")
-        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 0, "Invert from all-selected must clear selection to 0")
+        sitePicker.applyQuickSelectForTesting("dead")
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1, "Quick-select dead must pick the 1 unreachable site")
+        sitePicker.applyQuickSelectForTesting("invert")
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1, "Invert from dead-only must flip to the 1 empty site")
+        sitePicker.applyQuickSelectForTesting("dead")
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 2, "Additive quick-select dead must union back to 2 sites")
         sitePicker.setMultiSelectModeForTesting(false)
 
         let cleanedDeletedCount = sitePicker.performOneClickCleanDeleteForTesting()
