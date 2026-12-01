@@ -767,6 +767,7 @@ final class MarcoHeroPointerTrackingNSView: NSView {
   var onHoverChanged: ((Bool) -> Void)?
   private var trackingArea: NSTrackingArea?
   private var scrollStartObserver: NSObjectProtocol?
+  private var scrollEndObserver: NSObjectProtocol?
   private var lastReported: CGPoint = .zero
 
   override var isFlipped: Bool { true }
@@ -793,10 +794,14 @@ final class MarcoHeroPointerTrackingNSView: NSView {
     trackingArea = area
   }
 
-  private func removeScrollStartObserver() {
+  private func removeScrollObservers() {
     if let observer = scrollStartObserver {
       NotificationCenter.default.removeObserver(observer)
       scrollStartObserver = nil
+    }
+    if let observer = scrollEndObserver {
+      NotificationCenter.default.removeObserver(observer)
+      scrollEndObserver = nil
     }
   }
 
@@ -822,7 +827,7 @@ final class MarcoHeroPointerTrackingNSView: NSView {
         removeTrackingArea(existing)
         trackingArea = nil
       }
-      removeScrollStartObserver()
+      removeScrollObservers()
       onPointerMove = nil
       onHoverChanged = nil
       lastReported = .zero
@@ -831,32 +836,47 @@ final class MarcoHeroPointerTrackingNSView: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    removeScrollStartObserver()
+    removeScrollObservers()
     guard let win = window else { return }
     MarcoScrollActivityMonitor.shared.startIfNeeded()
+
     scrollStartObserver = NotificationCenter.default.addObserver(
       forName: .marcoLiveScrollDidStart,
       object: nil,
       queue: nil
     ) { [weak self] _ in
-      if Thread.isMainThread {
-        MainActor.assumeIsolated {
-          guard let self = self else { return }
-          if self.lastReported != .zero {
-            self.lastReported = .zero
-            self.onPointerMove?(.zero)
-          }
-        }
-      } else {
-        Task { @MainActor [weak self] in
-          guard let self = self else { return }
-          if self.lastReported != .zero {
-            self.lastReported = .zero
-            self.onPointerMove?(.zero)
-          }
+      let reset: @MainActor () -> Void = {
+        guard let self = self else { return }
+        if self.lastReported != .zero {
+          self.lastReported = .zero
+          self.onPointerMove?(.zero)
         }
       }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated { reset() }
+      } else {
+        Task { @MainActor in reset() }
+      }
     }
+
+    scrollEndObserver = NotificationCenter.default.addObserver(
+      forName: .marcoLiveScrollDidEnd,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      let wake: @MainActor () -> Void = {
+        guard let self = self,
+              self.isTrackingEnabled,
+              let activeWin = self.window else { return }
+        self.reportWindowPointIfInside(activeWin.mouseLocationOutsideOfEventStream, force: true)
+      }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated { wake() }
+      } else {
+        Task { @MainActor in wake() }
+      }
+    }
+
     win.acceptsMouseMovedEvents = true
     updateTrackingAreas()
   }
@@ -878,14 +898,27 @@ final class MarcoHeroPointerTrackingNSView: NSView {
     onHoverChanged?(false)
   }
 
+  private func reportWindowPointIfInside(_ windowPoint: NSPoint, force: Bool) {
+    let w = bounds.width
+    let h = bounds.height
+    guard w > 1, h > 1 else { return }
+    let local = convert(windowPoint, from: nil)
+    guard bounds.contains(local) else { return }
+    reportLocalPoint(local, width: w, height: h, force: force)
+  }
+
   private func reportWindowPoint(_ windowPoint: NSPoint, force: Bool) {
     let w = bounds.width
     let h = bounds.height
     guard w > 1, h > 1 else { return }
     let local = convert(windowPoint, from: nil)
+    reportLocalPoint(local, width: w, height: h, force: force)
+  }
+
+  private func reportLocalPoint(_ local: NSPoint, width w: CGFloat, height h: CGFloat, force: Bool) {
     let nx = max(-1.0, min(1.0, (local.x / w) * 2.0 - 1.0))
     let ny = max(-1.0, min(1.0, (local.y / h) * 2.0 - 1.0))
-    if !force && hypot(nx - lastReported.x, ny - lastReported.y) < 0.012 {
+    if !force && hypot(nx - lastReported.x, ny - lastReported.y) < 0.010 {
       return
     }
     let pt = CGPoint(x: nx, y: ny)
@@ -917,64 +950,113 @@ struct MarcoHeroPointerTracker: NSViewRepresentable {
   }
 }
 
-// MARK: - Reusable Transparent PNG ClearLogo Title View (0ms Typography -> 200ms Cross-Dissolve)
+// MARK: - iPhone-Parity Transparent PNG ClearLogo & Cinema Depth Title View (0ms Archetype Title -> 220ms ClearLogo Cross-Dissolve)
 
 @MainActor
 struct MarcoClearLogoTitleView: View {
+  enum TypographyArchetype {
+    case serifDrama
+    case geometricSciFiAction
+  }
+
+  private static let serifDramaKeywords: [String] = [
+    "古装", "武侠", "历史", "剧情", "文艺", "爱情", "悬疑", "年代",
+    "传记", "纪录", "仙侠", "宫廷", "民国", "战争", "经典", "家庭",
+  ]
+
+  private static let geometricSciFiActionKeywords: [String] = [
+    "科幻", "动作", "奇幻", "动漫", "动画", "冒险", "犯罪", "惊悚", "英雄", "灾难",
+  ]
+
   let title: String
+  var year: String = ""
+  var tag: String = ""
+  var remarks: String = ""
+  var descriptionText: String = ""
   let clearLogoPath: String
   let clearLogoUrl: String
   var clearLogoAspect: Double = 0
+  var tmdbConfig: MarcoTmdbConfig = MarcoTmdbConfig()
+  var isPrivate: Bool = false
   var pointerMagnitude: CGFloat = 0
-  var maxLogoWidth: CGFloat = 440
-  var maxLogoHeight: CGFloat = 92
+  var maxLogoWidth: CGFloat = 460
+  var maxLogoHeight: CGFloat = 108
   var allowTextSelection: Bool = false
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var logoImage: NSImage?
+  @State private var logoEntry: MarcoClearLogoEntry?
   @State private var loadedIdentity: String
 
   private let identityKey: String
 
   init(
     title: String,
+    year: String = "",
+    tag: String = "",
+    remarks: String = "",
+    descriptionText: String = "",
     clearLogoPath: String,
     clearLogoUrl: String,
     clearLogoAspect: Double = 0,
+    tmdbConfig: MarcoTmdbConfig = MarcoTmdbConfig(),
+    isPrivate: Bool = false,
     pointerMagnitude: CGFloat = 0,
-    maxLogoWidth: CGFloat = 440,
-    maxLogoHeight: CGFloat = 92,
+    maxLogoWidth: CGFloat = 460,
+    maxLogoHeight: CGFloat = 108,
     allowTextSelection: Bool = false
   ) {
     self.title = title
+    self.year = year
+    self.tag = tag
+    self.remarks = remarks
+    self.descriptionText = descriptionText
     self.clearLogoPath = clearLogoPath
     self.clearLogoUrl = clearLogoUrl
     self.clearLogoAspect = clearLogoAspect
+    self.tmdbConfig = tmdbConfig
+    self.isPrivate = isPrivate
     self.pointerMagnitude = pointerMagnitude
     self.maxLogoWidth = maxLogoWidth
     self.maxLogoHeight = maxLogoHeight
     self.allowTextSelection = allowTextSelection
 
-    let idKey = "\(clearLogoPath)|\(clearLogoUrl)|\(title)"
+    let cleanTitle = MarcoClearLogoCache.cleanSeriesTitle(title).lowercased()
+    let cleanYear = MarcoClearLogoCache.extractFourDigitYear(year)
+    let tmdbFlag = (tmdbConfig.enabled && !tmdbConfig.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? "1" : "0"
+    let idKey = "\(cleanTitle)|\(cleanYear)|\(clearLogoPath)|\(clearLogoUrl)|\(tmdbFlag)|\(isPrivate ? "p" : "o")"
     self.identityKey = idKey
-    let syncHit = MarcoClearLogoCache.shared.cachedImageSync(
+    let syncHit = MarcoClearLogoCache.shared.cachedEntrySync(
       diskPath: clearLogoPath,
       urlString: clearLogoUrl,
-      title: title
+      title: title,
+      year: year
     )
-    _logoImage = State(initialValue: syncHit)
+    _logoEntry = State(initialValue: syncHit)
     _loadedIdentity = State(initialValue: syncHit != nil ? idKey : "")
   }
 
-  private var activeLogoImage: NSImage? {
+  private var activeLogoEntry: MarcoClearLogoEntry? {
     if loadedIdentity == identityKey {
-      return logoImage
+      return logoEntry
     }
-    return MarcoClearLogoCache.shared.cachedImageSync(
+    return MarcoClearLogoCache.shared.cachedEntrySync(
       diskPath: clearLogoPath,
       urlString: clearLogoUrl,
-      title: title
+      title: title,
+      year: year
     )
+  }
+
+  private var typographyArchetype: TypographyArchetype {
+    let corpus = "\(tag) \(remarks) \(descriptionText)"
+    guard !corpus.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return .geometricSciFiAction
+    }
+    var serifHits = 0
+    for kw in Self.serifDramaKeywords where corpus.contains(kw) { serifHits += 1 }
+    var sciFiHits = 0
+    for kw in Self.geometricSciFiActionKeywords where corpus.contains(kw) { sciFiHits += 1 }
+    return serifHits > sciFiHits ? .serifDrama : .geometricSciFiAction
   }
 
   var body: some View {
@@ -982,82 +1064,104 @@ struct MarcoClearLogoTitleView: View {
     let shadowRadius: CGFloat = reduceMotion ? 14 : (14 + 14 * hoverMag)
     let shadowY: CGFloat = reduceMotion ? 5 : (5 + 11 * hoverMag)
     let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名影片" : title
-    let resolvedLogo = activeLogoImage
+    let resolvedEntry = activeLogoEntry
 
     ZStack(alignment: .bottomLeading) {
-      if let img = resolvedLogo {
-        Image(nsImage: img)
+      if let entry = resolvedEntry {
+        let isDarkLogo = entry.averageLuminance < 0.34
+        Image(nsImage: entry.image)
           .resizable()
           .interpolation(.high)
           .scaledToFit()
           .frame(maxWidth: maxLogoWidth, maxHeight: maxLogoHeight, alignment: .leading)
-          .shadow(color: .black.opacity(0.68), radius: shadowRadius, x: 0, y: shadowY)
+          .shadow(
+            color: isDarkLogo ? Color.white.opacity(0.44) : Color.black.opacity(0.70),
+            radius: isDarkLogo ? 14 : shadowRadius,
+            x: 0,
+            y: isDarkLogo ? 0 : shadowY
+          )
+          .shadow(
+            color: Color.black.opacity(isDarkLogo ? 0.56 : 0.36),
+            radius: isDarkLogo ? 4 : 3,
+            x: 0,
+            y: isDarkLogo ? 2 : 1.5
+          )
           .transition(.opacity)
       } else {
         editorialTitleLabel(displayTitle, shadowRadius: shadowRadius, shadowY: shadowY)
           .transition(.opacity)
       }
     }
-    .frame(minHeight: 58, alignment: .bottomLeading)
-    .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: resolvedLogo != nil)
-    .animation(reduceMotion ? nil : .interactiveSpring(response: 0.28, dampingFraction: 0.84), value: hoverMag)
+    .frame(minHeight: 62, alignment: .bottomLeading)
+    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: resolvedEntry != nil)
+    .animation(reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.84), value: hoverMag)
     .task(id: identityKey) {
-      await loadClearLogoIfNeeded()
+      await resolveClearLogoIfNeeded()
     }
   }
 
   @ViewBuilder
   private func editorialTitleLabel(_ text: String, shadowRadius: CGFloat, shadowY: CGFloat) -> some View {
+    let isSerif = typographyArchetype == .serifDrama
+    let displayFont: Font = isSerif
+      ? .system(size: 46, weight: .bold, design: .serif)
+      : .system(size: 48, weight: .heavy, design: .default)
+    let trackingValue: CGFloat = isSerif ? 1.1 : -0.8
+    let titleInk = LinearGradient(
+      colors: isSerif
+        ? [Color.white, Color(red: 0.98, green: 0.95, blue: 0.89)]
+        : [Color.white, Color(white: 0.90)],
+      startPoint: .top,
+      endPoint: .bottom
+    )
+
     if allowTextSelection {
       Text(text)
-        .font(.system(size: 46, weight: .heavy))
-        .tracking(-0.8)
-        .foregroundStyle(.white)
+        .font(displayFont)
+        .tracking(trackingValue)
+        .foregroundStyle(titleInk)
         .lineLimit(2)
-        .shadow(color: .black.opacity(0.64), radius: shadowRadius, x: 0, y: shadowY)
+        .shadow(color: .black.opacity(0.72), radius: 3, x: 0, y: 1.5)
+        .shadow(color: .black.opacity(0.62), radius: shadowRadius, x: 0, y: shadowY)
         .textSelection(.enabled)
     } else {
       Text(text)
-        .font(.system(size: 46, weight: .heavy))
-        .tracking(-0.8)
-        .foregroundStyle(.white)
+        .font(displayFont)
+        .tracking(trackingValue)
+        .foregroundStyle(titleInk)
         .lineLimit(2)
-        .shadow(color: .black.opacity(0.64), radius: shadowRadius, x: 0, y: shadowY)
+        .shadow(color: .black.opacity(0.72), radius: 3, x: 0, y: 1.5)
+        .shadow(color: .black.opacity(0.62), radius: shadowRadius, x: 0, y: shadowY)
     }
   }
 
-  private func loadClearLogoIfNeeded() async {
+  private func resolveClearLogoIfNeeded() async {
     let key = identityKey
-    if let syncHit = MarcoClearLogoCache.shared.cachedImageSync(
+    if let syncHit = MarcoClearLogoCache.shared.cachedEntrySync(
       diskPath: clearLogoPath,
       urlString: clearLogoUrl,
-      title: title
+      title: title,
+      year: year
     ) {
-      if logoImage !== syncHit || loadedIdentity != key {
-        logoImage = syncHit
+      if loadedIdentity != key || logoEntry?.sourceUrl != syncHit.sourceUrl {
+        logoEntry = syncHit
         loadedIdentity = key
       }
       return
     }
-    let hasSource = !clearLogoPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !clearLogoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    if !hasSource {
-      if logoImage != nil || loadedIdentity != key {
-        logoImage = nil
-        loadedIdentity = key
-      }
-      return
+    if loadedIdentity != key && logoEntry != nil {
+      logoEntry = nil
     }
-    if loadedIdentity != key && logoImage != nil {
-      logoImage = nil
-    }
-    let fetched = await MarcoClearLogoCache.shared.load(
+    let resolved = await MarcoClearLogoCache.shared.resolveLogo(
+      title: title,
+      year: year,
       diskPath: clearLogoPath,
       urlString: clearLogoUrl,
-      title: title
+      tmdbConfig: tmdbConfig,
+      isPrivate: isPrivate
     )
     guard !Task.isCancelled else { return }
-    logoImage = fetched
+    logoEntry = resolved
     loadedIdentity = key
   }
 }
@@ -1290,13 +1394,12 @@ private struct MarcoImmersiveHeroStage: View {
       }
       .allowsHitTesting(false)
     }
+    .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.84), value: pointerNorm)
     .overlay {
       MarcoHeroPointerTracker(
         isEnabled: !reduceMotion,
         onPointerMove: { pt in
-          withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.84)) {
-            pointerNorm = pt
-          }
+          pointerNorm = pt
         },
         onHoverChanged: { hovered in
           isHoveringStage = hovered
@@ -1413,12 +1516,18 @@ private struct MarcoImmersiveHeroStage: View {
       heroBadgesRow
         .offset(x: plane1OffsetX, y: plane1OffsetY)
 
-      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms typography -> 200ms cross-dissolve)
+      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms archetype typography -> 220ms ClearLogo cross-dissolve)
       MarcoClearLogoTitleView(
         title: current.video.title,
+        year: current.video.year,
+        tag: current.video.tag,
+        remarks: current.video.remarks,
+        descriptionText: current.video.description,
         clearLogoPath: current.video.clearLogoPath,
         clearLogoUrl: current.video.clearLogoUrl,
         clearLogoAspect: current.video.clearLogoAspect,
+        tmdbConfig: store.tmdbConfig,
+        isPrivate: store.privacyStatus.unlocked || (store.sites.first(where: { $0.key == effectiveSiteKey })?.isPrivate ?? false),
         pointerMagnitude: pointerMagnitude
       )
       .scaleEffect(centerScale, anchor: .leading)

@@ -519,8 +519,12 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         shell_swift = all_swift["MarcoNativeShellView.swift"]
         self.assertIn("MarcoScrollActivityMonitor.shared.startIfNeeded()", shell_swift)
         self.assertIn("MarcoScrollActivityMonitor.shared.isScrolling", shell_swift)
-        self.assertIn("onScrollCancel", shell_swift)
+        self.assertIn("onScrollStateChanged", shell_swift)
         self.assertIn(".marcoLiveScrollDidStart", shell_swift)
+        self.assertIn(".marcoLiveScrollDidEnd", shell_swift)
+        self.assertIn(".rotation3DEffect(", shell_swift)
+        self.assertIn("value: pointerNorm", shell_swift)
+        self.assertNotIn("struct MarcoSpatialTiltEffect", shell_swift)
         canvas_bg_section = shell_swift.split("struct MarcoCinemaCanvasBackground: View", 1)[1].split(
             "private enum MarcoPrimaryTopTab", 1
         )[0]
@@ -631,6 +635,15 @@ class PrepareMacosRunnerTests(unittest.TestCase):
 
         for required in (
             "final class MarcoClearLogoCache",
+            "upgradeBingTurlForHighRes",
+            "parseBingTransparentLogoCandidates",
+            "validateTrimAndEncodePng",
+            "computeAverageOpaqueLuminance",
+            "resolveFromBing",
+            "resolveFromBilibiliAndBangumi",
+            "resolveFromTmdb",
+            "marcoLiveScrollDidEnd",
+            "MarcoClearLogoCache.shared.prefetchLogos(",
             "final class MarcoSiteProbeStore: ObservableObject",
             "let siteProbeStore = MarcoSiteProbeStore()",
             '"heroArtworkUpdated"',
@@ -686,6 +699,10 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "MarcoHeroSubjectVerticalAlignment",
             "struct MarcoHeroPointerTracker: NSViewRepresentable",
             "struct MarcoClearLogoTitleView: View",
+            "enum TypographyArchetype",
+            "entry.averageLuminance < 0.34",
+            "resolveClearLogoIfNeeded",
+            ".marcoLiveScrollDidEnd",
             "NSTrackingArea",
             "accessibilityReduceMotion",
             "current.video.preferredHeroCleanBackdropUrl",

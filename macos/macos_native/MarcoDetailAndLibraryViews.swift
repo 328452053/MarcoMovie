@@ -394,13 +394,12 @@ struct MarcoDetailView: View {
       }
       .allowsHitTesting(false)
     }
+    .animation(reduceMotion ? nil : .interactiveSpring(response: 0.22, dampingFraction: 0.84), value: heroPointerNorm)
     .overlay {
       MarcoHeroPointerTracker(
         isEnabled: !reduceMotion,
         onPointerMove: { pt in
-          withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.84)) {
-            heroPointerNorm = pt
-          }
+          heroPointerNorm = pt
         }
       )
     }
@@ -451,12 +450,18 @@ struct MarcoDetailView: View {
       }
       .offset(y: plane1OffsetY)
 
-      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms shared MarcoClearLogoCache hit from Home)
+      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms shared MarcoClearLogoCache hit from Home + pure native racing)
       MarcoClearLogoTitleView(
         title: video.title,
+        year: video.year,
+        tag: video.tag,
+        remarks: video.remarks,
+        descriptionText: video.description,
         clearLogoPath: video.clearLogoPath,
         clearLogoUrl: video.clearLogoUrl,
         clearLogoAspect: video.clearLogoAspect,
+        tmdbConfig: store.tmdbConfig,
+        isPrivate: store.privacyStatus.unlocked || (store.sites.first(where: { $0.key == effectiveSiteKey })?.isPrivate ?? false),
         pointerMagnitude: pointerMagnitude,
         allowTextSelection: true
       )

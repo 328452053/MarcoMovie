@@ -2427,9 +2427,10 @@ struct MarcoPosterImageView: View {
 
 private final class MarcoActiveHoverTrackingNSView: NSView {
   var onNormalizedMove: ((CGPoint) -> Void)?
-  var onScrollCancel: (() -> Void)?
+  var onScrollStateChanged: ((Bool) -> Void)?
   private var trackingArea: NSTrackingArea?
   private var scrollStartObserver: NSObjectProtocol?
+  private var scrollEndObserver: NSObjectProtocol?
   private var lastReported: CGPoint = .zero
 
   override var isFlipped: Bool { true }
@@ -2455,10 +2456,14 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
     trackingArea = area
   }
 
-  private func removeScrollStartObserver() {
+  private func removeScrollObservers() {
     if let observer = scrollStartObserver {
       NotificationCenter.default.removeObserver(observer)
       scrollStartObserver = nil
+    }
+    if let observer = scrollEndObserver {
+      NotificationCenter.default.removeObserver(observer)
+      scrollEndObserver = nil
     }
   }
 
@@ -2469,60 +2474,82 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
         removeTrackingArea(existing)
         trackingArea = nil
       }
-      removeScrollStartObserver()
+      removeScrollObservers()
       onNormalizedMove = nil
-      onScrollCancel = nil
+      onScrollStateChanged = nil
       lastReported = .zero
     }
   }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    removeScrollStartObserver()
+    removeScrollObservers()
     guard let win = window else { return }
     MarcoScrollActivityMonitor.shared.startIfNeeded()
-    if MarcoScrollActivityMonitor.shared.isScrolling {
-      DispatchQueue.main.async { [weak self] in
-        MainActor.assumeIsolated {
-          self?.onScrollCancel?()
-        }
-      }
-      return
-    }
+
     scrollStartObserver = NotificationCenter.default.addObserver(
       forName: .marcoLiveScrollDidStart,
       object: nil,
       queue: nil
     ) { [weak self] _ in
+      let notify: @MainActor () -> Void = {
+        guard let self = self else { return }
+        self.lastReported = .zero
+        self.onScrollStateChanged?(true)
+      }
       if Thread.isMainThread {
-        MainActor.assumeIsolated {
-          self?.onScrollCancel?()
-        }
+        MainActor.assumeIsolated { notify() }
       } else {
-        Task { @MainActor [weak self] in
-          self?.onScrollCancel?()
-        }
+        Task { @MainActor in notify() }
       }
     }
+
+    scrollEndObserver = NotificationCenter.default.addObserver(
+      forName: .marcoLiveScrollDidEnd,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      let notify: @MainActor () -> Void = {
+        guard let self = self, let activeWin = self.window else { return }
+        self.onScrollStateChanged?(false)
+        self.reportWindowPointIfInside(activeWin.mouseLocationOutsideOfEventStream, force: true)
+      }
+      if Thread.isMainThread {
+        MainActor.assumeIsolated { notify() }
+      } else {
+        Task { @MainActor in notify() }
+      }
+    }
+
     win.acceptsMouseMovedEvents = true
     DispatchQueue.main.async { [weak self] in
       MainActor.assumeIsolated {
-        guard let self = self,
-              let activeWin = self.window,
-              !MarcoScrollActivityMonitor.shared.isScrolling else {
-          return
+        guard let self = self, let activeWin = self.window else { return }
+        if MarcoScrollActivityMonitor.shared.isScrolling {
+          self.onScrollStateChanged?(true)
+        } else {
+          self.onScrollStateChanged?(false)
+          self.reportWindowPoint(activeWin.mouseLocationOutsideOfEventStream, force: true)
         }
-        self.reportWindowPoint(activeWin.mouseLocationOutsideOfEventStream, force: true)
       }
     }
   }
 
   override func mouseMoved(with event: NSEvent) {
     if MarcoScrollActivityMonitor.shared.isScrolling {
-      onScrollCancel?()
       return
     }
+    onScrollStateChanged?(false)
     reportWindowPoint(event.locationInWindow, force: false)
+  }
+
+  private func reportWindowPointIfInside(_ windowPoint: NSPoint, force: Bool) {
+    let w = bounds.width
+    let h = bounds.height
+    guard w > 1, h > 1 else { return }
+    let local = convert(windowPoint, from: nil)
+    guard bounds.contains(local) else { return }
+    reportLocalPoint(local, width: w, height: h, force: force)
   }
 
   private func reportWindowPoint(_ windowPoint: NSPoint, force: Bool) {
@@ -2530,9 +2557,13 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
     let h = bounds.height
     guard w > 1, h > 1 else { return }
     let local = convert(windowPoint, from: nil)
+    reportLocalPoint(local, width: w, height: h, force: force)
+  }
+
+  private func reportLocalPoint(_ local: NSPoint, width w: CGFloat, height h: CGFloat, force: Bool) {
     let nx = max(-1.0, min(1.0, (local.x / w) * 2.0 - 1.0))
     let ny = max(-1.0, min(1.0, (local.y / h) * 2.0 - 1.0))
-    if !force && hypot(nx - lastReported.x, ny - lastReported.y) < 0.012 {
+    if !force && hypot(nx - lastReported.x, ny - lastReported.y) < 0.010 {
       return
     }
     let pt = CGPoint(x: nx, y: ny)
@@ -2544,68 +2575,39 @@ private final class MarcoActiveHoverTrackingNSView: NSView {
 @MainActor
 private struct MarcoActiveHoverMouseTracker: NSViewRepresentable {
   let onNormalizedMove: (CGPoint) -> Void
-  let onScrollCancel: () -> Void
+  let onScrollStateChanged: (Bool) -> Void
 
   func makeNSView(context: Context) -> MarcoActiveHoverTrackingNSView {
     let view = MarcoActiveHoverTrackingNSView(frame: .zero)
     view.wantsLayer = false
     view.onNormalizedMove = onNormalizedMove
-    view.onScrollCancel = onScrollCancel
+    view.onScrollStateChanged = onScrollStateChanged
     return view
   }
 
   func updateNSView(_ nsView: MarcoActiveHoverTrackingNSView, context: Context) {
     nsView.onNormalizedMove = onNormalizedMove
-    nsView.onScrollCancel = onScrollCancel
-  }
-}
-
-private struct MarcoSpatialTiltEffect: GeometryEffect {
-  var tiltXDegrees: Double
-  var tiltYDegrees: Double
-
-  var animatableData: AnimatablePair<Double, Double> {
-    get { AnimatablePair(tiltXDegrees, tiltYDegrees) }
-    set {
-      tiltXDegrees = newValue.first
-      tiltYDegrees = newValue.second
-    }
-  }
-
-  func effectValue(size: CGSize) -> ProjectionTransform {
-    guard abs(tiltXDegrees) > 0.001 || abs(tiltYDegrees) > 0.001,
-          size.width > 1,
-          size.height > 1 else {
-      return ProjectionTransform(CGAffineTransform.identity)
-    }
-    let rx = CGFloat(tiltXDegrees * .pi / 180.0)
-    let ry = CGFloat(tiltYDegrees * .pi / 180.0)
-    let cx = size.width * 0.5
-    let cy = size.height * 0.5
-    let perspectiveDepth = max(size.width, size.height) * 1.65
-
-    var t = CATransform3DTranslate(CATransform3DIdentity, cx, cy, 0)
-    var p = CATransform3DIdentity
-    p.m34 = -1.0 / perspectiveDepth
-    t = CATransform3DConcat(p, t)
-    t = CATransform3DRotate(t, rx, 1, 0, 0)
-    t = CATransform3DRotate(t, ry, 0, 1, 0)
-    t = CATransform3DTranslate(t, -cx, -cy, 0)
-    return ProjectionTransform(t)
+    nsView.onScrollStateChanged = onScrollStateChanged
   }
 }
 
 @MainActor
 struct MarcoSpatialHoverCardModifier: ViewModifier {
   var cornerRadius: CGFloat = 14
-  var maxTilt: Double = 7.0
+  var maxTilt: Double = 7.5
   var liftScale: CGFloat = 1.055
   var liftY: CGFloat = -7
   var glowColor: Color? = nil
   var onHoverChanged: ((Bool) -> Void)? = nil
 
-  @State private var isHovered = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var isPointerInside = false
+  @State private var isScrollPaused = false
   @State private var pointerNorm: CGPoint = .zero
+
+  private var isHovered: Bool {
+    isPointerInside && !isScrollPaused
+  }
 
   private var clipShape: RoundedRectangle {
     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -2618,125 +2620,127 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
     )
   }
 
-  @ViewBuilder
   private var specularSheenOverlay: some View {
-    if isHovered {
-      ZStack {
+    ZStack {
+      if isHovered {
         // Glossy specular radial hotspot following pointer
         RadialGradient(
           colors: [
-            Color.white.opacity(0.24),
+            Color.white.opacity(0.25),
             Color.white.opacity(0.08),
             Color.clear,
           ],
           center: sheenCenter,
           startRadius: 8,
-          endRadius: 210
+          endRadius: 215
         )
+        .transition(.opacity)
 
-        // Diagonal crisp cinema sheen band shifting subtly with tilt
+        // Diagonal crisp cinema sheen band shifting fluidly with pointer tilt
         LinearGradient(
           stops: [
             .init(color: .clear, location: 0.0),
             .init(
-              color: Color.white.opacity(0.14),
-              location: max(CGFloat(0.18), min(CGFloat(0.76), CGFloat(0.45) + (pointerNorm.x - pointerNorm.y) * CGFloat(0.14)))
+              color: Color.white.opacity(0.15),
+              location: max(CGFloat(0.16), min(CGFloat(0.78), CGFloat(0.45) + (pointerNorm.x - pointerNorm.y) * CGFloat(0.16)))
             ),
             .init(color: .clear, location: 1.0),
           ],
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
-
-        // Luminous directional hairline rim
-        clipShape
-          .strokeBorder(
-            LinearGradient(
-              colors: [
-                Color.white.opacity(0.52),
-                Color.white.opacity(0.18),
-                Color.white.opacity(0.34),
-              ],
-              startPoint: sheenCenter,
-              endPoint: .bottomTrailing
-            ),
-            lineWidth: 1.15
-          )
+        .transition(.opacity)
       }
-      .clipShape(clipShape)
-      .allowsHitTesting(false)
-    } else {
-      clipShape
-        .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
-        .allowsHitTesting(false)
-    }
-  }
 
-  private func cancelHoverForScroll() {
-    guard isHovered else { return }
-    isHovered = false
-    pointerNorm = .zero
-    onHoverChanged?(false)
+      // Luminous directional hairline rim
+      clipShape
+        .strokeBorder(
+          LinearGradient(
+            colors: [
+              Color.white.opacity(isHovered ? 0.54 : 0.12),
+              Color.white.opacity(isHovered ? 0.18 : 0.05),
+              Color.white.opacity(isHovered ? 0.34 : 0.09),
+            ],
+            startPoint: isHovered ? sheenCenter : .topLeading,
+            endPoint: .bottomTrailing
+          ),
+          lineWidth: isHovered ? 1.15 : 0.78
+        )
+    }
+    .clipShape(clipShape)
+    .allowsHitTesting(false)
   }
 
   func body(content: Content) -> some View {
+    let activeTiltX = (!reduceMotion && isHovered) ? (-Double(pointerNorm.y) * maxTilt) : 0
+    let activeTiltY = (!reduceMotion && isHovered) ? (Double(pointerNorm.x) * maxTilt) : 0
+
     content
       .overlay {
         specularSheenOverlay
       }
       .overlay {
-        if isHovered {
+        if isPointerInside {
           MarcoActiveHoverMouseTracker(
             onNormalizedMove: { norm in
-              withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.86)) {
-                pointerNorm = norm
-              }
+              pointerNorm = norm
             },
-            onScrollCancel: {
-              cancelHoverForScroll()
+            onScrollStateChanged: { scrolling in
+              if scrolling {
+                if !isScrollPaused {
+                  isScrollPaused = true
+                  pointerNorm = .zero
+                  onHoverChanged?(false)
+                }
+              } else {
+                if isScrollPaused {
+                  isScrollPaused = false
+                  if isPointerInside {
+                    onHoverChanged?(true)
+                  }
+                }
+              }
             }
           )
         }
       }
-      .background {
-        if isHovered {
-          clipShape
-            .fill((glowColor ?? Color.black).opacity(0.26))
-            .shadow(
-              color: (glowColor ?? Color.black).opacity(0.46),
-              radius: 20,
-              x: -pointerNorm.x * 10,
-              y: 14 - pointerNorm.y * 6
-            )
-            .allowsHitTesting(false)
-            .transition(.opacity)
-        }
-      }
-      .modifier(
-        MarcoSpatialTiltEffect(
-          tiltXDegrees: isHovered ? (-Double(pointerNorm.y) * maxTilt) : 0,
-          tiltYDegrees: isHovered ? (Double(pointerNorm.x) * maxTilt) : 0
-        )
+      .rotation3DEffect(
+        .degrees(activeTiltX),
+        axis: (x: 1, y: 0, z: 0),
+        perspective: 0.65
+      )
+      .rotation3DEffect(
+        .degrees(activeTiltY),
+        axis: (x: 0, y: 1, z: 0),
+        perspective: 0.65
       )
       .scaleEffect(isHovered ? liftScale : 1.0)
       .offset(y: isHovered ? liftY : 0)
+      .shadow(
+        color: (glowColor ?? Color.black).opacity(isHovered ? 0.46 : 0.18),
+        radius: isHovered ? 20 : 7,
+        x: isHovered ? (-pointerNorm.x * 10) : 0,
+        y: isHovered ? (14 - pointerNorm.y * 6) : 4
+      )
       .zIndex(isHovered ? 20 : 0)
+      .animation(reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.78), value: isHovered)
+      .animation(reduceMotion ? nil : .interactiveSpring(response: 0.14, dampingFraction: 0.84), value: pointerNorm)
       .onHover { hovering in
         if hovering {
-          guard !MarcoScrollActivityMonitor.shared.isScrolling else { return }
-          if !isHovered {
-            withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.78)) {
-              isHovered = true
-            }
+          isPointerInside = true
+          let scrolling = MarcoScrollActivityMonitor.shared.isScrolling
+          isScrollPaused = scrolling
+          if !scrolling {
             onHoverChanged?(true)
           }
         } else {
-          guard isHovered else { return }
-          withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.80)) {
-            isHovered = false
-            pointerNorm = .zero
+          let wasActive = isHovered
+          isPointerInside = false
+          isScrollPaused = false
+          pointerNorm = .zero
+          if wasActive {
+            onHoverChanged?(false)
           }
-          onHoverChanged?(false)
         }
       }
   }
