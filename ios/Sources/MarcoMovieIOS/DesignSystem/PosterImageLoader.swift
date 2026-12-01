@@ -809,7 +809,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             let swiftPriority = Self.taskPriority(for: priority)
             let task = Task.detached(priority: swiftPriority) { [weak self] in
                 guard let self = self else { return }
-                let outcome = await self.priorityScheduler.run(priority: priority) { [weak self] in
+                let outcome: PipelineOutcome? = await self.priorityScheduler.run(priority: priority) { [weak self] () async -> PipelineOutcome? in
                     guard let self = self else { return nil }
                     return await self.resolveImagePipeline(
                         rawUrlString: rawTrimmed,

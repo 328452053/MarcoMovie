@@ -233,7 +233,7 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
         let suiteName = "com.pilipala.marcoMovie.v8test.\(name).\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         return IOSStorageManager(
-            baseDirectory: dir,
+            storageDirectory: dir,
             keychain: InMemoryKeychainStore(),
             defaults: defaults
         )
