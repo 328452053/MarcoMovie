@@ -901,7 +901,7 @@ private final class CuratedImaxArcStageView: UIView, CuratedSpatialStageView, UI
 
     // MARK: - Gestures & 120Hz Physics
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }
@@ -1587,7 +1587,7 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
 
     // MARK: - Page-Turn Gestures & 120Hz Physics
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }
@@ -2454,7 +2454,7 @@ private final class CuratedGoldChronicleStageView: UIView, CuratedSpatialStageVi
 
     // MARK: - Gestures & 120Hz Physics
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }
@@ -3471,7 +3471,7 @@ private final class CuratedRottenLightboxStageView: UIView, CuratedSpatialStageV
 
     // MARK: - Gestures & Actions
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === swipePanGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }
@@ -3896,7 +3896,7 @@ private final class CuratedVarietyTurntableStageView: UIView, CuratedSpatialStag
         if animated && !UIAccessibility.isReduceMotionEnabled {
             turntableStage.alpha = 0.0
             layoutTurntable()
-            UIView.animate(withDuration: 0.26, options: [.curveEaseOut]) {
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut]) {
                 self.turntableStage.alpha = 1.0
             }
         } else {
@@ -4068,7 +4068,7 @@ private final class CuratedVarietyTurntableStageView: UIView, CuratedSpatialStag
 
     // MARK: - Gestures & 120Hz Turntable Physics
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }

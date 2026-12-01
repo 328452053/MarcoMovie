@@ -1729,7 +1729,12 @@ public enum SubtitleDocumentCodec {
                 let parts = line.components(separatedBy: "-->")
                 if parts.count >= 2,
                    let start = parseTimestampMs(parts[0]),
-                   let end = parseTimestampMs(parts[1].components(separatedBy: .whitespaces).first ?? parts[1])
+                   let end = parseTimestampMs(
+                       parts[1]
+                           .trimmingCharacters(in: .whitespacesAndNewlines)
+                           .components(separatedBy: .whitespaces)
+                           .first ?? parts[1]
+                   )
                 {
                     idx += 1
                     var bodyLines: [String] = []
