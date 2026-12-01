@@ -25,6 +25,7 @@ struct MarcoDetailView: View {
   let target: MarcoAppStore.DetailNavigationTarget
 
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Namespace private var detailLineNamespace
   @State private var selectedLineIndex: Int = 0
   @State private var isDescending: Bool = false
@@ -37,6 +38,9 @@ struct MarcoDetailView: View {
   @State private var showBatchDownloadSheet: Bool = false
   @State private var showScrapeSheet: Bool = false
   @State private var primaryHovered = false
+  @State private var heroScrollY: CGFloat = 0
+  @State private var heroPointerNorm: CGPoint = .zero
+  @State private var titleEntranceProgress: CGFloat = 1.0
 
   private let episodeGroupSize: Int = 20
 
@@ -66,9 +70,24 @@ struct MarcoDetailView: View {
       let resolvedBackdrop = loaded.backdrop.isEmpty
         ? (fallback?.backdrop ?? "")
         : loaded.backdrop
+      let resolvedCleanBackdrop = loaded.cleanBackdrop.isEmpty
+        ? (fallback?.cleanBackdrop ?? "")
+        : loaded.cleanBackdrop
+      let resolvedClearLogoPath = loaded.clearLogoPath.isEmpty
+        ? (fallback?.clearLogoPath ?? "")
+        : loaded.clearLogoPath
+      let resolvedClearLogoUrl = loaded.clearLogoUrl.isEmpty
+        ? (fallback?.clearLogoUrl ?? "")
+        : loaded.clearLogoUrl
+      let resolvedClearLogoAspect = loaded.clearLogoAspect > 0
+        ? loaded.clearLogoAspect
+        : (fallback?.clearLogoAspect ?? 0)
       if loaded.title.isEmpty
         || loaded.poster.isEmpty
         || (loaded.backdrop.isEmpty && !resolvedBackdrop.isEmpty)
+        || (loaded.cleanBackdrop.isEmpty && !resolvedCleanBackdrop.isEmpty)
+        || (loaded.clearLogoPath.isEmpty && !resolvedClearLogoPath.isEmpty)
+        || (loaded.clearLogoUrl.isEmpty && !resolvedClearLogoUrl.isEmpty)
         || (loaded.description.isEmpty && !(fallback?.description.isEmpty ?? true)) {
         return MarcoVideo(
           id: loaded.id.isEmpty ? target.videoId : loaded.id,
@@ -88,7 +107,11 @@ struct MarcoDetailView: View {
           rtScore: loaded.rtScore ?? fallback?.rtScore,
           lines: loaded.lines,
           sourceWarnings: loaded.sourceWarnings,
-          badges: loaded.badges.isEmpty ? (fallback?.badges ?? []) : loaded.badges
+          badges: loaded.badges.isEmpty ? (fallback?.badges ?? []) : loaded.badges,
+          cleanBackdrop: resolvedCleanBackdrop,
+          clearLogoPath: resolvedClearLogoPath,
+          clearLogoUrl: resolvedClearLogoUrl,
+          clearLogoAspect: resolvedClearLogoAspect
         )
       }
       return loaded
@@ -207,6 +230,7 @@ struct MarcoDetailView: View {
           .animation(.easeOut(duration: 0.26), value: store.detailCast.count)
           .animation(.easeOut(duration: 0.26), value: effectiveVideo.lines.count)
         }
+        .coordinateSpace(name: "marcoDetailScroll")
       }
     }
     .ignoresSafeArea(.container, edges: .top)
@@ -215,12 +239,18 @@ struct MarcoDetailView: View {
       isDescending = store.settings.episodesDescending
       syncLineSelectionWithHistory()
       focusDetailAmbientPoster()
+      warmDetailHeroArtworkIfNeeded()
+      triggerTitleEntrance()
     }
     .onChange(of: target.id) { _, _ in
       selectedEpisodeGroupIndex = 0
       highlightedEpisodeOriginalIndex = nil
       isSynopsisExpanded = false
+      heroScrollY = 0
+      heroPointerNorm = .zero
       focusDetailAmbientPoster()
+      warmDetailHeroArtworkIfNeeded()
+      triggerTitleEntrance()
     }
     .onChange(of: store.detailPayload?.video.id) { _, _ in
       selectedEpisodeGroupIndex = 0
@@ -233,6 +263,9 @@ struct MarcoDetailView: View {
       }
     }
     .onChange(of: effectiveVideo.backdrop) { _, _ in
+      focusDetailAmbientPoster()
+    }
+    .onChange(of: effectiveVideo.cleanBackdrop) { _, _ in
       focusDetailAmbientPoster()
     }
     .onChange(of: selectedLineIndex) { _, _ in
@@ -257,37 +290,84 @@ struct MarcoDetailView: View {
     }
   }
 
+  private func triggerTitleEntrance() {
+    guard !reduceMotion else {
+      titleEntranceProgress = 1.0
+      return
+    }
+    titleEntranceProgress = 0.0
+    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+      titleEntranceProgress = 1.0
+    }
+  }
+
+  private func warmDetailHeroArtworkIfNeeded() {
+    let vid = effectiveVideo
+    guard !vid.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    if vid.cleanBackdrop.isEmpty || (vid.clearLogoPath.isEmpty && vid.clearLogoUrl.isEmpty) {
+      store.prefetchHeroArtwork(videos: [vid], activeIndex: 0)
+    }
+  }
+
   private func focusDetailAmbientPoster() {
     MarcoAmbientBackdropStore.shared.focusPoster(
       siteKey: effectiveSiteKey,
       videoId: effectiveVideo.id,
       title: effectiveVideo.title,
-      rawUrl: effectiveVideo.preferredLandscapeUrl
+      rawUrl: effectiveVideo.preferredHeroCleanBackdropUrl
     )
   }
 
-  // MARK: - Edge-to-Edge 610pt+ Full-Bleed Cinematic Detail Hero Stage (Apple TV+ / Infuse Lockup)
+  // MARK: - Edge-to-Edge 610pt+ Full-Bleed Cinematic Detail Hero Stage (3-Plane 120Hz Parallax + ClearLogo)
 
   private func fullBleedDetailHeroStage(heroHeight: CGFloat) -> some View {
     let displayVideo = effectiveVideo
     let history = effectiveHistory
     let isResolvingLines = store.isLoadingDetail && displayVideo.lines.isEmpty
 
+    let activeScrollY: CGFloat = reduceMotion ? 0 : heroScrollY
+    let positiveScrollY: CGFloat = max(0, activeScrollY)
+    let pullDownStretch: CGFloat = activeScrollY < 0
+      ? min(1.22, 1.08 + (-activeScrollY / 260.0) * 0.14)
+      : 1.08
+    let backdropScale: CGFloat = reduceMotion ? 1.0 : max(1.08, pullDownStretch)
+    let activePointer: CGPoint = reduceMotion ? .zero : heroPointerNorm
+    let pointerMag: CGFloat = reduceMotion ? 0 : min(1.0, hypot(activePointer.x, activePointer.y))
+    let focusProgress: CGFloat = reduceMotion ? 1.0 : min(1.0, max(0.0, titleEntranceProgress))
+    let centerScale: CGFloat = reduceMotion ? 1.0 : (0.90 + 0.10 * focusProgress)
+    let centerFloatY: CGFloat = reduceMotion ? 0 : ((1.0 - focusProgress) * 14.0)
+
+    let plane0OffsetX: CGFloat = reduceMotion ? 0 : (-activePointer.x * 6)
+    let plane0OffsetY: CGFloat = reduceMotion ? 0 : ((positiveScrollY * 0.34) - activePointer.y * 6)
+    let plane1OffsetY: CGFloat = reduceMotion ? 0 : (-(positiveScrollY * 0.14))
+    let plane2OffsetX: CGFloat = reduceMotion ? 0 : (activePointer.x * 12)
+    let plane2OffsetY: CGFloat = reduceMotion ? 0 : (-(positiveScrollY * 0.28) + centerFloatY + activePointer.y * 12)
+
     return ZStack(alignment: .bottomLeading) {
+      // Plane 0: Clean Textless 16:9 Backdrop with 1.08 -> 1.22 pull-down stretch, +0.34y slow sink, -6pt inverse pointer shift
       MarcoDetailHeroBackdropLayer(
-        posterUrl: displayVideo.preferredLandscapeUrl,
-        posterHeaders: displayVideo.backdrop.isEmpty ? displayVideo.posterHeaders : [:],
+        posterUrl: displayVideo.preferredHeroCleanBackdropUrl,
+        posterHeaders: displayVideo.cleanBackdrop.isEmpty && displayVideo.backdrop.isEmpty ? displayVideo.posterHeaders : [:],
         fallbackPortraitUrl: displayVideo.poster,
         title: displayVideo.title,
         year: displayVideo.year,
         videoId: displayVideo.id,
-        siteKey: effectiveSiteKey
+        siteKey: effectiveSiteKey,
+        backdropScale: backdropScale,
+        backdropOffsetX: plane0OffsetX,
+        backdropOffsetY: plane0OffsetY
       )
 
+      // Plane 1 (Mid-Ground -0.14y) + Plane 2 (Transparent PNG ClearLogo -0.28y, +12pt forward pointer, optical shadow)
       detailHeroMetadataColumn(
         video: displayVideo,
         history: history,
-        isResolvingLines: isResolvingLines
+        isResolvingLines: isResolvingLines,
+        plane1OffsetY: plane1OffsetY,
+        plane2OffsetX: plane2OffsetX,
+        plane2OffsetY: plane2OffsetY,
+        centerScale: centerScale,
+        pointerMagnitude: pointerMag
       )
       .frame(maxWidth: 780, alignment: .leading)
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
@@ -295,12 +375,46 @@ struct MarcoDetailView: View {
       .padding(.bottom, 46)
     }
     .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottomLeading)
+    .background {
+      GeometryReader { geo in
+        let minY = geo.frame(in: .named("marcoDetailScroll")).minY
+        let clampedScrollY = min(max(-minY, -220), heroHeight + 80)
+        let quantized = (clampedScrollY * 2).rounded() / 2
+        Color.clear
+          .onAppear {
+            if !reduceMotion && heroScrollY != quantized {
+              heroScrollY = quantized
+            }
+          }
+          .onChange(of: quantized) { _, next in
+            if !reduceMotion && heroScrollY != next {
+              heroScrollY = next
+            }
+          }
+      }
+      .allowsHitTesting(false)
+    }
+    .overlay {
+      MarcoHeroPointerTracker(
+        isEnabled: !reduceMotion,
+        onPointerMove: { pt in
+          withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.84)) {
+            heroPointerNorm = pt
+          }
+        }
+      )
+    }
   }
 
   private func detailHeroMetadataColumn(
     video: MarcoVideo,
     history: MarcoHistoryItem?,
-    isResolvingLines: Bool
+    isResolvingLines: Bool,
+    plane1OffsetY: CGFloat,
+    plane2OffsetX: CGFloat,
+    plane2OffsetY: CGFloat,
+    centerScale: CGFloat,
+    pointerMagnitude: CGFloat
   ) -> some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 8) {
@@ -335,46 +449,54 @@ struct MarcoDetailView: View {
           .transition(.opacity)
         }
       }
+      .offset(y: plane1OffsetY)
 
-      Text(video.title.isEmpty ? "未命名影片" : video.title)
-        .font(.system(size: 46, weight: .heavy))
-        .tracking(-0.8)
-        .foregroundStyle(.white)
-        .lineLimit(2)
-        .shadow(color: .black.opacity(0.64), radius: 18, y: 7)
-        .textSelection(.enabled)
-
-      metadataPillsRow(video: video)
-        .animation(.easeOut(duration: 0.24), value: payload != nil)
-
-      if !video.sourceWarnings.isEmpty {
-        VStack(alignment: .leading, spacing: 4) {
-          ForEach(Array(video.sourceWarnings.enumerated()), id: \.offset) { _, warn in
-            Label(warn, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption)
-              .foregroundStyle(Color.yellow)
-          }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-      }
-
-      if !video.actor.isEmpty {
-        Text("主演：\(video.actor)")
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Color.white.opacity(0.84))
-          .lineLimit(2)
-          .transition(.opacity)
-      }
-
-      detailSynopsisBlock(video: video)
-
-      detailHeroActionBar(
-        video: video,
-        history: history,
-        isResolvingLines: isResolvingLines
+      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms shared MarcoClearLogoCache hit from Home)
+      MarcoClearLogoTitleView(
+        title: video.title,
+        clearLogoPath: video.clearLogoPath,
+        clearLogoUrl: video.clearLogoUrl,
+        clearLogoAspect: video.clearLogoAspect,
+        pointerMagnitude: pointerMagnitude,
+        allowTextSelection: true
       )
+      .scaleEffect(centerScale, anchor: .leading)
+      .offset(x: plane2OffsetX, y: plane2OffsetY)
+
+      VStack(alignment: .leading, spacing: 14) {
+        metadataPillsRow(video: video)
+          .animation(.easeOut(duration: 0.24), value: payload != nil)
+
+        if !video.sourceWarnings.isEmpty {
+          VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(video.sourceWarnings.enumerated()), id: \.offset) { _, warn in
+              Label(warn, systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(Color.yellow)
+            }
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 7)
+          .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+
+        if !video.actor.isEmpty {
+          Text("主演：\(video.actor)")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.84))
+            .lineLimit(2)
+            .transition(.opacity)
+        }
+
+        detailSynopsisBlock(video: video)
+
+        detailHeroActionBar(
+          video: video,
+          history: history,
+          isResolvingLines: isResolvingLines
+        )
+      }
+      .offset(y: plane1OffsetY)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -1147,6 +1269,9 @@ private struct MarcoDetailHeroBackdropLayer: View {
   let year: String
   let videoId: String
   let siteKey: String
+  var backdropScale: CGFloat = 1.08
+  var backdropOffsetX: CGFloat = 0
+  var backdropOffsetY: CGFloat = 0
 
   @ObservedObject private var ambientStore = MarcoAmbientBackdropStore.shared
   @State private var hdBackdropReady: Bool
@@ -1159,7 +1284,10 @@ private struct MarcoDetailHeroBackdropLayer: View {
     title: String,
     year: String,
     videoId: String,
-    siteKey: String
+    siteKey: String,
+    backdropScale: CGFloat = 1.08,
+    backdropOffsetX: CGFloat = 0,
+    backdropOffsetY: CGFloat = 0
   ) {
     self.posterUrl = posterUrl
     self.posterHeaders = posterHeaders
@@ -1168,6 +1296,9 @@ private struct MarcoDetailHeroBackdropLayer: View {
     self.year = year
     self.videoId = videoId
     self.siteKey = siteKey
+    self.backdropScale = backdropScale
+    self.backdropOffsetX = backdropOffsetX
+    self.backdropOffsetY = backdropOffsetY
 
     let hasHotHdBackdrop = MarcoPosterImageCache.shared.cachedImageSync(
       rawUrl: posterUrl,
@@ -1235,7 +1366,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
         endPoint: .bottomTrailing
       )
 
-      // 2. Frame-0 instant softly-veiled poster wash (zero live blur) + asynchronous HD 1920px landscape crossfade
+      // 2. Frame-0 instant softly-veiled poster wash (zero live blur) + Plane 0 GPU parallax 1920px landscape crossfade
       ZStack {
         if !hdBackdropReady, let instantPoster = instantCachedPoster {
           Color.clear
@@ -1289,6 +1420,8 @@ private struct MarcoDetailHeroBackdropLayer: View {
           },
           decodeTier: .hero
         )
+        .scaleEffect(backdropScale)
+        .offset(x: backdropOffsetX, y: backdropOffsetY)
         .opacity(hdBackdropReady ? 1.0 : 0.0)
         .animation(.easeInOut(duration: 0.45), value: hdBackdropReady)
 
@@ -1325,6 +1458,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .clipped()
       .mask(softBottomFadeMask)
 
       // 3. Directional left-side cinema legibility scrim (also softly faded to clear at bottom)

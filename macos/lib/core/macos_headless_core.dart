@@ -44,6 +44,7 @@ import 'series_scraper.dart';
 import 'spider_gateway.dart';
 import 'spider_plugin_registry.dart';
 import 'storage_service.dart';
+import 'stylized_clearlogo_service.dart';
 import 'subscription_refresh_service.dart';
 import 'subtitle_layout.dart';
 import 'tmdb_service.dart';
@@ -321,7 +322,13 @@ class MacosHeadlessCoreBridge {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
     _syncTmdbRuntimeConfig();
+    _configureClearLogoCacheDir();
     unawaited(TmdbArtworkService.instance.loadCacheFromDisk());
+    unawaited(
+      StylizedClearLogoService.instance
+          .warmMemoryCacheFromDisk(maxEntries: 64)
+          .catchError((Object _) {}),
+    );
 
     if (bindChannel) {
       channel.setMethodCallHandler(_handleMethodCall);
@@ -333,6 +340,15 @@ class MacosHeadlessCoreBridge {
     _started = true;
 
     emitEvent('coreReady', const <String, dynamic>{'ready': true});
+  }
+
+  void _configureClearLogoCacheDir() {
+    try {
+      final dir = storage.dataDirectory;
+      if (dir.path.trim().isNotEmpty) {
+        StylizedClearLogoService.instance.configureCacheDirectory(dir);
+      }
+    } catch (_) {}
   }
 
   void _syncTmdbRuntimeConfig() {
@@ -692,6 +708,8 @@ class MacosHeadlessCoreBridge {
         return _rpcResolvePoster(args);
       case 'resolveHeroBackdrop':
         return _rpcResolveHeroBackdrop(args);
+      case 'prefetchHeroArtwork':
+        return _rpcPrefetchHeroArtwork(args);
       case 'fetchEpisodeMetadata':
         return _rpcFetchEpisodeMetadata(args);
       case 'searchScrapeCandidates':
@@ -860,10 +878,16 @@ class MacosHeadlessCoreBridge {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
     _syncTmdbRuntimeConfig();
+    _configureClearLogoCacheDir();
     try {
       await TmdbArtworkService.instance
           .loadCacheFromDisk()
           .timeout(const Duration(milliseconds: 400), onTimeout: () {});
+    } catch (_) {}
+    try {
+      await StylizedClearLogoService.instance
+          .warmMemoryCacheFromDisk(maxEntries: 64)
+          .timeout(const Duration(milliseconds: 200), onTimeout: () {});
     } catch (_) {}
     return _buildAppSnapshot();
   }
@@ -1838,6 +1862,196 @@ class MacosHeadlessCoreBridge {
     }());
   }
 
+  void _emitHeroArtworkEvent({
+    required String siteKey,
+    required String videoId,
+    required String title,
+    required StylizedHeroArtwork artwork,
+  }) {
+    if (_disposed) return;
+    if (!artwork.hasCleanBackdrop && !artwork.hasClearLogo) return;
+    emitEvent('heroArtworkUpdated', <String, dynamic>{
+      'siteKey': siteKey,
+      'videoId': videoId,
+      'title': title,
+      'cleanBackdrop': artwork.cleanBackdropUrl,
+      'cleanBackdropHeaders': artwork.cleanBackdropHeaders,
+      'clearLogoPath': artwork.clearLogoDiskPath,
+      'clearLogoUrl': artwork.clearLogoUrl,
+      'clearLogoAspect': artwork.clearLogoAspectRatio,
+    });
+  }
+
+  void _resolveHeroArtworkNonBlocking({
+    required String siteKey,
+    required String videoId,
+    required String title,
+    required String year,
+    required bool preferTv,
+    required bool isPrivate,
+  }) {
+    if (_disposed || isPrivate) return;
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) return;
+
+    var lastSignature = '';
+    void emitIfImproved(StylizedHeroArtwork art) {
+      if (_disposed) return;
+      if (!art.hasCleanBackdrop && !art.hasClearLogo) return;
+      final sig =
+          '${art.cleanBackdropUrl}|${art.clearLogoDiskPath}|${art.clearLogoUrl}';
+      if (sig == lastSignature) return;
+      lastSignature = sig;
+      _emitHeroArtworkEvent(
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        artwork: art,
+      );
+    }
+
+    unawaited(() async {
+      try {
+        final resolved = await StylizedClearLogoService.instance
+            .resolveHeroArtwork(
+              title: cleanTitle,
+              year: year.trim(),
+              preferTv: preferTv,
+              isPrivate: isPrivate,
+              tmdbConfig: TmdbArtworkService.currentConfig,
+              onPartialUpdate: emitIfImproved,
+            );
+        if (resolved != null) {
+          emitIfImproved(resolved);
+        }
+      } catch (_) {}
+    }());
+  }
+
+  void _scheduleHeroArtworkForVideos(
+    List<CmsVideo> videos, {
+    CmsSite? site,
+    String? siteKey,
+    int maxItems = 6,
+  }) {
+    if (_disposed || videos.isEmpty || maxItems <= 0) return;
+    final effectiveSiteKey = (siteKey ?? site?.key ?? '').trim();
+    final isPrivate = (site?.isEffectivelyPrivate ?? false) ||
+        (effectiveSiteKey.isNotEmpty && _isSitePrivate(effectiveSiteKey));
+    if (isPrivate) return;
+
+    final seen = <String>{};
+    var count = 0;
+    for (final v in videos) {
+      if (count >= maxItems) break;
+      final cleanTitle = v.title.trim();
+      if (cleanTitle.isEmpty) continue;
+      final dedup = '${v.id.trim()}|$cleanTitle';
+      if (!seen.add(dedup)) continue;
+      count++;
+      final preferTv = TmdbArtworkService.inferPreferTv(
+        v.title,
+        v.remarks,
+        v.tag,
+      );
+      _resolveHeroArtworkNonBlocking(
+        siteKey: effectiveSiteKey,
+        videoId: v.id,
+        title: v.title,
+        year: v.year,
+        preferTv: preferTv,
+        isPrivate: false,
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> _rpcPrefetchHeroArtwork(
+    Map<String, dynamic> args,
+  ) async {
+    final rawItems = args['items'];
+    if (rawItems is! List || rawItems.isEmpty) {
+      return const <String, dynamic>{'queued': 0, 'activeIndex': 0};
+    }
+    final activeIndex = _int(args, 'activeIndex', 0);
+    final parsed = <({
+      String siteKey,
+      String videoId,
+      String title,
+      String year,
+      bool preferTv,
+      bool isPrivate,
+    })>[];
+    for (final entry in rawItems) {
+      if (entry is! Map) continue;
+      final m = _normalizeMap(entry);
+      final title = _str(m, 'title').trim();
+      if (title.isEmpty) continue;
+      final siteKey = _str(m, 'siteKey').trim();
+      final videoId = _str(m, 'videoId').trim();
+      final year = _str(m, 'year').trim();
+      final preferTv = m.containsKey('preferTv') && m['preferTv'] != null
+          ? _bool(m, 'preferTv', false)
+          : TmdbArtworkService.inferPreferTv(
+              title,
+              _str(m, 'remarks'),
+              _str(m, 'tag'),
+            );
+      final isPrivate = siteKey.isNotEmpty && _isSitePrivate(siteKey);
+      parsed.add((
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        year: year,
+        preferTv: preferTv,
+        isPrivate: isPrivate,
+      ));
+    }
+    if (parsed.isEmpty) {
+      return const <String, dynamic>{'queued': 0, 'activeIndex': 0};
+    }
+    final safeIndex = activeIndex.clamp(0, parsed.length - 1);
+
+    var queued = 0;
+    for (final offset in const <int>[0, 1, 2]) {
+      final idx = safeIndex + offset;
+      if (idx < 0 || idx >= parsed.length) continue;
+      final item = parsed[idx];
+      if (item.isPrivate) continue;
+      queued++;
+      _resolveHeroArtworkNonBlocking(
+        siteKey: item.siteKey,
+        videoId: item.videoId,
+        title: item.title,
+        year: item.year,
+        preferTv: item.preferTv,
+        isPrivate: false,
+      );
+    }
+
+    final neighborTuples = <({String title, String year, bool preferTv})>[
+      for (final item in parsed)
+        if (!item.isPrivate)
+          (title: item.title, year: item.year, preferTv: item.preferTv),
+    ];
+    if (neighborTuples.isNotEmpty) {
+      final nonPrivateActiveIdx = parsed
+              .take(safeIndex + 1)
+              .where((e) => !e.isPrivate)
+              .length -
+          1;
+      StylizedClearLogoService.instance.prefetchNeighbors(
+        neighborTuples,
+        nonPrivateActiveIdx.clamp(0, neighborTuples.length - 1),
+        tmdbConfig: TmdbArtworkService.currentConfig,
+      );
+    }
+
+    return <String, dynamic>{
+      'queued': queued,
+      'activeIndex': safeIndex,
+    };
+  }
+
   Future<Map<String, dynamic>> _rpcFetchHome(Map<String, dynamic> args) async {
     final requestedKey = _str(args, 'siteKey').trim();
     final forceRefresh = _bool(args, 'forceRefresh', false);
@@ -1867,6 +2081,10 @@ class MacosHeadlessCoreBridge {
           'fromCache': true,
         };
         _scheduleTmdbEnrichmentForVideos(cached.listing.videos, site: site);
+        _scheduleHeroArtworkForVideos(
+          cached.listing.videos.take(6).toList(growable: false),
+          site: site,
+        );
         return payload;
       }
     }
@@ -1880,6 +2098,10 @@ class MacosHeadlessCoreBridge {
       'fromCache': false,
     };
     _scheduleTmdbEnrichmentForVideos(listing.videos, site: site);
+    _scheduleHeroArtworkForVideos(
+      listing.videos.take(6).toList(growable: false),
+      site: site,
+    );
     return payload;
   }
 
@@ -1938,8 +2160,12 @@ class MacosHeadlessCoreBridge {
     );
     final modules = <Map<String, dynamic>>[];
     final curatedFlat = <CmsVideo>[];
+    final curatedLeads = <CmsVideo>[];
     for (var i = 0; i < specs.length; i++) {
       final spec = specs[i];
+      if (lists[i].isNotEmpty) {
+        curatedLeads.add(lists[i].first);
+      }
       final videos = <Map<String, dynamic>>[];
       for (final v in lists[i]) {
         curatedFlat.add(v);
@@ -1962,6 +2188,11 @@ class MacosHeadlessCoreBridge {
     _scheduleTmdbEnrichmentForVideos(
       curatedFlat,
       siteKey: CuratedDiscoveryService.sentinelSiteKey,
+    );
+    _scheduleHeroArtworkForVideos(
+      curatedLeads,
+      siteKey: CuratedDiscoveryService.sentinelSiteKey,
+      maxItems: curatedLeads.length,
     );
     return <String, dynamic>{'modules': modules};
   }
@@ -2353,6 +2584,7 @@ class MacosHeadlessCoreBridge {
       List<Map<String, dynamic>>? episodesPayload;
       List<String>? stillsPayload;
       TmdbArtworkMatch? tmdbMatch;
+      StylizedHeroArtwork? heroArtwork;
       var emittedPreliminary = false;
       var emittedPrelimBackdrop = '';
       var emittedPrelimLandscape = '';
@@ -2394,6 +2626,47 @@ class MacosHeadlessCoreBridge {
       }
 
       await Future.wait<void>([
+        if (!site.isEffectivelyPrivate && title.isNotEmpty)
+          () async {
+            try {
+              final preferTv = TmdbArtworkService.inferPreferTv(
+                title,
+                video.remarks,
+                video.tag,
+              );
+              var lastHeroSig = '';
+              void emitHeroPartial(StylizedHeroArtwork art) {
+                if (isCancelled()) return;
+                if (!art.hasCleanBackdrop && !art.hasClearLogo) return;
+                heroArtwork = art;
+                final sig =
+                    '${art.cleanBackdropUrl}|${art.clearLogoDiskPath}|${art.clearLogoUrl}';
+                if (sig == lastHeroSig) return;
+                lastHeroSig = sig;
+                _emitHeroArtworkEvent(
+                  siteKey: site.key,
+                  videoId: video.id,
+                  title: video.title,
+                  artwork: art,
+                );
+              }
+
+              final resolved = await StylizedClearLogoService.instance
+                  .resolveHeroArtwork(
+                    title: title,
+                    year: year,
+                    preferTv: preferTv,
+                    isPrivate: site.isEffectivelyPrivate,
+                    tmdbConfig: TmdbArtworkService.currentConfig,
+                    onPartialUpdate: emitHeroPartial,
+                  )
+                  .timeout(const Duration(seconds: 5));
+              if (!isCancelled() && resolved != null) {
+                heroArtwork = resolved;
+                emitHeroPartial(resolved);
+              }
+            } catch (_) {}
+          }(),
         if (title.isNotEmpty && TmdbArtworkService.currentConfig.isConfigured)
           () async {
             try {
@@ -2537,6 +2810,30 @@ class MacosHeadlessCoreBridge {
           if (applyTmdbFields(tm, payload)) {
             hasUpdate = true;
           }
+        }
+      }
+      if (heroArtwork != null) {
+        final art = heroArtwork!;
+        if (art.hasCleanBackdrop) {
+          payload['cleanBackdrop'] = art.cleanBackdropUrl;
+          if (art.cleanBackdropHeaders.isNotEmpty) {
+            payload['cleanBackdropHeaders'] = art.cleanBackdropHeaders;
+          }
+          if ((payload['backdrop'] ?? '').toString().isEmpty) {
+            payload['backdrop'] = art.cleanBackdropUrl;
+          }
+          hasUpdate = true;
+        }
+        if (art.clearLogoDiskPath.isNotEmpty) {
+          payload['clearLogoPath'] = art.clearLogoDiskPath;
+          hasUpdate = true;
+        }
+        if (art.clearLogoUrl.isNotEmpty) {
+          payload['clearLogoUrl'] = art.clearLogoUrl;
+          hasUpdate = true;
+        }
+        if (art.clearLogoAspectRatio > 0) {
+          payload['clearLogoAspect'] = art.clearLogoAspectRatio;
         }
       }
       if (castPayload != null && castPayload!.isNotEmpty) {
@@ -5777,6 +6074,11 @@ class MacosHeadlessCoreBridge {
       try {
         await TmdbArtworkService.instance.clearCache();
       } catch (_) {}
+      try {
+        await StylizedClearLogoService.instance.clearCache(
+          deleteDiskFiles: true,
+        );
+      } catch (_) {}
       for (final sub in const [
         'marco_native_poster_v1',
         'marco_poster_cache_v6',
@@ -6434,6 +6736,7 @@ class MacosHeadlessCoreBridge {
         .map((b) => b.label)
         .toList(growable: false);
 
+    final isPrivateSite = site?.isEffectivelyPrivate ?? false;
     TmdbArtworkMatch? cachedTmdb;
     if (TmdbArtworkService.currentConfig.isConfigured &&
         v.title.trim().isNotEmpty) {
@@ -6443,12 +6746,25 @@ class MacosHeadlessCoreBridge {
         preferTv: TmdbArtworkService.inferPreferTv(v.title, v.remarks, v.tag),
       );
     }
+    StylizedHeroArtwork? heroCached;
+    if (!isPrivateSite && v.title.trim().isNotEmpty) {
+      heroCached = StylizedClearLogoService.instance.peekCached(
+        title: v.title,
+        year: v.year,
+      );
+    }
     final effectivePoster = _isMissingOrPlaceholderPoster(v.poster) &&
             cachedTmdb != null &&
             cachedTmdb.posterUrl.isNotEmpty
         ? cachedTmdb.posterUrl
         : v.poster;
-    final effectiveBackdrop = cachedTmdb?.effectiveLandscapeUrl ?? '';
+    final cleanBackdrop = heroCached?.cleanBackdropUrl ?? '';
+    final tmdbBackdrop = cachedTmdb?.effectiveLandscapeUrl ?? '';
+    final effectiveBackdrop = tmdbBackdrop.isNotEmpty
+        ? tmdbBackdrop
+        : (heroCached != null && heroCached.hasCleanBackdrop
+            ? heroCached.cleanBackdropUrl
+            : '');
 
     return <String, dynamic>{
       'id': v.id,
@@ -6457,6 +6773,10 @@ class MacosHeadlessCoreBridge {
       'title': v.title,
       'poster': effectivePoster,
       'backdrop': effectiveBackdrop,
+      'cleanBackdrop': cleanBackdrop,
+      'clearLogoPath': heroCached?.clearLogoDiskPath ?? '',
+      'clearLogoUrl': heroCached?.clearLogoUrl ?? '',
+      'clearLogoAspect': heroCached?.clearLogoAspectRatio ?? 0.0,
       'posterHeaders': posterHeaders,
       'remarks': v.remarks,
       'year': v.year,

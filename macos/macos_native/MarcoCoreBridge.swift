@@ -585,7 +585,7 @@ final class MarcoPosterImageCache {
     return nil
   }
 
-  private nonisolated static let imageSession: URLSession = {
+  nonisolated static let imageSession: URLSession = {
     let config = URLSessionConfiguration.default
     config.httpMaximumConnectionsPerHost = 12
     config.timeoutIntervalForRequest = 10
@@ -1485,10 +1485,11 @@ final class MarcoPosterImageCache {
     return result
   }
 
-  /// Pre-warms newly resolved TMDB HD poster and 16:9 backdrop URLs into memory LRU and disk cache.
+  /// Pre-warms newly resolved TMDB / clean HD poster and 16:9 backdrop URLs into memory LRU and disk cache.
   func prewarmTmdbArtwork(
     posterUrl: String,
     backdropUrl: String,
+    backdropHeaders: [String: String] = [:],
     title: String = "",
     year: String = "",
     videoId: String = "",
@@ -1543,7 +1544,7 @@ final class MarcoPosterImageCache {
       if !alreadyWarm {
         Task(priority: .userInitiated) { @MainActor [weak self] in
           guard let self = self,
-                let req = self.sanitizeAndUpgradeRequest(rawUrl: cleanBackdrop, extraHeaders: [:]) else {
+                let req = self.sanitizeAndUpgradeRequest(rawUrl: cleanBackdrop, extraHeaders: backdropHeaders) else {
             return
           }
           let diskKey = backdropSlot.isEmpty ? backdropNorm : backdropSlot
@@ -1595,6 +1596,207 @@ final class MarcoPosterImageCache {
         }
       }
     }
+  }
+}
+
+// MARK: - 0ms Shared Transparent PNG ClearLogo Cache (160-Entry Strong O(1) LRU)
+
+private struct MarcoDecodedClearLogoPayload: @unchecked Sendable {
+  let cgImage: CGImage
+  let width: Int
+  let height: Int
+}
+
+@MainActor
+final class MarcoClearLogoCache {
+  static let shared = MarcoClearLogoCache()
+  static let memoryCacheCapacity = 160
+
+  private let memoryLRU = MarcoStrongLRUCache<String, NSImage>(capacity: 160)
+  private var inflight: [String: Task<NSImage?, Never>] = [:]
+
+  private init() {}
+
+  private func lookupKeys(diskPath: String, urlString: String, title: String) -> [String] {
+    var keys: [String] = []
+    let cleanPath = diskPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !cleanPath.isEmpty {
+      keys.append("path|\(cleanPath)")
+    }
+    if !cleanUrl.isEmpty {
+      keys.append("url|\(cleanUrl)")
+    }
+    if !cleanTitle.isEmpty {
+      keys.append("title|\(cleanTitle)")
+    }
+    return keys
+  }
+
+  private func storeInLRU(_ image: NSImage, diskPath: String, urlString: String, title: String) {
+    for key in lookupKeys(diskPath: diskPath, urlString: urlString, title: title) {
+      memoryLRU.set(image, forKey: key)
+    }
+  }
+
+  /// Synchronous O(1) memory LRU lookup with instant local trimmed PNG disk hit for 0ms Home -> Detail sharing.
+  func cachedImageSync(
+    diskPath: String,
+    urlString: String,
+    title: String = ""
+  ) -> NSImage? {
+    for key in lookupKeys(diskPath: diskPath, urlString: urlString, title: title) {
+      if let hit = memoryLRU.get(key) {
+        return hit
+      }
+    }
+    let cleanPath = diskPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanPath.isEmpty,
+       FileManager.default.fileExists(atPath: cleanPath),
+       let img = NSImage(contentsOfFile: cleanPath),
+       img.size.width > 1,
+       img.size.height > 1 {
+      storeInLRU(img, diskPath: cleanPath, urlString: urlString, title: title)
+      return img
+    }
+    return nil
+  }
+
+  private nonisolated static func hasPngSignature(_ data: Data) -> Bool {
+    guard data.count >= 33 else { return false }
+    let bytes = [UInt8](data.prefix(8))
+    return bytes[0] == 137
+      && bytes[1] == 80
+      && bytes[2] == 78
+      && bytes[3] == 71
+      && bytes[4] == 13
+      && bytes[5] == 10
+      && bytes[6] == 26
+      && bytes[7] == 10
+  }
+
+  private nonisolated static func decodeClearLogoPng(_ data: Data) -> MarcoDecodedClearLogoPayload? {
+    guard hasPngSignature(data) else { return nil }
+    let opts: [CFString: Any] = [
+      kCGImageSourceShouldCache: true,
+      kCGImageSourceShouldCacheImmediately: true,
+    ]
+    guard let src = CGImageSourceCreateWithData(data as CFData, opts as CFDictionary),
+          let cg = CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary),
+          cg.width >= 24,
+          cg.height >= 10 else {
+      return nil
+    }
+    return MarcoDecodedClearLogoPayload(cgImage: cg, width: cg.width, height: cg.height)
+  }
+
+  private nonisolated static func loadFromDiskOrNetwork(
+    diskPath: String,
+    urlString: String
+  ) async -> MarcoDecodedClearLogoPayload? {
+    if !diskPath.isEmpty, FileManager.default.fileExists(atPath: diskPath) {
+      if let data = try? Data(contentsOf: URL(fileURLWithPath: diskPath), options: .mappedIfSafe),
+         let decoded = decodeClearLogoPng(data) {
+        return decoded
+      }
+    }
+    guard !urlString.isEmpty,
+          let url = URL(string: urlString),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" else {
+      return nil
+    }
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 8
+    req.setValue("image/png,image/*;q=0.8", forHTTPHeaderField: "Accept")
+    req.setValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+      forHTTPHeaderField: "User-Agent"
+    )
+    do {
+      let (data, response) = try await MarcoPosterImageCache.imageSession.data(for: req)
+      guard let http = response as? HTTPURLResponse,
+            (200..<300).contains(http.statusCode) else {
+        return nil
+      }
+      return decodeClearLogoPng(data)
+    } catch {
+      return nil
+    }
+  }
+
+  /// Loads trimmed PNG ClearLogo off the main thread from local disk path or HTTP/2 session and caches in memory LRU.
+  func load(
+    diskPath: String,
+    urlString: String,
+    title: String = ""
+  ) async -> NSImage? {
+    let cleanPath = diskPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    for key in lookupKeys(diskPath: cleanPath, urlString: cleanUrl, title: cleanTitle) {
+      if let hit = memoryLRU.get(key) {
+        return hit
+      }
+    }
+
+    let dedupKey: String
+    if !cleanPath.isEmpty {
+      dedupKey = "path|\(cleanPath)"
+    } else if !cleanUrl.isEmpty {
+      dedupKey = "url|\(cleanUrl)"
+    } else {
+      return nil
+    }
+
+    if let running = inflight[dedupKey] {
+      return await running.value
+    }
+
+    let task = Task<NSImage?, Never> { @MainActor [weak self] in
+      let decoded = await Task.detached(priority: .userInitiated) {
+        await MarcoClearLogoCache.loadFromDiskOrNetwork(
+          diskPath: cleanPath,
+          urlString: cleanUrl
+        )
+      }.value
+      guard !Task.isCancelled, let payload = decoded else { return nil }
+      let img = NSImage(
+        cgImage: payload.cgImage,
+        size: NSSize(width: payload.width, height: payload.height)
+      )
+      self?.storeInLRU(img, diskPath: cleanPath, urlString: cleanUrl, title: cleanTitle)
+      return img
+    }
+
+    inflight[dedupKey] = task
+    let result = await task.value
+    inflight[dedupKey] = nil
+    return result
+  }
+
+  func prewarm(diskPath: String, urlString: String, title: String = "") {
+    let cleanPath = diskPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanUrl = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanPath.isEmpty || !cleanUrl.isEmpty else { return }
+    for key in lookupKeys(diskPath: cleanPath, urlString: cleanUrl, title: title) {
+      if memoryLRU.get(key) != nil {
+        return
+      }
+    }
+    Task(priority: .userInitiated) { @MainActor [weak self] in
+      _ = await self?.load(diskPath: cleanPath, urlString: cleanUrl, title: title)
+    }
+  }
+
+  func clear() {
+    memoryLRU.removeAll()
+    for task in inflight.values {
+      task.cancel()
+    }
+    inflight.removeAll()
   }
 }
 
@@ -2772,6 +2974,8 @@ final class MarcoAppStore: ObservableObject {
       }
     case "tmdbPostersUpdated":
       applyTmdbPosterUpdates(payload)
+    case "heroArtworkUpdated":
+      applyHeroArtworkUpdate(payload)
     case "downloadsUpdated":
       if let raw = payload["downloads"],
          JSONSerialization.isValidJSONObject(raw),
@@ -2908,20 +3112,40 @@ final class MarcoAppStore: ObservableObject {
       let evLandscapePoster = ((payload["landscapePoster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let evBackdropRaw = ((payload["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let bestLandscape = !evLandscapePoster.isEmpty ? evLandscapePoster : evBackdropRaw
+      let evCleanBackdrop = ((payload["cleanBackdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evCleanBackdropHeaders = (payload["cleanBackdropHeaders"] as? [String: String]) ?? [:]
+      let evClearLogoPath = ((payload["clearLogoPath"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evClearLogoUrl = ((payload["clearLogoUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evClearLogoAspectRaw = (payload["clearLogoAspect"] as? NSNumber)?.doubleValue ?? 0
+      let evClearLogoAspect: Double? = (evClearLogoAspectRaw.isFinite && evClearLogoAspectRaw > 0) ? evClearLogoAspectRaw : nil
       let evOverview = ((payload["overview"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if !evPoster.isEmpty || !bestLandscape.isEmpty || !evOverview.isEmpty {
+      if !evPoster.isEmpty || !bestLandscape.isEmpty || !evCleanBackdrop.isEmpty || !evClearLogoPath.isEmpty || !evClearLogoUrl.isEmpty || !evOverview.isEmpty {
         if let cur = detailPayload {
           let nextPoster: String? = !evPoster.isEmpty
             ? evPoster
             : (cur.video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !bestLandscape.isEmpty ? bestLandscape : nil)
           let nextBackdrop: String? = (!bestLandscape.isEmpty && bestLandscape != cur.video.backdrop) ? bestLandscape : nil
+          let nextCleanBackdrop: String? = (!evCleanBackdrop.isEmpty && evCleanBackdrop != cur.video.cleanBackdrop) ? evCleanBackdrop : nil
+          let nextClearLogoPath: String? = (!evClearLogoPath.isEmpty && evClearLogoPath != cur.video.clearLogoPath) ? evClearLogoPath : nil
+          let nextClearLogoUrl: String? = (!evClearLogoUrl.isEmpty && evClearLogoUrl != cur.video.clearLogoUrl) ? evClearLogoUrl : nil
+          let nextClearLogoAspect: Double? = (evClearLogoAspect != nil && evClearLogoAspect != cur.video.clearLogoAspect) ? evClearLogoAspect : nil
           let nextDesc: String? = (!evOverview.isEmpty && (cur.video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || evOverview.count > cur.video.description.count))
             ? evOverview
             : nil
-          if (nextPoster != nil && nextPoster != cur.video.poster) || nextBackdrop != nil || nextDesc != nil {
+          if (nextPoster != nil && nextPoster != cur.video.poster)
+              || nextBackdrop != nil
+              || nextCleanBackdrop != nil
+              || nextClearLogoPath != nil
+              || nextClearLogoUrl != nil
+              || nextClearLogoAspect != nil
+              || nextDesc != nil {
             let upgradedVideo = cur.video.replacingArtwork(
               poster: nextPoster,
               backdrop: nextBackdrop,
+              cleanBackdrop: nextCleanBackdrop,
+              clearLogoPath: nextClearLogoPath,
+              clearLogoUrl: nextClearLogoUrl,
+              clearLogoAspect: nextClearLogoAspect,
               description: nextDesc
             )
             detailPayload = MarcoDetailPayload(
@@ -2942,32 +3166,56 @@ final class MarcoAppStore: ObservableObject {
             ? evPoster
             : (seed.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !bestLandscape.isEmpty ? bestLandscape : nil)
           let nextBackdrop: String? = (!bestLandscape.isEmpty && bestLandscape != seed.backdrop) ? bestLandscape : nil
+          let nextCleanBackdrop: String? = (!evCleanBackdrop.isEmpty && evCleanBackdrop != seed.cleanBackdrop) ? evCleanBackdrop : nil
+          let nextClearLogoPath: String? = (!evClearLogoPath.isEmpty && evClearLogoPath != seed.clearLogoPath) ? evClearLogoPath : nil
+          let nextClearLogoUrl: String? = (!evClearLogoUrl.isEmpty && evClearLogoUrl != seed.clearLogoUrl) ? evClearLogoUrl : nil
+          let nextClearLogoAspect: Double? = (evClearLogoAspect != nil && evClearLogoAspect != seed.clearLogoAspect) ? evClearLogoAspect : nil
           let nextDesc: String? = (!evOverview.isEmpty && seed.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             ? evOverview
             : nil
-          if (nextPoster != nil && nextPoster != seed.poster) || nextBackdrop != nil || nextDesc != nil {
+          if (nextPoster != nil && nextPoster != seed.poster)
+              || nextBackdrop != nil
+              || nextCleanBackdrop != nil
+              || nextClearLogoPath != nil
+              || nextClearLogoUrl != nil
+              || nextClearLogoAspect != nil
+              || nextDesc != nil {
             detailSeedVideo = seed.replacingArtwork(
               poster: nextPoster,
               backdrop: nextBackdrop,
+              cleanBackdrop: nextCleanBackdrop,
+              clearLogoPath: nextClearLogoPath,
+              clearLogoUrl: nextClearLogoUrl,
+              clearLogoAspect: nextClearLogoAspect,
               description: nextDesc
             )
           }
         }
-        if !evPoster.isEmpty || !bestLandscape.isEmpty {
+        let resolvedDetailTitle = currentTitle.isEmpty ? evTitle : currentTitle
+        if !evClearLogoPath.isEmpty || !evClearLogoUrl.isEmpty {
+          MarcoClearLogoCache.shared.prewarm(
+            diskPath: evClearLogoPath,
+            urlString: evClearLogoUrl,
+            title: resolvedDetailTitle
+          )
+        }
+        let prewarmBackdrop = !evCleanBackdrop.isEmpty ? evCleanBackdrop : bestLandscape
+        if !evPoster.isEmpty || !prewarmBackdrop.isEmpty {
           MarcoPosterImageCache.shared.prewarmTmdbArtwork(
             posterUrl: evPoster,
-            backdropUrl: bestLandscape,
-            title: currentTitle.isEmpty ? evTitle : currentTitle,
+            backdropUrl: prewarmBackdrop,
+            backdropHeaders: !evCleanBackdrop.isEmpty ? evCleanBackdropHeaders : [:],
+            title: resolvedDetailTitle,
             year: detailPayload?.video.year ?? detailSeedVideo?.year ?? "",
             videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
             siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey
           )
-          let ambientUrl = !bestLandscape.isEmpty ? bestLandscape : evPoster
+          let ambientUrl = !prewarmBackdrop.isEmpty ? prewarmBackdrop : evPoster
           if !ambientUrl.isEmpty {
             MarcoAmbientBackdropStore.shared.focusPoster(
               siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey,
               videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
-              title: currentTitle.isEmpty ? evTitle : currentTitle,
+              title: resolvedDetailTitle,
               rawUrl: ambientUrl
             )
           }
@@ -3136,6 +3384,153 @@ final class MarcoAppStore: ObservableObject {
         year: year,
         videoId: hit.videoId,
         siteKey: hit.siteKey
+      )
+    }
+  }
+
+  private func applyHeroArtworkUpdate(_ payload: [String: Any]) {
+    let siteKey = ((payload["siteKey"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let videoId = ((payload["videoId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawTitle = ((payload["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let titleKey = rawTitle.lowercased()
+    let cleanBackdrop = ((payload["cleanBackdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanBackdropHeaders = (payload["cleanBackdropHeaders"] as? [String: String]) ?? [:]
+    let clearLogoPath = ((payload["clearLogoPath"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let clearLogoUrl = ((payload["clearLogoUrl"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawAspect = (payload["clearLogoAspect"] as? NSNumber)?.doubleValue ?? 0
+    let clearLogoAspect: Double = (rawAspect.isFinite && rawAspect > 0) ? rawAspect : 0
+
+    guard !cleanBackdrop.isEmpty || !clearLogoPath.isEmpty || !clearLogoUrl.isEmpty else { return }
+
+    var matchedYear = ""
+
+    func matches(_ video: MarcoVideo) -> Bool {
+      if !videoId.isEmpty && video.id == videoId {
+        if siteKey.isEmpty || video.siteKey.isEmpty || video.siteKey == siteKey {
+          return true
+        }
+      }
+      if !titleKey.isEmpty && video.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == titleKey {
+        if siteKey.isEmpty || video.siteKey.isEmpty || video.siteKey == siteKey {
+          return true
+        }
+      }
+      return false
+    }
+
+    func upgradeVideo(_ video: MarcoVideo) -> (MarcoVideo, Bool) {
+      guard matches(video) else { return (video, false) }
+      if matchedYear.isEmpty && !video.year.isEmpty {
+        matchedYear = video.year
+      }
+      let nextCleanBackdrop: String? = (!cleanBackdrop.isEmpty && cleanBackdrop != video.cleanBackdrop) ? cleanBackdrop : nil
+      let nextBackdrop: String? = (video.backdrop.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !cleanBackdrop.isEmpty) ? cleanBackdrop : nil
+      let nextLogoPath: String? = (!clearLogoPath.isEmpty && clearLogoPath != video.clearLogoPath) ? clearLogoPath : nil
+      let nextLogoUrl: String? = (!clearLogoUrl.isEmpty && clearLogoUrl != video.clearLogoUrl) ? clearLogoUrl : nil
+      let nextLogoAspect: Double? = (clearLogoAspect > 0 && clearLogoAspect != video.clearLogoAspect) ? clearLogoAspect : nil
+      guard nextCleanBackdrop != nil
+          || nextBackdrop != nil
+          || nextLogoPath != nil
+          || nextLogoUrl != nil
+          || nextLogoAspect != nil else {
+        return (video, false)
+      }
+      // Preserve vertical `poster` intact for grid cards while upgrading Hero/Detail artwork cleanly.
+      return (
+        video.replacingArtwork(
+          backdrop: nextBackdrop,
+          cleanBackdrop: nextCleanBackdrop,
+          clearLogoPath: nextLogoPath,
+          clearLogoUrl: nextLogoUrl,
+          clearLogoAspect: nextLogoAspect
+        ),
+        true
+      )
+    }
+
+    var homeChanged = false
+    let nextHome = homeVideos.map { video -> MarcoVideo in
+      let (updated, changed) = upgradeVideo(video)
+      if changed { homeChanged = true }
+      return updated
+    }
+    if homeChanged {
+      homeVideos = nextHome
+    }
+
+    var curatedChanged = false
+    let nextCurated = curatedModules.map { module -> MarcoCuratedModule in
+      var modChanged = false
+      let nextVids = module.videos.map { video -> MarcoVideo in
+        let (updated, changed) = upgradeVideo(video)
+        if changed { modChanged = true }
+        return updated
+      }
+      if modChanged {
+        curatedChanged = true
+        return MarcoCuratedModule(
+          id: module.id,
+          title: module.title,
+          subtitle: module.subtitle,
+          badgeText: module.badgeText,
+          videos: nextVids
+        )
+      }
+      return module
+    }
+    if curatedChanged {
+      curatedModules = nextCurated
+    }
+
+    var categoryChanged = false
+    let nextCategory = categoryVideos.map { video -> MarcoVideo in
+      let (updated, changed) = upgradeVideo(video)
+      if changed { categoryChanged = true }
+      return updated
+    }
+    if categoryChanged {
+      categoryVideos = nextCategory
+    }
+
+    if let seed = detailSeedVideo {
+      let (updated, changed) = upgradeVideo(seed)
+      if changed {
+        detailSeedVideo = updated
+      }
+    }
+    if let cur = detailPayload {
+      let (updated, changed) = upgradeVideo(cur.video)
+      if changed {
+        detailPayload = MarcoDetailPayload(
+          siteKey: cur.siteKey,
+          siteName: cur.siteName,
+          video: updated,
+          isFavorite: cur.isFavorite,
+          history: cur.history,
+          skipIntroSec: cur.skipIntroSec,
+          skipOutroSec: cur.skipOutroSec,
+          scrapeOverride: cur.scrapeOverride,
+          recommendedLineIndex: cur.recommendedLineIndex
+        )
+      }
+    }
+
+    if !clearLogoPath.isEmpty || !clearLogoUrl.isEmpty {
+      MarcoClearLogoCache.shared.prewarm(
+        diskPath: clearLogoPath,
+        urlString: clearLogoUrl,
+        title: rawTitle
+      )
+    }
+    if !cleanBackdrop.isEmpty {
+      MarcoPosterImageCache.shared.prewarmTmdbArtwork(
+        posterUrl: "",
+        backdropUrl: cleanBackdrop,
+        backdropHeaders: cleanBackdropHeaders,
+        title: rawTitle,
+        year: matchedYear,
+        videoId: videoId,
+        siteKey: siteKey
       )
     }
   }
@@ -3515,7 +3910,7 @@ final class MarcoAppStore: ObservableObject {
       siteKey: target.siteKey,
       videoId: target.videoId,
       title: target.title,
-      rawUrl: seedVideo.preferredLandscapeUrl
+      rawUrl: seedVideo.preferredHeroCleanBackdropUrl
     )
     Task { await loadDetail(for: target) }
   }
@@ -3543,7 +3938,11 @@ final class MarcoAppStore: ObservableObject {
       rtScore: video.rtScore,
       lines: video.lines,
       sourceWarnings: video.sourceWarnings,
-      badges: video.badges
+      badges: video.badges,
+      cleanBackdrop: video.cleanBackdrop,
+      clearLogoPath: video.clearLogoPath,
+      clearLogoUrl: video.clearLogoUrl,
+      clearLogoAspect: video.clearLogoAspect
     )
     let target = DetailNavigationTarget(
       siteKey: resolvedSiteKey,
@@ -3594,6 +3993,53 @@ final class MarcoAppStore: ObservableObject {
       remarks: item.episode
     )
     presentDetailOptimistically(target: target, seedVideo: seed)
+  }
+
+  func prefetchHeroArtwork(videos: [MarcoVideo], activeIndex: Int) {
+    guard !videos.isEmpty else { return }
+    let safeIndex = min(max(0, activeIndex), videos.count - 1)
+    for offset in [0, 1, 2] {
+      let idx = safeIndex + offset
+      guard idx >= 0 && idx < videos.count else { continue }
+      let v = videos[idx]
+      if !v.clearLogoPath.isEmpty || !v.clearLogoUrl.isEmpty {
+        MarcoClearLogoCache.shared.prewarm(
+          diskPath: v.clearLogoPath,
+          urlString: v.clearLogoUrl,
+          title: v.title
+        )
+      }
+      if !v.cleanBackdrop.isEmpty {
+        MarcoPosterImageCache.shared.prewarmTmdbArtwork(
+          posterUrl: "",
+          backdropUrl: v.cleanBackdrop,
+          title: v.title,
+          year: v.year,
+          videoId: v.id,
+          siteKey: v.siteKey
+        )
+      }
+    }
+    let items: [[String: Any]] = videos.map { v in
+      [
+        "siteKey": v.siteKey,
+        "videoId": v.id,
+        "title": v.title,
+        "year": v.year,
+        "remarks": v.remarks,
+        "tag": v.tag,
+      ]
+    }
+    Task { [weak self] in
+      guard let self = self else { return }
+      _ = try? await self.bridge.callDictionary(
+        "prefetchHeroArtwork",
+        params: [
+          "items": items,
+          "activeIndex": safeIndex,
+        ]
+      )
+    }
   }
 
   func focusAmbient(
@@ -3678,12 +4124,28 @@ final class MarcoAppStore: ObservableObject {
       )
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
       let preservedBackdrop = payload.video.backdrop.isEmpty ? (detailSeedVideo?.backdrop ?? "") : payload.video.backdrop
+      let preservedCleanBackdrop = payload.video.cleanBackdrop.isEmpty ? (detailSeedVideo?.cleanBackdrop ?? "") : payload.video.cleanBackdrop
+      let preservedLogoPath = payload.video.clearLogoPath.isEmpty ? (detailSeedVideo?.clearLogoPath ?? "") : payload.video.clearLogoPath
+      let preservedLogoUrl = payload.video.clearLogoUrl.isEmpty ? (detailSeedVideo?.clearLogoUrl ?? "") : payload.video.clearLogoUrl
+      let preservedLogoAspect = payload.video.clearLogoAspect > 0 ? payload.video.clearLogoAspect : (detailSeedVideo?.clearLogoAspect ?? 0)
+      let needsArtworkCarry =
+        (!preservedBackdrop.isEmpty && preservedBackdrop != payload.video.backdrop)
+        || (!preservedCleanBackdrop.isEmpty && preservedCleanBackdrop != payload.video.cleanBackdrop)
+        || (!preservedLogoPath.isEmpty && preservedLogoPath != payload.video.clearLogoPath)
+        || (!preservedLogoUrl.isEmpty && preservedLogoUrl != payload.video.clearLogoUrl)
+        || (preservedLogoAspect > 0 && preservedLogoAspect != payload.video.clearLogoAspect)
       let effectivePayload: MarcoDetailPayload
-      if !preservedBackdrop.isEmpty && preservedBackdrop != payload.video.backdrop {
+      if needsArtworkCarry {
         effectivePayload = MarcoDetailPayload(
           siteKey: payload.siteKey,
           siteName: payload.siteName,
-          video: payload.video.replacingArtwork(backdrop: preservedBackdrop),
+          video: payload.video.replacingArtwork(
+            backdrop: preservedBackdrop.isEmpty ? nil : preservedBackdrop,
+            cleanBackdrop: preservedCleanBackdrop.isEmpty ? nil : preservedCleanBackdrop,
+            clearLogoPath: preservedLogoPath.isEmpty ? nil : preservedLogoPath,
+            clearLogoUrl: preservedLogoUrl.isEmpty ? nil : preservedLogoUrl,
+            clearLogoAspect: preservedLogoAspect > 0 ? preservedLogoAspect : nil
+          ),
           isFavorite: payload.isFavorite,
           history: payload.history,
           skipIntroSec: payload.skipIntroSec,
@@ -3697,9 +4159,9 @@ final class MarcoAppStore: ObservableObject {
       detailPayload = effectivePayload
       detailSeedVideo = effectivePayload.video
       isLoadingDetail = false
-      let resolvedAmbientUrl = effectivePayload.video.preferredLandscapeUrl.isEmpty
+      let resolvedAmbientUrl = effectivePayload.video.preferredHeroCleanBackdropUrl.isEmpty
         ? target.poster
-        : effectivePayload.video.preferredLandscapeUrl
+        : effectivePayload.video.preferredHeroCleanBackdropUrl
       if !resolvedAmbientUrl.isEmpty {
         MarcoAmbientBackdropStore.shared.focusPoster(
           siteKey: effectivePayload.siteKey.isEmpty ? target.siteKey : effectivePayload.siteKey,
@@ -4782,6 +5244,7 @@ final class MarcoAppStore: ObservableObject {
   func clearCache(scope: String) async {
     if scope == "all" || scope == "poster" {
       MarcoPosterImageCache.shared.clear()
+      MarcoClearLogoCache.shared.clear()
       URLCache.shared.removeAllCachedResponses()
     }
     if let res: MarcoBridgeCacheClearRes = try? await bridge.call("cacheClear", params: ["scope": scope]) {

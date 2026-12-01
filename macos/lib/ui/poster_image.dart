@@ -2,6 +2,7 @@ import 'dart:async';
 import '../core/emby_library.dart';
 import '../core/catpaw_host.dart';
 import '../core/series_scraper.dart';
+import '../core/stylized_clearlogo_service.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
@@ -1674,6 +1675,99 @@ class PosterLoader {
     );
     if (scoped.isEmpty) return;
     _remember('landscape_hd:$scoped', bytes);
+  }
+
+  /// Synchronously peeks cached clean textless backdrop bytes for [rawUrl]
+  /// (0ms hit shared between Home Hero and Detail Hero).
+  static Uint8List? peekCleanBackdropMemory(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    for (final key in <String>[
+      'clean_backdrop:$trimmed',
+      upgradeUrlToHd(trimmed),
+      trimmed,
+    ]) {
+      if (key.isEmpty) continue;
+      final hit = _memory.remove(key);
+      if (hit != null) {
+        _memory[key] = hit;
+        return hit;
+      }
+    }
+    return null;
+  }
+
+  /// Fetches and caches clean textless backdrop image bytes for [rawUrl] using
+  /// [headers] returned by [StylizedClearLogoService], deduplicating in-flight
+  /// requests across Home and Detail widgets.
+  static Future<Uint8List> loadCleanBackdropUrl(
+    String rawUrl, {
+    Map<String, String> headers = const <String, String>{},
+  }) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      return Future<Uint8List>.error(const FormatException('空背景图地址'));
+    }
+    final hit = peekCleanBackdropMemory(trimmed);
+    if (hit != null) {
+      return SynchronousFuture<Uint8List>(hit);
+    }
+    final cacheKey = 'clean_backdrop:$trimmed';
+    final pending = _inflight[cacheKey];
+    if (pending != null) return pending;
+
+    final future = () async {
+      final diskFile = await _diskFileFor(cacheKey);
+      if (diskFile != null) {
+        try {
+          if (await diskFile.exists()) {
+            final diskBytes = await diskFile.readAsBytes();
+            if (_looksLikeImage(diskBytes)) {
+              _remember(cacheKey, diskBytes);
+              return diskBytes;
+            }
+          }
+        } catch (_) {}
+      }
+
+      final mergedHeaders = <String, String>{
+        'User-Agent': _desktopSafariUa,
+        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        ...headers,
+      };
+      try {
+        final bytes = await _fetch(
+          trimmed,
+          mergedHeaders,
+          timeout: const Duration(milliseconds: 3500),
+        );
+        _remember(cacheKey, bytes);
+        if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+        return bytes;
+      } catch (_) {
+        for (final attempt in _attemptsFor(trimmed).take(2)) {
+          try {
+            final fallbackHeaders = <String, String>{
+              ...attempt.$2,
+              ...headers,
+            };
+            final bytes = await _fetch(
+              attempt.$1,
+              fallbackHeaders,
+              timeout: const Duration(milliseconds: 3500),
+            );
+            _remember(cacheKey, bytes);
+            if (diskFile != null) unawaited(_writeDisk(diskFile, bytes));
+            return bytes;
+          } catch (_) {}
+        }
+        rethrow;
+      }
+    }()
+        .whenComplete(() => _inflight.remove(cacheKey));
+
+    _inflight[cacheKey] = future;
+    return future;
   }
 
   /// Resolves a true high-resolution horizontal/landscape poster or official
@@ -5462,6 +5556,12 @@ class LandscapePosterImage extends StatefulWidget {
   final bool preferredDoubanIsTv;
   /// Explicit work-form disambiguation (`true` = 动态漫画, `false` = regular).
   final bool? wantMotionComic;
+  /// When `true` (default) and no manual [preferredBackdropUrl] is bound,
+  /// consults [StylizedClearLogoService] for a cached Clean Textless 16:9
+  /// backdrop at 0ms and cross-dissolves in 200ms on revision updates.
+  final bool preferCleanTextlessBackdrop;
+  /// Optional override for [StylizedClearLogoService.instance] (for tests).
+  final StylizedClearLogoService? clearLogoService;
 
   const LandscapePosterImage({
     super.key,
@@ -5480,6 +5580,8 @@ class LandscapePosterImage extends StatefulWidget {
     this.preferredDoubanId = '',
     this.preferredDoubanIsTv = true,
     this.wantMotionComic,
+    this.preferCleanTextlessBackdrop = true,
+    this.clearLogoService,
   });
 
   @override
@@ -5488,14 +5590,29 @@ class LandscapePosterImage extends StatefulWidget {
 
 class _LandscapePosterImageState extends State<LandscapePosterImage>
     with AutomaticKeepAliveClientMixin {
+  Uint8List? _cleanBackdropBytes;
+  String _cleanBackdropUrl = '';
+  bool _cleanBackdropSync = false;
+  int _cleanBackdropToken = 0;
+
   Uint8List? _landscapeBytes;
   Uint8List? _fallbackBytes;
   bool _loadedSync = false;
   bool? _lastNotifiedLandscape;
   String _subscribedKey = '';
 
+  StylizedClearLogoService get _clearLogoService =>
+      widget.clearLogoService ?? StylizedClearLogoService.instance;
+
+  bool get _canUseCleanBackdrop =>
+      widget.allowExternalLookup &&
+      widget.preferCleanTextlessBackdrop &&
+      widget.title.trim().isNotEmpty &&
+      widget.preferredBackdropUrl.trim().isEmpty;
+
   @override
-  bool get wantKeepAlive => _landscapeBytes != null;
+  bool get wantKeepAlive =>
+      _cleanBackdropBytes != null || _landscapeBytes != null;
 
   String _computeKey() {
     if (!widget.allowExternalLookup) return '';
@@ -5533,6 +5650,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   void initState() {
     super.initState();
+    _clearLogoService.revision.addListener(_onStylizedBackdropRevision);
     _resubscribe();
     _initLoad();
   }
@@ -5540,6 +5658,13 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   void didUpdateWidget(covariant LandscapePosterImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldService =
+        oldWidget.clearLogoService ?? StylizedClearLogoService.instance;
+    final newService = _clearLogoService;
+    if (!identical(oldService, newService)) {
+      oldService.revision.removeListener(_onStylizedBackdropRevision);
+      newService.revision.addListener(_onStylizedBackdropRevision);
+    }
     if (oldWidget.url.trim() != widget.url.trim() ||
         oldWidget.title.trim() != widget.title.trim() ||
         oldWidget.year.trim() != widget.year.trim() ||
@@ -5548,7 +5673,10 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
             widget.preferredBackdropUrl.trim() ||
         oldWidget.preferredDoubanId.trim() != widget.preferredDoubanId.trim() ||
         oldWidget.preferredDoubanIsTv != widget.preferredDoubanIsTv ||
-        oldWidget.wantMotionComic != widget.wantMotionComic) {
+        oldWidget.wantMotionComic != widget.wantMotionComic ||
+        oldWidget.preferCleanTextlessBackdrop !=
+            widget.preferCleanTextlessBackdrop ||
+        !identical(oldService, newService)) {
       _resubscribe();
       _initLoad();
     }
@@ -5556,10 +5684,65 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
 
   @override
   void dispose() {
+    _clearLogoService.revision.removeListener(_onStylizedBackdropRevision);
     if (_subscribedKey.isNotEmpty) {
       PosterLoader.removeKeyListener(_subscribedKey, _onLandscapeUpdated);
     }
     super.dispose();
+  }
+
+  void _onStylizedBackdropRevision() {
+    if (!mounted || !_canUseCleanBackdrop) return;
+    final art = _clearLogoService.peekCached(
+      title: widget.title,
+      year: widget.year,
+    );
+    if (art == null || !art.hasCleanBackdrop) return;
+    final url = art.cleanBackdropUrl.trim();
+    if (url.isEmpty) return;
+    if (url == _cleanBackdropUrl && _cleanBackdropBytes != null) return;
+
+    _cleanBackdropUrl = url;
+    final token = ++_cleanBackdropToken;
+    final memHit = PosterLoader.peekCleanBackdropMemory(url);
+    if (memHit != null) {
+      if (!identical(_cleanBackdropBytes, memHit)) {
+        setState(() {
+          _cleanBackdropBytes = memHit;
+          _cleanBackdropSync = false;
+        });
+        updateKeepAlive();
+        _notifyLandscapeStatus(true);
+        _notify(memHit);
+      }
+      return;
+    }
+    unawaited(_fetchCleanBackdrop(url, art.cleanBackdropHeaders, token));
+  }
+
+  Future<void> _fetchCleanBackdrop(
+    String url,
+    Map<String, String> headers,
+    int token,
+  ) async {
+    try {
+      final bytes = await PosterLoader.loadCleanBackdropUrl(
+        url,
+        headers: headers,
+      );
+      if (!mounted || token != _cleanBackdropToken || url != _cleanBackdropUrl) {
+        return;
+      }
+      if (!identical(_cleanBackdropBytes, bytes)) {
+        setState(() {
+          _cleanBackdropBytes = bytes;
+          _cleanBackdropSync = false;
+        });
+        updateKeepAlive();
+        _notifyLandscapeStatus(true);
+        _notify(bytes);
+      }
+    } catch (_) {}
   }
 
   void _notifyLandscapeStatus(bool hasLandscape) {
@@ -5604,7 +5787,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
       setState(() => _fallbackBytes = data);
     }
     _notify(data);
-    if (_landscapeBytes != null) return;
+    if (_cleanBackdropBytes != null || _landscapeBytes != null) return;
     final reqUrl = widget.url.trim();
     final reqTitle = widget.title.trim();
     unawaited(
@@ -5612,6 +5795,7 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
         if (!mounted ||
             widget.url.trim() != reqUrl ||
             widget.title.trim() != reqTitle ||
+            _cleanBackdropBytes != null ||
             _landscapeBytes != null) {
           return;
         }
@@ -5629,6 +5813,39 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   void _initLoad() {
     _lastNotifiedLandscape = null;
     _fallbackBytes = null;
+    _cleanBackdropBytes = null;
+    _cleanBackdropUrl = '';
+    _cleanBackdropSync = false;
+    final cleanToken = ++_cleanBackdropToken;
+
+    // 0ms synchronous Clean Textless Backdrop lookup via shared ClearLogo cache.
+    if (_canUseCleanBackdrop) {
+      final art = _clearLogoService.peekCached(
+        title: widget.title,
+        year: widget.year,
+      );
+      if (art != null && art.hasCleanBackdrop) {
+        final cleanUrl = art.cleanBackdropUrl.trim();
+        if (cleanUrl.isNotEmpty) {
+          _cleanBackdropUrl = cleanUrl;
+          final memHit = PosterLoader.peekCleanBackdropMemory(cleanUrl);
+          if (memHit != null) {
+            _cleanBackdropBytes = memHit;
+            _cleanBackdropSync = true;
+            _landscapeBytes = memHit;
+            _loadedSync = true;
+            updateKeepAlive();
+            _notifyLandscapeStatus(true);
+            _notify(memHit);
+            return;
+          }
+          unawaited(
+            _fetchCleanBackdrop(cleanUrl, art.cleanBackdropHeaders, cleanToken),
+          );
+        }
+      }
+    }
+
     final hasPreferred = widget.preferredBackdropUrl.trim().isNotEmpty ||
         widget.preferredDoubanId.trim().isNotEmpty;
     if (!widget.allowExternalLookup ||
@@ -5694,6 +5911,43 @@ class _LandscapePosterImageState extends State<LandscapePosterImage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final cleanBytes = _cleanBackdropBytes;
+    if (cleanBytes != null) {
+      final cleanImg = Image(
+        key: ValueKey<String>('landscape-clean-backdrop-$_cleanBackdropUrl'),
+        image: MemoryImage(cleanBytes),
+        fit: widget.fit,
+        alignment: widget.alignment,
+        gaplessPlayback: true,
+        isAntiAlias: true,
+        filterQuality: FilterQuality.high,
+        errorBuilder: (_, __, ___) => _buildStandardLandscapeOrFallback(),
+      );
+      if (_cleanBackdropSync || MediaQuery.disableAnimationsOf(context)) {
+        return cleanImg;
+      }
+      return TweenAnimationBuilder<double>(
+        key: ValueKey<String>(
+          'landscape-clean-backdrop-fade-$_cleanBackdropUrl',
+        ),
+        tween: Tween<double>(begin: 0.0, end: 1.0),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        builder: (context, opacity, child) => Stack(
+          fit: StackFit.expand,
+          children: [
+            if (opacity < 0.99)
+              Positioned.fill(child: _buildStandardLandscapeOrFallback()),
+            Opacity(opacity: opacity, child: child),
+          ],
+        ),
+        child: cleanImg,
+      );
+    }
+    return _buildStandardLandscapeOrFallback();
+  }
+
+  Widget _buildStandardLandscapeOrFallback() {
     final bytes = _landscapeBytes;
     if (bytes != null) {
       final img = Image(

@@ -65,6 +65,8 @@ import 'poster_image.dart';
 import 'release_notes_view.dart';
 import 'source_verification_dialog.dart';
 import 'spider_extensions_panel.dart';
+import '../core/stylized_clearlogo_service.dart';
+import 'three_plane_parallax_hero.dart';
 import 'windows_appearance.dart';
 part 'windows_shell.dart';
 /// Apple HIG adaptive shell:
@@ -331,6 +333,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   ];
   // Scroll controllers (inline shell views only; sheets own their own)
   final ScrollController _homeScrollController = ScrollController();
+  final ValueNotifier<double> _homeHeroScrollOffset = ValueNotifier<double>(0.0);
+  String _lastPrefetchedHeroSig = '';
   final ScrollController _windowsDiscoverScrollController = ScrollController();
   final ScrollController _continueWatchingScrollController = ScrollController();
   final ScrollController _categoryPillsScrollController = ScrollController();
@@ -1054,6 +1058,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _homeScrollController.removeListener(_onHomeScroll);
     PosterLoader.cacheRevision.removeListener(_onPosterCacheUpdated);
     _homeScrollController.dispose();
+    _homeHeroScrollOffset.dispose();
     _windowsDiscoverScrollController.dispose();
     _iosHeroPageController.dispose();
     _continueWatchingScrollController.dispose();
@@ -2237,6 +2242,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
   void _onHomeScroll() {
     if (!_homeScrollController.hasClients || _tabIndex != 0) return;
     final offset = _homeScrollController.offset;
+    final clampedHeroOffset = offset.clamp(-320.0, 600.0).toDouble();
+    if (_homeHeroScrollOffset.value != clampedHeroOffset) {
+      _homeHeroScrollOffset.value = clampedHeroOffset;
+    }
     final progress = (offset / 72.0).clamp(0.0, 1.0);
     if (!_dockCollapsed && offset > 72.0) {
       setState(() => _dockCollapsed = true);
@@ -5140,6 +5149,50 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       ),
     );
   }
+  bool _isLikelySeriesHeroVideo(CmsVideo v) {
+    final tag = v.tag.trim();
+    if (tag.contains('电影')) return false;
+    final remarks = v.remarks.trim();
+    return remarks.contains('集') ||
+        remarks.contains('更') ||
+        remarks.contains('期') ||
+        tag.contains('剧') ||
+        tag.contains('动漫') ||
+        tag.contains('番') ||
+        tag.contains('综艺');
+  }
+
+  void _scheduleHomeHeroClearLogoPrefetch(
+    CmsSite site,
+    List<CmsVideo> candidates,
+    int visibleCount,
+  ) {
+    if (site.isEffectivelyPrivate || candidates.isEmpty) return;
+    final windowCount = math.min(candidates.length, visibleCount + 3);
+    final window = candidates.take(windowCount).toList(growable: false);
+    final sig =
+        '${site.key}|$visibleCount|${window.map((v) => '${v.id}:${v.title}:${v.year}').join(',')}';
+    if (sig == _lastPrefetchedHeroSig) return;
+    _lastPrefetchedHeroSig = sig;
+    final items = window
+        .map(
+          (v) => (
+            title: v.title,
+            year: v.year,
+            preferTv: _isLikelySeriesHeroVideo(v),
+          ),
+        )
+        .toList(growable: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      StylizedClearLogoService.instance.prefetchNeighbors(items, 0);
+      if (visibleCount > 1) {
+        StylizedClearLogoService.instance
+            .prefetchNeighbors(items, visibleCount - 1);
+      }
+    });
+  }
+
   /// macOS widescreen home hero + optional docked right-hand Continue Watching
   /// panel (inspired by Windows 0.6.0 wide home while preserving Apple Glass
   /// aesthetics, Light/Dark contrast, Reduce Motion, and iOS poster expand).
@@ -5166,6 +5219,10 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     final heroVideos = showHero
         ? candidates.take(math.min(candidates.length, maxHeroSlots)).toList(growable: false)
         : const <CmsVideo>[];
+
+    if (heroVideos.isNotEmpty) {
+      _scheduleHomeHeroClearLogoPrefetch(site, candidates, heroVideos.length);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5241,9 +5298,21 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       if (featured.area.trim().isNotEmpty) featured.area.trim(),
       if (featured.remarks.trim().isNotEmpty) featured.remarks.trim(),
     ];
+    final doubanScore = featured.doubanScore;
+    final hasDoubanRating =
+        doubanScore != null && doubanScore >= 2.0 && doubanScore <= 10.0;
+    final hasBadgeRow = tags.isNotEmpty || hasDoubanRating;
     final infoLine = featured.description.trim().isNotEmpty
         ? featured.description.trim()
         : (featured.actor.trim().isNotEmpty ? '主演：${featured.actor.trim()}' : '');
+    final showInfoLine = !compact && infoLine.isNotEmpty;
+    final padL = compact ? 16.0 : 20.0;
+    final padT = compact ? 14.0 : 18.0;
+    final padR = compact ? 16.0 : 124.0;
+    final padB = compact ? 14.0 : 18.0;
+    final reservedBottomForLogo =
+        (hasBadgeRow ? 28.0 : 0.0) + (showInfoLine ? 40.0 : 0.0) + 8.0;
+
     BuildContext? cardCtx;
     void openFeatured() => _openVideoDetail(
           site,
@@ -5279,145 +5348,193 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                       offset: Offset(0, 8),
                     ),
                   ],
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                LandscapePosterImage(
-                  url: featured.poster,
-                  title: site.isEffectivelyPrivate ? '' : featured.title,
-                  year: site.isEffectivelyPrivate ? '' : featured.year,
-                  allowExternalLookup: !site.isEffectivelyPrivate,
-                  blurPortraitFallback: true,
-                  showRightFramedPortraitFallback: !compact,
-                  placeholder: Container(
-                    decoration: const BoxDecoration(
+            child: ThreePlaneParallaxHero(
+              scrollOffsetListenable: _homeHeroScrollOffset,
+              plane2ScaleAlignment: Alignment.bottomLeft,
+              plane0: Stack(
+                fit: StackFit.expand,
+                children: [
+                  LandscapePosterImage(
+                    url: featured.poster,
+                    title: site.isEffectivelyPrivate ? '' : featured.title,
+                    year: site.isEffectivelyPrivate ? '' : featured.year,
+                    allowExternalLookup: !site.isEffectivelyPrivate,
+                    preferCleanTextlessBackdrop: true,
+                    blurPortraitFallback: true,
+                    showRightFramedPortraitFallback: !compact,
+                    placeholder: Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF1D2434), Color(0xFF0E1118)],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Soft multi-stop feathered horizontal scrim (zero hard seams)
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
                       gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [Color(0xFF1D2434), Color(0xFF0E1118)],
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          Color(0xD4090C13),
+                          Color(0xA1090C13),
+                          Color(0x52090C13),
+                          Color(0x1A090C13),
+                          Color(0x00090C13),
+                        ],
+                        stops: [0.0, 0.28, 0.56, 0.80, 1.0],
                       ),
                     ),
                   ),
-                ),
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        Color(0xD90A0D14),
-                        Color(0x8C0A0D14),
-                        Color(0x1A0A0D14),
-                      ],
-                      stops: [0.0, 0.56, 1.0],
+                  // Soft multi-stop feathered vertical scrim (zero hard seams)
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0x12080A10),
+                          Color(0x0A080A10),
+                          Color(0x36080A10),
+                          Color(0x96080A10),
+                          Color(0xD4080A10),
+                        ],
+                        stops: [0.0, 0.34, 0.62, 0.84, 1.0],
+                      ),
                     ),
                   ),
-                ),
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Color(0x14000000),
-                        Color(0x28000000),
-                        Color(0xCF080A10),
-                      ],
-                      stops: [0.0, 0.48, 1.0],
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    compact ? 16 : 20,
-                    compact ? 14 : 18,
-                    compact ? 16 : 124,
-                    compact ? 14 : 18,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (index == 0)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0x40FFFFFF),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: const Color(0x4DFFFFFF),
-                              width: 0.6,
-                            ),
-                          ),
-                          child: const Text(
-                            '精选推荐',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                            ),
+                ],
+              ),
+              plane1: Padding(
+                padding: EdgeInsets.fromLTRB(padL, padT, padR, padB),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (index == 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x40FFFFFF),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: const Color(0x4DFFFFFF),
+                            width: 0.6,
                           ),
                         ),
-                      const Spacer(),
-                      Text(
-                        featured.title,
-                        maxLines: compact ? 1 : 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: compact ? 18 : 22,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.4,
-                          height: 1.18,
+                        child: const Text(
+                          '精选推荐',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      if (tags.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            for (final tag in tags.take(compact ? 2 : 3))
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0x33FFFFFF),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  tag,
-                                  style: const TextStyle(
-                                    color: Color(0xF2FFFFFF),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                    const Spacer(),
+                    if (hasBadgeRow)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (hasDoubanRating)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7.5,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x3830D158),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: const Color(0x6630D158),
+                                  width: 0.6,
                                 ),
                               ),
-                          ],
+                              child: Text(
+                                '豆瓣 ★ ${doubanScore.toStringAsFixed(1)}',
+                                style: const TextStyle(
+                                  color: Color(0xFFE9FBF0),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          for (final tag in tags.take(compact ? 2 : 3))
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0x33FFFFFF),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                tag,
+                                style: const TextStyle(
+                                  color: Color(0xF2FFFFFF),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    if (showInfoLine) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        infoLine,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xCCFFFFFF),
+                          fontSize: 12,
+                          height: 1.4,
                         ),
-                      ],
-                      if (!compact && infoLine.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          infoLine,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xCCFFFFFF),
-                            fontSize: 12,
-                            height: 1.4,
-                          ),
-                        ),
-                      ],
+                      ),
                     ],
+                  ],
+                ),
+              ),
+              plane2: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  padL,
+                  padT + (index == 0 ? 26.0 : 4.0),
+                  padR,
+                  padB + reservedBottomForLogo,
+                ),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: StylizedClearLogoTitle(
+                    title: featured.title,
+                    year: featured.year,
+                    preferTv: _isLikelySeriesHeroVideo(featured),
+                    isPrivate: site.isEffectivelyPrivate,
+                    maxLogoHeight: compact ? 42.0 : 58.0,
+                    maxLogoWidth: compact ? 220.0 : 280.0,
+                    alignment: Alignment.bottomLeft,
+                    fallbackTitleBuilder: (_) => Text(
+                      featured.title,
+                      maxLines: compact ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: compact ? 18 : 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
+                        height: 1.18,
+                      ),
+                    ),
                   ),
                 ),
-              ],
+              ),
             ),
           );
         },
@@ -5674,12 +5791,20 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           sourceRadius: 18.0,
           sourceCardId: cardId,
         );
+    final cardHeight = wide ? 256.0 : 212.0;
+    final pad = wide ? 22.0 : 16.0;
+    final gap = wide ? 20.0 : 14.0;
+    final posterWidth = (cardHeight - pad * 2) * (2.0 / 3.0);
+    final titleSlotHeight = wide ? 54.0 : 42.0;
+    final titleLeft = pad + posterWidth + gap;
+    final titleTop = pad + 29.0;
+
     return ApplePressableScale(
       pressedScale: 0.965,
       pressedOpacity: 0.92,
       onTap: openShowcase,
       child: SizedBox(
-        height: wide ? 256 : 212,
+        height: cardHeight,
         child: AppleSmoothClipCard(
           borderRadius: 28,
           backgroundColor: isDark ? const Color(0xFF111114) : const Color(0xFFF3F5FA),
@@ -5699,237 +5824,245 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                     offset: Offset(0, 8),
                   ),
                 ],
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              RepaintBoundary(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    Opacity(
-                      opacity: isDark ? 1.0 : 0.52,
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: isWindowsDesktopUi ? 22 : 36,
-                          sigmaY: isWindowsDesktopUi ? 22 : 36,
-                          tileMode: isWindowsDesktopUi
-                              ? TileMode.decal
-                              : TileMode.mirror,
-                        ),
-                        child: PosterImage(
-                          url: featured.poster,
-                          title: featured.title,
-                          year: featured.year,
-                          highRes: !isWindowsDesktopUi,
-                          forBackdrop: true,
-                          placeholder: const SizedBox.shrink(),
-                        ),
-                      ),
-                    ),
-                    Container(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: isDark
-                              ? const [
-                                  Color(0x55000000),
-                                  Color(0xAD07080C),
-                                  Color(0xEB050508),
-                                ]
-                              : const [
-                                  Color(0xA6EEF1F8),
-                                  Color(0xD4F1F4FA),
-                                  Color(0xECF7F8FC),
-                                ],
-                          stops: const [0.0, 0.52, 1.0],
-                        ),
-                      ),
-                    ),
-                  ],
+          child: ThreePlaneParallaxHero(
+            scrollOffsetListenable: _homeHeroScrollOffset,
+            plane2ScaleAlignment: Alignment.topLeft,
+            plane0: Stack(
+              fit: StackFit.expand,
+              children: [
+                Opacity(
+                  opacity: isDark ? 1.0 : 0.56,
+                  child: LandscapePosterImage(
+                    url: featured.poster,
+                    title: site.isEffectivelyPrivate ? '' : featured.title,
+                    year: site.isEffectivelyPrivate ? '' : featured.year,
+                    allowExternalLookup: !site.isEffectivelyPrivate,
+                    preferCleanTextlessBackdrop: true,
+                    blurPortraitFallback: true,
+                    showRightFramedPortraitFallback: false,
+                    placeholder: const SizedBox.shrink(),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: EdgeInsets.all(wide ? 22 : 16),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AspectRatio(
-                      aspectRatio: 2 / 3,
-                      child: PosterExpandSourceCard(
-                        cardId: cardId,
-                        child: Builder(
-                          builder: (ctx) {
-                            posterCtx = ctx;
-                            return AppleSmoothClipCard(
-                              borderRadius: 18,
-                              backgroundColor: isDark
-                                  ? const Color(0xFF1A1A20)
-                                  : const Color(0xFFE3E7F0),
-                              rimStrength: isDark ? 0.88 : 0.35,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(
-                                    alpha: isDark ? 0.28 : 0.16,
-                                  ),
-                                  blurRadius: 14,
-                                  offset: const Offset(0, 6),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: isDark
+                          ? const [
+                              Color(0x4D07080C),
+                              Color(0x8C07080C),
+                              Color(0xC707080C),
+                              Color(0xEB050508),
+                            ]
+                          : const [
+                              Color(0xA6EEF1F8),
+                              Color(0xC9F1F4FA),
+                              Color(0xE0F4F6FB),
+                              Color(0xF0F7F8FC),
+                            ],
+                      stops: const [0.0, 0.36, 0.72, 1.0],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            plane1: Padding(
+              padding: EdgeInsets.all(pad),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 2 / 3,
+                    child: PosterExpandSourceCard(
+                      cardId: cardId,
+                      child: Builder(
+                        builder: (ctx) {
+                          posterCtx = ctx;
+                          return AppleSmoothClipCard(
+                            borderRadius: 18,
+                            backgroundColor: isDark
+                                ? const Color(0xFF1A1A20)
+                                : const Color(0xFFE3E7F0),
+                            rimStrength: isDark ? 0.88 : 0.35,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(
+                                  alpha: isDark ? 0.28 : 0.16,
                                 ),
-                              ],
-                              child: PosterImage(
-                                url: featured.poster,
-                                title: site.isEffectivelyPrivate
-                                    ? ''
-                                    : featured.title,
-                                year: site.isEffectivelyPrivate
-                                    ? ''
-                                    : featured.year,
-                                highRes: true,
-                                strictHighRes: true,
-                                placeholder: _buildPosterPlaceholder(),
+                                blurRadius: 14,
+                                offset: const Offset(0, 6),
                               ),
-                            );
-                          },
-                        ),
+                            ],
+                            child: PosterImage(
+                              url: featured.poster,
+                              title: site.isEffectivelyPrivate
+                                  ? ''
+                                  : featured.title,
+                              year: site.isEffectivelyPrivate
+                                  ? ''
+                                  : featured.year,
+                              highRes: true,
+                              strictHighRes: true,
+                              placeholder: _buildPosterPlaceholder(),
+                            ),
+                          );
+                        },
                       ),
                     ),
-                    SizedBox(width: wide ? 20 : 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Top badge
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8.5,
-                              vertical: 3.5,
-                            ),
-                            decoration: BoxDecoration(
+                  ),
+                  SizedBox(width: gap),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Top badge
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8.5,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0x38FFFFFF)
+                                : Colors.white.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
                               color: isDark
-                                  ? const Color(0x38FFFFFF)
-                                  : Colors.white.withValues(alpha: 0.72),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: isDark
-                                    ? const Color(0x30FFFFFF)
-                                    : Colors.black.withValues(alpha: 0.06),
-                                width: 0.6,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  CupertinoIcons.sparkles,
-                                  color: isDark
-                                      ? const Color(0xFF5AC8FA)
-                                      : palette.accent,
-                                  size: 11,
-                                ),
-                                const SizedBox(width: 4),
-                                Flexible(
-                                  child: Text(
-                                    '今日首推 · ${site.name}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: isDark
-                                          ? AppleColors.labelPrimary
-                                          : palette.labelPrimary,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: 0.1,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                                  ? const Color(0x30FFFFFF)
+                                  : Colors.black.withValues(alpha: 0.06),
+                              width: 0.6,
                             ),
                           ),
-                          const SizedBox(height: 8),
-                          // Title
-                          Text(
-                            featured.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: isDark
-                                  ? AppleColors.labelPrimary
-                                  : palette.labelPrimary,
-                              fontSize: wide ? 23 : 18.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.4,
-                              height: 1.2,
-                            ),
-                          ),
-                          if (tagChips.isNotEmpty) ...[
-                            const SizedBox(height: 7),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              children: [
-                                for (final chip in tagChips)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 2.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: isDark
-                                          ? const Color(0x29FFFFFF)
-                                          : Colors.black.withValues(alpha: 0.065),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      chip,
-                                      style: TextStyle(
-                                        color: isDark
-                                            ? AppleColors.labelSecondary
-                                            : palette.labelSecondary,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                          if (infoLine.isNotEmpty) ...[
-                            const SizedBox(height: 7),
-                            Text(
-                              infoLine,
-                              maxLines: wide ? 2 : 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isDark
-                                    ? AppleColors.labelSecondary
-                                    : palette.labelSecondary,
-                                fontSize: 12,
-                                height: 1.35,
-                              ),
-                            ),
-                          ],
-                          const Spacer(),
-                          // Bottom row: Watch Now button anchored at bottom-right corner
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              AppleCapsuleButton(
-                                key: const ValueKey('hero-watch-now-button'),
-                                label: '立即观看',
-                                icon: CupertinoIcons.play_fill,
-                                primary: true,
-                                compact: true,
-                                onPressed: openShowcase,
+                              Icon(
+                                CupertinoIcons.sparkles,
+                                color: isDark
+                                    ? const Color(0xFF5AC8FA)
+                                    : palette.accent,
+                                size: 11,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  '今日首推 · ${site.name}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: isDark
+                                        ? AppleColors.labelPrimary
+                                        : palette.labelPrimary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    letterSpacing: 0.1,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
+                        ),
+                        const SizedBox(height: 8),
+                        // Reserved vertical slot occupied by Plane 2 ClearLogo / Title
+                        SizedBox(height: titleSlotHeight),
+                        if (tagChips.isNotEmpty) ...[
+                          const SizedBox(height: 7),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final chip in tagChips)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? const Color(0x29FFFFFF)
+                                        : Colors.black.withValues(alpha: 0.065),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    chip,
+                                    style: TextStyle(
+                                      color: isDark
+                                          ? AppleColors.labelSecondary
+                                          : palette.labelSecondary,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ],
-                      ),
+                        if (infoLine.isNotEmpty) ...[
+                          const SizedBox(height: 7),
+                          Text(
+                            infoLine,
+                            maxLines: wide ? 2 : 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: isDark
+                                  ? AppleColors.labelSecondary
+                                  : palette.labelSecondary,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        // Bottom row: Watch Now button anchored at bottom-right corner
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            AppleCapsuleButton(
+                              key: const ValueKey('hero-watch-now-button'),
+                              label: '立即观看',
+                              icon: CupertinoIcons.play_fill,
+                              primary: true,
+                              compact: true,
+                              onPressed: openShowcase,
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
+                ],
+              ),
+            ),
+            plane2: Padding(
+              padding: EdgeInsets.fromLTRB(titleLeft, titleTop, pad, pad),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: StylizedClearLogoTitle(
+                  title: featured.title,
+                  year: featured.year,
+                  preferTv: _isLikelySeriesHeroVideo(featured),
+                  isPrivate: site.isEffectivelyPrivate,
+                  maxLogoHeight: titleSlotHeight - 4.0,
+                  maxLogoWidth: wide ? 280.0 : 210.0,
+                  alignment: Alignment.centerLeft,
+                  fallbackTitleBuilder: (_) => Text(
+                    featured.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isDark
+                          ? AppleColors.labelPrimary
+                          : palette.labelPrimary,
+                      fontSize: wide ? 23 : 18.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      height: 1.2,
+                    ),
+                  ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),

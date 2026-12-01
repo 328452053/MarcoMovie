@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:http/http.dart' as http;
+
 import 'container_metadata_reader.dart';
 import 'models.dart';
 import 'tmdb_service.dart';
@@ -2991,5 +2993,371 @@ class SeriesScraper {
     ]);
 
     return enriched;
+  }
+
+  /// Normalizes a Douban still image URL to HTTPS on whitelisted `doubanio.com`
+  /// hosts (rewriting `img9.doubanio.com` -> `img3.doubanio.com` and `.webp` ->
+  /// `.jpg`) while preserving full-resolution horizontal still paths.
+  static String normalizeDoubanStillUrl(String raw) {
+    var u = raw.trim();
+    if (u.isEmpty) return '';
+    if (u.startsWith('//')) u = 'https:$u';
+    if (u.startsWith('http://') && u.contains('doubanio.com')) {
+      u = u.replaceFirst('http://', 'https://');
+    }
+    if (u.contains('doubanio.com')) {
+      u = u.replaceFirst('img9.doubanio.com', 'img3.doubanio.com');
+      if (u.contains('qnmob3-sign.doubanio.com') &&
+          u.contains('/view/photo/large/public/')) {
+        final match = RegExp(r'/view/photo/large/public/(p\d+\.[a-z]+)')
+            .firstMatch(u);
+        if (match != null) {
+          u = 'https://img3.doubanio.com/view/photo/l/public/${match.group(1)}';
+        }
+      }
+      if (u.endsWith('.webp')) {
+        u = '${u.substring(0, u.length - 5)}.jpg';
+      }
+    }
+    final parsed = Uri.tryParse(u);
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      return '';
+    }
+    return u;
+  }
+
+  static Future<String?> _fetchDoubanText(
+    Uri uri, {
+    required Map<String, String> headers,
+    required Duration timeout,
+    http.Client? client,
+  }) async {
+    if (timeout <= Duration.zero) return null;
+    if (client != null) {
+      try {
+        final resp = await client.get(uri, headers: headers).timeout(timeout);
+        if (resp.statusCode >= 200 && resp.statusCode < 300) {
+          return resp.body;
+        }
+      } catch (_) {}
+      return null;
+    }
+    return _getText(uri, headers: headers, timeout: timeout);
+  }
+
+  /// Fetches the cleanest horizontal (widescreen, `width > height * 1.35`)
+  /// official still from Douban (`m.douban.com` Rexxar search / `subject_suggest`
+  /// -> `/rexxar/api/v2/{tv|movie}/{id}/photos?type=S&start=0&count=12`).
+  ///
+  /// Uses ONLY whitelisted Douban hosts (`m.douban.com`, `movie.douban.com`,
+  /// `img1/img2/img3.doubanio.com`, normalizing `img9.doubanio.com` ->
+  /// `img3.doubanio.com`). Never throws; skips real network calls under
+  /// `FLUTTER_TEST` when no [client] or [baseUrlOverride] is injected.
+  static Future<({String url, Map<String, String> headers, String doubanId})?>
+      fetchDoubanCleanBackdrop(
+    String title, {
+    String year = '',
+    bool preferTv = false,
+    http.Client? client,
+    Duration timeout = const Duration(milliseconds: 2200),
+    String? baseUrlOverride,
+  }) async {
+    final overrideBase = (baseUrlOverride ?? '').trim();
+    final hasOverride = overrideBase.isNotEmpty;
+    if (Platform.environment.containsKey('FLUTTER_TEST') &&
+        client == null &&
+        !hasOverride) {
+      return null;
+    }
+
+    final cleanTitle = TmdbArtworkService.cleanSearchTitle(title);
+    final query = cleanTitle.isNotEmpty ? cleanTitle : cleanSearchTitle(title);
+    if (query.isEmpty) return null;
+
+    final targetCore = normalizeWorkCoreTitle(query);
+    final targetYear = TmdbArtworkService.extractYearHint(title, year);
+    final targetIsMotionComic = isMotionComicText(title);
+    final bidCookie = 'bid=${_randomBid()}';
+    final sw = Stopwatch()..start();
+
+    Duration remainingBudget() {
+      final leftMs = timeout.inMilliseconds - sw.elapsedMilliseconds;
+      return leftMs > 0 ? Duration(milliseconds: leftMs) : Duration.zero;
+    }
+
+    Uri buildDoubanUri(
+      String defaultHost,
+      String path, [
+      Map<String, String>? queryParams,
+    ]) {
+      if (hasOverride) {
+        final trimmed = overrideBase.endsWith('/')
+            ? overrideBase.substring(0, overrideBase.length - 1)
+            : overrideBase;
+        final base = Uri.parse('$trimmed$path');
+        return queryParams == null
+            ? base
+            : base.replace(queryParameters: queryParams);
+      }
+      return Uri.https(defaultHost, path, queryParams);
+    }
+
+    double scoreSubject({
+      required String candTitle,
+      required String candYear,
+      required bool candIsTv,
+      required String extraContext,
+    }) {
+      if (!isCompatibleWorkForm(
+        targetIsMotionComic: targetIsMotionComic,
+        candidateTitle: candTitle,
+        candidateContext: extraContext,
+      )) {
+        return -1000.0;
+      }
+      var score = 0.0;
+      final candCore = normalizeWorkCoreTitle(candTitle);
+      if (targetCore.isNotEmpty && candCore.isNotEmpty) {
+        if (candCore == targetCore) {
+          score += 100.0;
+        } else if (candCore.startsWith(targetCore) ||
+            targetCore.startsWith(candCore) ||
+            candCore.contains(targetCore) ||
+            targetCore.contains(candCore)) {
+          score += 55.0;
+        } else {
+          return -500.0;
+        }
+      }
+      final tYear = int.tryParse(targetYear);
+      final cYear = int.tryParse(candYear);
+      if (tYear != null && cYear != null) {
+        final diff = (cYear - tYear).abs();
+        if (diff == 0) {
+          score += 35.0;
+        } else if (diff == 1) {
+          score += 12.0;
+        } else if (diff >= 5) {
+          score -= 15.0;
+        }
+      }
+      if (candIsTv == preferTv) {
+        score += 15.0;
+      }
+      return score;
+    }
+
+    try {
+      String matchedId = '';
+      bool matchedIsTv = preferTv;
+      double bestSubjectScore = double.negativeInfinity;
+
+      // 1. Rexxar weixin search on `m.douban.com`
+      final searchHeaders = <String, String>{
+        'User-Agent': _mobileUa,
+        'Referer': 'https://m.douban.com/',
+        'Cookie': bidCookie,
+        'Accept': 'application/json',
+      };
+      final searchUri = buildDoubanUri(
+        'm.douban.com',
+        '/rexxar/api/v2/search/weixin',
+        <String, String>{'q': query, 'count': '8'},
+      );
+      final searchBody = await _fetchDoubanText(
+        searchUri,
+        headers: searchHeaders,
+        timeout: remainingBudget(),
+        client: client,
+      );
+      if (searchBody != null && searchBody.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(searchBody);
+          if (decoded is Map) {
+            final subjects = decoded['subjects'];
+            final items = (subjects is Map ? subjects['items'] : null) ??
+                decoded['items'];
+            if (items is List) {
+              for (final entry in items.whereType<Map>()) {
+                final target = entry['target'] is Map
+                    ? Map<String, dynamic>.from(entry['target'] as Map)
+                    : Map<String, dynamic>.from(entry);
+                final type = (entry['target_type'] ?? target['type'] ?? '')
+                    .toString()
+                    .toLowerCase();
+                if (type != 'movie' && type != 'tv') continue;
+                final id = (target['id'] ?? '').toString().trim();
+                final candTitle = (target['title'] ?? '').toString().trim();
+                if (id.isEmpty || candTitle.isEmpty) continue;
+                final candYear = (target['year'] ?? '').toString().trim();
+                final cardSub =
+                    (target['card_subtitle'] ?? '').toString().trim();
+                final score = scoreSubject(
+                  candTitle: candTitle,
+                  candYear: candYear,
+                  candIsTv: type == 'tv',
+                  extraContext: cardSub,
+                );
+                if (score > bestSubjectScore) {
+                  bestSubjectScore = score;
+                  matchedId = id;
+                  matchedIsTv = type == 'tv';
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 1b. Optional fallback to `movie.douban.com/j/subject_suggest`
+      if ((matchedId.isEmpty || bestSubjectScore < 40.0) &&
+          remainingBudget() > const Duration(milliseconds: 250)) {
+        final suggestUri = buildDoubanUri(
+          'movie.douban.com',
+          '/j/subject_suggest',
+          <String, String>{'q': query},
+        );
+        final suggestBody = await _fetchDoubanText(
+          suggestUri,
+          headers: <String, String>{
+            'User-Agent': _desktopUa,
+            'Referer': 'https://movie.douban.com/',
+            'Cookie': bidCookie,
+            'Accept': 'application/json',
+          },
+          timeout: remainingBudget(),
+          client: client,
+        );
+        if (suggestBody != null && suggestBody.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(suggestBody);
+            if (decoded is List) {
+              for (final raw in decoded.whereType<Map>()) {
+                final type = (raw['type'] ?? '').toString().toLowerCase();
+                if (type != 'movie' && type != 'tv') continue;
+                final id = (raw['id'] ?? '').toString().trim();
+                final candTitle = (raw['title'] ?? '').toString().trim();
+                if (id.isEmpty || candTitle.isEmpty) continue;
+                final candYear = (raw['year'] ?? '').toString().trim();
+                final epRaw = (raw['episode'] ?? '').toString().trim();
+                final epNum = int.tryParse(epRaw) ?? 0;
+                final candIsTv = type == 'tv' || epNum > 1;
+                final score = scoreSubject(
+                  candTitle: candTitle,
+                  candYear: candYear,
+                  candIsTv: candIsTv,
+                  extraContext: (raw['sub_title'] ?? '').toString(),
+                );
+                if (score > bestSubjectScore) {
+                  bestSubjectScore = score;
+                  matchedId = id;
+                  matchedIsTv = candIsTv;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (matchedId.isEmpty || bestSubjectScore < 40.0) {
+        return null;
+      }
+
+      final budgetForPhotos = remainingBudget();
+      if (budgetForPhotos <= Duration.zero) return null;
+
+      // 2. Official widescreen stills gallery (`photos?type=S&start=0&count=12`)
+      final kind = matchedIsTv ? 'tv' : 'movie';
+      final photosUri = buildDoubanUri(
+        'm.douban.com',
+        '/rexxar/api/v2/$kind/$matchedId/photos',
+        const <String, String>{'type': 'S', 'start': '0', 'count': '12'},
+      );
+      final photosBody = await _fetchDoubanText(
+        photosUri,
+        headers: <String, String>{
+          'User-Agent': _mobileUa,
+          'Referer': 'https://m.douban.com/movie/subject/$matchedId/',
+          'Cookie': bidCookie,
+          'Accept': 'application/json',
+        },
+        timeout: budgetForPhotos,
+        client: client,
+      );
+      if (photosBody == null || photosBody.isEmpty) return null;
+
+      final decoded = jsonDecode(photosBody);
+      final photos = decoded is Map ? decoded['photos'] : null;
+      if (photos is! List || photos.isEmpty) return null;
+
+      String bestUrl = '';
+      bool bestIsHd = false;
+      bool bestIsLarge = false;
+      bool bestNear16x9 = false;
+      int bestArea = 0;
+
+      for (final p in photos.whereType<Map>()) {
+        final img = p['image'];
+        if (img is! Map) continue;
+        final large = img['large'];
+        final normal = img['normal'];
+        final isLarge = large is Map;
+        final targetPhoto = isLarge ? large : (normal is Map ? normal : null);
+        if (targetPhoto == null) continue;
+
+        final w = (targetPhoto['width'] as num?)?.toInt() ?? 0;
+        final h = (targetPhoto['height'] as num?)?.toInt() ?? 0;
+        if (w < 640 || h <= 0 || w <= h * 1.35) continue;
+        final ratio = w / h;
+        if (ratio > 2.65) continue;
+
+        final u = normalizeDoubanStillUrl((targetPhoto['url'] ?? '').toString());
+        if (u.isEmpty) continue;
+
+        final isHd = w >= 1000;
+        final near16x9 = ratio >= 1.50 && ratio <= 2.10;
+        final area = w * h;
+
+        bool isBetter = bestUrl.isEmpty;
+        if (!isBetter && isHd != bestIsHd) {
+          isBetter = isHd;
+        } else if (!isBetter && isHd == bestIsHd && isLarge != bestIsLarge) {
+          isBetter = isLarge;
+        } else if (!isBetter &&
+            isHd == bestIsHd &&
+            isLarge == bestIsLarge &&
+            near16x9 != bestNear16x9) {
+          isBetter = near16x9;
+        } else if (!isBetter &&
+            isHd == bestIsHd &&
+            isLarge == bestIsLarge &&
+            near16x9 == bestNear16x9 &&
+            area > bestArea) {
+          isBetter = true;
+        }
+
+        if (isBetter) {
+          bestUrl = u;
+          bestIsHd = isHd;
+          bestIsLarge = isLarge;
+          bestNear16x9 = near16x9;
+          bestArea = area;
+        }
+      }
+
+      if (bestUrl.isEmpty) return null;
+      return (
+        url: bestUrl,
+        headers: const <String, String>{
+          'Referer': 'https://m.douban.com/',
+          'User-Agent': _mobileUa,
+        },
+        doubanId: matchedId,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

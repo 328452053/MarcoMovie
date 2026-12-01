@@ -532,6 +532,10 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
   let title: String
   let poster: String
   let backdrop: String
+  let cleanBackdrop: String
+  let clearLogoPath: String
+  let clearLogoUrl: String
+  let clearLogoAspect: Double
   let posterHeaders: [String: String]
   let remarks: String
   let year: String
@@ -554,6 +558,14 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     return b.isEmpty ? poster : b
   }
 
+  var preferredHeroCleanBackdropUrl: String {
+    let clean = cleanBackdrop.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty { return clean }
+    let b = backdrop.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !b.isEmpty { return b }
+    return poster
+  }
+
   init(
     id: String = "",
     siteKey: String = "",
@@ -572,7 +584,11 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     rtScore: Int? = nil,
     lines: [MarcoLine] = [],
     sourceWarnings: [String] = [],
-    badges: [String] = []
+    badges: [String] = [],
+    cleanBackdrop: String = "",
+    clearLogoPath: String = "",
+    clearLogoUrl: String = "",
+    clearLogoAspect: Double = 0
   ) {
     self.id = id
     self.siteKey = siteKey
@@ -580,6 +596,10 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     self.title = title
     self.poster = poster
     self.backdrop = backdrop
+    self.cleanBackdrop = cleanBackdrop
+    self.clearLogoPath = clearLogoPath
+    self.clearLogoUrl = clearLogoUrl
+    self.clearLogoAspect = clearLogoAspect
     self.posterHeaders = posterHeaders
     self.remarks = remarks
     self.year = year
@@ -609,6 +629,11 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     } else {
       self.backdrop = ""
     }
+    self.cleanBackdrop = c.decodeString(.cleanBackdrop).trimmingCharacters(in: .whitespacesAndNewlines)
+    self.clearLogoPath = c.decodeString(.clearLogoPath).trimmingCharacters(in: .whitespacesAndNewlines)
+    self.clearLogoUrl = c.decodeString(.clearLogoUrl).trimmingCharacters(in: .whitespacesAndNewlines)
+    let decodedAspect = c.decodeDouble(.clearLogoAspect, default: 0)
+    self.clearLogoAspect = (decodedAspect.isFinite && decodedAspect > 0) ? decodedAspect : 0
     self.posterHeaders = (try? c.decodeIfPresent([String: String].self, forKey: .posterHeaders)) ?? [:]
     self.remarks = c.decodeString(.remarks)
     self.year = c.decodeString(.year)
@@ -626,6 +651,10 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
   func replacingArtwork(
     poster newPoster: String? = nil,
     backdrop newBackdrop: String? = nil,
+    cleanBackdrop newCleanBackdrop: String? = nil,
+    clearLogoPath newClearLogoPath: String? = nil,
+    clearLogoUrl newClearLogoUrl: String? = nil,
+    clearLogoAspect newClearLogoAspect: Double? = nil,
     description newDescription: String? = nil
   ) -> MarcoVideo {
     MarcoVideo(
@@ -646,7 +675,11 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
       rtScore: rtScore,
       lines: lines,
       sourceWarnings: sourceWarnings,
-      badges: badges
+      badges: badges,
+      cleanBackdrop: newCleanBackdrop ?? cleanBackdrop,
+      clearLogoPath: newClearLogoPath ?? clearLogoPath,
+      clearLogoUrl: newClearLogoUrl ?? clearLogoUrl,
+      clearLogoAspect: newClearLogoAspect ?? clearLogoAspect
     )
   }
 }

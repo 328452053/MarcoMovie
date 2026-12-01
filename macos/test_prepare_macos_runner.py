@@ -614,19 +614,29 @@ class PrepareMacosRunnerTests(unittest.TestCase):
                 f"MarcoAppStore must not declare {forbidden_search_pub} (owned by decoupled MarcoSearchStore)",
             )
 
-        # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves + TMDB 16:9 Landscape Wiring
+        # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves + Clean Backdrop & ClearLogo Wiring
         models_swift = all_swift["MarcoNativeModels.swift"]
         for required in (
             "let backdrop: String",
+            "let cleanBackdrop: String",
+            "let clearLogoPath: String",
+            "let clearLogoUrl: String",
+            "let clearLogoAspect: Double",
             "case landscapePoster",
             "var preferredLandscapeUrl: String",
+            "var preferredHeroCleanBackdropUrl: String",
             "struct MarcoSiteConnectivityResult:",
         ):
             self.assertIn(required, models_swift)
 
         for required in (
+            "final class MarcoClearLogoCache",
             "final class MarcoSiteProbeStore: ObservableObject",
             "let siteProbeStore = MarcoSiteProbeStore()",
+            '"heroArtworkUpdated"',
+            '"prefetchHeroArtwork"',
+            "func prefetchHeroArtwork(",
+            "MarcoClearLogoCache.shared.clear()",
             '"probeSitesConnectivity"',
             '"cancelSitesProbe"',
             '"removeSitesBatch"',
@@ -674,23 +684,53 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "MarcoSpotlightLandscapeShelf",
             "MarcoTop10RankingShelf",
             "MarcoHeroSubjectVerticalAlignment",
-            "current.video.preferredLandscapeUrl",
+            "struct MarcoHeroPointerTracker: NSViewRepresentable",
+            "struct MarcoClearLogoTitleView: View",
+            "NSTrackingArea",
+            "accessibilityReduceMotion",
+            "current.video.preferredHeroCleanBackdropUrl",
             "homeVideos.prefix(6).map(\\.backdrop)",
+            "homeVideos.prefix(6).map(\\.cleanBackdrop)",
+            "store.prefetchHeroArtwork(",
+            "relOffsetX * 0.36 - activePointer.x * 6",
+            "(positiveScrollY * 0.34) - activePointer.y * 6",
+            "-relOffsetX * 0.18",
+            "-(positiveScrollY * 0.14)",
+            "-relOffsetX * 0.42 + activePointer.x * 12",
+            "-(positiveScrollY * 0.28) + centerFloatY + activePointer.y * 12",
+            "max(1.08, pullDownStretch)",
+            "min(1.22, 1.08",
+            "0.90 + 0.10 * focusProgress",
+            "(1.0 - focusProgress) * 14.0",
+            "14 + 14 * hoverMag",
+            "5 + 11 * hoverMag",
         ):
             self.assertIn(required, discover_swift)
         self.assertNotIn(".padding(.top, 64)", discover_swift)
+        self.assertNotIn(".onContinuousHover", discover_swift)
 
-        # 0ms Optimistic Detail View + 610pt+ Full-Bleed Hero + TMDB 16:9 Landscape Wiring + Shimmer Episodes
+        # 0ms Optimistic Detail View + 610pt+ Full-Bleed Hero + 3-Plane Parallax & Shared ClearLogo + Shimmer Episodes
         detail_swift = all_swift["MarcoDetailAndLibraryViews.swift"]
         for required in (
             "MarcoShimmerBar",
             "MarcoDetailEpisodesShimmerSkeleton",
             "MarcoDetailErrorRecoveryCard",
             "MarcoDetailHeroBackdropLayer",
-            "displayVideo.preferredLandscapeUrl",
+            "MarcoClearLogoTitleView",
+            "MarcoHeroPointerTracker",
+            "accessibilityReduceMotion",
+            "displayVideo.preferredHeroCleanBackdropUrl",
+            "max(1.08, pullDownStretch)",
+            "min(1.22, 1.08",
+            "-activePointer.x * 6",
+            "(positiveScrollY * 0.34) - activePointer.y * 6",
+            "-(positiveScrollY * 0.14)",
+            "activePointer.x * 12",
+            "-(positiveScrollY * 0.28) + centerFloatY + activePointer.y * 12",
         ):
             self.assertIn(required, detail_swift)
         self.assertNotIn(".padding(.top, 64)", detail_swift)
+        self.assertNotIn(".onContinuousHover", detail_swift)
 
         # Search view vertical source rail (zero .scrollClipDisabled() overlap on search source pills)
         live_search_swift = all_swift["MarcoLiveAndSearchViews.swift"]

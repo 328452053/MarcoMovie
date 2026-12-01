@@ -27,6 +27,9 @@ private struct MarcoHeroShowcaseEntry: Identifiable, Equatable {
   static func == (lhs: MarcoHeroShowcaseEntry, rhs: MarcoHeroShowcaseEntry) -> Bool {
     lhs.id == rhs.id
       && lhs.video.backdrop == rhs.video.backdrop
+      && lhs.video.cleanBackdrop == rhs.video.cleanBackdrop
+      && lhs.video.clearLogoPath == rhs.video.clearLogoPath
+      && lhs.video.clearLogoUrl == rhs.video.clearLogoUrl
       && lhs.video.poster == rhs.video.poster
   }
 }
@@ -187,13 +190,19 @@ struct MarcoDiscoverView: View {
     let homeFirst = store.homeVideos.first?.id ?? ""
     let homeLast = store.homeVideos.last?.id ?? ""
     let homeBackdrops = store.homeVideos.prefix(6).map(\.backdrop).joined(separator: ",")
+    let homeCleanBackdrops = store.homeVideos.prefix(6).map(\.cleanBackdrop).joined(separator: ",")
+    let homeClearLogos = store.homeVideos.prefix(6).map { "\($0.clearLogoPath)|\($0.clearLogoUrl)" }.joined(separator: ",")
     let curatedFirstMod = store.curatedModules.first?.id ?? ""
     let curatedFirstVid = store.curatedModules.first?.videos.first?.id ?? ""
     let curatedLastMod = store.curatedModules.last?.id ?? ""
     let curatedBackdrops = store.curatedModules.prefix(4).compactMap { $0.videos.first?.backdrop }.joined(separator: ",")
+    let curatedCleanBackdrops = store.curatedModules.prefix(4).compactMap { $0.videos.first?.cleanBackdrop }.joined(separator: ",")
+    let curatedClearLogos = store.curatedModules.prefix(4).compactMap { mod in
+      mod.videos.first.map { "\($0.clearLogoPath)|\($0.clearLogoUrl)" }
+    }.joined(separator: ",")
     let curatedVideoCount = store.curatedModules.reduce(0) { $0 + $1.videos.count }
     let catFirst = store.homeCategories.first?.id ?? ""
-    return "\(store.selectedSiteKey)|h:\(store.homeVideos.count):\(homeFirst):\(homeLast):\(homeBackdrops)|c:\(store.curatedModules.count):\(curatedVideoCount):\(curatedFirstMod):\(curatedFirstVid):\(curatedLastMod):\(curatedBackdrops)|cat:\(store.homeCategories.count):\(catFirst)|cur:\(store.settings.showCuratedDiscovery)"
+    return "\(store.selectedSiteKey)|h:\(store.homeVideos.count):\(homeFirst):\(homeLast):\(homeBackdrops):\(homeCleanBackdrops):\(homeClearLogos)|c:\(store.curatedModules.count):\(curatedVideoCount):\(curatedFirstMod):\(curatedFirstVid):\(curatedLastMod):\(curatedBackdrops):\(curatedCleanBackdrops):\(curatedClearLogos)|cat:\(store.homeCategories.count):\(catFirst)|cur:\(store.settings.showCuratedDiscovery)"
   }
 
   private func recomputeDiscoverCachesIfNeeded() {
@@ -620,6 +629,7 @@ struct MarcoDiscoverView: View {
           .frame(height: heroHeight + 420)
       }
     }
+    .coordinateSpace(name: "marcoDiscoverScroll")
     .ignoresSafeArea(.container, edges: .top)
   }
 
@@ -749,7 +759,310 @@ struct MarcoDiscoverView: View {
   }
 }
 
-// MARK: - Full-Bleed y=0 Immersive Hero Stage (Multi-Film Showcase)
+// MARK: - Reusable Active-Hover Pointer Tracker (Active-Only NSTrackingArea)
+
+private final class MarcoHeroPointerTrackingNSView: NSView {
+  var isTrackingEnabled: Bool = true
+  var onPointerMove: ((CGPoint) -> Void)?
+  var onHoverChanged: ((Bool) -> Void)?
+  private var trackingArea: NSTrackingArea?
+  private var scrollStartObserver: NSObjectProtocol?
+  private var lastReported: CGPoint = .zero
+
+  override var isFlipped: Bool { true }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    // Transparent to clicks, drag gestures, and scroll wheel events.
+    return nil
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let existing = trackingArea {
+      removeTrackingArea(existing)
+      trackingArea = nil
+    }
+    guard isTrackingEnabled else { return }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(area)
+    trackingArea = area
+  }
+
+  private func removeScrollStartObserver() {
+    if let observer = scrollStartObserver {
+      NotificationCenter.default.removeObserver(observer)
+      scrollStartObserver = nil
+    }
+  }
+
+  func resetPointerIfDisabled() {
+    if !isTrackingEnabled {
+      if let existing = trackingArea {
+        removeTrackingArea(existing)
+        trackingArea = nil
+      }
+      if lastReported != .zero {
+        lastReported = .zero
+        onPointerMove?(.zero)
+      }
+    } else if trackingArea == nil && window != nil {
+      updateTrackingAreas()
+    }
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    super.viewWillMove(toWindow: newWindow)
+    if newWindow == nil {
+      if let existing = trackingArea {
+        removeTrackingArea(existing)
+        trackingArea = nil
+      }
+      removeScrollStartObserver()
+      onPointerMove = nil
+      onHoverChanged = nil
+      lastReported = .zero
+    }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    removeScrollStartObserver()
+    guard let win = window else { return }
+    MarcoScrollActivityMonitor.shared.startIfNeeded()
+    scrollStartObserver = NotificationCenter.default.addObserver(
+      forName: .marcoLiveScrollDidStart,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          guard let self = self else { return }
+          if self.lastReported != .zero {
+            self.lastReported = .zero
+            self.onPointerMove?(.zero)
+          }
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          guard let self = self else { return }
+          if self.lastReported != .zero {
+            self.lastReported = .zero
+            self.onPointerMove?(.zero)
+          }
+        }
+      }
+    }
+    win.acceptsMouseMovedEvents = true
+    updateTrackingAreas()
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    onHoverChanged?(true)
+    guard isTrackingEnabled, !MarcoScrollActivityMonitor.shared.isScrolling else { return }
+    reportWindowPoint(event.locationInWindow, force: true)
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    guard isTrackingEnabled, !MarcoScrollActivityMonitor.shared.isScrolling else { return }
+    reportWindowPoint(event.locationInWindow, force: false)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    lastReported = .zero
+    onPointerMove?(.zero)
+    onHoverChanged?(false)
+  }
+
+  private func reportWindowPoint(_ windowPoint: NSPoint, force: Bool) {
+    let w = bounds.width
+    let h = bounds.height
+    guard w > 1, h > 1 else { return }
+    let local = convert(windowPoint, from: nil)
+    let nx = max(-1.0, min(1.0, (local.x / w) * 2.0 - 1.0))
+    let ny = max(-1.0, min(1.0, (local.y / h) * 2.0 - 1.0))
+    if !force && hypot(nx - lastReported.x, ny - lastReported.y) < 0.012 {
+      return
+    }
+    let pt = CGPoint(x: nx, y: ny)
+    lastReported = pt
+    onPointerMove?(pt)
+  }
+}
+
+@MainActor
+struct MarcoHeroPointerTracker: NSViewRepresentable {
+  var isEnabled: Bool = true
+  let onPointerMove: (CGPoint) -> Void
+  var onHoverChanged: ((Bool) -> Void)? = nil
+
+  func makeNSView(context: Context) -> MarcoHeroPointerTrackingNSView {
+    let view = MarcoHeroPointerTrackingNSView(frame: .zero)
+    view.wantsLayer = false
+    view.isTrackingEnabled = isEnabled
+    view.onPointerMove = onPointerMove
+    view.onHoverChanged = onHoverChanged
+    return view
+  }
+
+  func updateNSView(_ nsView: MarcoHeroPointerTrackingNSView, context: Context) {
+    nsView.isTrackingEnabled = isEnabled
+    nsView.onPointerMove = onPointerMove
+    nsView.onHoverChanged = onHoverChanged
+    nsView.resetPointerIfDisabled()
+  }
+}
+
+// MARK: - Reusable Transparent PNG ClearLogo Title View (0ms Typography -> 200ms Cross-Dissolve)
+
+@MainActor
+struct MarcoClearLogoTitleView: View {
+  let title: String
+  let clearLogoPath: String
+  let clearLogoUrl: String
+  var clearLogoAspect: Double = 0
+  var pointerMagnitude: CGFloat = 0
+  var maxLogoWidth: CGFloat = 440
+  var maxLogoHeight: CGFloat = 92
+  var allowTextSelection: Bool = false
+
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var logoImage: NSImage?
+  @State private var loadedIdentity: String
+
+  private let identityKey: String
+
+  init(
+    title: String,
+    clearLogoPath: String,
+    clearLogoUrl: String,
+    clearLogoAspect: Double = 0,
+    pointerMagnitude: CGFloat = 0,
+    maxLogoWidth: CGFloat = 440,
+    maxLogoHeight: CGFloat = 92,
+    allowTextSelection: Bool = false
+  ) {
+    self.title = title
+    self.clearLogoPath = clearLogoPath
+    self.clearLogoUrl = clearLogoUrl
+    self.clearLogoAspect = clearLogoAspect
+    self.pointerMagnitude = pointerMagnitude
+    self.maxLogoWidth = maxLogoWidth
+    self.maxLogoHeight = maxLogoHeight
+    self.allowTextSelection = allowTextSelection
+
+    let idKey = "\(clearLogoPath)|\(clearLogoUrl)|\(title)"
+    self.identityKey = idKey
+    let syncHit = MarcoClearLogoCache.shared.cachedImageSync(
+      diskPath: clearLogoPath,
+      urlString: clearLogoUrl,
+      title: title
+    )
+    _logoImage = State(initialValue: syncHit)
+    _loadedIdentity = State(initialValue: syncHit != nil ? idKey : "")
+  }
+
+  private var activeLogoImage: NSImage? {
+    if loadedIdentity == identityKey {
+      return logoImage
+    }
+    return MarcoClearLogoCache.shared.cachedImageSync(
+      diskPath: clearLogoPath,
+      urlString: clearLogoUrl,
+      title: title
+    )
+  }
+
+  var body: some View {
+    let hoverMag = min(1.0, max(0.0, pointerMagnitude))
+    let shadowRadius: CGFloat = reduceMotion ? 14 : (14 + 14 * hoverMag)
+    let shadowY: CGFloat = reduceMotion ? 5 : (5 + 11 * hoverMag)
+    let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未命名影片" : title
+    let resolvedLogo = activeLogoImage
+
+    ZStack(alignment: .bottomLeading) {
+      if let img = resolvedLogo {
+        Image(nsImage: img)
+          .resizable()
+          .interpolation(.high)
+          .scaledToFit()
+          .frame(maxWidth: maxLogoWidth, maxHeight: maxLogoHeight, alignment: .leading)
+          .shadow(color: .black.opacity(0.68), radius: shadowRadius, x: 0, y: shadowY)
+          .transition(.opacity)
+      } else {
+        editorialTitleLabel(displayTitle, shadowRadius: shadowRadius, shadowY: shadowY)
+          .transition(.opacity)
+      }
+    }
+    .frame(minHeight: 58, alignment: .bottomLeading)
+    .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: resolvedLogo != nil)
+    .animation(reduceMotion ? nil : .interactiveSpring(response: 0.28, dampingFraction: 0.84), value: hoverMag)
+    .task(id: identityKey) {
+      await loadClearLogoIfNeeded()
+    }
+  }
+
+  @ViewBuilder
+  private func editorialTitleLabel(_ text: String, shadowRadius: CGFloat, shadowY: CGFloat) -> some View {
+    if allowTextSelection {
+      Text(text)
+        .font(.system(size: 46, weight: .heavy))
+        .tracking(-0.8)
+        .foregroundStyle(.white)
+        .lineLimit(2)
+        .shadow(color: .black.opacity(0.64), radius: shadowRadius, x: 0, y: shadowY)
+        .textSelection(.enabled)
+    } else {
+      Text(text)
+        .font(.system(size: 46, weight: .heavy))
+        .tracking(-0.8)
+        .foregroundStyle(.white)
+        .lineLimit(2)
+        .shadow(color: .black.opacity(0.64), radius: shadowRadius, x: 0, y: shadowY)
+    }
+  }
+
+  private func loadClearLogoIfNeeded() async {
+    let key = identityKey
+    if let syncHit = MarcoClearLogoCache.shared.cachedImageSync(
+      diskPath: clearLogoPath,
+      urlString: clearLogoUrl,
+      title: title
+    ) {
+      if logoImage !== syncHit || loadedIdentity != key {
+        logoImage = syncHit
+        loadedIdentity = key
+      }
+      return
+    }
+    let hasSource = !clearLogoPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !clearLogoUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    if !hasSource {
+      if logoImage != nil || loadedIdentity != key {
+        logoImage = nil
+        loadedIdentity = key
+      }
+      return
+    }
+    if loadedIdentity != key && logoImage != nil {
+      logoImage = nil
+    }
+    let fetched = await MarcoClearLogoCache.shared.load(
+      diskPath: clearLogoPath,
+      urlString: clearLogoUrl,
+      title: title
+    )
+    guard !Task.isCancelled else { return }
+    logoImage = fetched
+    loadedIdentity = key
+  }
+}
+
+// MARK: - Full-Bleed y=0 Immersive Hero Stage (3-Plane 120Hz GPU Parallax & ClearLogo Showcase)
 
 @MainActor
 private struct MarcoImmersiveHeroStage: View {
@@ -757,12 +1070,17 @@ private struct MarcoImmersiveHeroStage: View {
   let entries: [MarcoHeroShowcaseEntry]
   let heroHeight: CGFloat
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var activeIndex: Int = 0
   @State private var isHoveringStage = false
   @State private var heroIsPortraitOnly = false
   @State private var playBtnHovered = false
   @State private var favBtnHovered = false
   @State private var searchBtnHovered = false
+  @State private var heroScrollY: CGFloat = 0
+  @State private var dragTranslationX: CGFloat = 0
+  @State private var pointerNorm: CGPoint = .zero
+  @State private var slideEntranceProgress: CGFloat = 1.0
 
   private let rotationTimer = Timer.publish(every: 7.5, on: .main, in: .common).autoconnect()
 
@@ -817,6 +1135,19 @@ private struct MarcoImmersiveHeroStage: View {
     )
   }
 
+  private var heroSideSoftMask: some View {
+    LinearGradient(
+      stops: [
+        .init(color: .black.opacity(0.86), location: 0.0),
+        .init(color: .black, location: 0.045),
+        .init(color: .black, location: 0.955),
+        .init(color: .black.opacity(0.86), location: 1.0),
+      ],
+      startPoint: .leading,
+      endPoint: .trailing
+    )
+  }
+
   private var heroLegibilityScrims: some View {
     ZStack(alignment: .top) {
       // Subtle top bar legibility gradient covering traffic-light/notch zone and lowered top bar
@@ -863,11 +1194,32 @@ private struct MarcoImmersiveHeroStage: View {
   }
 
   var body: some View {
+    let activeScrollY: CGFloat = reduceMotion ? 0 : heroScrollY
+    let positiveScrollY: CGFloat = max(0, activeScrollY)
+    let pullDownStretch: CGFloat = activeScrollY < 0
+      ? min(1.22, 1.08 + (-activeScrollY / 260.0) * 0.14)
+      : 1.08
+    let backdropScale: CGFloat = reduceMotion ? 1.0 : max(1.08, pullDownStretch)
+    let relOffsetX: CGFloat = reduceMotion ? 0 : dragTranslationX
+    let activePointer: CGPoint = reduceMotion ? .zero : pointerNorm
+    let pointerMag: CGFloat = reduceMotion ? 0 : min(1.0, hypot(activePointer.x, activePointer.y))
+    let swipeFocus: CGFloat = max(0, 1.0 - min(1.0, abs(relOffsetX) / 280.0))
+    let focusProgress: CGFloat = reduceMotion ? 1.0 : min(1.0, max(0.0, slideEntranceProgress * swipeFocus))
+    let centerScale: CGFloat = reduceMotion ? 1.0 : (0.90 + 0.10 * focusProgress)
+    let centerFloatY: CGFloat = reduceMotion ? 0 : ((1.0 - focusProgress) * 14.0)
+
+    let plane0OffsetX: CGFloat = reduceMotion ? 0 : (relOffsetX * 0.36 - activePointer.x * 6)
+    let plane0OffsetY: CGFloat = reduceMotion ? 0 : ((positiveScrollY * 0.34) - activePointer.y * 6)
+    let plane1OffsetX: CGFloat = reduceMotion ? 0 : (-relOffsetX * 0.18)
+    let plane1OffsetY: CGFloat = reduceMotion ? 0 : (-(positiveScrollY * 0.14))
+    let plane2OffsetX: CGFloat = reduceMotion ? 0 : (-relOffsetX * 0.42 + activePointer.x * 12)
+    let plane2OffsetY: CGFloat = reduceMotion ? 0 : (-(positiveScrollY * 0.28) + centerFloatY + activePointer.y * 12)
+
     ZStack(alignment: .bottomLeading) {
-      // Full-bleed y=0 HD 16:9 Hero artwork flowing seamlessly under the translucent top bar
+      // Plane 0: Clean Textless 16:9 w1280 Backdrop (scale 1.08 -> 1.22, +0.36x/-6pt, +0.34y/-6pt, feathered soft mask)
       MarcoPosterImageView(
-        urlString: current.video.preferredLandscapeUrl,
-        headers: current.video.backdrop.isEmpty ? current.video.posterHeaders : [:],
+        urlString: current.video.preferredHeroCleanBackdropUrl,
+        headers: current.video.cleanBackdrop.isEmpty && current.video.backdrop.isEmpty ? current.video.posterHeaders : [:],
         title: current.video.title,
         year: current.video.year,
         videoId: current.video.id,
@@ -890,19 +1242,28 @@ private struct MarcoImmersiveHeroStage: View {
       .id(current.id)
       .frame(maxWidth: .infinity)
       .frame(height: heroHeight)
-      .scaleEffect(isHoveringStage ? 1.022 : 1.0)
+      .scaleEffect(backdropScale)
+      .offset(x: plane0OffsetX, y: plane0OffsetY)
       .clipped()
       .mask(heroBottomSoftMask)
-      .animation(.easeOut(duration: 0.9), value: isHoveringStage)
-      .animation(.easeInOut(duration: 0.44), value: current.id)
+      .mask(heroSideSoftMask)
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.44), value: current.id)
 
       heroLegibilityScrims
 
-      // Foreground Editorial Lockup + Showcase Selector (padded safely below lowered top bar)
+      // Plane 1 (Mid-Ground) & Plane 2 (Transparent PNG ClearLogo Foreground)
       HStack(alignment: .bottom, spacing: 28) {
-        editorialLockupColumn
+        editorialLockupColumn(
+          plane1OffsetX: plane1OffsetX,
+          plane1OffsetY: plane1OffsetY,
+          plane2OffsetX: plane2OffsetX,
+          plane2OffsetY: plane2OffsetY,
+          centerScale: centerScale,
+          pointerMagnitude: pointerMag
+        )
         Spacer(minLength: 20)
         trailingShowcaseColumn
+          .offset(x: plane1OffsetX, y: plane1OffsetY)
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
       .padding(.top, 132)
@@ -910,14 +1271,81 @@ private struct MarcoImmersiveHeroStage: View {
     }
     .frame(maxWidth: .infinity)
     .frame(height: heroHeight)
-    .onHover { isHoveringStage = $0 }
+    .background {
+      GeometryReader { geo in
+        let minY = geo.frame(in: .named("marcoDiscoverScroll")).minY
+        let clampedScrollY = min(max(-minY, -220), heroHeight + 80)
+        let quantized = (clampedScrollY * 2).rounded() / 2
+        Color.clear
+          .onAppear {
+            if !reduceMotion && heroScrollY != quantized {
+              heroScrollY = quantized
+            }
+          }
+          .onChange(of: quantized) { _, next in
+            if !reduceMotion && heroScrollY != next {
+              heroScrollY = next
+            }
+          }
+      }
+      .allowsHitTesting(false)
+    }
+    .overlay {
+      MarcoHeroPointerTracker(
+        isEnabled: !reduceMotion,
+        onPointerMove: { pt in
+          withAnimation(.interactiveSpring(response: 0.28, dampingFraction: 0.84)) {
+            pointerNorm = pt
+          }
+        },
+        onHoverChanged: { hovered in
+          isHoveringStage = hovered
+        }
+      )
+    }
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 18)
+        .onChanged { value in
+          guard entries.count > 1,
+                abs(value.translation.width) > abs(value.translation.height) * 1.25 else {
+            return
+          }
+          dragTranslationX = max(-260, min(260, value.translation.width * 0.85))
+        }
+        .onEnded { value in
+          let dx = value.translation.width
+          let isHorizontal = abs(dx) > abs(value.translation.height) * 1.15
+          if entries.count > 1 && isHorizontal && abs(dx) > 68 {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82)) {
+              if dx < 0 {
+                activeIndex = (safeIndex + 1) % entries.count
+              } else {
+                activeIndex = (safeIndex - 1 + entries.count) % entries.count
+              }
+              dragTranslationX = 0
+            }
+          } else {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)) {
+              dragTranslationX = 0
+            }
+          }
+        }
+    )
     .onAppear {
       focusHeroAmbient()
+      prefetchNeighborsForActiveSlide()
     }
     .onChange(of: current.id) { _, _ in
       focusHeroAmbient()
+      triggerSlideEntrance()
+    }
+    .onChange(of: activeIndex) { _, _ in
+      prefetchNeighborsForActiveSlide()
     }
     .onChange(of: current.video.backdrop) { _, _ in
+      focusHeroAmbient()
+    }
+    .onChange(of: current.video.cleanBackdrop) { _, _ in
       focusHeroAmbient()
     }
     .onChange(of: store.selectedSection) { _, next in
@@ -928,12 +1356,13 @@ private struct MarcoImmersiveHeroStage: View {
     .onReceive(rotationTimer) { _ in
       guard entries.count > 1,
             !isHoveringStage,
+            abs(dragTranslationX) < 1,
             store.selectedSection == .discover,
             store.presentedDetailTarget == nil,
             store.activePlaybackRequest == nil else {
         return
       }
-      withAnimation(.easeInOut(duration: 0.45)) {
+      withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
         activeIndex = (safeIndex + 1) % entries.count
       }
     }
@@ -942,7 +1371,24 @@ private struct MarcoImmersiveHeroStage: View {
         activeIndex = 0
       }
       focusHeroAmbient()
+      prefetchNeighborsForActiveSlide()
     }
+  }
+
+  private func triggerSlideEntrance() {
+    guard !reduceMotion else {
+      slideEntranceProgress = 1.0
+      return
+    }
+    slideEntranceProgress = 0.0
+    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+      slideEntranceProgress = 1.0
+    }
+  }
+
+  private func prefetchNeighborsForActiveSlide() {
+    guard !entries.isEmpty else { return }
+    store.prefetchHeroArtwork(videos: entries.map(\.video), activeIndex: safeIndex)
   }
 
   private func focusHeroAmbient() {
@@ -951,45 +1397,61 @@ private struct MarcoImmersiveHeroStage: View {
       siteKey: current.video.siteKey,
       videoId: current.video.id,
       title: current.video.title,
-      rawUrl: current.video.preferredLandscapeUrl
+      rawUrl: current.video.preferredHeroCleanBackdropUrl
     )
   }
 
-  private var editorialLockupColumn: some View {
+  private func editorialLockupColumn(
+    plane1OffsetX: CGFloat,
+    plane1OffsetY: CGFloat,
+    plane2OffsetX: CGFloat,
+    plane2OffsetY: CGFloat,
+    centerScale: CGFloat,
+    pointerMagnitude: CGFloat
+  ) -> some View {
     VStack(alignment: .leading, spacing: 13) {
       heroBadgesRow
+        .offset(x: plane1OffsetX, y: plane1OffsetY)
 
-      Text(current.video.title)
-        .font(.system(size: 46, weight: .heavy))
-        .tracking(-0.8)
-        .foregroundStyle(.white)
-        .lineLimit(2)
-        .shadow(color: .black.opacity(0.64), radius: 18, y: 7)
+      // Plane 2: Transparent PNG ClearLogo Foreground Layer (0ms typography -> 200ms cross-dissolve)
+      MarcoClearLogoTitleView(
+        title: current.video.title,
+        clearLogoPath: current.video.clearLogoPath,
+        clearLogoUrl: current.video.clearLogoUrl,
+        clearLogoAspect: current.video.clearLogoAspect,
+        pointerMagnitude: pointerMagnitude
+      )
+      .scaleEffect(centerScale, anchor: .leading)
+      .offset(x: plane2OffsetX, y: plane2OffsetY)
 
-      if !metadataTokens.isEmpty {
-        HStack(spacing: 7) {
-          ForEach(Array(metadataTokens.enumerated()), id: \.offset) { idx, token in
-            if idx > 0 {
-              Text("·")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.46))
+      // Plane 1: Metadata / Synopsis / Action Buttons Mid-Ground
+      VStack(alignment: .leading, spacing: 13) {
+        if !metadataTokens.isEmpty {
+          HStack(spacing: 7) {
+            ForEach(Array(metadataTokens.enumerated()), id: \.offset) { idx, token in
+              if idx > 0 {
+                Text("·")
+                  .font(.system(size: 13, weight: .bold))
+                  .foregroundStyle(Color.white.opacity(0.46))
+              }
+              Text(token)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.90))
             }
-            Text(token)
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(Color.white.opacity(0.90))
           }
         }
+
+        Text(synopsisLine)
+          .font(.system(size: 14, weight: .regular))
+          .lineSpacing(4)
+          .foregroundStyle(Color.white.opacity(0.80))
+          .lineLimit(2)
+          .frame(maxWidth: 560, alignment: .leading)
+
+        heroActionButtonsRow
+          .padding(.top, 6)
       }
-
-      Text(synopsisLine)
-        .font(.system(size: 14, weight: .regular))
-        .lineSpacing(4)
-        .foregroundStyle(Color.white.opacity(0.80))
-        .lineLimit(2)
-        .frame(maxWidth: 560, alignment: .leading)
-
-      heroActionButtonsRow
-        .padding(.top, 6)
+      .offset(x: plane1OffsetX, y: plane1OffsetY)
     }
   }
 
@@ -1144,7 +1606,7 @@ private struct MarcoImmersiveHeroStage: View {
       ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
         let isSelected = idx == safeIndex
         Button {
-          withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+          withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
             activeIndex = idx
           }
         } label: {
@@ -1168,13 +1630,13 @@ private struct MarcoImmersiveHeroStage: View {
           .frame(width: isSelected ? 114 : 76, height: isSelected ? 66 : 50)
           .background {
             MarcoPosterImageView(
-              urlString: entry.video.preferredLandscapeUrl,
-              headers: entry.video.backdrop.isEmpty ? entry.video.posterHeaders : [:],
+              urlString: entry.video.preferredHeroCleanBackdropUrl,
+              headers: entry.video.cleanBackdrop.isEmpty && entry.video.backdrop.isEmpty ? entry.video.posterHeaders : [:],
               title: entry.video.title,
               year: entry.video.year,
               videoId: entry.video.id,
               siteKey: entry.video.siteKey,
-              isLandscape: !entry.video.backdrop.isEmpty,
+              isLandscape: !entry.video.cleanBackdrop.isEmpty || !entry.video.backdrop.isEmpty,
               cornerRadius: 10,
               decodeTier: .card
             )

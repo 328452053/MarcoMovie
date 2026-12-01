@@ -195,9 +195,13 @@ class TmdbArtworkMatch {
   final String posterPath;
   final String backdropPath;
   final String landscapePosterPath;
+  final String cleanBackdropPath;
+  final String clearLogoPath;
   final String posterUrl;
   final String backdropUrl;
   final String landscapePosterUrl;
+  final String cleanBackdropUrl;
+  final String clearLogoUrl;
   final String overview;
   final double? voteAverage;
   final int? episodeCount;
@@ -211,9 +215,13 @@ class TmdbArtworkMatch {
     this.posterPath = '',
     this.backdropPath = '',
     this.landscapePosterPath = '',
+    this.cleanBackdropPath = '',
+    this.clearLogoPath = '',
     this.posterUrl = '',
     this.backdropUrl = '',
     this.landscapePosterUrl = '',
+    this.cleanBackdropUrl = '',
+    this.clearLogoUrl = '',
     this.overview = '',
     this.voteAverage,
     this.episodeCount,
@@ -223,13 +231,23 @@ class TmdbArtworkMatch {
   bool get hasPoster => posterUrl.isNotEmpty;
   bool get hasBackdrop => backdropUrl.isNotEmpty;
   bool get hasLandscapePoster => landscapePosterUrl.isNotEmpty;
-  bool get hasArtwork => hasPoster || hasBackdrop || hasLandscapePoster;
+  bool get hasCleanBackdrop => cleanBackdropUrl.isNotEmpty;
+  bool get hasClearLogo => clearLogoUrl.isNotEmpty;
+  bool get hasArtwork =>
+      hasPoster || hasBackdrop || hasLandscapePoster || hasCleanBackdrop;
 
   /// Guaranteed horizontal (16:9) artwork URL: prefers localized HD landscape
   /// poster (`landscapePosterUrl`), falling back to landscape still
   /// (`backdropUrl`), and NEVER returning a vertical 2:3 `posterUrl`.
   String get effectiveLandscapeUrl =>
       landscapePosterUrl.isNotEmpty ? landscapePosterUrl : backdropUrl;
+
+  /// Best textless 16:9 backdrop URL for stylized ClearLogo hero cards:
+  /// prefers strictly textless `cleanBackdropUrl` (`iso_639_1 == null`, `w1280`),
+  /// falling back to `backdropUrl` and then `landscapePosterUrl`.
+  String get bestTextlessBackdropUrl => cleanBackdropUrl.isNotEmpty
+      ? cleanBackdropUrl
+      : (backdropUrl.isNotEmpty ? backdropUrl : landscapePosterUrl);
 
   TmdbArtworkMatch copyWith({
     int? tmdbId,
@@ -240,9 +258,13 @@ class TmdbArtworkMatch {
     String? posterPath,
     String? backdropPath,
     String? landscapePosterPath,
+    String? cleanBackdropPath,
+    String? clearLogoPath,
     String? posterUrl,
     String? backdropUrl,
     String? landscapePosterUrl,
+    String? cleanBackdropUrl,
+    String? clearLogoUrl,
     String? overview,
     double? voteAverage,
     int? episodeCount,
@@ -256,17 +278,22 @@ class TmdbArtworkMatch {
       posterPath: posterPath ?? this.posterPath,
       backdropPath: backdropPath ?? this.backdropPath,
       landscapePosterPath: landscapePosterPath ?? this.landscapePosterPath,
+      cleanBackdropPath: cleanBackdropPath ?? this.cleanBackdropPath,
+      clearLogoPath: clearLogoPath ?? this.clearLogoPath,
       posterUrl: posterUrl ?? this.posterUrl,
       backdropUrl: backdropUrl ?? this.backdropUrl,
       landscapePosterUrl: landscapePosterUrl ?? this.landscapePosterUrl,
+      cleanBackdropUrl: cleanBackdropUrl ?? this.cleanBackdropUrl,
+      clearLogoUrl: clearLogoUrl ?? this.clearLogoUrl,
       overview: overview ?? this.overview,
       voteAverage: voteAverage ?? this.voteAverage,
       episodeCount: episodeCount ?? this.episodeCount,
     );
   }
 
-  /// Rebuilds [posterUrl], [backdropUrl], and [landscapePosterUrl] against
-  /// [imageBaseUrl] and target sizes when relative TMDB paths are present.
+  /// Rebuilds [posterUrl], [backdropUrl], [landscapePosterUrl],
+  /// [cleanBackdropUrl] (strictly `w1280`), and [clearLogoUrl] (strictly `w500`)
+  /// against [imageBaseUrl] and target sizes when relative TMDB paths exist.
   TmdbArtworkMatch withImageBaseUrl(
     String imageBaseUrl, {
     String posterSize = TmdbArtworkService.defaultPosterSize,
@@ -293,15 +320,33 @@ class TmdbArtworkMatch {
             size: backdropSize,
           )
         : landscapePosterUrl;
+    final nextCleanBackdrop = cleanBackdropPath.isNotEmpty
+        ? TmdbArtworkService.buildImageUrl(
+            imageBaseUrl,
+            cleanBackdropPath,
+            size: TmdbArtworkService.cleanBackdropSize,
+          )
+        : cleanBackdropUrl;
+    final nextClearLogo = clearLogoPath.isNotEmpty
+        ? TmdbArtworkService.buildImageUrl(
+            imageBaseUrl,
+            clearLogoPath,
+            size: TmdbArtworkService.clearLogoSize,
+          )
+        : clearLogoUrl;
     if (nextPoster == posterUrl &&
         nextBackdrop == backdropUrl &&
-        nextLandscapePoster == landscapePosterUrl) {
+        nextLandscapePoster == landscapePosterUrl &&
+        nextCleanBackdrop == cleanBackdropUrl &&
+        nextClearLogo == clearLogoUrl) {
       return this;
     }
     return copyWith(
       posterUrl: nextPoster,
       backdropUrl: nextBackdrop,
       landscapePosterUrl: nextLandscapePoster,
+      cleanBackdropUrl: nextCleanBackdrop,
+      clearLogoUrl: nextClearLogo,
     );
   }
 
@@ -314,9 +359,14 @@ class TmdbArtworkMatch {
         'posterPath': posterPath,
         'backdropPath': backdropPath,
         'landscapePosterPath': landscapePosterPath,
+        if (cleanBackdropPath.isNotEmpty)
+          'cleanBackdropPath': cleanBackdropPath,
+        if (clearLogoPath.isNotEmpty) 'clearLogoPath': clearLogoPath,
         'posterUrl': posterUrl,
         'backdropUrl': backdropUrl,
         'landscapePosterUrl': landscapePosterUrl,
+        if (cleanBackdropUrl.isNotEmpty) 'cleanBackdropUrl': cleanBackdropUrl,
+        if (clearLogoUrl.isNotEmpty) 'clearLogoUrl': clearLogoUrl,
         'overview': overview,
         if (voteAverage != null) 'voteAverage': voteAverage,
         if (episodeCount != null) 'episodeCount': episodeCount,
@@ -337,10 +387,16 @@ class TmdbArtworkMatch {
     final backdropPath = (json['backdropPath'] ?? '').toString().trim();
     final landscapePosterPath =
         (json['landscapePosterPath'] ?? '').toString().trim();
+    final cleanBackdropPath =
+        (json['cleanBackdropPath'] ?? '').toString().trim();
+    final clearLogoPath = (json['clearLogoPath'] ?? '').toString().trim();
     final rawPosterUrl = (json['posterUrl'] ?? '').toString().trim();
     final rawBackdropUrl = (json['backdropUrl'] ?? '').toString().trim();
     final rawLandscapePosterUrl =
         (json['landscapePosterUrl'] ?? '').toString().trim();
+    final rawCleanBackdropUrl =
+        (json['cleanBackdropUrl'] ?? '').toString().trim();
+    final rawClearLogoUrl = (json['clearLogoUrl'] ?? '').toString().trim();
     final rawVote = json['voteAverage'];
     final vote = rawVote is num
         ? rawVote.toDouble()
@@ -358,6 +414,8 @@ class TmdbArtworkMatch {
       posterPath: posterPath,
       backdropPath: backdropPath,
       landscapePosterPath: landscapePosterPath,
+      cleanBackdropPath: cleanBackdropPath,
+      clearLogoPath: clearLogoPath,
       posterUrl: rawPosterUrl.isNotEmpty
           ? rawPosterUrl
           : TmdbArtworkService.buildImageUrl(
@@ -379,6 +437,20 @@ class TmdbArtworkMatch {
               landscapePosterPath,
               size: backdropSize,
             ),
+      cleanBackdropUrl: rawCleanBackdropUrl.isNotEmpty
+          ? rawCleanBackdropUrl
+          : TmdbArtworkService.buildImageUrl(
+              imageBaseUrl,
+              cleanBackdropPath,
+              size: TmdbArtworkService.cleanBackdropSize,
+            ),
+      clearLogoUrl: rawClearLogoUrl.isNotEmpty
+          ? rawClearLogoUrl
+          : TmdbArtworkService.buildImageUrl(
+              imageBaseUrl,
+              clearLogoPath,
+              size: TmdbArtworkService.clearLogoSize,
+            ),
       overview: (json['overview'] ?? '').toString().trim(),
       voteAverage: (vote != null && vote > 0 && vote <= 10) ? vote : null,
       episodeCount: (eps != null && eps > 0) ? eps : null,
@@ -397,9 +469,13 @@ class TmdbArtworkMatch {
         other.posterPath == posterPath &&
         other.backdropPath == backdropPath &&
         other.landscapePosterPath == landscapePosterPath &&
+        other.cleanBackdropPath == cleanBackdropPath &&
+        other.clearLogoPath == clearLogoPath &&
         other.posterUrl == posterUrl &&
         other.backdropUrl == backdropUrl &&
         other.landscapePosterUrl == landscapePosterUrl &&
+        other.cleanBackdropUrl == cleanBackdropUrl &&
+        other.clearLogoUrl == clearLogoUrl &&
         other.overview == overview &&
         other.voteAverage == voteAverage &&
         other.episodeCount == episodeCount;
@@ -415,13 +491,42 @@ class TmdbArtworkMatch {
         posterPath,
         backdropPath,
         landscapePosterPath,
+        cleanBackdropPath,
+        clearLogoPath,
         posterUrl,
         backdropUrl,
         landscapePosterUrl,
+        cleanBackdropUrl,
+        clearLogoUrl,
         overview,
         voteAverage,
         episodeCount,
       );
+}
+
+/// Textless 16:9 backdrop (`w1280`, never `/original`) and official transparent
+/// PNG ClearLogo (`w500`) resolved from TMDB `/3/{tv|movie}/{id}/images`.
+class TmdbCleanHeroAssets {
+  final int tmdbId;
+  final String mediaType; // 'tv' or 'movie'
+  final String cleanBackdropUrl;
+  final bool isStrictlyTextless;
+  final String clearLogoUrl;
+  final String clearLogoLanguage;
+  final String posterUrl;
+
+  const TmdbCleanHeroAssets({
+    required this.tmdbId,
+    required this.mediaType,
+    this.cleanBackdropUrl = '',
+    this.isStrictlyTextless = false,
+    this.clearLogoUrl = '',
+    this.clearLogoLanguage = '',
+    this.posterUrl = '',
+  });
+
+  bool get hasCleanBackdrop => cleanBackdropUrl.isNotEmpty;
+  bool get hasClearLogo => clearLogoUrl.isNotEmpty;
 }
 
 /// Descriptor for a single item in [TmdbArtworkService.enrichArtworkBatch].
@@ -480,6 +585,38 @@ class _LandscapeCandidate {
     required this.width,
     required this.voteAverage,
     required this.voteCount,
+  });
+}
+
+class _ClearLogoCandidate {
+  final String filePath;
+  final int languageRank;
+  final String normalizedLanguage;
+  final int width;
+  final double voteAverage;
+  final int voteCount;
+
+  const _ClearLogoCandidate({
+    required this.filePath,
+    required this.languageRank,
+    required this.normalizedLanguage,
+    required this.width,
+    required this.voteAverage,
+    required this.voteCount,
+  });
+}
+
+class _JsonFetchOutcome {
+  final bool ok;
+  final int statusCode;
+  final Map<String, dynamic>? body;
+  final bool circuitBlocked;
+
+  const _JsonFetchOutcome({
+    required this.ok,
+    required this.statusCode,
+    this.body,
+    this.circuitBlocked = false,
   });
 }
 
@@ -574,7 +711,11 @@ class _TmdbCacheEntry {
 class TmdbArtworkService {
   static const String defaultPosterSize = 'w500';
   static const String defaultBackdropSize = 'w1280';
+  static const String cleanBackdropSize = 'w1280';
+  static const String clearLogoSize = 'w500';
   static const Duration defaultRequestTimeout = Duration(milliseconds: 3500);
+  static const Duration directHostFastTimeout = Duration(milliseconds: 1800);
+  static const Duration hostCircuitBreakerCooldown = Duration(minutes: 15);
   static const Duration _landscapeImagesTimeout = Duration(milliseconds: 2600);
   static const Duration defaultSaveDebounce = Duration(milliseconds: 500);
   static const Duration positiveCacheTtl = Duration(days: 7);
@@ -584,12 +725,53 @@ class TmdbArtworkService {
   static const String _userAgent = 'MarcoMovie-macOS/1.0';
   static const int _diskCacheVersion = 1;
 
+  static const Set<String> _directTmdbHosts = <String>{
+    'api.themoviedb.org',
+    'image.tmdb.org',
+  };
+
+  /// Per-host circuit breaker expiration timestamps shared across all
+  /// `TmdbArtworkService` instances and `StylizedClearLogoService`.
+  static final Map<String, DateTime> _trippedHostsUntil = <String, DateTime>{};
+
   /// Active runtime TMDB configuration updated by the app core when user
   /// preferences load or change.
   static TmdbConfig currentConfig = const TmdbConfig();
 
   /// Shared singleton instance used by runtime services and `SeriesScraper`.
   static final TmdbArtworkService instance = TmdbArtworkService();
+
+  /// Returns true when [host] is a direct TMDB origin (`api.themoviedb.org` or
+  /// `image.tmdb.org`) subject to the strict 1.8s fast timeout & breaker.
+  static bool isDirectTmdbHost(String host) {
+    final normalized = host.trim().toLowerCase();
+    return _directTmdbHosts.contains(normalized);
+  }
+
+  /// Returns true when [error] represents a network timeout, socket reset,
+  /// DNS failure, or TLS handshake failure that should trip the host breaker.
+  static bool isNetworkCircuitError(Object error) {
+    if (error is TimeoutException ||
+        error is SocketException ||
+        error is HandshakeException ||
+        error is TlsException ||
+        error is HttpException ||
+        error is http.ClientException) {
+      return true;
+    }
+    final msg = error.toString().toLowerCase();
+    return msg.contains('connection reset') ||
+        msg.contains('connection refused') ||
+        msg.contains('connection closed') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('timed out') ||
+        msg.contains('handshake');
+  }
+
+  /// Clears all tripped host circuit breakers (for unit tests).
+  static void resetHostCircuitBreakersForTesting() {
+    _trippedHostsUntil.clear();
+  }
 
   // ---------------------------------------------------------------------------
   // Title Normalization & Hint Extraction Regexes
@@ -724,6 +906,42 @@ class TmdbArtworkService {
 
   /// Current number of entries stored in the in-memory LRU cache.
   int get cacheEntryCount => _cache.length;
+
+  /// Returns true if [host]'s circuit breaker is currently open (within its
+  /// 15-minute cooldown window), allowing callers to fail-fast in 0ms.
+  bool isHostCircuitOpen(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return false;
+    final until = _trippedHostsUntil[normalized];
+    if (until == null) return false;
+    if (_now().isBefore(until)) {
+      return true;
+    }
+    _trippedHostsUntil.remove(normalized);
+    return false;
+  }
+
+  /// Trips the per-host circuit breaker for [host] for [hostCircuitBreakerCooldown]
+  /// (15 minutes).
+  void tripHostCircuit(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    _trippedHostsUntil[normalized] = _now().add(hostCircuitBreakerCooldown);
+  }
+
+  /// Returns the timestamp when [host]'s circuit breaker will reset, or `null`
+  /// if the breaker is closed or expired.
+  DateTime? hostCircuitResetAt(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final until = _trippedHostsUntil[normalized];
+    if (until == null) return null;
+    if (_now().isBefore(until)) {
+      return until;
+    }
+    _trippedHostsUntil.remove(normalized);
+    return null;
+  }
 
   /// Pure synchronous O(1) lookup in the in-memory LRU cache.
   ///
@@ -1370,8 +1588,9 @@ class TmdbArtworkService {
   }
 
   /// Fetches `/3/{tv|movie}/{id}/images` and selects the best strictly
-  /// horizontal (16:9) localized landscape poster (`landscapePosterPath`) and
-  /// textless landscape still (`stillBackdropPath`).
+  /// horizontal (16:9) localized landscape poster (`landscapePosterPath`),
+  /// textless landscape still (`stillBackdropPath`), and best transparent PNG
+  /// ClearLogo (`clearLogoPath`).
   ///
   /// Inspects ONLY `backdrops` (never vertical `posters`) and strictly rejects
   /// images whose aspect ratio is `< 1.35` or whose dimensions fail
@@ -1381,8 +1600,11 @@ class TmdbArtworkService {
   /// - Tier 1 (Preferred): `zh` / `zh-cn` / `zh-tw` / `zh-hk` / `cn` landscape poster
   /// - Tier 2: `en` landscape poster
   /// - Tier 3 (Fallback): textless (`null` / `''`) landscape still
-  Future<({String landscapePosterPath, String stillBackdropPath})?>
-      _fetchBestLandscapeImages(
+  Future<({
+    String landscapePosterPath,
+    String stillBackdropPath,
+    String clearLogoPath,
+  })?> _fetchBestLandscapeImages(
     TmdbConfig cfg, {
     required String mediaType,
     required int tmdbId,
@@ -1402,123 +1624,461 @@ class TmdbArtworkService {
         ? requestTimeout
         : _landscapeImagesTimeout;
 
-    try {
-      final resp =
-          await _httpClient.get(uri, headers: headers).timeout(effectiveTimeout);
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        return null;
-      }
-      final decoded = _tryDecodeJsonMap(resp.body);
-      if (decoded == null) return null;
-      final rawBackdrops = decoded['backdrops'];
-      if (rawBackdrops is! List || rawBackdrops.isEmpty) {
-        return null;
-      }
-
-      final tier1 = <_LandscapeCandidate>[];
-      final tier2 = <_LandscapeCandidate>[];
-      final tier3 = <_LandscapeCandidate>[];
-
-      for (final raw in rawBackdrops) {
-        if (raw is! Map) continue;
-        final filePath = _cleanImagePath(raw['file_path']);
-        if (filePath.isEmpty ||
-            filePath.contains('..') ||
-            filePath.contains(' ')) {
-          continue;
-        }
-
-        final rawW = raw['width'];
-        final width = rawW is num
-            ? rawW.toInt()
-            : (rawW != null ? int.tryParse(rawW.toString()) : null);
-        final rawH = raw['height'];
-        final height = rawH is num
-            ? rawH.toInt()
-            : (rawH != null ? int.tryParse(rawH.toString()) : null);
-        final rawAr = raw['aspect_ratio'];
-        final aspectRatio = rawAr is num
-            ? rawAr.toDouble()
-            : (rawAr != null ? double.tryParse(rawAr.toString()) : null);
-
-        // Strictly reject vertical, square, broken, or low-res candidates.
-        if (width != null && height != null) {
-          if (width < 640 || height <= 0 || width <= height * 1.32) {
-            continue;
-          }
-          final effectiveRatio = (aspectRatio != null && aspectRatio > 0)
-              ? aspectRatio
-              : (width / height);
-          if (effectiveRatio < 1.35) continue;
-        } else if (aspectRatio != null) {
-          if (aspectRatio < 1.35) continue;
-        } else {
-          continue;
-        }
-
-        final rawAvg = raw['vote_average'];
-        final voteAverage = rawAvg is num
-            ? rawAvg.toDouble()
-            : (rawAvg != null ? (double.tryParse(rawAvg.toString()) ?? 0.0) : 0.0);
-        final rawCnt = raw['vote_count'];
-        final voteCount = rawCnt is num
-            ? rawCnt.toInt()
-            : (rawCnt != null ? (int.tryParse(rawCnt.toString()) ?? 0) : 0);
-
-        final cand = _LandscapeCandidate(
-          filePath: filePath,
-          width: width ?? 0,
-          voteAverage: voteAverage,
-          voteCount: voteCount,
-        );
-
-        final lang = (raw['iso_639_1'] ?? '').toString().trim().toLowerCase();
-        if (lang == 'zh' ||
-            lang == 'zh-cn' ||
-            lang == 'zh-tw' ||
-            lang == 'zh-hk' ||
-            lang == 'cn') {
-          tier1.add(cand);
-        } else if (lang == 'en') {
-          tier2.add(cand);
-        } else if (lang.isEmpty || lang == 'null' || lang == 'xx') {
-          tier3.add(cand);
-        }
-      }
-
-      if (tier1.isEmpty && tier2.isEmpty && tier3.isEmpty) {
-        return null;
-      }
-
-      int compareCand(_LandscapeCandidate a, _LandscapeCandidate b) {
-        final hdA = a.width >= 1280 ? 1 : 0;
-        final hdB = b.width >= 1280 ? 1 : 0;
-        if (hdA != hdB) return hdB.compareTo(hdA);
-        final avgCmp = b.voteAverage.compareTo(a.voteAverage);
-        if (avgCmp != 0) return avgCmp;
-        final cntCmp = b.voteCount.compareTo(a.voteCount);
-        if (cntCmp != 0) return cntCmp;
-        return b.width.compareTo(a.width);
-      }
-
-      tier1.sort(compareCand);
-      tier2.sort(compareCand);
-      tier3.sort(compareCand);
-
-      final landscapePosterPath = tier1.isNotEmpty
-          ? tier1.first.filePath
-          : (tier2.isNotEmpty ? tier2.first.filePath : '');
-      final stillBackdropPath = tier3.isNotEmpty ? tier3.first.filePath : '';
-      if (landscapePosterPath.isEmpty && stillBackdropPath.isEmpty) {
-        return null;
-      }
-      return (
-        landscapePosterPath: landscapePosterPath,
-        stillBackdropPath: stillBackdropPath,
-      );
-    } catch (_) {
+    final outcome = await _getJson(
+      uri,
+      headers: headers,
+      timeout: effectiveTimeout,
+    );
+    if (!outcome.ok || outcome.body == null) {
       return null;
     }
+    final decoded = outcome.body!;
+    final bestLogo = _selectBestClearLogo(decoded['logos']);
+    final clearLogoPath = bestLogo?.filePath ?? '';
+
+    final rawBackdrops = decoded['backdrops'];
+    if (rawBackdrops is! List || rawBackdrops.isEmpty) {
+      if (clearLogoPath.isEmpty) return null;
+      return (
+        landscapePosterPath: '',
+        stillBackdropPath: '',
+        clearLogoPath: clearLogoPath,
+      );
+    }
+
+    final tier1 = <_LandscapeCandidate>[];
+    final tier2 = <_LandscapeCandidate>[];
+    final tier3 = <_LandscapeCandidate>[];
+
+    for (final raw in rawBackdrops) {
+      if (raw is! Map) continue;
+      final filePath = _cleanImagePath(raw['file_path']);
+      if (filePath.isEmpty ||
+          filePath.contains('..') ||
+          filePath.contains(' ')) {
+        continue;
+      }
+
+      final rawW = raw['width'];
+      final width = rawW is num
+          ? rawW.toInt()
+          : (rawW != null ? int.tryParse(rawW.toString()) : null);
+      final rawH = raw['height'];
+      final height = rawH is num
+          ? rawH.toInt()
+          : (rawH != null ? int.tryParse(rawH.toString()) : null);
+      final rawAr = raw['aspect_ratio'];
+      final aspectRatio = rawAr is num
+          ? rawAr.toDouble()
+          : (rawAr != null ? double.tryParse(rawAr.toString()) : null);
+
+      // Strictly reject vertical, square, broken, or low-res candidates.
+      if (width != null && height != null) {
+        if (width < 640 || height <= 0 || width <= height * 1.32) {
+          continue;
+        }
+        final effectiveRatio = (aspectRatio != null && aspectRatio > 0)
+            ? aspectRatio
+            : (width / height);
+        if (effectiveRatio < 1.35) continue;
+      } else if (aspectRatio != null) {
+        if (aspectRatio < 1.35) continue;
+      } else {
+        continue;
+      }
+
+      final rawAvg = raw['vote_average'];
+      final voteAverage = rawAvg is num
+          ? rawAvg.toDouble()
+          : (rawAvg != null ? (double.tryParse(rawAvg.toString()) ?? 0.0) : 0.0);
+      final rawCnt = raw['vote_count'];
+      final voteCount = rawCnt is num
+          ? rawCnt.toInt()
+          : (rawCnt != null ? (int.tryParse(rawCnt.toString()) ?? 0) : 0);
+
+      final cand = _LandscapeCandidate(
+        filePath: filePath,
+        width: width ?? 0,
+        voteAverage: voteAverage,
+        voteCount: voteCount,
+      );
+
+      final lang = (raw['iso_639_1'] ?? '').toString().trim().toLowerCase();
+      if (lang == 'zh' ||
+          lang == 'zh-cn' ||
+          lang == 'zh-tw' ||
+          lang == 'zh-hk' ||
+          lang == 'cn') {
+        tier1.add(cand);
+      } else if (lang == 'en') {
+        tier2.add(cand);
+      } else if (lang.isEmpty || lang == 'null' || lang == 'xx') {
+        tier3.add(cand);
+      }
+    }
+
+    if (tier1.isEmpty &&
+        tier2.isEmpty &&
+        tier3.isEmpty &&
+        clearLogoPath.isEmpty) {
+      return null;
+    }
+
+    tier1.sort(_compareLandscapeCandidate);
+    tier2.sort(_compareLandscapeCandidate);
+    tier3.sort(_compareLandscapeCandidate);
+
+    final landscapePosterPath = tier1.isNotEmpty
+        ? tier1.first.filePath
+        : (tier2.isNotEmpty ? tier2.first.filePath : '');
+    final stillBackdropPath = tier3.isNotEmpty ? tier3.first.filePath : '';
+    if (landscapePosterPath.isEmpty &&
+        stillBackdropPath.isEmpty &&
+        clearLogoPath.isEmpty) {
+      return null;
+    }
+    return (
+      landscapePosterPath: landscapePosterPath,
+      stillBackdropPath: stillBackdropPath,
+      clearLogoPath: clearLogoPath,
+    );
+  }
+
+  static int _compareLandscapeCandidate(
+    _LandscapeCandidate a,
+    _LandscapeCandidate b,
+  ) {
+    final hdA = a.width >= 1280 ? 1 : 0;
+    final hdB = b.width >= 1280 ? 1 : 0;
+    if (hdA != hdB) return hdB.compareTo(hdA);
+    final avgCmp = b.voteAverage.compareTo(a.voteAverage);
+    if (avgCmp != 0) return avgCmp;
+    final cntCmp = b.voteCount.compareTo(a.voteCount);
+    if (cntCmp != 0) return cntCmp;
+    return b.width.compareTo(a.width);
+  }
+
+  static ({String filePath, bool isStrictlyTextless})? _selectCleanHeroBackdrop(
+    Object? rawBackdrops,
+  ) {
+    if (rawBackdrops is! List || rawBackdrops.isEmpty) return null;
+    final textless = <_LandscapeCandidate>[];
+    final localized = <_LandscapeCandidate>[];
+
+    for (final raw in rawBackdrops) {
+      if (raw is! Map) continue;
+      final filePath = _cleanImagePath(raw['file_path']);
+      if (filePath.isEmpty ||
+          filePath.contains('..') ||
+          filePath.contains(' ')) {
+        continue;
+      }
+
+      final rawW = raw['width'];
+      final width = rawW is num
+          ? rawW.toInt()
+          : (rawW != null ? int.tryParse(rawW.toString()) : null);
+      final rawH = raw['height'];
+      final height = rawH is num
+          ? rawH.toInt()
+          : (rawH != null ? int.tryParse(rawH.toString()) : null);
+      final rawAr = raw['aspect_ratio'];
+      final aspectRatio = rawAr is num
+          ? rawAr.toDouble()
+          : (rawAr != null ? double.tryParse(rawAr.toString()) : null);
+
+      if (width == null || width < 800) continue;
+      if (height != null && (height <= 0 || width <= height * 1.32)) continue;
+      final effectiveRatio = (aspectRatio != null && aspectRatio > 0)
+          ? aspectRatio
+          : (height != null && height > 0 ? width / height : 0.0);
+      if (effectiveRatio < 1.35) continue;
+
+      final rawAvg = raw['vote_average'];
+      final voteAverage = rawAvg is num
+          ? rawAvg.toDouble()
+          : (rawAvg != null ? (double.tryParse(rawAvg.toString()) ?? 0.0) : 0.0);
+      final rawCnt = raw['vote_count'];
+      final voteCount = rawCnt is num
+          ? rawCnt.toInt()
+          : (rawCnt != null ? (int.tryParse(rawCnt.toString()) ?? 0) : 0);
+
+      final cand = _LandscapeCandidate(
+        filePath: filePath,
+        width: width,
+        voteAverage: voteAverage,
+        voteCount: voteCount,
+      );
+
+      final rawLang = raw['iso_639_1'];
+      final lang = (rawLang ?? '').toString().trim().toLowerCase();
+      if (rawLang == null || lang.isEmpty || lang == 'null' || lang == 'xx') {
+        textless.add(cand);
+      } else {
+        localized.add(cand);
+      }
+    }
+
+    if (textless.isNotEmpty) {
+      textless.sort(_compareLandscapeCandidate);
+      return (filePath: textless.first.filePath, isStrictlyTextless: true);
+    }
+    if (localized.isNotEmpty) {
+      localized.sort(_compareLandscapeCandidate);
+      return (filePath: localized.first.filePath, isStrictlyTextless: false);
+    }
+    return null;
+  }
+
+  static ({int rank, String normalizedLanguage}) _classifyClearLogoLanguage(
+    Object? rawIso639,
+    Object? rawIso3166,
+  ) {
+    final lang = (rawIso639 ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll('_', '-');
+    final region = (rawIso3166 ?? '').toString().trim().toUpperCase();
+
+    if (lang == 'zh-cn' ||
+        lang == 'zh-sg' ||
+        lang == 'zh-hans' ||
+        (lang == 'zh' && (region == 'CN' || region == 'SG'))) {
+      return (
+        rank: 1,
+        normalizedLanguage: (lang == 'zh-sg' || region == 'SG') ? 'zh-SG' : 'zh-CN',
+      );
+    }
+    if (lang == 'zh-tw' ||
+        lang == 'zh-hk' ||
+        lang == 'zh-mo' ||
+        lang == 'zh-hant' ||
+        (lang == 'zh' &&
+            (region == 'TW' || region == 'HK' || region == 'MO'))) {
+      return (
+        rank: 2,
+        normalizedLanguage: (lang == 'zh-hk' || region == 'HK') ? 'zh-HK' : 'zh-TW',
+      );
+    }
+    if (lang == 'zh' || lang == 'cn') {
+      return (rank: 3, normalizedLanguage: 'zh');
+    }
+    if (lang == 'en' || lang.startsWith('en-')) {
+      return (rank: 4, normalizedLanguage: 'en');
+    }
+    if (lang == 'ja' || lang == 'jp' || lang.startsWith('ja-')) {
+      return (rank: 5, normalizedLanguage: 'ja');
+    }
+    if (lang.isEmpty || lang == 'null' || lang == 'xx') {
+      return (rank: 7, normalizedLanguage: '');
+    }
+    return (rank: 6, normalizedLanguage: lang);
+  }
+
+  static _ClearLogoCandidate? _selectBestClearLogo(Object? rawLogos) {
+    if (rawLogos is! List || rawLogos.isEmpty) return null;
+    final candidates = <_ClearLogoCandidate>[];
+
+    for (final raw in rawLogos) {
+      if (raw is! Map) continue;
+      final filePath = _cleanImagePath(raw['file_path']);
+      if (filePath.isEmpty ||
+          filePath.contains('..') ||
+          filePath.contains(' ')) {
+        continue;
+      }
+      final lowerPath = filePath.toLowerCase();
+      if (lowerPath.endsWith('.svg') || !lowerPath.endsWith('.png')) {
+        continue;
+      }
+
+      final langInfo = _classifyClearLogoLanguage(
+        raw['iso_639_1'],
+        raw['iso_3166_1'],
+      );
+      final rawW = raw['width'];
+      final width = rawW is num
+          ? rawW.toInt()
+          : (rawW != null ? (int.tryParse(rawW.toString()) ?? 0) : 0);
+      final rawAvg = raw['vote_average'];
+      final voteAverage = rawAvg is num
+          ? rawAvg.toDouble()
+          : (rawAvg != null ? (double.tryParse(rawAvg.toString()) ?? 0.0) : 0.0);
+      final rawCnt = raw['vote_count'];
+      final voteCount = rawCnt is num
+          ? rawCnt.toInt()
+          : (rawCnt != null ? (int.tryParse(rawCnt.toString()) ?? 0) : 0);
+
+      candidates.add(
+        _ClearLogoCandidate(
+          filePath: filePath,
+          languageRank: langInfo.rank,
+          normalizedLanguage: langInfo.normalizedLanguage,
+          width: width,
+          voteAverage: voteAverage,
+          voteCount: voteCount,
+        ),
+      );
+    }
+
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) {
+      final langCmp = a.languageRank.compareTo(b.languageRank);
+      if (langCmp != 0) return langCmp;
+      final avgCmp = b.voteAverage.compareTo(a.voteAverage);
+      if (avgCmp != 0) return avgCmp;
+      final cntCmp = b.voteCount.compareTo(a.voteCount);
+      if (cntCmp != 0) return cntCmp;
+      return b.width.compareTo(a.width);
+    });
+    return candidates.first;
+  }
+
+  /// Fetches a strictly horizontal clean textless 16:9 backdrop (`w1280`, NEVER
+  /// `/original`) and highest-priority transparent PNG ClearLogo (`w500`, never
+  /// `.svg`) from TMDB `/3/search/multi` + `/3/{tv|movie}/{id}/images`.
+  ///
+  /// Respects the per-host 1.8s fast circuit breaker: returns `null` in 0ms if
+  /// the API host breaker is already open, and trips the 15-minute cooldown on
+  /// timeout/socket/TLS reset errors.
+  Future<TmdbCleanHeroAssets?> fetchCleanBackdropAndLogo({
+    required String title,
+    String year = '',
+    bool preferTv = false,
+    TmdbConfig? config,
+    Duration? timeout,
+  }) async {
+    final cfg = config ?? currentConfig;
+    if (!cfg.isConfigured) return null;
+
+    final cleaned = cleanSearchTitle(title);
+    final query = cleaned.isNotEmpty ? cleaned : title.trim();
+    if (query.isEmpty) return null;
+
+    final searchUri = _buildApiUri(
+      cfg,
+      '/search/multi',
+      <String, String>{
+        'query': query,
+        'language': cfg.normalizedLanguage,
+        'include_adult': 'false',
+      },
+    );
+    if (isHostCircuitOpen(searchUri.host)) {
+      return null;
+    }
+
+    final yearHint = extractYearHint(title, year);
+    final imageBase = cfg.normalizedImageBaseUrl;
+    final searchRes = await _fetchSearchEndpoint(
+      cfg,
+      '/search/multi',
+      query: query,
+      language: cfg.normalizedLanguage,
+      posterSize: defaultPosterSize,
+      backdropSize: cleanBackdropSize,
+      timeout: timeout,
+    );
+
+    var candidates = searchRes.items;
+    if (candidates.isEmpty &&
+        searchRes.succeeded &&
+        !isHostCircuitOpen(searchUri.host)) {
+      final fallbackType = preferTv ? 'tv' : 'movie';
+      final targeted = await _fetchSearchEndpoint(
+        cfg,
+        '/search/$fallbackType',
+        query: query,
+        language: cfg.normalizedLanguage,
+        forcedMediaType: fallbackType,
+        posterSize: defaultPosterSize,
+        backdropSize: cleanBackdropSize,
+        timeout: timeout,
+      );
+      candidates = targeted.items;
+    }
+    if (candidates.isEmpty) return null;
+
+    _RawTmdbCandidate? bestCand;
+    var bestScore = double.negativeInfinity;
+    for (final cand in candidates) {
+      final score = _scoreCandidate(
+        cand,
+        targetTitle: query,
+        yearHint: yearHint,
+        preferTv: preferTv,
+      );
+      if (bestCand == null ||
+          score > bestScore ||
+          (score == bestScore && cand.orderIndex < bestCand.orderIndex)) {
+        bestCand = cand;
+        bestScore = score;
+      }
+    }
+    if (bestCand == null) return null;
+
+    final bestMatch = bestCand.match;
+    final imagesUri = _buildApiUri(
+      cfg,
+      '/${bestMatch.mediaType}/${bestMatch.tmdbId}/images',
+      const <String, String>{
+        'include_image_language': 'null,zh,en',
+      },
+    );
+    final imagesOutcome = await _getJson(
+      imagesUri,
+      headers: _buildHeaders(cfg),
+      timeout: timeout,
+    );
+
+    String cleanBackdropPath = '';
+    bool isStrictlyTextless = false;
+    String clearLogoPath = '';
+    String clearLogoLang = '';
+
+    if (imagesOutcome.ok && imagesOutcome.body != null) {
+      final decoded = imagesOutcome.body!;
+      final backdropSelection = _selectCleanHeroBackdrop(decoded['backdrops']);
+      if (backdropSelection != null) {
+        cleanBackdropPath = backdropSelection.filePath;
+        isStrictlyTextless = backdropSelection.isStrictlyTextless;
+      }
+      final logoSelection = _selectBestClearLogo(decoded['logos']);
+      if (logoSelection != null) {
+        clearLogoPath = logoSelection.filePath;
+        clearLogoLang = logoSelection.normalizedLanguage;
+      }
+    }
+
+    if (cleanBackdropPath.isEmpty && bestMatch.backdropPath.isNotEmpty) {
+      cleanBackdropPath = bestMatch.backdropPath;
+      isStrictlyTextless = false;
+    }
+
+    final cleanBackdropUrl = cleanBackdropPath.isNotEmpty
+        ? buildImageUrl(imageBase, cleanBackdropPath, size: cleanBackdropSize)
+        : '';
+    final clearLogoUrl = clearLogoPath.isNotEmpty
+        ? buildImageUrl(imageBase, clearLogoPath, size: clearLogoSize)
+        : '';
+    final posterUrl = bestMatch.posterPath.isNotEmpty
+        ? buildImageUrl(imageBase, bestMatch.posterPath, size: defaultPosterSize)
+        : '';
+
+    if (cleanBackdropUrl.isEmpty && clearLogoUrl.isEmpty && posterUrl.isEmpty) {
+      return null;
+    }
+
+    return TmdbCleanHeroAssets(
+      tmdbId: bestMatch.tmdbId,
+      mediaType: bestMatch.mediaType,
+      cleanBackdropUrl: cleanBackdropUrl,
+      isStrictlyTextless: isStrictlyTextless,
+      clearLogoUrl: clearLogoUrl,
+      clearLogoLanguage: clearLogoLang,
+      posterUrl: posterUrl,
+    );
   }
 
   /// Resolves the single best TMDB artwork match for [rawTitle] using the
@@ -1679,10 +2239,18 @@ class TmdbArtworkService {
             ? imgRes.stillBackdropPath
             : base.backdropPath;
         final nextLandscapePath = imgRes.landscapePosterPath;
+        final nextCleanBackdropPath = imgRes.stillBackdropPath.isNotEmpty
+            ? imgRes.stillBackdropPath
+            : base.cleanBackdropPath;
+        final nextClearLogoPath = imgRes.clearLogoPath.isNotEmpty
+            ? imgRes.clearLogoPath
+            : base.clearLogoPath;
         upgraded = base
             .copyWith(
               backdropPath: nextStillPath,
               landscapePosterPath: nextLandscapePath,
+              cleanBackdropPath: nextCleanBackdropPath,
+              clearLogoPath: nextClearLogoPath,
             )
             .withImageBaseUrl(
               config.normalizedImageBaseUrl,
@@ -1743,10 +2311,18 @@ class TmdbArtworkService {
               ? imgRes.stillBackdropPath
               : best.backdropPath;
           final nextLandscapePath = imgRes.landscapePosterPath;
+          final nextCleanBackdropPath = imgRes.stillBackdropPath.isNotEmpty
+              ? imgRes.stillBackdropPath
+              : best.cleanBackdropPath;
+          final nextClearLogoPath = imgRes.clearLogoPath.isNotEmpty
+              ? imgRes.clearLogoPath
+              : best.clearLogoPath;
           best = best
               .copyWith(
                 backdropPath: nextStillPath,
                 landscapePosterPath: nextLandscapePath,
+                cleanBackdropPath: nextCleanBackdropPath,
+                clearLogoPath: nextClearLogoPath,
               )
               .withImageBaseUrl(
                 config.normalizedImageBaseUrl,
@@ -1898,6 +2474,7 @@ class TmdbArtworkService {
             'imageBaseUrl': imageBase,
           };
         }
+        _trippedHostsUntil.remove(uri.host.trim().toLowerCase());
         var effectiveImageBase = imageBase;
         if (config.imageBaseUrl.trim().isEmpty) {
           final images = decoded['images'];
@@ -1996,6 +2573,52 @@ class TmdbArtworkService {
     };
   }
 
+  Duration _effectiveTimeoutForUri(Uri uri, {Duration? timeout}) {
+    final base = timeout ?? requestTimeout;
+    if (isDirectTmdbHost(uri.host)) {
+      return base < directHostFastTimeout ? base : directHostFastTimeout;
+    }
+    return base;
+  }
+
+  Future<_JsonFetchOutcome> _getJson(
+    Uri uri, {
+    required Map<String, String> headers,
+    Duration? timeout,
+    bool enforceCircuitBreaker = true,
+  }) async {
+    final host = uri.host.trim().toLowerCase();
+    if (enforceCircuitBreaker && isHostCircuitOpen(host)) {
+      return const _JsonFetchOutcome(
+        ok: false,
+        statusCode: 0,
+        circuitBlocked: true,
+      );
+    }
+    final effectiveTimeout = _effectiveTimeoutForUri(uri, timeout: timeout);
+    try {
+      final resp =
+          await _httpClient.get(uri, headers: headers).timeout(effectiveTimeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        return _JsonFetchOutcome(ok: false, statusCode: resp.statusCode);
+      }
+      final decoded = _tryDecodeJsonMap(resp.body);
+      if (decoded == null) {
+        return _JsonFetchOutcome(ok: false, statusCode: resp.statusCode);
+      }
+      return _JsonFetchOutcome(
+        ok: true,
+        statusCode: resp.statusCode,
+        body: decoded,
+      );
+    } catch (e) {
+      if (enforceCircuitBreaker && isNetworkCircuitError(e)) {
+        tripHostCircuit(host);
+      }
+      return const _JsonFetchOutcome(ok: false, statusCode: 0);
+    }
+  }
+
   Future<_EndpointFetchResult> _fetchSearchEndpoint(
     TmdbConfig config,
     String endpointPath, {
@@ -2004,6 +2627,7 @@ class TmdbArtworkService {
     String? forcedMediaType,
     required String posterSize,
     required String backdropSize,
+    Duration? timeout,
   }) async {
     final uri = _buildApiUri(
       config,
@@ -2016,21 +2640,18 @@ class TmdbArtworkService {
     );
     final headers = _buildHeaders(config);
     try {
-      final resp =
-          await _httpClient.get(uri, headers: headers).timeout(requestTimeout);
-      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      final outcome = await _getJson(
+        uri,
+        headers: headers,
+        timeout: timeout,
+      );
+      if (!outcome.ok || outcome.body == null) {
         return const _EndpointFetchResult(
           succeeded: false,
           items: <_RawTmdbCandidate>[],
         );
       }
-      final decoded = _tryDecodeJsonMap(resp.body);
-      if (decoded == null) {
-        return const _EndpointFetchResult(
-          succeeded: false,
-          items: <_RawTmdbCandidate>[],
-        );
-      }
+      final decoded = outcome.body!;
       final rawResults = decoded['results'];
       if (rawResults is! List) {
         return const _EndpointFetchResult(
