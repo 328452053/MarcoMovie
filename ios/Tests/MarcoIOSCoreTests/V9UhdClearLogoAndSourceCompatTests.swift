@@ -613,21 +613,21 @@ final class V9UhdClearLogoAndSourceCompatTests: XCTestCase {
         for mirrorHost in ["www.123684.com", "www.123865.com", "www.123912.com", "www.123pan.cn"] {
             let mirrorUrl = makeTestUrl(host: mirrorHost, path: "/s/abcd-1234")
             XCTAssertEqual(
-                CloudShareUrlNormalizer.cloudProviderForShareUrl(mirrorUrl),
+                CloudShareUrlNormalizer.cloudProviderForShare(mirrorUrl),
                 "pan123",
                 "123Pan mirror \(mirrorHost) must map to pan123"
             )
             XCTAssertNotNil(
-                CloudShareUrlNormalizer.normalizeCloudShareUrl(mirrorUrl),
+                try CloudShareUrlNormalizer.normalizeCloudShareUrl(mirrorUrl),
                 "123Pan mirror \(mirrorHost) must normalize cleanly"
             )
         }
         let quarkDriveVariant = makeTestUrl(host: "drive.quark.cn", path: "/s/1234567890ab")
-        XCTAssertEqual(CloudShareUrlNormalizer.cloudProviderForShareUrl(quarkDriveVariant), "quark")
+        XCTAssertEqual(CloudShareUrlNormalizer.cloudProviderForShare(quarkDriveVariant), "quark")
         XCTAssertNotNil(QuarkDriveClient.parseShareUrl(quarkDriveVariant))
 
         let tianyiH5Variant = makeTestUrl(host: "h5.cloud.189.cn", path: "/t/abcDEF123")
-        XCTAssertEqual(CloudShareUrlNormalizer.cloudProviderForShareUrl(tianyiH5Variant), "tianyi")
+        XCTAssertEqual(CloudShareUrlNormalizer.cloudProviderForShare(tianyiH5Variant), "tianyi")
 
         let shareFiles = CloudShareListResult(
             provider: "quark",

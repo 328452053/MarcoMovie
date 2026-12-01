@@ -179,7 +179,7 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         (usingFallbackEngine ? fallbackEngine : nil) ?? engine
     }
 
-    public static func isTlsOrForbiddenFailureMessage(_ message: String) -> Bool {
+    public nonisolated static func isTlsOrForbiddenFailureMessage(_ message: String) -> Bool {
         let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return false }
         let markers = [
