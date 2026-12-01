@@ -975,7 +975,7 @@ final class V6MasterArchitectureTests: XCTestCase {
                 autoOverwriteIncompleteSubtitles: true
             )
         )
-        storage.saveAiSecret("sk-v6-test-unit")
+        try storage.setAiSecret("sk-v6-test-unit")
 
         let aiService = AiService(storage: storage, session: makeMockSession())
         let refiner = AiSubtitleRefinementService(aiService: aiService)

@@ -1429,7 +1429,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
             present(sheet, animated: true)
         } else if indexPath.section == 4 && indexPath.row == 3 {
             let current = store.storage.aiConfig().subtitleDisplayStyle
@@ -1442,7 +1442,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
             present(sheet, animated: true)
         }
     }
@@ -1992,7 +1992,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            anchorActionSheet(sheet, to: tableView.cellForRow(at: indexPath))
             present(sheet, animated: true)
         }
     }

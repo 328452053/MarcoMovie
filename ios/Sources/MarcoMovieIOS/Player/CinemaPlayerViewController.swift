@@ -193,7 +193,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var subtitleTracks: [MarcoMediaTrack] = []
     private var isSubtitleVisible = true
     private var lastSelectedSubtitleTrackId: String?
-    private lazy var aiSubtitleRefiner = AiSubtitleRefinementService(aiService: store.aiService)
+    private lazy var aiSubtitleRefiner = AiSubtitleRefinementService(aiService: AppStateStore.shared.aiService)
     private var originalExternalSubtitleRaw: String = ""
     private var originalSubtitleCues: [SubtitleCueItem] = []
     private var aiRefinedSubtitleCues: [SubtitleCueItem] = []
@@ -4678,7 +4678,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         style: style,
                         videoDurationMs: durMs,
                         isPrivateSpace: isPriv,
-                        onBatchProgress: { [weak self] done, total, partialCues in
+                        onBatchProgress: { [weak self] (done: Int, total: Int, partialCues: [SubtitleCueItem]) in
                             Task { @MainActor [weak self] in
                                 guard let self = self, self.isUsingAiRefinedSubtitle else { return }
                                 self.aiRefinedSubtitleCues = partialCues
@@ -4740,7 +4740,7 @@ public final class CinemaPlayerViewController: UIViewController,
         var next = storage.aiConfig()
         next.subtitleDisplayStyle = style
         storage.saveAiConfig(next)
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
         rebuildMenus()
         if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
             applyAiRefinedSrtToMpvIfActive(cues: aiRefinedSubtitleCues)
