@@ -1,26 +1,39 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart' as pkg_crypto;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
+import 'catpaw_crypto.dart';
 import 'cms_parser.dart';
 import 'csp_bridge.dart';
 import 'models.dart';
 import 'wogg_netdisk_adapter.dart';
 
+typedef CspHttpFormPoster = Future<String> Function(
+  String url,
+  Map<String, String> form, {
+  Map<String, String> headers,
+  Duration? requestTimeout,
+});
+
 /// Declarative data-only rule engine for TVBox `csp_XBPQ`, `csp_XYQ`/`csp_XYQHiker`,
 /// `csp_XP`/`csp_XPath*`, `csp_App*` (`AppYsV2`/`AppV2`/`AppGet`/`AppRJ`/`AppQi`/
-/// `AppFox`/`AppShark`/`AppTT`/`Hxq`/etc.), jar-less `csp_T4`, configured
-/// `csp_Alist`/`csp_WebDAV`, and adaptive HTTP `csp_*` sources without needing any external `.jar`.
+/// `App3Q`/`AppDrama*`/`AppV6`/`AppYQK`/`AppFox`/`AppShark`/`AppTT`/`Hxq`/
+/// `PanMarket`/etc.), jar-less `csp_T4`, configured `csp_Alist`/`csp_WebDAV`,
+/// and adaptive HTTP `csp_*` sources without needing any external `.jar`.
 class CspRuleEngines {
   static const String _desktopUa =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static const String _mobileUa =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 '
       '(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+  static const String _okHttpUa = 'okhttp/3.14.9';
 
   static final Map<String, Map<String, dynamic>> _ruleCache = {};
   static final Map<String, String> _appProtocolCache = {};
+  static final Map<String, _AppCandidateConfig> _resolvedAppConfigCache = {};
+  static final Map<String, List<String>> _domainPoolCache = {};
   static final Map<String, String> _adaptiveModeCache = {};
 
   static final RegExp _blockedRuleApiPattern = RegExp(
@@ -63,7 +76,7 @@ class CspRuleEngines {
     if (_blockedRuleApiPattern.hasMatch(lowerApi)) return false;
     final stem = _stripApiSuffixes(lowerApi);
     return RegExp(
-      r'^csp_(?:app[a-z0-9_]*|hxq[a-z0-9_]*|market[a-z0-9_]*|cms[a-z0-9_]*|maccms[a-z0-9_]*|vod[a-z0-9_]*|apple[a-z0-9_]*)$',
+      r'^csp_(?:app[a-z0-9_]*|getapp[a-z0-9_]*|qiji[a-z0-9_]*|hxq[a-z0-9_]*|market[a-z0-9_]*|panmarket[a-z0-9_]*|cms[a-z0-9_]*|maccms[a-z0-9_]*|vod[a-z0-9_]*|apple[a-z0-9_]*)$',
     ).hasMatch(stem);
   }
 
@@ -85,7 +98,7 @@ class CspRuleEngines {
     if (_blockedRuleApiPattern.hasMatch(lowerApi)) return false;
     final stem = _stripApiSuffixes(lowerApi);
     return RegExp(
-      r'^csp_(?:libvio|libo|newcz|czzy|czspp|cz01|changzhang|dm84|auete|bttwoo|bite|fy|fengyun|guazi|wencai|nuomi|nmys|haimian|jpys|jpj|jianpian|nmyswv|hmys|jumitv|rebo|juxiafan|duboku|ikanbot|hanxiaoquan|bobo|modu|qimiao|haokan|wexai[a-z0-9_]+|ainew(?:ikanbot|yiys))$',
+      r'^csp_(?:libvio|libo|newcz|czzy|czspp|cz01|changzhang|dm84|auete|bttwoo|bite|fy|fengyun|guazi|wencai|nuomi|nmys|haimian|jpys|jpj|jianpian|nmyswv|hmys|jumitv|rebo|juxiafan|duboku|ikanbot|hanxiaoquan|bobo|modu|qimiao|haokan|ddys|subaibai|saohuo|zxzj|kuaikan|nnyy|bdys|dygang|mp4us|freeok|hdmoli|novipnoad|lowend|yfsp|olevod|sir88|kanqiu|kugou|wexai[a-z0-9_]+|ainew(?:ikanbot|yiys))$',
     ).hasMatch(stem);
   }
 
@@ -100,7 +113,11 @@ class CspRuleEngines {
       }
     }
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+      var candidate = trimmed;
+      if (candidate.toLowerCase().startsWith('base64://')) {
+        candidate = candidate.substring('base64://'.length);
+      }
+      final compact = candidate.replaceAll(RegExp(r'\s+'), '');
       if (compact.length >= 16 &&
           RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
         var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
@@ -141,7 +158,10 @@ class CspRuleEngines {
         map.containsKey('dtUrl')) {
       return 'xpath';
     }
-    if ((map.containsKey('dataKey') || map.containsKey('dataIv')) &&
+    if ((map.containsKey('dataKey') ||
+            map.containsKey('dataIv') ||
+            map.containsKey('aesKey') ||
+            map.containsKey('data_key')) &&
         (rawExt.isEmpty || _extractHttpUrlFromExt(rawExt).isNotEmpty)) {
       return 'app';
     }
@@ -180,13 +200,21 @@ class CspRuleEngines {
     if (map != null) {
       for (final key in const [
         'url',
+        'urls',
         'api',
+        'apiUrl',
         'host',
+        'hosts',
         'site',
+        'sites',
         'siteUrl',
+        'siteUrls',
         'site_url',
+        'site_urls',
         'domain',
+        'domains',
         'server',
+        'servers',
         'baseUrl',
         'base_url',
         'json',
@@ -195,12 +223,14 @@ class CspRuleEngines {
       ]) {
         final rawVal = map[key];
         if (rawVal is String) {
-          final norm = _normalizeUrlToken(rawVal);
+          final firstSeg = rawVal.split(RegExp(r'\||\$\$\$|\$|\s')).first;
+          final norm = _normalizeUrlToken(firstSeg);
           if (norm.isNotEmpty) return norm;
         } else if (rawVal is List) {
           for (final item in rawVal) {
             if (item is String) {
-              final norm = _normalizeUrlToken(item);
+              final firstSeg = item.split(RegExp(r'\||\$\$\$|\$|\s')).first;
+              final norm = _normalizeUrlToken(firstSeg);
               if (norm.isNotEmpty) return norm;
             }
           }
@@ -217,16 +247,20 @@ class CspRuleEngines {
       return '';
     }
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      final firstPart = trimmed.split(RegExp(r'\$\$\$|\$|\s')).first;
+      final firstPart = trimmed.split(RegExp(r'\||\$\$\$|\$|[\s;#]')).first;
       return _normalizeUrlToken(firstPart);
     }
-    // Support `$` / `$$$` delimited strings like `token$url` or `url$key$iv`.
-    for (final seg in trimmed.split(RegExp(r'\$\$\$|\$|[\s,;]+'))) {
+    // Support `|` / `$` / `$$$` delimited strings like `url|key|iv` or `token$url`.
+    for (final seg in trimmed.split(RegExp(r'\||\$\$\$|\$|[\s,;#]+'))) {
       final norm = _normalizeUrlToken(seg);
       if (norm.isNotEmpty) return norm;
     }
-    // Base64-encoded plain URL or `$`-delimited URL
-    final compact = trimmed.replaceAll(RegExp(r'\s+'), '');
+    // Base64-encoded plain URL, `url|key|iv`, or `$`-delimited URL
+    var b64Input = trimmed;
+    if (b64Input.toLowerCase().startsWith('base64://')) {
+      b64Input = b64Input.substring('base64://'.length);
+    }
+    final compact = b64Input.replaceAll(RegExp(r'\s+'), '');
     if (compact.length >= 16 &&
         RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
       var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
@@ -236,7 +270,7 @@ class CspRuleEngines {
       try {
         final decoded =
             utf8.decode(base64Decode(b64), allowMalformed: true).trim();
-        for (final seg in decoded.split(RegExp(r'\$\$\$|\$|[\s,;]+'))) {
+        for (final seg in decoded.split(RegExp(r'\||\$\$\$|\$|[\s,;#]+'))) {
           final norm = _normalizeUrlToken(seg);
           if (norm.isNotEmpty) return norm;
         }
@@ -495,6 +529,9 @@ class CspRuleEngines {
   }) {
     final out = <String, String>{
       'User-Agent': _desktopUa,
+      'Accept':
+          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       ...site.headers,
     };
     final rawUa = (rule['请求头'] ??
@@ -524,6 +561,37 @@ class CspRuleEngines {
       out['Referer'] = refererOrigin.endsWith('/') ? refererOrigin : '$refererOrigin/';
     }
     return out;
+  }
+
+  /// Fetches an HTML page with full browser headers and retries once using the
+  /// alternate (mobile/desktop) browser UA if the upstream WAF responds HTTP 403.
+  static Future<String> _fetchHtmlWithUaFallback(
+    String url,
+    CspHttpTextFetcher fetchText, {
+    required Map<String, String> headers,
+  }) async {
+    try {
+      return await fetchText(url, headers: headers);
+    } catch (error) {
+      final msg = error.toString();
+      if (!msg.contains('HTTP 403')) rethrow;
+      final currentUa = headers['User-Agent'] ?? '';
+      final altUa = currentUa == _mobileUa ? _desktopUa : _mobileUa;
+      final uri = Uri.tryParse(url);
+      final retryHeaders = <String, String>{
+        ...headers,
+        'User-Agent': altUa,
+        'Accept':
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        if (uri != null &&
+            uri.hasScheme &&
+            uri.host.isNotEmpty &&
+            !headers.keys.any((k) => k.toLowerCase() == 'referer'))
+          'Referer': '${uri.scheme}://${uri.host}/',
+      };
+      return fetchText(url, headers: retryHeaders);
+    }
   }
 
   static String _originOf(Map<String, dynamic> rule) {
@@ -642,8 +710,9 @@ class CspRuleEngines {
 
   static Future<(List<CmsCategory>, CmsListing)> fetchHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     if (isT4RuleSite(site)) {
       return _t4Home(site, fetchText);
     }
@@ -651,14 +720,14 @@ class CspRuleEngines {
       return _alistHome(site, fetchText);
     }
     if (isAppApiSite(site)) {
-      return _appHome(site, fetchText);
+      return _appHome(site, fetchText, postForm: postForm);
     }
     if (isHtmlVodFallbackSite(site)) {
       return _htmlVodHome(site, fetchText);
     }
     final inlineKind = _detectInlineRuleKind(site.ext);
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
-      return _appHome(site, fetchText);
+      return _appHome(site, fetchText, postForm: postForm);
     }
     if (isXbpqSite(site) ||
         isXyqSite(site) ||
@@ -676,7 +745,7 @@ class CspRuleEngines {
       }
     }
     if (isAdaptiveHttpCspSite(site)) {
-      return _dispatchAdaptiveHttpCspHome(site, fetchText);
+      return _dispatchAdaptiveHttpCspHome(site, fetchText, postForm: postForm);
     }
     throw const FormatException('不支持的规则类型');
   }
@@ -687,6 +756,7 @@ class CspRuleEngines {
     int page,
     CspHttpTextFetcher fetchText, {
     CmsFilter? filter,
+    CspHttpFormPoster? postForm,
   }) async {
     if (isT4RuleSite(site)) {
       return _t4Category(site, categoryId, page, fetchText, filter: filter);
@@ -695,14 +765,28 @@ class CspRuleEngines {
       return _alistCategory(site, categoryId, page, fetchText);
     }
     if (isAppApiSite(site)) {
-      return _appCategory(site, categoryId, page, fetchText, filter: filter);
+      return _appCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+        postForm: postForm,
+      );
     }
     if (isHtmlVodFallbackSite(site)) {
       return _htmlVodCategory(site, categoryId, page, fetchText);
     }
     final inlineKind = _detectInlineRuleKind(site.ext);
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
-      return _appCategory(site, categoryId, page, fetchText, filter: filter);
+      return _appCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+        postForm: postForm,
+      );
     }
     if (isXbpqSite(site) ||
         isXyqSite(site) ||
@@ -726,6 +810,7 @@ class CspRuleEngines {
         page,
         fetchText,
         filter: filter,
+        postForm: postForm,
       );
     }
     return const CmsListing();
@@ -735,8 +820,9 @@ class CspRuleEngines {
     CmsSite site,
     String keyword,
     int page,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     final kw = keyword.trim();
     if (kw.isEmpty) return const CmsListing();
     if (isT4RuleSite(site)) {
@@ -746,14 +832,14 @@ class CspRuleEngines {
       return _alistSearch(site, kw, page, fetchText);
     }
     if (isAppApiSite(site)) {
-      return _appSearch(site, kw, page, fetchText);
+      return _appSearch(site, kw, page, fetchText, postForm: postForm);
     }
     if (isHtmlVodFallbackSite(site)) {
       return _htmlVodSearch(site, kw, page, fetchText);
     }
     final inlineKind = _detectInlineRuleKind(site.ext);
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
-      return _appSearch(site, kw, page, fetchText);
+      return _appSearch(site, kw, page, fetchText, postForm: postForm);
     }
     if (isXbpqSite(site) ||
         isXyqSite(site) ||
@@ -771,7 +857,13 @@ class CspRuleEngines {
       }
     }
     if (isAdaptiveHttpCspSite(site)) {
-      return _dispatchAdaptiveHttpCspSearch(site, kw, page, fetchText);
+      return _dispatchAdaptiveHttpCspSearch(
+        site,
+        kw,
+        page,
+        fetchText,
+        postForm: postForm,
+      );
     }
     return const CmsListing();
   }
@@ -779,8 +871,9 @@ class CspRuleEngines {
   static Future<CmsVideo> fetchDetail(
     CmsSite site,
     CmsVideo fallback,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     if (isT4RuleSite(site)) {
       return _t4Detail(site, fallback, fetchText);
     }
@@ -788,14 +881,14 @@ class CspRuleEngines {
       return _alistDetail(site, fallback, fetchText);
     }
     if (isAppApiSite(site)) {
-      return _appDetail(site, fallback, fetchText);
+      return _appDetail(site, fallback, fetchText, postForm: postForm);
     }
     if (isHtmlVodFallbackSite(site)) {
       return _htmlVodDetail(site, fallback, fetchText);
     }
     final inlineKind = _detectInlineRuleKind(site.ext);
     if (inlineKind == 'app' && !isXbpqSite(site) && !isXyqSite(site) && !isXpathSite(site)) {
-      return _appDetail(site, fallback, fetchText);
+      return _appDetail(site, fallback, fetchText, postForm: postForm);
     }
     if (isXbpqSite(site) ||
         isXyqSite(site) ||
@@ -813,7 +906,12 @@ class CspRuleEngines {
       }
     }
     if (isAdaptiveHttpCspSite(site)) {
-      return _dispatchAdaptiveHttpCspDetail(site, fallback, fetchText);
+      return _dispatchAdaptiveHttpCspDetail(
+        site,
+        fallback,
+        fetchText,
+        postForm: postForm,
+      );
     }
     return fallback;
   }
@@ -821,11 +919,15 @@ class CspRuleEngines {
   static Future<CmsEpisode> resolveEpisodeForPlayback(
     CmsSite site,
     CmsEpisode episode,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     final rawUrl = episode.url.trim();
     if (rawUrl.startsWith('mmt4rule://play?')) {
       return _t4ResolvePlay(site, episode, fetchText);
+    }
+    if (rawUrl.startsWith('mmappget://play?')) {
+      return _appResolvePlayback(site, episode, fetchText, postForm: postForm);
     }
     if (RegExp(r'^https?://[^?#]+\.(?:m3u8?|mp4|flv|mkv|webm|ts)(?:[?#]|$)',
             caseSensitive: false)
@@ -834,7 +936,12 @@ class CspRuleEngines {
     }
     final adaptiveMode = _adaptiveModeCache[_cacheKey(site)];
     if (isAppApiSite(site) || adaptiveMode == 'app') {
-      final resolved = await _appResolvePlayback(site, episode, fetchText);
+      final resolved = await _appResolvePlayback(
+        site,
+        episode,
+        fetchText,
+        postForm: postForm,
+      );
       if (resolved.url != episode.url) return resolved;
     }
     if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
@@ -1160,7 +1267,11 @@ class CspRuleEngines {
     String homeHtml = '';
     if (homeUrl.startsWith('http')) {
       try {
-        homeHtml = await fetchText(homeUrl, headers: headers);
+        homeHtml = await _fetchHtmlWithUaFallback(
+          homeUrl,
+          fetchText,
+          headers: headers,
+        );
         _checkChallenge(homeHtml);
       } catch (e) {
         if (e is FormatException) rethrow;
@@ -1199,7 +1310,11 @@ class CspRuleEngines {
       ),
     );
     if (!url.startsWith('http')) return const CmsListing();
-    final html = await fetchText(url, headers: headers);
+    final html = await _fetchHtmlWithUaFallback(
+      url,
+      fetchText,
+      headers: headers,
+    );
     _checkChallenge(html);
     final videos = _xbpqParseVideos(html, rule, origin);
     return CmsListing(
@@ -2008,128 +2123,600 @@ class CspRuleEngines {
   }
 
   // ===========================================================================
-  // 4. App API Engine (`AppYsV2`, `AppV2`, `AppGet`, `AppRJ`, `AppQi`, `AppFox`,
-  //    `AppShark`, `AppTT`, `Hxq`, `Market`, etc. — zero JAR dependency)
+  // 4. App API Engine (`AppYsV2`, `AppV2`, `AppGet`, `AppQi`/`QiJi`, `App3Q`,
+  //    `AppDrama*`, `AppV6`, `AppYQK`, `AppRJ`, `AppFox`, `AppShark`, `AppTT`,
+  //    `Hxq`, `PanMarket`, `Market`, etc. — full native AES-CBC + POST/GET)
   // ===========================================================================
 
-  static Future<({
-    String baseUrl,
-    String dataKey,
-    String dataIv,
-    String parseUrl,
-    Map<String, String> headers,
-  })> _loadAppConfig(CmsSite site, CspHttpTextFetcher fetchText) async {
-    var baseUrl = '';
-    var dataKey = '';
-    var dataIv = '';
-    var parseUrl = '';
-    final headers = <String, String>{...site.headers};
+  static String _preferredAppFlavor(CmsSite site, String urlHint, String explicitHint) {
+    final hints = [
+      explicitHint.toLowerCase(),
+      urlHint.toLowerCase(),
+      _stripApiSuffixes(site.api),
+    ];
+    for (final h in hints) {
+      if (h.contains('qijiappapi') || h == 'qiji' || h.startsWith('csp_appqi') || h.startsWith('csp_qiji')) {
+        return 'qiji';
+      }
+      if (h.contains('/api.php/web/') || h == 'app3q' || h.startsWith('csp_app3q')) {
+        return 'app3q';
+      }
+      if (h.contains('getappapi') || h == 'getapp' || h == 'appget' || h.startsWith('csp_appget') || h.startsWith('csp_getapp')) {
+        return 'getapp';
+      }
+      if (h.contains('api.php/v1.vod') || h.contains('api.php/v2.vod') || h == 'v1vod') {
+        return 'v1vod';
+      }
+      if (h.contains('api.php/app') || h.contains('xgapp.php') || h == 'appv2') {
+        return 'appv2';
+      }
+      if (h.contains('/provide/vod') || h == 'maccms') {
+        return 'maccms';
+      }
+    }
+    return '';
+  }
+
+  static String _cleanOriginUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return rawUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    }
+    final scheme = uri.scheme.toLowerCase();
+    final host = uri.host.toLowerCase();
+    final nonDefaultPort = uri.hasPort &&
+        !((scheme == 'http' && uri.port == 80) ||
+            (scheme == 'https' && uri.port == 443));
+    return nonDefaultPort ? '$scheme://$host:${uri.port}' : '$scheme://$host';
+  }
+
+  static String _cleanAppApiRoot(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return trimmed.replaceFirst(RegExp(r'/+$'), '');
+    }
+    final authority = _cleanOriginUrl(trimmed);
+    var path = uri.path;
+    if (path.isEmpty || path == '/') return authority;
+    final lowerPath = path.toLowerCase();
+    for (final marker in const [
+      '/api.php',
+      '/xgapp.php',
+      '/provide/vod',
+      '/index.php',
+    ]) {
+      final idx = lowerPath.indexOf(marker);
+      if (idx >= 0) {
+        path = path.substring(0, idx);
+        break;
+      }
+    }
+    path = path.replaceFirst(RegExp(r'/+$'), '');
+    final lowerTrimmed = path.toLowerCase();
+    if (lowerTrimmed.endsWith('.txt') ||
+        lowerTrimmed.endsWith('.json') ||
+        lowerTrimmed.endsWith('.html') ||
+        lowerTrimmed.endsWith('.php')) {
+      return authority;
+    }
+    return path.isEmpty ? authority : '$authority$path';
+  }
+
+  static List<_AppCandidateConfig> _parseAppConfigSeeds(CmsSite site) {
+    final seeds = <_AppCandidateConfig>[];
+    final seen = <String>{};
+
+    void addCandidate({
+      required String rawUrl,
+      String dataKey = '',
+      String dataIv = '',
+      String parseUrl = '',
+      String token = '',
+      String flavorHint = '',
+      Map<String, String> extraHeaders = const {},
+    }) {
+      final norm = _normalizeUrlToken(rawUrl);
+      if (norm.isEmpty) return;
+      final pathOnly = (Uri.tryParse(norm)?.path ?? '').toLowerCase();
+      if (pathOnly.endsWith('.jar') ||
+          pathOnly.endsWith('.js') ||
+          pathOnly.endsWith('.mjs') ||
+          pathOnly.endsWith('.py')) {
+        return;
+      }
+      final isPool = (pathOnly.endsWith('.txt') || pathOnly.endsWith('.json')) &&
+          !pathOnly.contains('provide/vod');
+      final resolvedFlavor = _preferredAppFlavor(site, norm, flavorHint);
+      final resolvedIv = dataIv.isNotEmpty ? dataIv : dataKey;
+      final headers = <String, String>{...site.headers, ...extraHeaders};
+      final dedup = '$norm|$dataKey|$resolvedIv|$resolvedFlavor';
+      if (seen.add(dedup)) {
+        seeds.add(_AppCandidateConfig(
+          baseUrl: norm,
+          origin: _cleanAppApiRoot(norm),
+          dataKey: dataKey,
+          dataIv: resolvedIv,
+          parseUrl: parseUrl,
+          token: token,
+          flavor: resolvedFlavor,
+          headers: headers,
+          isDomainPool: isPool,
+        ));
+      }
+    }
+
+    void parsePipeLine(
+      String rawLine, {
+      String fallbackKey = '',
+      String fallbackIv = '',
+      String fallbackParse = '',
+      String fallbackToken = '',
+      String fallbackFlavor = '',
+      Map<String, String> fallbackHeaders = const {},
+    }) {
+      final parts = rawLine
+          .split('|')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (parts.isEmpty) return;
+      final urlToken = _normalizeUrlToken(parts.first);
+      if (urlToken.isEmpty) return;
+      var key = fallbackKey;
+      var iv = fallbackIv;
+      var token = fallbackToken;
+      final hdrs = <String, String>{...fallbackHeaders};
+      for (var i = 1; i < parts.length; i++) {
+        final p = parts[i];
+        final lower = p.toLowerCase();
+        if (lower.contains('mozilla/') ||
+            lower.contains('okhttp/') ||
+            lower.contains('dalvik/') ||
+            p.contains(' ')) {
+          hdrs.putIfAbsent('User-Agent', () => p);
+        } else if (key.isEmpty &&
+            (p.length == 16 || p.length == 24 || p.length == 32)) {
+          key = p;
+        } else if (key.isNotEmpty &&
+            iv.isEmpty &&
+            (p.length == 16 || p.length == 24 || p.length == 32)) {
+          iv = p;
+        } else if (key.isEmpty) {
+          key = p;
+        } else if (iv.isEmpty) {
+          iv = p;
+        } else if (token.isEmpty) {
+          token = p;
+        }
+      }
+      addCandidate(
+        rawUrl: urlToken,
+        dataKey: key,
+        dataIv: iv,
+        parseUrl: fallbackParse,
+        token: token,
+        flavorHint: fallbackFlavor,
+        extraHeaders: hdrs,
+      );
+    }
 
     void absorbMap(Map<String, dynamic> map) {
-      if (baseUrl.isEmpty) {
-        for (final k in const [
-          'url',
-          'api',
-          'host',
-          'site',
-          'siteUrl',
-          'site_url',
-          'domain',
-          'server',
-          'baseUrl',
-          'base_url',
-        ]) {
-          final v = map[k];
-          if (v is String) {
-            final norm = _normalizeUrlToken(v);
-            if (norm.isNotEmpty) {
-              baseUrl = norm;
-              break;
+      final key = (map['dataKey'] ??
+              map['aesKey'] ??
+              map['key'] ??
+              map['data_key'] ??
+              '')
+          .toString()
+          .trim();
+      final iv = (map['dataIv'] ??
+              map['aesIv'] ??
+              map['iv'] ??
+              map['data_iv'] ??
+              '')
+          .toString()
+          .trim();
+      final parseUrl = (map['parseUrl'] ??
+              map['parseApi'] ??
+              map['parse_api'] ??
+              map['parse'] ??
+              map['jx'] ??
+              '')
+          .toString()
+          .trim();
+      final token = (map['token'] ?? '').toString().trim();
+      final flavorHint = (map['flavor'] ??
+              map['apiPrefix'] ??
+              map['api_prefix'] ??
+              map['type'] ??
+              '')
+          .toString()
+          .trim();
+      final hdrs = <String, String>{};
+      final ua = (map['ua'] ?? map['userAgent'] ?? map['User-Agent'] ?? '')
+          .toString()
+          .trim();
+      if (ua.isNotEmpty) hdrs['User-Agent'] = ua;
+      if (map['headers'] is Map) {
+        (map['headers'] as Map).forEach((k, v) {
+          if (k != null && v != null) hdrs[k.toString()] = v.toString();
+        });
+      }
+
+      for (final k in const [
+        'url',
+        'api',
+        'apiUrl',
+        'host',
+        'site',
+        'siteUrl',
+        'site_url',
+        'domain',
+        'server',
+        'baseUrl',
+        'base_url',
+      ]) {
+        final v = map[k];
+        if (v is String && v.trim().isNotEmpty) {
+          if (v.contains('|')) {
+            parsePipeLine(
+              v,
+              fallbackKey: key,
+              fallbackIv: iv,
+              fallbackParse: parseUrl,
+              fallbackToken: token,
+              fallbackFlavor: flavorHint,
+              fallbackHeaders: hdrs,
+            );
+          } else {
+            addCandidate(
+              rawUrl: v,
+              dataKey: key,
+              dataIv: iv,
+              parseUrl: parseUrl,
+              token: token,
+              flavorHint: flavorHint,
+              extraHeaders: hdrs,
+            );
+          }
+        }
+      }
+      for (final arrKey in const [
+        'urls',
+        'domains',
+        'hosts',
+        'servers',
+        'sites',
+        'siteUrls',
+        'site_urls',
+      ]) {
+        final arr = map[arrKey];
+        if (arr is List) {
+          for (final item in arr) {
+            if (item is String && item.trim().isNotEmpty) {
+              if (item.contains('|')) {
+                parsePipeLine(
+                  item,
+                  fallbackKey: key,
+                  fallbackIv: iv,
+                  fallbackParse: parseUrl,
+                  fallbackToken: token,
+                  fallbackFlavor: flavorHint,
+                  fallbackHeaders: hdrs,
+                );
+              } else {
+                addCandidate(
+                  rawUrl: item,
+                  dataKey: key,
+                  dataIv: iv,
+                  parseUrl: parseUrl,
+                  token: token,
+                  flavorHint: flavorHint,
+                  extraHeaders: hdrs,
+                );
+              }
             }
           }
         }
       }
-      if (dataKey.isEmpty) {
-        dataKey = (map['dataKey'] ?? map['aesKey'] ?? map['key'] ?? '')
-            .toString()
-            .trim();
-      }
-      if (dataIv.isEmpty) {
-        dataIv = (map['dataIv'] ?? map['aesIv'] ?? map['iv'] ?? '')
-            .toString()
-            .trim();
-      }
-      if (parseUrl.isEmpty) {
-        parseUrl = (map['parseUrl'] ?? map['parse'] ?? map['jx'] ?? '')
-            .toString()
-            .trim();
-      }
-      final ua = (map['ua'] ?? map['User-Agent'] ?? '').toString().trim();
-      if (ua.isNotEmpty) headers['User-Agent'] = ua;
-      if (map['headers'] is Map) {
-        (map['headers'] as Map).forEach((k, v) {
-          if (k != null && v != null) {
-            headers[k.toString()] = v.toString();
-          }
-        });
-      }
     }
 
-    final ext = site.ext.trim();
-    final jsonExt = _tryDecodeJsonExtObject(ext);
-    if (jsonExt != null) {
-      absorbMap(jsonExt);
-    } else {
-      final parts = ext.split(RegExp(r'\$\$\$|\$'));
-      for (final p in parts) {
-        final norm = _normalizeUrlToken(p);
-        if (norm.isNotEmpty && baseUrl.isEmpty) {
-          baseUrl = norm;
-        } else if (baseUrl.isNotEmpty && p.trim().length == 16) {
-          if (dataKey.isEmpty) {
-            dataKey = p.trim();
-          } else if (dataIv.isEmpty) {
-            dataIv = p.trim();
+    void absorbRawString(String raw) {
+      final ext = raw.trim();
+      if (ext.isEmpty) return;
+      final jsonExt = _tryDecodeJsonExtObject(ext);
+      if (jsonExt != null) {
+        absorbMap(jsonExt);
+        return;
+      }
+      if (ext.toLowerCase().contains('http://') ||
+          ext.toLowerCase().contains('https://')) {
+        for (final line in ext.split(RegExp(r'[\r\n#;]+'))) {
+          final t = line.trim();
+          if (t.isEmpty) continue;
+          if (t.contains('|')) {
+            parsePipeLine(t);
+          } else if (t.contains(r'$$$') || t.contains(r'$')) {
+            final parts = t.split(RegExp(r'\$\$\$|\$'));
+            var u = '';
+            var k = '';
+            var iv = '';
+            for (final p in parts) {
+              final norm = _normalizeUrlToken(p);
+              if (norm.isNotEmpty && u.isEmpty) {
+                u = norm;
+              } else if (u.isNotEmpty &&
+                  (p.trim().length == 16 ||
+                      p.trim().length == 24 ||
+                      p.trim().length == 32)) {
+                if (k.isEmpty) {
+                  k = p.trim();
+                } else if (iv.isEmpty) {
+                  iv = p.trim();
+                }
+              }
+            }
+            if (u.isNotEmpty) {
+              addCandidate(rawUrl: u, dataKey: k, dataIv: iv);
+            }
+          } else {
+            addCandidate(rawUrl: t);
           }
         }
+        return;
       }
-      if (baseUrl.isEmpty) {
-        baseUrl = _extractHttpUrlFromExt(ext);
+      var b64Input = ext;
+      if (b64Input.toLowerCase().startsWith('base64://')) {
+        b64Input = b64Input.substring('base64://'.length);
+      }
+      final compact = b64Input.replaceAll(RegExp(r'\s+'), '');
+      if (compact.length >= 16 &&
+          RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$').hasMatch(compact)) {
+        var b64 = compact.replaceAll('-', '+').replaceAll('_', '/');
+        while (b64.length % 4 != 0) {
+          b64 += '=';
+        }
+        try {
+          final decoded =
+              utf8.decode(base64Decode(b64), allowMalformed: true).trim();
+          if (decoded.isNotEmpty && decoded != ext) {
+            absorbRawString(decoded);
+          }
+        } catch (_) {}
       }
     }
 
-    // If `ext` points to a remote `.json` config file, load it once.
-    final parsedUri = Uri.tryParse(baseUrl);
-    if (parsedUri != null &&
-        parsedUri.path.toLowerCase().endsWith('.json') &&
-        !parsedUri.path.toLowerCase().contains('provide/vod')) {
+    absorbRawString(site.ext);
+    return seeds;
+  }
+
+  static Future<List<_AppCandidateConfig>> _loadAppConfigs(
+    CmsSite site,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final cacheKey = _cacheKey(site);
+    final cached = _resolvedAppConfigCache[cacheKey];
+    final seeds = <_AppCandidateConfig>[
+      if (cached != null) cached,
+      ..._parseAppConfigSeeds(site),
+    ];
+
+    final out = <_AppCandidateConfig>[];
+    final seen = <String>{};
+
+    void push(_AppCandidateConfig cfg) {
+      final k = '${cfg.baseUrl}|${cfg.dataKey}|${cfg.dataIv}|${cfg.flavor}';
+      if (seen.add(k)) out.add(cfg);
+    }
+
+    for (final cfg in seeds) {
+      if (!cfg.isDomainPool) {
+        push(cfg);
+        continue;
+      }
+      // Expand remote `.txt` / `.json` domain pool or remote JSON config file.
+      final poolUrls = _domainPoolCache[cfg.baseUrl];
+      if (poolUrls != null && poolUrls.isNotEmpty) {
+        for (final u in poolUrls) {
+          push(cfg.withBaseUrl(u));
+        }
+        continue;
+      }
       try {
-        final remoteText = await fetchText(baseUrl, headers: headers);
-        final remoteMap = parseLenientJsonObject(remoteText);
-        baseUrl = '';
-        absorbMap(remoteMap);
+        final remoteText = await fetchText(cfg.baseUrl, headers: cfg.headers);
+        final trimmed = remoteText.trim();
+        final discovered = <String>[];
+        if (trimmed.startsWith('{')) {
+          try {
+            final remoteMap = parseLenientJsonObject(trimmed);
+            // Check if remote JSON is a full single-site config object with key/iv/url.
+            final remoteSite = site.copyWith(ext: jsonEncode(remoteMap));
+            final parsedRemote = _parseAppConfigSeeds(remoteSite);
+            for (final rc in parsedRemote) {
+              if (!rc.isDomainPool) {
+                discovered.add(rc.baseUrl);
+                push(_AppCandidateConfig(
+                  baseUrl: rc.baseUrl,
+                  origin: rc.origin,
+                  dataKey: rc.dataKey.isNotEmpty ? rc.dataKey : cfg.dataKey,
+                  dataIv: rc.dataIv.isNotEmpty ? rc.dataIv : cfg.dataIv,
+                  parseUrl: rc.parseUrl.isNotEmpty ? rc.parseUrl : cfg.parseUrl,
+                  token: rc.token.isNotEmpty ? rc.token : cfg.token,
+                  flavor: rc.flavor.isNotEmpty ? rc.flavor : cfg.flavor,
+                  headers: {...cfg.headers, ...rc.headers},
+                ));
+              }
+            }
+            // Also check `list`/`data` arrays of URLs
+            for (final k in const ['list', 'data']) {
+              final arr = remoteMap[k];
+              if (arr is List) {
+                for (final item in arr) {
+                  if (item is String) {
+                    final norm = _normalizeUrlToken(item.split('|').first);
+                    if (norm.isNotEmpty) {
+                      discovered.add(norm);
+                      push(cfg.withBaseUrl(norm));
+                    }
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        } else if (trimmed.startsWith('[')) {
+          try {
+            final decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
+            if (decoded is List) {
+              for (final item in decoded) {
+                if (item is String) {
+                  final norm = _normalizeUrlToken(item.split('|').first);
+                  if (norm.isNotEmpty) {
+                    discovered.add(norm);
+                    push(cfg.withBaseUrl(norm));
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        } else {
+          for (final token in trimmed.split(RegExp(r'[\r\n,;#]+'))) {
+            final first = token.split('|').first.trim();
+            final norm = _normalizeUrlToken(first);
+            if (norm.isNotEmpty) {
+              discovered.add(norm);
+              push(cfg.withBaseUrl(norm));
+            }
+          }
+        }
+        if (discovered.isNotEmpty) {
+          if (_domainPoolCache.length >= 64) {
+            _domainPoolCache.remove(_domainPoolCache.keys.first);
+          }
+          _domainPoolCache[cfg.baseUrl] = discovered;
+        }
       } catch (_) {}
     }
 
-    if (baseUrl.isEmpty) {
+    if (out.isEmpty) {
       throw const FormatException('缺少 App 接口地址配置');
     }
-    return (
-      baseUrl: baseUrl,
-      dataKey: dataKey,
-      dataIv: dataIv,
-      parseUrl: parseUrl,
-      headers: headers,
-    );
+    return out;
   }
 
-  static Uint8List _aesKey16(String keyStr) {
+  static Uint8List _normalizeAesKeyBytes(
+    String keyStr, {
+    int padByte = 0x30,
+  }) {
     final src = utf8.encode(keyStr);
+    if (src.length == 16 || src.length == 24 || src.length == 32) {
+      return Uint8List.fromList(src);
+    }
+    if (src.length < 16) {
+      final out = Uint8List(16);
+      for (var i = 0; i < 16; i++) {
+        out[i] = i < src.length ? (src[i] & 0xFF) : padByte;
+      }
+      return out;
+    }
+    if (src.length < 32) {
+      return Uint8List.fromList(src.sublist(0, 16));
+    }
+    return Uint8List.fromList(src.sublist(0, 32));
+  }
+
+  static Uint8List _normalizeAesIvBytes(
+    String ivStr, {
+    int padByte = 0x30,
+  }) {
+    final src = utf8.encode(ivStr);
+    if (src.length == 16) return Uint8List.fromList(src);
     final out = Uint8List(16);
     for (var i = 0; i < 16; i++) {
-      out[i] = i < src.length ? (src[i] & 0xFF) : 0x30;
+      out[i] = i < src.length ? (src[i] & 0xFF) : padByte;
     }
     return out;
+  }
+
+  static String? _aesCbcEncryptBase64(
+    String plaintext, {
+    required String key,
+    required String iv,
+  }) {
+    if (key.isEmpty) return null;
+    final kBytes = _normalizeAesKeyBytes(key, padByte: 0x00);
+    final ivBytes = _normalizeAesIvBytes(iv.isNotEmpty ? iv : key, padByte: 0x00);
+    final enc = CatPawCrypto.aesCbcEncryptBytes(
+      kBytes,
+      ivBytes,
+      Uint8List.fromList(utf8.encode(plaintext)),
+    );
+    return enc == null ? null : base64Encode(enc);
+  }
+
+  static Uint8List? _decodeBase64OrHex(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    var b64 = trimmed
+        .replaceAll('-', '+')
+        .replaceAll('_', '/')
+        .replaceAll(RegExp(r'\s+'), '');
+    while (b64.length % 4 != 0) {
+      b64 += '=';
+    }
+    try {
+      final decoded = base64Decode(b64);
+      if (decoded.isNotEmpty && decoded.length % 16 == 0) {
+        return Uint8List.fromList(decoded);
+      }
+    } catch (_) {}
+    if (trimmed.length >= 32 &&
+        trimmed.length.isEven &&
+        RegExp(r'^[0-9a-fA-F]+$').hasMatch(trimmed)) {
+      final bytes = Uint8List(trimmed.length ~/ 2);
+      for (var i = 0; i < bytes.length; i++) {
+        bytes[i] = int.parse(trimmed.substring(i * 2, i * 2 + 2), radix: 16);
+      }
+      if (bytes.length % 16 == 0) return bytes;
+    }
+    return null;
+  }
+
+  static String? _aesCbcDecryptToUtf8(
+    String encodedCiphertext, {
+    required String key,
+    required String iv,
+  }) {
+    if (key.isEmpty) return null;
+    final cipher = _decodeBase64OrHex(encodedCiphertext);
+    if (cipher == null || cipher.isEmpty) return null;
+    final effectiveIv = iv.isNotEmpty ? iv : key;
+
+    String? tryCombo(String k, String v, int padByte) {
+      final plain = CatPawCrypto.tryAesCbcDecryptBytes(
+        _normalizeAesKeyBytes(k, padByte: padByte),
+        _normalizeAesIvBytes(v, padByte: padByte),
+        cipher,
+      );
+      if (plain == null || plain.isEmpty) return null;
+      final text = utf8.decode(plain, allowMalformed: true).trim();
+      if (text.startsWith('{') || text.startsWith('[')) return text;
+      return null;
+    }
+
+    // Try exact/0x30 padding first (compatible with existing fixtures), then 0x00,
+    // and auto-retry with `iv == key` when `iv != key` fails.
+    for (final pad in const [0x30, 0x00]) {
+      final primary = tryCombo(key, effectiveIv, pad);
+      if (primary != null) return primary;
+      if (effectiveIv != key) {
+        final retrySameKey = tryCombo(key, key, pad);
+        if (retrySameKey != null) return retrySameKey;
+      }
+      if (utf8.encode(key).length >= 16 && utf8.encode(effectiveIv).length >= 16) {
+        break; // No padding was needed; padByte doesn't affect key/iv.
+      }
+    }
+    return null;
   }
 
   static String _unwrapAppPayload(
@@ -2140,33 +2727,89 @@ class CspRuleEngines {
     final trimmed = raw.trim();
     if (trimmed.isEmpty || trimmed.startsWith('<')) return trimmed;
     if (dataKey.isEmpty) return trimmed;
-    try {
-      final decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
-      if (decoded is Map && decoded['data'] is String) {
-        final cipherText = (decoded['data'] as String).trim();
-        if (cipherText.length >= 16 &&
-            !cipherText.startsWith('{') &&
-            !cipherText.startsWith('[')) {
-          var b64 = cipherText.replaceAll('-', '+').replaceAll('_', '/');
-          while (b64.length % 4 != 0) {
-            b64 += '=';
-          }
-          final plainBytes = CmsParser.aes128CbcDecryptBytes(
-            base64Decode(b64),
-            _aesKey16(dataKey),
-            _aesKey16(dataIv.isNotEmpty ? dataIv : dataKey),
-          );
-          if (plainBytes != null && plainBytes.isNotEmpty) {
-            final plainText = utf8.decode(plainBytes, allowMalformed: true).trim();
-            final inner = jsonDecode(CmsParser.stripJsonComments(plainText));
-            final mutable = Map<String, dynamic>.from(decoded);
-            mutable['data'] = inner;
-            return jsonEncode(mutable);
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
+        if (decoded is Map && decoded['data'] is String) {
+          final cipherText = (decoded['data'] as String).trim();
+          if (cipherText.length >= 16 &&
+              !cipherText.startsWith('{') &&
+              !cipherText.startsWith('[')) {
+            final plainText = _aesCbcDecryptToUtf8(
+              cipherText,
+              key: dataKey,
+              iv: dataIv,
+            );
+            if (plainText != null) {
+              final inner = jsonDecode(CmsParser.stripJsonComments(plainText));
+              final mutable = Map<String, dynamic>.from(decoded);
+              mutable['data'] = inner;
+              return jsonEncode(mutable);
+            }
           }
         }
+      } catch (_) {}
+      return trimmed;
+    }
+    // Raw AES-CBC ciphertext body without outer JSON envelope.
+    final rawDecrypted = _aesCbcDecryptToUtf8(
+      trimmed,
+      key: dataKey,
+      iv: dataIv,
+    );
+    return rawDecrypted ?? trimmed;
+  }
+
+  static Map<String, String> _buildAppGetHeaders(
+    CmsSite site,
+    _AppCandidateConfig cfg, {
+    bool signed = true,
+  }) {
+    final headers = <String, String>{...cfg.headers};
+    if (!headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+      headers['User-Agent'] = _okHttpUa;
+    }
+    if (signed) {
+      final ts = '${DateTime.now().millisecondsSinceEpoch ~/ 1000}';
+      final deviceHash = pkg_crypto.md5
+          .convert(utf8.encode('${site.sourceKey}${cfg.origin}'))
+          .toString();
+      headers['app-user-device-id'] = deviceHash;
+      headers['app-version-code'] = '140';
+      headers['app-ui-mode'] = 'light';
+      headers['app-api-verify-time'] = ts;
+      if (cfg.dataKey.isNotEmpty) {
+        final sign = _aesCbcEncryptBase64(
+          ts,
+          key: cfg.dataKey,
+          iv: cfg.dataIv,
+        );
+        if (sign != null && sign.isNotEmpty) {
+          headers['app-api-verify-sign'] = sign;
+        }
       }
-    } catch (_) {}
-    return trimmed;
+    }
+    return headers;
+  }
+
+  static Future<String> _sendAppGetRequest(
+    String url,
+    Map<String, String> form,
+    CmsSite site,
+    _AppCandidateConfig cfg,
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
+    final headers = _buildAppGetHeaders(site, cfg, signed: true);
+    if (postForm != null) {
+      try {
+        return await postForm(url, form, headers: headers);
+      } catch (_) {
+        // Fall back to GET with query parameters for servers/mocks expecting GET.
+      }
+    }
+    final getUrl = form.isEmpty ? url : _appUri(url, form).toString();
+    return fetchText(getUrl, headers: headers);
   }
 
   static Uri _appUri(
@@ -2196,145 +2839,348 @@ class CspRuleEngines {
     try {
       final decoded = jsonDecode(CmsParser.stripJsonComments(raw));
       if (decoded is Map) {
-        final data = decoded['data'];
-        if (data is Map) {
-          final parsedCats = cats.isNotEmpty
-              ? cats
-              : CmsParser.parseCategories(jsonEncode({
-                  'class': data['type_list'] ??
-                      data['typelist'] ??
-                      data['class'] ??
-                      data['list'],
-                }));
-          final rawVods = data['recommend_list'] ??
-              data['vod_list'] ??
-              data['list'] ??
-              data['videos'];
-          if (listing.videos.isEmpty && rawVods is List) {
-            listing = CmsParser.parseListing(jsonEncode({'list': rawVods}));
+        final data = decoded['data'] is Map ? decoded['data'] as Map : decoded;
+        final parsedCats = cats.isNotEmpty
+            ? cats
+            : CmsParser.parseCategories(jsonEncode({
+                'class': data['type_list'] ??
+                    data['typelist'] ??
+                    data['class'] ??
+                    data['classes'] ??
+                    data['categories'] ??
+                    data['types'] ??
+                    data['list'],
+              }));
+        final combinedVods = <dynamic>[];
+        for (final key in const [
+          'recommend_list',
+          'search_list',
+          'vod_list',
+          'list',
+          'videos',
+          'items',
+          'banner_list',
+        ]) {
+          final v = data[key];
+          if (v is List && v.isNotEmpty) {
+            combinedVods.addAll(v);
           }
-          return (parsedCats, listing);
         }
+        if (combinedVods.isEmpty && data['type_list'] is List) {
+          for (final sec in (data['type_list'] as List).whereType<Map>()) {
+            for (final key in const ['recommend_list', 'vod_list', 'list']) {
+              final v = sec[key];
+              if (v is List && v.isNotEmpty) combinedVods.addAll(v);
+            }
+          }
+        }
+        if (listing.videos.isEmpty && combinedVods.isNotEmpty) {
+          listing = CmsParser.parseListing(jsonEncode({'list': combinedVods}));
+        }
+        return (parsedCats, listing);
       }
     } catch (_) {}
     return (cats, listing);
   }
 
+  static void _cacheResolvedApp(
+    String key,
+    _AppCandidateConfig cfg,
+    String proto,
+  ) {
+    if (_resolvedAppConfigCache.length >= 64) {
+      _resolvedAppConfigCache.remove(_resolvedAppConfigCache.keys.first);
+    }
+    _resolvedAppConfigCache[key] = cfg;
+    _appProtocolCache[key] = proto;
+  }
+
+  static String _appGetPrefixForProto(String proto) =>
+      proto == 'qiji' ? 'api.php/qijiappapi.index' : 'api.php/getappapi.index';
+
   static Future<(List<CmsCategory>, CmsListing)> _appHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
-    final cfg = await _loadAppConfig(site, fetchText);
-    final lowerUrl = cfg.baseUrl.toLowerCase();
-    final stem = _stripApiSuffixes(site.api);
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
+    final configs = await _loadAppConfigs(site, fetchText);
     final key = _cacheKey(site);
+    final stem = _stripApiSuffixes(site.api);
 
-    if (lowerUrl.contains('api.php/v1.vod')) {
-      final results = await Future.wait([
-        fetchText(
-          _appUri(cfg.baseUrl, {}, subPath: 'types').toString(),
-          headers: cfg.headers,
-        ),
-        fetchText(
-          _appUri(cfg.baseUrl, {'limit': '20', 'page': '1'}).toString(),
-          headers: cfg.headers,
-        ),
-      ]);
-      _appProtocolCache[key] = 'v1vod';
-      return (
-        CmsParser.parseCategories(_unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv)),
-        CmsParser.parseListing(_unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv)),
-      );
-    }
+    for (final cfg in configs.take(4)) {
+      final lowerUrl = cfg.baseUrl.toLowerCase();
 
-    if (lowerUrl.contains('api.php/app') || lowerUrl.contains('xgapp.php')) {
-      final results = await Future.wait([
-        fetchText(
-          _appUri(cfg.baseUrl, {}, subPath: 'nav').toString(),
-          headers: cfg.headers,
-        ),
-        fetchText(
-          _appUri(cfg.baseUrl, {'pg': '1'}, subPath: 'video').toString(),
-          headers: cfg.headers,
-        ),
-      ]);
-      _appProtocolCache[key] = 'appv2';
-      return (
-        CmsParser.parseCategories(_unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv)),
-        CmsParser.parseListing(_unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv)),
-      );
-    }
+      // Explicit v1.vod / v2.vod URL
+      if (lowerUrl.contains('api.php/v1.vod') ||
+          lowerUrl.contains('api.php/v2.vod')) {
+        try {
+          final results = await Future.wait([
+            fetchText(
+              _appUri(cfg.baseUrl, {}, subPath: 'types').toString(),
+              headers: cfg.headers,
+            ),
+            fetchText(
+              _appUri(cfg.baseUrl, {'limit': '20', 'page': '1'}).toString(),
+              headers: cfg.headers,
+            ),
+          ]);
+          final cats = CmsParser.parseCategories(
+            _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+          );
+          final listing = CmsParser.parseListing(
+            _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+          );
+          if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+            _cacheResolvedApp(key, cfg, 'v1vod');
+            return (cats, listing);
+          }
+        } catch (_) {}
+      }
 
-    // Try AppGet protocol first for `csp_AppGet*`, `getappapi`, or AES `dataKey` configs.
-    if (stem.startsWith('csp_appget') ||
-        lowerUrl.contains('getappapi') ||
-        cfg.dataKey.isNotEmpty) {
+      // Explicit AppV2 (`/api.php/app` or `/xgapp.php`)
+      if (lowerUrl.contains('api.php/app') || lowerUrl.contains('xgapp.php')) {
+        try {
+          final results = await Future.wait([
+            fetchText(
+              _appUri(cfg.baseUrl, {}, subPath: 'nav').toString(),
+              headers: cfg.headers,
+            ),
+            fetchText(
+              _appUri(cfg.baseUrl, {'pg': '1'}, subPath: 'video').toString(),
+              headers: cfg.headers,
+            ).catchError((_) => fetchText(
+                  _appUri(cfg.baseUrl, {}, subPath: 'index_video').toString(),
+                  headers: cfg.headers,
+                )),
+          ]);
+          final cats = CmsParser.parseCategories(
+            _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+          );
+          final listing = CmsParser.parseListing(
+            _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+          );
+          if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+            _cacheResolvedApp(key, cfg, 'appv2');
+            return (cats, listing);
+          }
+        } catch (_) {}
+      }
+
+      // Build ordered protocol attempt list based on site name / URL / AES key hints
+      final tryOrder = <String>[];
+      void pushProto(String p) {
+        if (!tryOrder.contains(p)) tryOrder.add(p);
+      }
+
+      if (cfg.flavor == 'qiji' || stem.startsWith('csp_appqi') || stem.startsWith('csp_qiji')) {
+        pushProto('qiji');
+        pushProto('getapp');
+      } else if (cfg.flavor == 'app3q' || stem.startsWith('csp_app3q')) {
+        pushProto('app3q');
+        pushProto('getapp');
+      } else if (cfg.flavor == 'getapp' ||
+          stem.startsWith('csp_appget') ||
+          stem.startsWith('csp_getapp') ||
+          cfg.dataKey.isNotEmpty) {
+        pushProto('getapp');
+        pushProto('qiji');
+      }
+      pushProto('maccms');
+      pushProto('appv2');
+      pushProto('getapp');
+      pushProto('qiji');
+      pushProto('v1vod');
+      pushProto('app3q');
+
+      for (final proto in tryOrder) {
+        if (proto == 'getapp' || proto == 'qiji') {
+          final prefix = _appGetPrefixForProto(proto);
+          final initUrls = <String>[
+            if (lowerUrl.contains('getappapi') || lowerUrl.contains('qijiappapi'))
+              cfg.baseUrl
+            else ...[
+              '${cfg.origin}/$prefix/initV119',
+              '${cfg.origin}/$prefix/initV120',
+              '${cfg.origin}/$prefix/init',
+            ],
+          ];
+          for (final initUrl in initUrls) {
+            try {
+              final raw = await _sendAppGetRequest(
+                initUrl,
+                const {},
+                site,
+                cfg,
+                fetchText,
+                postForm: postForm,
+              );
+              final unwrapped = _unwrapAppPayload(
+                raw,
+                dataKey: cfg.dataKey,
+                dataIv: cfg.dataIv,
+              );
+              final (cats, listing) = _parseAppHomeJson(unwrapped);
+              if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+                _cacheResolvedApp(key, cfg, proto);
+                return (cats, listing);
+              }
+            } catch (_) {}
+          }
+        } else if (proto == 'app3q') {
+          try {
+            final raw = await fetchText(
+              '${cfg.origin}/api.php/web/index/home',
+              headers: _buildAppGetHeaders(site, cfg, signed: false),
+            );
+            final unwrapped = _unwrapAppPayload(
+              raw,
+              dataKey: cfg.dataKey,
+              dataIv: cfg.dataIv,
+            );
+            final (cats, listing) = _parseAppHomeJson(unwrapped);
+            if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+              _cacheResolvedApp(key, cfg, 'app3q');
+              return (cats, listing);
+            }
+          } catch (_) {}
+        } else if (proto == 'maccms') {
+          final cmsBases = <String>[
+            cfg.baseUrl,
+            if (!lowerUrl.contains('api.php') && !lowerUrl.contains('provide/vod'))
+              '${cfg.origin}/api.php/provide/vod/',
+          ];
+          for (final cmsBase in cmsBases) {
+            try {
+              final results = await Future.wait([
+                fetchText(
+                  _appUri(cmsBase, {'ac': 'list'}).toString(),
+                  headers: cfg.headers,
+                ),
+                fetchText(
+                  _appUri(cmsBase, {'ac': 'detail'}).toString(),
+                  headers: cfg.headers,
+                ),
+              ]);
+              final rawCats = _unwrapAppPayload(
+                results[0],
+                dataKey: cfg.dataKey,
+                dataIv: cfg.dataIv,
+              );
+              final rawList = _unwrapAppPayload(
+                results[1],
+                dataKey: cfg.dataKey,
+                dataIv: cfg.dataIv,
+              );
+              final cats = CmsParser.parseCategories(rawCats);
+              final listing = CmsParser.parseListing(rawList);
+              if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+                _cacheResolvedApp(key, cfg.withBaseUrl(cmsBase), 'maccms');
+                return (cats, listing);
+              }
+            } catch (_) {}
+          }
+        } else if (proto == 'appv2') {
+          final appBases = <String>[
+            if (lowerUrl.contains('api.php') || lowerUrl.contains('xgapp.php'))
+              cfg.baseUrl
+            else ...[
+              '${cfg.origin}/api.php/app',
+              '${cfg.origin}/xgapp.php/v2',
+              '${cfg.origin}/xgapp.php/v1',
+            ],
+          ];
+          for (final appBase in appBases) {
+            try {
+              final results = await Future.wait([
+                fetchText(
+                  _appUri(appBase, {}, subPath: 'nav').toString(),
+                  headers: cfg.headers,
+                ),
+                fetchText(
+                  _appUri(appBase, {'pg': '1'}, subPath: 'video').toString(),
+                  headers: cfg.headers,
+                ).catchError((_) => fetchText(
+                      _appUri(appBase, {}, subPath: 'index_video').toString(),
+                      headers: cfg.headers,
+                    )),
+              ]);
+              final cats = CmsParser.parseCategories(
+                _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+              );
+              final listing = CmsParser.parseListing(
+                _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+              );
+              if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+                _cacheResolvedApp(key, cfg.withBaseUrl(appBase), 'appv2');
+                return (cats, listing);
+              }
+            } catch (_) {}
+          }
+        } else if (proto == 'v1vod') {
+          final vodBase = '${cfg.origin}/api.php/v1.vod';
+          try {
+            final results = await Future.wait([
+              fetchText(
+                _appUri(vodBase, {}, subPath: 'types').toString(),
+                headers: cfg.headers,
+              ),
+              fetchText(
+                _appUri(vodBase, {'limit': '20', 'page': '1'}).toString(),
+                headers: cfg.headers,
+              ),
+            ]);
+            final cats = CmsParser.parseCategories(
+              _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+            );
+            final listing = CmsParser.parseListing(
+              _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv),
+            );
+            if (cats.isNotEmpty || listing.videos.isNotEmpty) {
+              _cacheResolvedApp(key, cfg.withBaseUrl(vodBase), 'v1vod');
+              return (cats, listing);
+            }
+          } catch (_) {}
+        }
+      }
+
+      // Final per-origin fallback: generic MacCMS HTML VOD parsing
       try {
-        final initUrl = lowerUrl.contains('getappapi')
-            ? cfg.baseUrl
-            : _appUri(cfg.baseUrl, {}, subPath: 'api.php/getappapi.index/initV119')
-                .toString();
-        final raw = await fetchText(initUrl, headers: cfg.headers);
-        final unwrapped =
-            _unwrapAppPayload(raw, dataKey: cfg.dataKey, dataIv: cfg.dataIv);
-        final (cats, listing) = _parseAppHomeJson(unwrapped);
-        if (cats.isNotEmpty || listing.videos.isNotEmpty) {
-          _appProtocolCache[key] = 'appget';
-          return (cats, listing);
+        final htmlRes = await _htmlVodHome(
+          site.copyWith(ext: cfg.origin),
+          fetchText,
+        );
+        if (htmlRes.$2.videos.isNotEmpty) {
+          _cacheResolvedApp(key, cfg, 'html');
+          return htmlRes;
         }
       } catch (_) {}
     }
 
-    // Standard MacCMS JSON endpoint (`ac=list` + `ac=detail`)
-    try {
-      final results = await Future.wait([
-        fetchText(
-          _appUri(cfg.baseUrl, {'ac': 'list'}).toString(),
-          headers: cfg.headers,
-        ),
-        fetchText(
-          _appUri(cfg.baseUrl, {'ac': 'detail'}).toString(),
-          headers: cfg.headers,
-        ),
-      ]);
-      final rawCats =
-          _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv);
-      final rawList =
-          _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv);
-      final cats = CmsParser.parseCategories(rawCats);
-      final listing = CmsParser.parseListing(rawList);
-      if (cats.isNotEmpty || listing.videos.isNotEmpty) {
-        _appProtocolCache[key] = 'maccms';
-        return (cats, listing);
-      }
-    } catch (_) {}
-
-    // Fallback to AppV2 `/api.php/app/nav` + `/video`
-    try {
-      final appBase = lowerUrl.contains('api.php')
-          ? cfg.baseUrl
-          : _appUri(cfg.baseUrl, {}, subPath: 'api.php/app').toString();
-      final results = await Future.wait([
-        fetchText(
-          _appUri(appBase, {}, subPath: 'nav').toString(),
-          headers: cfg.headers,
-        ),
-        fetchText(
-          _appUri(appBase, {'pg': '1'}, subPath: 'video').toString(),
-          headers: cfg.headers,
-        ),
-      ]);
-      final cats = CmsParser.parseCategories(
-          _unwrapAppPayload(results[0], dataKey: cfg.dataKey, dataIv: cfg.dataIv));
-      final listing = CmsParser.parseListing(
-          _unwrapAppPayload(results[1], dataKey: cfg.dataKey, dataIv: cfg.dataIv));
-      if (cats.isNotEmpty || listing.videos.isNotEmpty) {
-        _appProtocolCache[key] = 'appv2';
-        return (cats, listing);
-      }
-    } catch (_) {}
-
     throw const FormatException('无法连接该 App 片源接口');
+  }
+
+  static String _inferCachedAppProto(CmsSite site, _AppCandidateConfig cfg) {
+    final cached = _appProtocolCache[_cacheKey(site)];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final lower = cfg.baseUrl.toLowerCase();
+    if (lower.contains('api.php/v1.vod') || lower.contains('api.php/v2.vod')) {
+      return 'v1vod';
+    }
+    if (lower.contains('api.php/app') || lower.contains('xgapp.php')) {
+      return 'appv2';
+    }
+    if (lower.contains('qijiappapi') || cfg.flavor == 'qiji') {
+      return 'qiji';
+    }
+    if (lower.contains('/api.php/web/') || cfg.flavor == 'app3q') {
+      return 'app3q';
+    }
+    if (_stripApiSuffixes(site.api).startsWith('csp_appget') ||
+        cfg.flavor == 'getapp' ||
+        cfg.dataKey.isNotEmpty) {
+      return 'getapp';
+    }
+    return 'maccms';
   }
 
   static Future<CmsListing> _appCategory(
@@ -2343,19 +3189,20 @@ class CspRuleEngines {
     int page,
     CspHttpTextFetcher fetchText, {
     CmsFilter? filter,
+    CspHttpFormPoster? postForm,
   }) async {
-    final cfg = await _loadAppConfig(site, fetchText);
+    final configs = await _loadAppConfigs(site, fetchText);
+    final cfg = configs.first;
     final pg = (page < 1 ? 1 : page).toString();
-    final proto = _appProtocolCache[_cacheKey(site)] ??
-        (cfg.baseUrl.toLowerCase().contains('api.php/v1.vod')
-            ? 'v1vod'
-            : (cfg.baseUrl.toLowerCase().contains('api.php/app') ||
-                    cfg.baseUrl.toLowerCase().contains('xgapp.php'))
-                ? 'appv2'
-                : (_stripApiSuffixes(site.api).startsWith('csp_appget') ||
-                        cfg.dataKey.isNotEmpty)
-                    ? 'appget'
-                    : 'maccms');
+    final proto = _inferCachedAppProto(site, cfg);
+    if (proto == 'html') {
+      return _htmlVodCategory(
+        site.copyWith(ext: cfg.origin),
+        categoryId,
+        page,
+        fetchText,
+      );
+    }
     final extra = <String, String>{
       if (filter != null && filter.area.isNotEmpty && filter.area != '全部')
         'area': filter.area,
@@ -2367,135 +3214,364 @@ class CspRuleEngines {
         'class': filter.genreLabel,
     };
 
-    final Uri uri;
-    if (proto == 'v1vod') {
-      uri = _appUri(cfg.baseUrl, {
+    String raw;
+    if (proto == 'getapp' || proto == 'qiji') {
+      final prefix = _appGetPrefixForProto(proto);
+      raw = await _sendAppGetRequest(
+        '${cfg.origin}/$prefix/typeFilterVodList',
+        {'type_id': categoryId, 'page': pg, ...extra},
+        site,
+        cfg,
+        fetchText,
+        postForm: postForm,
+      );
+    } else if (proto == 'app3q') {
+      final uri = _appUri(
+        '${cfg.origin}/api.php/web/filter/vod',
+        {
+          'type_id': categoryId,
+          'type_name': categoryId,
+          'page': pg,
+          'limit': '20',
+          ...extra,
+        },
+      );
+      raw = await fetchText(
+        uri.toString(),
+        headers: _buildAppGetHeaders(site, cfg, signed: false),
+      );
+    } else if (proto == 'v1vod') {
+      final uri = _appUri(cfg.baseUrl, {
         'page': pg,
         'limit': '20',
         if (categoryId.isNotEmpty) 'type': categoryId,
         if (categoryId.isNotEmpty) 'tid': categoryId,
         ...extra,
       });
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else if (proto == 'appv2') {
       final appBase = cfg.baseUrl.toLowerCase().contains('api.php') ||
               cfg.baseUrl.toLowerCase().contains('xgapp.php')
           ? cfg.baseUrl
-          : _appUri(cfg.baseUrl, {}, subPath: 'api.php/app').toString();
-      uri = _appUri(
+          : '${cfg.origin}/api.php/app';
+      final uri = _appUri(
         appBase,
         {'pg': pg, if (categoryId.isNotEmpty) 'tid': categoryId, ...extra},
         subPath: 'video',
       );
-    } else if (proto == 'appget') {
-      uri = _appUri(
-        cfg.baseUrl,
-        {
-          'type_id': categoryId,
-          'page': pg,
-          ...extra,
-        },
-        subPath: 'api.php/getappapi.index/typeFilterVodList',
-      );
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else {
-      uri = _appUri(cfg.baseUrl, {
+      final uri = _appUri(cfg.baseUrl, {
         'ac': 'detail',
         'pg': pg,
         if (categoryId.isNotEmpty) 't': categoryId,
         ...extra,
       });
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     }
-    final raw = await fetchText(uri.toString(), headers: cfg.headers);
     final unwrapped =
         _unwrapAppPayload(raw, dataKey: cfg.dataKey, dataIv: cfg.dataIv);
-    return CmsParser.parseListing(unwrapped);
+    final listing = CmsParser.parseListing(unwrapped);
+    if (listing.videos.isNotEmpty) return listing;
+    return _parseAppHomeJson(unwrapped).$2;
   }
 
   static Future<CmsListing> _appSearch(
     CmsSite site,
     String keyword,
     int page,
-    CspHttpTextFetcher fetchText,
-  ) async {
-    final cfg = await _loadAppConfig(site, fetchText);
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
+    final configs = await _loadAppConfigs(site, fetchText);
+    final cfg = configs.first;
     final pg = (page < 1 ? 1 : page).toString();
-    final proto = _appProtocolCache[_cacheKey(site)] ??
-        (cfg.baseUrl.toLowerCase().contains('api.php/v1.vod')
-            ? 'v1vod'
-            : (cfg.baseUrl.toLowerCase().contains('api.php/app') ||
-                    cfg.baseUrl.toLowerCase().contains('xgapp.php'))
-                ? 'appv2'
-                : (_stripApiSuffixes(site.api).startsWith('csp_appget') ||
-                        cfg.dataKey.isNotEmpty)
-                    ? 'appget'
-                    : 'maccms');
-    final Uri uri;
-    if (proto == 'v1vod') {
-      uri = _appUri(cfg.baseUrl, {'wd': keyword, 'page': pg, 'limit': '20'});
+    final proto = _inferCachedAppProto(site, cfg);
+    if (proto == 'html') {
+      return _htmlVodSearch(
+        site.copyWith(ext: cfg.origin),
+        keyword,
+        page,
+        fetchText,
+      );
+    }
+    String raw;
+    if (proto == 'getapp' || proto == 'qiji') {
+      final prefix = _appGetPrefixForProto(proto);
+      raw = await _sendAppGetRequest(
+        '${cfg.origin}/$prefix/searchList',
+        {'keywords': keyword, 'type_id': '0', 'page': pg},
+        site,
+        cfg,
+        fetchText,
+        postForm: postForm,
+      );
+    } else if (proto == 'app3q') {
+      final uri = _appUri(
+        '${cfg.origin}/api.php/web/search/index',
+        {'wd': keyword, 'page': pg, 'limit': '20'},
+      );
+      raw = await fetchText(
+        uri.toString(),
+        headers: _buildAppGetHeaders(site, cfg, signed: false),
+      );
+    } else if (proto == 'v1vod') {
+      final uri = _appUri(cfg.baseUrl, {'wd': keyword, 'page': pg, 'limit': '20'});
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else if (proto == 'appv2') {
       final appBase = cfg.baseUrl.toLowerCase().contains('api.php') ||
               cfg.baseUrl.toLowerCase().contains('xgapp.php')
           ? cfg.baseUrl
-          : _appUri(cfg.baseUrl, {}, subPath: 'api.php/app').toString();
-      uri = _appUri(appBase, {'text': keyword, 'pg': pg}, subPath: 'search');
-    } else if (proto == 'appget') {
-      uri = _appUri(
-        cfg.baseUrl,
-        {'keywords': keyword, 'page': pg},
-        subPath: 'api.php/getappapi.index/searchList',
-      );
+          : '${cfg.origin}/api.php/app';
+      final uri = _appUri(appBase, {'text': keyword, 'pg': pg}, subPath: 'search');
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else {
-      uri = _appUri(cfg.baseUrl, {'ac': 'detail', 'wd': keyword, 'pg': pg});
+      final uri = _appUri(cfg.baseUrl, {'ac': 'detail', 'wd': keyword, 'pg': pg});
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     }
-    final raw = await fetchText(uri.toString(), headers: cfg.headers);
     final unwrapped =
         _unwrapAppPayload(raw, dataKey: cfg.dataKey, dataIv: cfg.dataIv);
-    return CmsParser.parseListing(unwrapped);
+    final listing = CmsParser.parseListing(unwrapped);
+    if (listing.videos.isNotEmpty) return listing;
+    return _parseAppHomeJson(unwrapped).$2;
+  }
+
+  static bool _isDirectMediaStreamUrl(String raw) {
+    final lower = raw.trim().toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      return false;
+    }
+    final pathOnly = lower.split('#').first.split('?').first;
+    const exts = [
+      '.m3u8',
+      '.m3u',
+      '.mp4',
+      '.flv',
+      '.mkv',
+      '.ts',
+      '.webm',
+      '.mpd',
+      '.mov',
+      '.avi',
+    ];
+    return exts.any(pathOnly.endsWith);
+  }
+
+  static String _buildAppGetPlayScheme({
+    required String url,
+    String parseApi = '',
+    String token = '',
+    String flag = '',
+    String nid = '',
+    String vid = '',
+  }) {
+    return Uri(
+      scheme: 'mmappget',
+      host: 'play',
+      queryParameters: {
+        'url': url,
+        if (parseApi.isNotEmpty) 'parse_api': parseApi,
+        if (token.isNotEmpty) 'token': token,
+        if (flag.isNotEmpty) 'flag': flag,
+        if (nid.isNotEmpty) 'nid': nid,
+        if (vid.isNotEmpty) 'vid': vid,
+      },
+    ).toString();
+  }
+
+  static List<CmsLine> _parseAppGetPlayLines(
+    Map payload,
+    Map vod,
+    _AppCandidateConfig cfg,
+    String vid,
+  ) {
+    final lines = <CmsLine>[];
+    final playList = payload['vod_play_list'] ?? vod['vod_play_list'];
+    if (playList is List) {
+      for (var i = 0; i < playList.length; i++) {
+        final group = playList[i];
+        if (group is! Map) continue;
+        final playerInfo =
+            group['player_info'] is Map ? group['player_info'] as Map : const {};
+        final showName = (playerInfo['show'] ??
+                group['show'] ??
+                group['name'] ??
+                playerInfo['from'] ??
+                group['from'] ??
+                '')
+            .toString()
+            .trim();
+        final lineName = showName.isEmpty ? '线路 ${i + 1}' : showName;
+        final lineFlag =
+            (playerInfo['from'] ?? group['from'] ?? lineName).toString().trim();
+        final lineParseApi = (playerInfo['parse'] ??
+                playerInfo['parse_api'] ??
+                group['parse_api'] ??
+                cfg.parseUrl)
+            .toString()
+            .trim();
+        final lineToken = (playerInfo['token'] ?? group['token'] ?? cfg.token)
+            .toString()
+            .trim();
+
+        final episodes = <CmsEpisode>[];
+        final urls = group['urls'] ?? group['url_list'];
+        if (urls is List) {
+          for (var idx = 0; idx < urls.length; idx++) {
+            final u = urls[idx];
+            if (u is! Map) continue;
+            final epName = (u['name'] ?? u['title'] ?? u['key'] ?? '')
+                .toString()
+                .trim();
+            final rawUrl = (u['url'] ?? u['play_url'] ?? '').toString().trim();
+            if (rawUrl.isEmpty) continue;
+            final epParseApi = (u['parse_api_url'] ?? u['parse_api'] ?? '')
+                .toString()
+                .trim();
+            final effParse = epParseApi.isNotEmpty ? epParseApi : lineParseApi;
+            final epToken = (u['token'] ?? '').toString().trim();
+            final effToken = epToken.isNotEmpty ? epToken : lineToken;
+            final epNid = (u['nid'] ?? u['index'] ?? '${idx + 1}')
+                .toString()
+                .trim();
+            final finalEpUrl = (_isDirectMediaStreamUrl(rawUrl) &&
+                    effParse.isEmpty &&
+                    effToken.isEmpty)
+                ? rawUrl
+                : _buildAppGetPlayScheme(
+                    url: rawUrl,
+                    parseApi: effParse,
+                    token: effToken,
+                    flag: lineFlag,
+                    nid: epNid,
+                    vid: vid,
+                  );
+            episodes.add(CmsEpisode(
+              name: epName.isEmpty ? '第${idx + 1}集' : epName,
+              url: finalEpUrl,
+            ));
+          }
+        } else if (group['url'] is String && (group['url'] as String).isNotEmpty) {
+          final segs = (group['url'] as String).split('#');
+          for (var idx = 0; idx < segs.length; idx++) {
+            final pair = segs[idx].split(r'$');
+            if (pair.length < 2) continue;
+            final epName = pair[0].trim();
+            final epRaw = pair[1].trim();
+            if (epRaw.isEmpty) continue;
+            final finalEpUrl =
+                (_isDirectMediaStreamUrl(epRaw) && lineParseApi.isEmpty)
+                    ? epRaw
+                    : _buildAppGetPlayScheme(
+                        url: epRaw,
+                        parseApi: lineParseApi,
+                        token: lineToken,
+                        flag: lineFlag,
+                        nid: '${idx + 1}',
+                        vid: vid,
+                      );
+            episodes.add(CmsEpisode(
+              name: epName.isEmpty ? '第${idx + 1}集' : epName,
+              url: finalEpUrl,
+            ));
+          }
+        }
+        if (episodes.isNotEmpty) {
+          lines.add(CmsLine(name: lineName, episodes: episodes));
+        }
+      }
+    }
+    return lines;
   }
 
   static Future<CmsVideo> _appDetail(
     CmsSite site,
     CmsVideo fallback,
-    CspHttpTextFetcher fetchText,
-  ) async {
-    final cfg = await _loadAppConfig(site, fetchText);
-    final proto = _appProtocolCache[_cacheKey(site)] ??
-        (cfg.baseUrl.toLowerCase().contains('api.php/v1.vod')
-            ? 'v1vod'
-            : (cfg.baseUrl.toLowerCase().contains('api.php/app') ||
-                    cfg.baseUrl.toLowerCase().contains('xgapp.php'))
-                ? 'appv2'
-                : (_stripApiSuffixes(site.api).startsWith('csp_appget') ||
-                        cfg.dataKey.isNotEmpty)
-                    ? 'appget'
-                    : 'maccms');
-    final Uri uri;
-    if (proto == 'v1vod') {
-      uri = _appUri(cfg.baseUrl, {'vod_id': fallback.id}, subPath: 'detail');
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
+    final configs = await _loadAppConfigs(site, fetchText);
+    final cfg = configs.first;
+    final proto = _inferCachedAppProto(site, cfg);
+    if (proto == 'html') {
+      return _htmlVodDetail(site.copyWith(ext: cfg.origin), fallback, fetchText);
+    }
+
+    String raw = '';
+    if (proto == 'getapp' || proto == 'qiji') {
+      final prefix = _appGetPrefixForProto(proto);
+      try {
+        raw = await _sendAppGetRequest(
+          '${cfg.origin}/$prefix/vodDetail',
+          {'vod_id': fallback.id},
+          site,
+          cfg,
+          fetchText,
+          postForm: postForm,
+        );
+      } catch (_) {
+        raw = await _sendAppGetRequest(
+          '${cfg.origin}/$prefix/vodDetail2',
+          {'vod_id': fallback.id},
+          site,
+          cfg,
+          fetchText,
+          postForm: postForm,
+        );
+      }
+    } else if (proto == 'app3q') {
+      final uri = _appUri(
+        '${cfg.origin}/api.php/web/vod/get_detail',
+        {'vod_id': fallback.id},
+      );
+      raw = await fetchText(
+        uri.toString(),
+        headers: _buildAppGetHeaders(site, cfg, signed: false),
+      );
+    } else if (proto == 'v1vod') {
+      final uri =
+          _appUri(cfg.baseUrl, {'vod_id': fallback.id}, subPath: 'detail');
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else if (proto == 'appv2') {
       final appBase = cfg.baseUrl.toLowerCase().contains('api.php') ||
               cfg.baseUrl.toLowerCase().contains('xgapp.php')
           ? cfg.baseUrl
-          : _appUri(cfg.baseUrl, {}, subPath: 'api.php/app').toString();
-      uri = _appUri(appBase, {'id': fallback.id}, subPath: 'video_detail');
-    } else if (proto == 'appget') {
-      uri = _appUri(
-        cfg.baseUrl,
-        {'vod_id': fallback.id},
-        subPath: 'api.php/getappapi.index/vodDetail',
-      );
+          : '${cfg.origin}/api.php/app';
+      final uri =
+          _appUri(appBase, {'id': fallback.id}, subPath: 'video_detail');
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     } else {
-      uri = _appUri(cfg.baseUrl, {'ac': 'detail', 'ids': fallback.id});
+      final uri = _appUri(cfg.baseUrl, {'ac': 'detail', 'ids': fallback.id});
+      raw = await fetchText(uri.toString(), headers: cfg.headers);
     }
-    final raw = await fetchText(uri.toString(), headers: cfg.headers);
+
     final unwrapped =
         _unwrapAppPayload(raw, dataKey: cfg.dataKey, dataIv: cfg.dataIv);
+    List<CmsLine> appGetLines = const [];
+    try {
+      final decoded = jsonDecode(CmsParser.stripJsonComments(unwrapped));
+      if (decoded is Map) {
+        final data = decoded['data'] is Map ? decoded['data'] as Map : decoded;
+        final vod = data['vod'] is Map
+            ? data['vod'] as Map
+            : (data['vod_info'] is Map ? data['vod_info'] as Map : data);
+        if (proto == 'getapp' || proto == 'qiji' || proto == 'app3q') {
+          appGetLines = _parseAppGetPlayLines(data, vod, cfg, fallback.id);
+        }
+      }
+    } catch (_) {}
+
     var listing = CmsParser.parseListing(unwrapped);
     if (listing.videos.isEmpty) {
       try {
         final decoded = jsonDecode(CmsParser.stripJsonComments(unwrapped));
-        final data = decoded is Map ? decoded['data'] : null;
-        if (data is Map && data['vod'] is Map) {
-          final vod = Map<String, dynamic>.from(data['vod'] as Map);
+        final data = decoded is Map
+            ? (decoded['data'] is Map ? decoded['data'] as Map : decoded)
+            : null;
+        if (data is Map && (data['vod'] is Map || data['vod_info'] is Map)) {
+          final vod = Map<String, dynamic>.from(
+            (data['vod'] ?? data['vod_info']) as Map,
+          );
           if (data['vod_play_list'] != null && vod['vod_play_list'] == null) {
             vod['vod_play_list'] = data['vod_play_list'];
           }
@@ -2503,8 +3579,11 @@ class CspRuleEngines {
         }
       } catch (_) {}
     }
-    if (listing.videos.isEmpty) return fallback;
-    final v = listing.videos.first;
+    if (listing.videos.isEmpty && appGetLines.isEmpty) return fallback;
+    final v = listing.videos.isNotEmpty ? listing.videos.first : fallback;
+    final effectiveLines = appGetLines.isNotEmpty
+        ? appGetLines
+        : (v.lines.isNotEmpty ? v.lines : fallback.lines);
     return CmsVideo(
       id: v.id.isEmpty ? fallback.id : v.id,
       title: v.title.isEmpty ? fallback.title : v.title,
@@ -2517,36 +3596,205 @@ class CspRuleEngines {
       tag: v.tag.isEmpty ? fallback.tag : v.tag,
       doubanScore: v.doubanScore ?? fallback.doubanScore,
       rtScore: v.rtScore ?? fallback.rtScore,
-      lines: v.lines.isEmpty ? fallback.lines : v.lines,
+      lines: effectiveLines,
     );
+  }
+
+  static ({String url, Map<String, String> headers})? _extractStreamFromPlayObj(
+    Map obj,
+    Map<String, String> baseHeaders,
+  ) {
+    final mergedHeaders = <String, String>{...baseHeaders};
+    void absorbHeaders(Object? raw) {
+      if (raw is Map) {
+        raw.forEach((k, v) {
+          if (k != null && v != null && v.toString().trim().isNotEmpty) {
+            mergedHeaders[k.toString()] = v.toString().trim();
+          }
+        });
+      } else if (raw is String && raw.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(raw.trim());
+          if (decoded is Map) absorbHeaders(decoded);
+        } catch (_) {}
+      }
+    }
+
+    absorbHeaders(obj['header'] ?? obj['headers']);
+    if (obj['data'] is Map) {
+      final nested = _extractStreamFromPlayObj(obj['data'] as Map, mergedHeaders);
+      if (nested != null) return nested;
+    }
+    final nestedJson = obj['json'];
+    if (nestedJson is Map) {
+      final nested = _extractStreamFromPlayObj(nestedJson, mergedHeaders);
+      if (nested != null) return nested;
+    } else if (nestedJson is String && nestedJson.trim().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(nestedJson.trim());
+        if (decoded is Map) {
+          final nested = _extractStreamFromPlayObj(decoded, mergedHeaders);
+          if (nested != null) return nested;
+        }
+      } catch (_) {}
+    }
+    for (final k in const ['url', 'play_url', 'playUrl', 'stream_url', 'src']) {
+      final candidate = (obj[k] ?? '').toString().trim();
+      final lower = candidate.toLowerCase();
+      if (lower.startsWith('http://') || lower.startsWith('https://')) {
+        return (url: candidate, headers: mergedHeaders);
+      }
+    }
+    return null;
   }
 
   static Future<CmsEpisode> _appResolvePlayback(
     CmsSite site,
     CmsEpisode episode,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     try {
-      final cfg = await _loadAppConfig(site, fetchText);
-      if (cfg.parseUrl.startsWith('http://') ||
-          cfg.parseUrl.startsWith('https://')) {
-        final target = '${cfg.parseUrl}${Uri.encodeComponent(episode.url)}';
-        final raw = await fetchText(target, headers: cfg.headers);
-        final unwrapped =
-            _unwrapAppPayload(raw, dataKey: cfg.dataKey, dataIv: cfg.dataIv);
+      final configs = await _loadAppConfigs(site, fetchText);
+      final cfg = configs.first;
+      final proto = _inferCachedAppProto(site, cfg);
+      final trimmed = episode.url.trim();
+      var rawTargetUrl = trimmed;
+      var parseApi = cfg.parseUrl;
+      var token = cfg.token;
+      var flag = '';
+      var nid = '';
+      if (trimmed.toLowerCase().startsWith('mmappget://play?')) {
+        final q = Uri.parse(trimmed).queryParameters;
+        rawTargetUrl = (q['url'] ?? '').trim();
+        if ((q['parse_api'] ?? '').trim().isNotEmpty) {
+          parseApi = q['parse_api']!.trim();
+        }
+        if ((q['token'] ?? '').trim().isNotEmpty) {
+          token = q['token']!.trim();
+        }
+        flag = (q['flag'] ?? '').trim();
+        nid = (q['nid'] ?? '').trim();
+      }
+      if (rawTargetUrl.isEmpty) return episode;
+
+      final playHeaders = <String, String>{
+        'User-Agent': _okHttpUa,
+        ...cfg.headers,
+        ...episode.headers,
+      };
+      if (_isDirectMediaStreamUrl(rawTargetUrl) &&
+          parseApi.isEmpty &&
+          token.isEmpty) {
+        return CmsEpisode(
+          name: episode.name,
+          url: rawTargetUrl,
+          headers: playHeaders,
+        );
+      }
+
+      if (proto == 'app3q') {
+        final uri = _appUri('${cfg.origin}/api.php/web/vod/get_show', {
+          'url': rawTargetUrl,
+          if (flag.isNotEmpty) 'from': flag,
+          if (token.isNotEmpty) 'token': token,
+          if (nid.isNotEmpty) 'nid': nid,
+        });
+        try {
+          final raw = await fetchText(
+            uri.toString(),
+            headers: _buildAppGetHeaders(site, cfg, signed: false),
+          );
+          final unwrapped = _unwrapAppPayload(
+            raw,
+            dataKey: cfg.dataKey,
+            dataIv: cfg.dataIv,
+          );
+          final decoded = jsonDecode(CmsParser.stripJsonComments(unwrapped));
+          if (decoded is Map) {
+            final extracted = _extractStreamFromPlayObj(decoded, playHeaders);
+            if (extracted != null) {
+              return CmsEpisode(
+                name: episode.name,
+                url: extracted.url,
+                headers: extracted.headers,
+              );
+            }
+          }
+        } catch (_) {}
+      } else if (proto == 'getapp' || proto == 'qiji') {
+        final prefix = _appGetPrefixForProto(proto);
+        final endpoint = '${cfg.origin}/$prefix/vodParse';
+        final encryptedUrl = cfg.dataKey.isNotEmpty
+            ? (_aesCbcEncryptBase64(
+                  rawTargetUrl,
+                  key: cfg.dataKey,
+                  iv: cfg.dataIv,
+                ) ??
+                rawTargetUrl)
+            : rawTargetUrl;
+        for (final candidateUrl in {encryptedUrl, rawTargetUrl}) {
+          try {
+            final raw = await _sendAppGetRequest(
+              endpoint,
+              {
+                'parse_api': parseApi,
+                'url': candidateUrl,
+                'token': token,
+              },
+              site,
+              cfg,
+              fetchText,
+              postForm: postForm,
+            );
+            final unwrapped = _unwrapAppPayload(
+              raw,
+              dataKey: cfg.dataKey,
+              dataIv: cfg.dataIv,
+            );
+            final decoded = jsonDecode(CmsParser.stripJsonComments(unwrapped));
+            if (decoded is Map) {
+              final extracted = _extractStreamFromPlayObj(decoded, playHeaders);
+              if (extracted != null) {
+                return CmsEpisode(
+                  name: episode.name,
+                  url: extracted.url,
+                  headers: extracted.headers,
+                );
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (parseApi.startsWith('http://') || parseApi.startsWith('https://')) {
+        final target = '$parseApi${Uri.encodeComponent(rawTargetUrl)}';
+        final raw = await fetchText(target, headers: playHeaders);
+        final unwrapped = _unwrapAppPayload(
+          raw,
+          dataKey: cfg.dataKey,
+          dataIv: cfg.dataIv,
+        );
         final decoded = jsonDecode(CmsParser.stripJsonComments(unwrapped));
         if (decoded is Map) {
-          final inner = decoded['data'] is Map ? decoded['data'] as Map : decoded;
-          final resolvedUrl = (inner['url'] ?? '').toString().trim();
-          if (resolvedUrl.startsWith('http://') ||
-              resolvedUrl.startsWith('https://')) {
+          final extracted = _extractStreamFromPlayObj(decoded, playHeaders);
+          if (extracted != null) {
             return CmsEpisode(
               name: episode.name,
-              url: resolvedUrl,
-              headers: {...cfg.headers, ...episode.headers},
+              url: extracted.url,
+              headers: extracted.headers,
             );
           }
         }
+      }
+
+      if (rawTargetUrl.startsWith('http://') ||
+          rawTargetUrl.startsWith('https://')) {
+        return CmsEpisode(
+          name: episode.name,
+          url: rawTargetUrl,
+          headers: playHeaders,
+        );
       }
     } catch (_) {}
     return episode;
@@ -2824,47 +4072,134 @@ class CspRuleEngines {
   // 7. Generic MacCMS HTML VOD Fallback (jar-less Guard VOD & adaptive HTML)
   // ===========================================================================
 
+  static List<String> _extractHtmlOrigins(CmsSite site) {
+    final origins = <String>[];
+    final seen = <String>{};
+    void add(String raw) {
+      final norm = _normalizeUrlToken(raw.split(RegExp(r'\||\$\$\$|\$|\s')).first);
+      if (norm.isEmpty) return;
+      final path = (Uri.tryParse(norm)?.path ?? '').toLowerCase();
+      if (path.endsWith('.jar') || path.endsWith('.js') || path.endsWith('.py')) {
+        return;
+      }
+      if (seen.add(norm)) origins.add(norm);
+    }
+
+    final map = _tryDecodeJsonExtObject(site.ext);
+    if (map != null) {
+      for (final k in const [
+        'url',
+        'urls',
+        'siteUrl',
+        'siteUrls',
+        'site_url',
+        'site_urls',
+        'site',
+        'sites',
+        'host',
+        'hosts',
+        'domain',
+        'domains',
+        'homeUrl',
+        'baseUrl',
+        'api',
+      ]) {
+        final v = map[k];
+        if (v is String) {
+          add(v);
+        } else if (v is List) {
+          for (final item in v) {
+            if (item is String) add(item);
+          }
+        }
+      }
+    }
+    final primary = _extractHttpUrlFromExt(site.ext);
+    if (primary.isNotEmpty) add(primary);
+    return origins;
+  }
+
+  static Map<String, String> _browserHtmlHeaders(CmsSite site, String origin) {
+    final cleanOrigin = _cleanOriginUrl(origin);
+    final headers = <String, String>{
+      'User-Agent': _desktopUa,
+      'Accept':
+          'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      ...site.headers,
+    };
+    if (cleanOrigin.startsWith('http') &&
+        !headers.keys.any((k) => k.toLowerCase() == 'referer')) {
+      headers['Referer'] = '$cleanOrigin/';
+    }
+    return headers;
+  }
+
   static Future<(List<CmsCategory>, CmsListing)> _htmlVodHome(
     CmsSite site,
     CspHttpTextFetcher fetchText, {
     String? prefetchedHtml,
   }) async {
-    final origin = _extractHttpUrlFromExt(site.ext);
-    if (origin.isEmpty) throw const FormatException('站点缺少地址配置');
-    final headers = {'User-Agent': _desktopUa, ...site.headers};
-    final raw = prefetchedHtml ?? await fetchText(origin, headers: headers);
-    _checkChallenge(raw);
-    if (raw.trimLeft().startsWith('{')) {
-      return _parseAppHomeJson(raw);
-    }
-    final doc = html_parser.parse(raw);
-    final cats = <CmsCategory>[];
-    final seenCat = <String>{};
-    for (final a in doc.querySelectorAll('a[href]')) {
-      final href = (a.attributes['href'] ?? '').trim();
-      final m = RegExp(
-        r'/(?:vodtype|vodshow|type|show|vod/type/id)/(\d+)',
-      ).firstMatch(href);
-      if (m != null) {
-        final id = m.group(1)!;
-        final name = a.text.trim();
-        if (name.isNotEmpty && name.length <= 16 && seenCat.add(id)) {
-          cats.add(CmsCategory(id: id, name: name));
+    final origins = _extractHtmlOrigins(site);
+    if (origins.isEmpty) throw const FormatException('站点缺少地址配置');
+    Object? lastError;
+    for (var i = 0; i < origins.length && i < 4; i++) {
+      final origin = origins[i];
+      final headers = _browserHtmlHeaders(site, origin);
+      try {
+        final raw = (i == 0 && prefetchedHtml != null)
+            ? prefetchedHtml
+            : await _fetchHtmlWithUaFallback(
+                origin,
+                fetchText,
+                headers: headers,
+              );
+        _checkChallenge(raw);
+        if (raw.trimLeft().startsWith('{')) {
+          return _parseAppHomeJson(raw);
         }
+        final doc = html_parser.parse(raw);
+        final cats = <CmsCategory>[];
+        final seenCat = <String>{};
+        for (final a in doc.querySelectorAll('a[href]')) {
+          final href = (a.attributes['href'] ?? '').trim();
+          final m = RegExp(
+            r'/(?:vodtype|vodshow|type|show|vod/type/id)/(\d+)',
+          ).firstMatch(href);
+          if (m != null) {
+            final id = m.group(1)!;
+            final name = a.text.trim();
+            if (name.isNotEmpty && name.length <= 16 && seenCat.add(id)) {
+              cats.add(CmsCategory(id: id, name: name));
+            }
+          }
+        }
+        final videos = _parseGenericHtmlCards(doc, origin);
+        if (videos.isNotEmpty || cats.isNotEmpty || i == origins.length - 1) {
+          return (
+            cats.isEmpty
+                ? const [
+                    CmsCategory(id: '1', name: '电影'),
+                    CmsCategory(id: '2', name: '剧集'),
+                    CmsCategory(id: '3', name: '综艺'),
+                    CmsCategory(id: '4', name: '动漫'),
+                  ]
+                : cats,
+            CmsListing(
+              page: 1,
+              pageCount: videos.isEmpty ? 1 : 2,
+              videos: videos,
+            ),
+          );
+        }
+      } on FormatException {
+        rethrow;
+      } catch (e) {
+        lastError = e;
       }
     }
-    final videos = _parseGenericHtmlCards(doc, origin);
-    return (
-      cats.isEmpty
-          ? const [
-              CmsCategory(id: '1', name: '电影'),
-              CmsCategory(id: '2', name: '剧集'),
-              CmsCategory(id: '3', name: '综艺'),
-              CmsCategory(id: '4', name: '动漫'),
-            ]
-          : cats,
-      CmsListing(page: 1, pageCount: videos.isEmpty ? 1 : 2, videos: videos),
-    );
+    if (lastError != null) throw lastError;
+    throw const FormatException('HTML 源站首页加载失败');
   }
 
   static List<CmsVideo> _parseGenericHtmlCards(dom.Document doc, String origin) {
@@ -2903,15 +4238,21 @@ class CspRuleEngines {
   ) async {
     final origin = _extractHttpUrlFromExt(site.ext);
     if (origin.isEmpty) return const CmsListing();
-    final headers = {'User-Agent': _desktopUa, ...site.headers};
+    final headers = _browserHtmlHeaders(site, origin);
     final candidates = <String>[
       _resolveHref(origin, '/vodtype/$categoryId-$page.html'),
       _resolveHref(origin, '/vodshow/$categoryId--------$page---.html'),
       _resolveHref(origin, '/index.php/vod/type/id/$categoryId/page/$page.html'),
+      _resolveHref(origin, '/show/$categoryId--------$page---.html'),
+      _resolveHref(origin, '/list/$categoryId-$page.html'),
     ];
     for (final url in candidates) {
       try {
-        final raw = await fetchText(url, headers: headers);
+        final raw = await _fetchHtmlWithUaFallback(
+          url,
+          fetchText,
+          headers: headers,
+        );
         _checkChallenge(raw);
         if (raw.trimLeft().startsWith('{')) {
           final parsed = CmsParser.parseListing(raw);
@@ -2933,6 +4274,32 @@ class CspRuleEngines {
     return CmsListing(page: page, pageCount: page, videos: const []);
   }
 
+  static List<CmsVideo> _parseMacCmsAjaxSuggest(String raw, String origin) {
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) return const [];
+    try {
+      final decoded = jsonDecode(CmsParser.stripJsonComments(trimmed));
+      if (decoded is Map && decoded['list'] is List) {
+        final out = <CmsVideo>[];
+        for (final item in (decoded['list'] as List).whereType<Map>()) {
+          final idVal = (item['id'] ?? item['vod_id'] ?? '').toString().trim();
+          final name = (item['name'] ?? item['vod_name'] ?? '').toString().trim();
+          if (idVal.isEmpty || name.isEmpty) continue;
+          final detailHref = idVal.startsWith('http') || idVal.startsWith('/')
+              ? _resolveHref(origin, idVal)
+              : _resolveHref(origin, '/voddetail/$idVal.html');
+          final pic = _safePic(
+            origin,
+            (item['pic'] ?? item['vod_pic'] ?? '').toString(),
+          );
+          out.add(CmsVideo(id: detailHref, title: name, poster: pic));
+        }
+        return out;
+      }
+    } catch (_) {}
+    return const [];
+  }
+
   static Future<CmsListing> _htmlVodSearch(
     CmsSite site,
     String keyword,
@@ -2941,16 +4308,37 @@ class CspRuleEngines {
   ) async {
     final origin = _extractHttpUrlFromExt(site.ext);
     if (origin.isEmpty) return const CmsListing();
-    final headers = {'User-Agent': _desktopUa, ...site.headers};
+    final headers = _browserHtmlHeaders(site, origin);
     final encoded = Uri.encodeQueryComponent(keyword);
+    // Try fast MacCMS v10 AJAX JSON suggest on page 1 first.
+    if (page <= 1) {
+      try {
+        final suggestUrl =
+            _resolveHref(origin, '/index.php/ajax/suggest?mid=1&wd=$encoded');
+        final rawSuggest = await _fetchHtmlWithUaFallback(
+          suggestUrl,
+          fetchText,
+          headers: headers,
+        );
+        final suggestVideos = _parseMacCmsAjaxSuggest(rawSuggest, origin);
+        if (suggestVideos.isNotEmpty) {
+          return CmsListing(page: 1, pageCount: 1, videos: suggestVideos);
+        }
+      } catch (_) {}
+    }
     final candidates = <String>[
       _resolveHref(origin, '/vodsearch/-------------.html?wd=$encoded'),
+      _resolveHref(origin, '/vodsearch/$encoded----------$page---.html'),
       _resolveHref(origin, '/index.php/vod/search.html?wd=$encoded&page=$page'),
       _resolveHref(origin, '/search?wd=$encoded&page=$page'),
     ];
     for (final url in candidates) {
       try {
-        final raw = await fetchText(url, headers: headers);
+        final raw = await _fetchHtmlWithUaFallback(
+          url,
+          fetchText,
+          headers: headers,
+        );
         _checkChallenge(raw);
         if (raw.trimLeft().startsWith('{')) {
           final parsed = CmsParser.parseListing(raw);
@@ -2976,8 +4364,12 @@ class CspRuleEngines {
     final origin = _extractHttpUrlFromExt(site.ext);
     final detailUrl = _resolveHref(origin, fallback.id);
     if (!detailUrl.startsWith('http')) return fallback;
-    final headers = {'User-Agent': _desktopUa, ...site.headers};
-    final raw = await fetchText(detailUrl, headers: headers);
+    final headers = _browserHtmlHeaders(site, origin);
+    final raw = await _fetchHtmlWithUaFallback(
+      detailUrl,
+      fetchText,
+      headers: headers,
+    );
     _checkChallenge(raw);
     if (raw.trimLeft().startsWith('{')) {
       final list = CmsParser.parseListing(raw);
@@ -3097,14 +4489,20 @@ class CspRuleEngines {
     final path = (Uri.tryParse(url)?.path ?? '').toLowerCase();
     final extMap = _tryDecodeJsonExtObject(site.ext);
     if (extMap != null &&
-        (extMap.containsKey('dataKey') || extMap.containsKey('dataIv'))) {
+        (extMap.containsKey('dataKey') ||
+            extMap.containsKey('dataIv') ||
+            extMap.containsKey('aesKey') ||
+            extMap.containsKey('data_key'))) {
       _cacheAdaptiveMode(key, 'app');
       return (mode: 'app', rule: null, prefetchedRaw: null);
     }
     if (lowerUrl.contains('/api.php/app') ||
         lowerUrl.contains('/xgapp.php') ||
         lowerUrl.contains('/api.php/v1.vod') ||
-        lowerUrl.contains('/getappapi')) {
+        lowerUrl.contains('/api.php/v2.vod') ||
+        lowerUrl.contains('/getappapi') ||
+        lowerUrl.contains('/qijiappapi') ||
+        lowerUrl.contains('/api.php/web/')) {
       _cacheAdaptiveMode(key, 'app');
       return (mode: 'app', rule: null, prefetchedRaw: null);
     }
@@ -3113,8 +4511,8 @@ class CspRuleEngines {
       return (mode: 'app', rule: null, prefetchedRaw: null);
     }
 
-    final headers = {'User-Agent': _desktopUa, ...site.headers};
-    final raw = await fetchText(url, headers: headers);
+    final headers = _browserHtmlHeaders(site, url);
+    final raw = await _fetchHtmlWithUaFallback(url, fetchText, headers: headers);
     _checkChallenge(raw);
     final trimmed = raw.trimLeft();
 
@@ -3154,8 +4552,9 @@ class CspRuleEngines {
 
   static Future<(List<CmsCategory>, CmsListing)> _dispatchAdaptiveHttpCspHome(
     CmsSite site,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     final probed = await _probeAdaptiveHttpCsp(site, fetchText);
     switch (probed.mode) {
       case 'xbpq':
@@ -3174,7 +4573,7 @@ class CspRuleEngines {
             return parsed;
           }
         }
-        return _appHome(site, fetchText);
+        return _appHome(site, fetchText, postForm: postForm);
       case 't4':
         if (probed.prefetchedRaw != null) {
           final cats = CmsParser.parseCategories(probed.prefetchedRaw!);
@@ -3202,6 +4601,7 @@ class CspRuleEngines {
     int page,
     CspHttpTextFetcher fetchText, {
     CmsFilter? filter,
+    CspHttpFormPoster? postForm,
   }) async {
     final probed = await _probeAdaptiveHttpCsp(site, fetchText);
     switch (probed.mode) {
@@ -3215,7 +4615,14 @@ class CspRuleEngines {
         final rule = probed.rule ?? await _loadRule(site, fetchText);
         return _xpathCategory(site, rule, categoryId, page, fetchText);
       case 'app':
-        return _appCategory(site, categoryId, page, fetchText, filter: filter);
+        return _appCategory(
+          site,
+          categoryId,
+          page,
+          fetchText,
+          filter: filter,
+          postForm: postForm,
+        );
       case 't4':
         return _t4Category(site, categoryId, page, fetchText, filter: filter);
       default:
@@ -3227,8 +4634,9 @@ class CspRuleEngines {
     CmsSite site,
     String keyword,
     int page,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     final probed = await _probeAdaptiveHttpCsp(site, fetchText);
     switch (probed.mode) {
       case 'xbpq':
@@ -3241,7 +4649,7 @@ class CspRuleEngines {
         final rule = probed.rule ?? await _loadRule(site, fetchText);
         return _xpathSearch(site, rule, keyword, page, fetchText);
       case 'app':
-        return _appSearch(site, keyword, page, fetchText);
+        return _appSearch(site, keyword, page, fetchText, postForm: postForm);
       case 't4':
         return _t4Search(site, keyword, page, fetchText);
       default:
@@ -3252,8 +4660,9 @@ class CspRuleEngines {
   static Future<CmsVideo> _dispatchAdaptiveHttpCspDetail(
     CmsSite site,
     CmsVideo fallback,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     final probed = await _probeAdaptiveHttpCsp(site, fetchText);
     switch (probed.mode) {
       case 'xbpq':
@@ -3266,7 +4675,7 @@ class CspRuleEngines {
         final rule = probed.rule ?? await _loadRule(site, fetchText);
         return _xpathDetail(site, rule, fallback, fetchText);
       case 'app':
-        return _appDetail(site, fallback, fetchText);
+        return _appDetail(site, fallback, fetchText, postForm: postForm);
       case 't4':
         return _t4Detail(site, fallback, fetchText);
       default:
@@ -3274,3 +4683,40 @@ class CspRuleEngines {
     }
   }
 }
+
+class _AppCandidateConfig {
+  final String baseUrl;
+  final String origin;
+  final String dataKey;
+  final String dataIv;
+  final String parseUrl;
+  final String token;
+  final String flavor;
+  final Map<String, String> headers;
+  final bool isDomainPool;
+
+  const _AppCandidateConfig({
+    required this.baseUrl,
+    required this.origin,
+    this.dataKey = '',
+    this.dataIv = '',
+    this.parseUrl = '',
+    this.token = '',
+    this.flavor = '',
+    this.headers = const {},
+    this.isDomainPool = false,
+  });
+
+  _AppCandidateConfig withBaseUrl(String nextUrl) => _AppCandidateConfig(
+        baseUrl: nextUrl,
+        origin: CspRuleEngines._cleanAppApiRoot(nextUrl),
+        dataKey: dataKey,
+        dataIv: dataIv,
+        parseUrl: parseUrl,
+        token: token,
+        flavor: flavor,
+        headers: headers,
+        isDomainPool: false,
+      );
+}
+

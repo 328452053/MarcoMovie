@@ -40,7 +40,7 @@ class WoggNetdiskAdapter {
   WoggNetdiskAdapter(this.site, this.fetchText, {this.postJson});
 
   static final RegExp _excludedApiPattern = RegExp(
-    r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt|music|wexaiyueyue|ainewguanying|ainewlibvio|soaipansoo|aipan1me|aidj|manjuai|duanjuai|book|maiduidui|sportai|sssp|fakeai115|emby|alist|webdav|diyvod|local|unknown|unported|testpending|customandroid|app|xbpq|xyq|xp|xpath|hxq|drpy|hipy|py|python|js|javascript|quickjs|catjs|catvod|openjs|douban|doudou|bili|mydrive|push|market|t4\b)',
+    r'^csp_(?:sixv|p2p|magnet|thunderbt|xunleibt|music|wexaiyueyue|ainewguanying|ainewlibvio|soaipansoo|aipan1me|aidj|manjuai|duanjuai|book|maiduidui|sportai|sssp|fakeai115|emby|alist|webdav|diyvod|local|unknown|unported|testpending|customandroid|app|xbpq|xyq|xp|xpath|hxq|drpy|hipy|py|python|js|javascript|quickjs|catjs|catvod|openjs|douban|doudou|bili|mydrive|push|market|danmaku|danmu|subtitle|config|t4\b)',
     caseSensitive: false,
   );
 
@@ -53,13 +53,13 @@ class WoggNetdiskAdapter {
 
   static final RegExp _supportedApiPattern = RegExp(
     r'^csp_(?:'
-    r'wobg|wanou|wogg4k|woggpan|woggplus|zhizhen|mihdr|muou|mugu|shandian|xiaomi|erxiao|ouge|ougeo|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|pan666|pansou|pansearch|pansoso|alipansou|yiso|paper|xiaozhitiao|zhaozy|upyun|gitcafe|dovx|tgsou|tgsearch|tgchannel|yunpan|cloudpan|fengye|fengye4k|fengqi4k|kaka|jike|mipan|duopan|gege|fourkzn|fishcloud|kkpan|jutou|pianku|tuanzhang|feimao|xiaoya|aomi|mili|juju|'
+    r'wobg|wanou|wogg4k|woggpan|woggplus|zhizhen|mihdr|muou|mugu|mogg|shandian|xiaomi|erxiao|ouge|ougeo|tudou|labi|duoduo|huban|huajuan|xiaopan|kuaiying|qingying|woniu|zhinan|yidong|yidong4k|qiwei|leijing|haimian|panta|panhub|pan666|pansou|pansearch|pansoso|alipansou|yiso|paper|xiaozhitiao|zhaozy|upyun|gitcafe|dovx|tgsou|tgsearch|tgchannel|yunpan|cloudpan|fengye|fengye4k|fengqi4k|kaka|jike|mipan|duopan|gege|fourkzn|fishcloud|kkpan|jutou|pianku|tuanzhang|feimao|xiaoya|aomi|mili|juju|'
     r's_zps|ypanso|bpanso|kkss|uuss|zpan|jpan|aipanso|haiyin|quanpan|qipan|kuake|seedhub|'
     r'quark(?:pan|so|4k|drive|share)?|uc(?:pan|share|so|4k|drive|cloud)|baidu(?:pan|so|4k|cloud|share)?|ali(?:pan|yun|drive|share|so|4k)?|'
     r'115(?:pan|so|4k|cloud|share)?|pan115|xunlei(?:pan|so|4k|cloud|share)?|thunder(?:pan|so|4k|cloud|share)?|tianyi(?:pan|so|4k|cloud|share)?|189(?:pan|so|4k|cloud|share)?|pan189|guangya(?:pan|so|4k|cloud|share)?|139(?:pan|so|4k|cloud|share)?|yun139|mobile139|pikpak(?:pan|so|4k|share)?|'
-    r'ainew(?:wogg|muou|mugu|labi|duoduo|huban|kuaiying|shandian|xiaopan|zhizhen|huajuan|jutou|zhinan|woniu|pianku|yidong4k|yidong|ouge|xiaomi|erxiao|tudou)[a-z0-9_]*|'
+    r'ainew(?:wogg|muou|mugu|mogg|labi|duoduo|huban|kuaiying|shandian|xiaopan|zhizhen|huajuan|jutou|zhinan|woniu|pianku|yidong4k|yidong|ouge|xiaomi|erxiao|tudou)[a-z0-9_]*|'
     r'aiqwmkv[a-z0-9_]*|soai(?:aipanso|haiyin|quanpan|pansou|pan)[a-z0-9_]*|sokaka[a-z0-9_]*|'
-    r'wex(?:fengye4k|fengye|aifengye|wogg|muou|labi|duoduo|zhizhen|shandian|huban|xiaopan)[a-z0-9_]*|'
+    r'wex(?:fengye4k|fengye|aifengye|wogg|muou|mogg|labi|duoduo|zhizhen|shandian|huban|xiaopan)[a-z0-9_]*|'
     r'pan[a-z0-9_]*|tg[a-z0-9_]*|cloud(?:pan|share|189|drive)[a-z0-9_]*'
     r')(?:v?\d+|guard|spider)*$',
     caseSensitive: false,

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/macos_headless_core.dart';
 import 'package:marco_movie/core/models.dart';
+import 'package:marco_movie/core/stylized_clearlogo_service.dart';
 import 'package:marco_movie/core/tmdb_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -411,6 +412,8 @@ void main() {
       TmdbArtworkService.currentConfig = const TmdbConfig();
       await TmdbArtworkService.instance.clearCache();
       TmdbArtworkService.instance.configureCacheFile(null);
+      await StylizedClearLogoService.instance.clearCache(deleteDiskFiles: true);
+      StylizedClearLogoService.instance.configureCacheDirectory(null);
       for (final c in hangingCompleters) {
         if (!c.isCompleted) c.complete();
       }

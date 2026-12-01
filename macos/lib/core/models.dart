@@ -1056,7 +1056,7 @@ class CmsEpisode {
   bool get isScriptEpisode => url.startsWith('mmjs://play?');
   bool get isGatewayEpisode => url.startsWith('mmgw://play?');
   bool get needsSourceResolution =>
-      isScriptEpisode || isGatewayEpisode || url.startsWith('mmcloud://') || url.startsWith('mmemby://play?') || url.startsWith('mmpaw://play?') || url.startsWith('mmt4://play?') || url.startsWith('mmt4rule://play?') || url.startsWith('mmquark://owned?') || url.startsWith('mmwogg://quark?');
+      isScriptEpisode || isGatewayEpisode || url.startsWith('mmcloud://') || url.startsWith('mmemby://play?') || url.startsWith('mmpaw://play?') || url.startsWith('mmt4://play?') || url.startsWith('mmt4rule://play?') || url.startsWith('mmappget://play?') || url.startsWith('mmquark://owned?') || url.startsWith('mmwogg://quark?');
 
   /// Whether [url] points to an already-downloaded local file (offline playback).
   bool get isLocalFile {

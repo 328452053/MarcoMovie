@@ -1548,7 +1548,7 @@ class MacosHeadlessCoreBridge {
         .map((k) => k.trim())
         .where((k) => k.isNotEmpty)
         .toList(growable: false);
-    final timeoutMs = _int(args, 'timeoutMs', 5000).clamp(2000, 15000);
+    final timeoutMs = _int(args, 'timeoutMs', 8000).clamp(2000, 20000);
 
     final prev = _activeSiteProbes.remove(probeId);
     await prev?.cancel().catchError((_) {});

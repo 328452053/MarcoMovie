@@ -210,6 +210,7 @@ class CmsClient {
   final QuarkDriveClient? _quark;
   final Expando<Future<String>> _t4Extensions = Expando<Future<String>>();
   final Map<String, Future<Uint8List>> _inFlightJarReads = {};
+  final Map<String, CmsSite?> _guardFallbackSites = {};
   static String? _cachedDrpyDepsAsset;
   static String? _cachedCryptoJsAsset;
   late final DrpySource _drpy = DrpySource(host: _scriptHost,
@@ -233,7 +234,7 @@ class CmsClient {
       return _getBytes(
         url,
         headers: headers,
-        byteLimit: GuardSource.maxArtifactBytes,
+        byteLimit: JarDexInspector.maxJarBytes,
       );
     }
     File? cacheFile;
@@ -258,7 +259,7 @@ class CmsClient {
       metaFile = File('${dir.path}/$cacheKey.json');
       if (await cacheFile.exists() && await metaFile.exists()) {
         final len = await cacheFile.length();
-        if (len > 0 && len <= GuardSource.maxArtifactBytes) {
+        if (len > 0 && len <= JarDexInspector.maxJarBytes) {
           final meta = jsonDecode(await metaFile.readAsString());
           if (meta is Map &&
               meta['sha256'] is String &&
@@ -280,7 +281,7 @@ class CmsClient {
       final downloaded = await _getBytes(
         url,
         headers: headers,
-        byteLimit: GuardSource.maxArtifactBytes,
+        byteLimit: JarDexInspector.maxJarBytes,
       );
       final targetCacheFile = cacheFile;
       final targetMetaFile = metaFile;
@@ -334,7 +335,7 @@ class CmsClient {
             final diskBytes = await cacheFile.readAsBytes();
             if (meta is Map &&
                 diskBytes.isNotEmpty &&
-                diskBytes.length <= GuardSource.maxArtifactBytes &&
+                diskBytes.length <= JarDexInspector.maxJarBytes &&
                 sha256.convert(diskBytes).toString() == meta['sha256']) {
               return diskBytes;
             }
@@ -476,8 +477,11 @@ class CmsClient {
       'Accept': 'application/json, text/plain, */*',
     };
     custom.forEach((k, v) {
-      if (k.toLowerCase() == 'user-agent') {
+      final lower = k.toLowerCase();
+      if (lower == 'user-agent') {
         headers['User-Agent'] = v;
+      } else if (lower == 'accept') {
+        headers['Accept'] = v;
       } else {
         headers[k] = v;
       }
@@ -654,6 +658,19 @@ class CmsClient {
     );
     return CmsParser.decodeTextDocument(bytes);
   }
+
+  Future<String> _postForm(
+    String url,
+    Map<String, String> form, {
+    Map<String, String> headers = const {},
+    Duration? requestTimeout,
+  }) =>
+      _getText(
+        url,
+        headers: headers,
+        requestTimeout: requestTimeout,
+        form: form,
+      );
 
   Future<String> _postJson(
     String url,
@@ -1565,43 +1582,28 @@ class CmsClient {
       !CspBridge.hasBuiltinAdapter(site) &&
       JarDexInspector.canInspectJarSite(site);
 
-  Future<CmsSite> _resolveJarInspectedSite(CmsSite site) async {
-    if (!_usesJarInspection(site)) return site;
-    final parsed = JarDexInspector.parseJarReference(site.pluginReference);
-    if (parsed.url.isEmpty) return site;
-    if (parsed.expectedMd5 != null &&
-        !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(parsed.expectedMd5!)) {
-      throw const FormatException('插件摘要格式无效，请检查订阅中的完整地址');
+  Future<Uint8List> _readJarArtifactShared(
+    String jarUrl,
+    Map<String, String> headers,
+  ) async {
+    final readKey = jsonEncode([jarUrl, headers]);
+    var pending = _inFlightJarReads[readKey];
+    if (pending == null) {
+      pending = _getPluginArtifactBytes(jarUrl, headers);
+      _inFlightJarReads[readKey] = pending;
+      pending.whenComplete(() {
+        if (identical(_inFlightJarReads[readKey], pending)) {
+          _inFlightJarReads.remove(readKey);
+        }
+      }).ignore();
     }
+    return pending;
+  }
 
-    var result = JarDexInspector.getCached(parsed.url, site.api);
-    if (result == null) {
-      final readKey = jsonEncode([parsed.url, site.headers]);
-      var pending = _inFlightJarReads[readKey];
-      if (pending == null) {
-        pending = _getPluginArtifactBytes(parsed.url, site.headers);
-        _inFlightJarReads[readKey] = pending;
-        pending.whenComplete(() {
-          if (identical(_inFlightJarReads[readKey], pending)) {
-            _inFlightJarReads.remove(readKey);
-          }
-        }).ignore();
-      }
-      final bytes = await pending;
-      JarDexInspector.verifyOptionalMd5(bytes, parsed.expectedMd5);
-      result = JarDexInspector.inspectJarBytes(
-        bytes,
-        spiderApi: site.api,
-        jarUrl: parsed.url,
-      );
-    }
-
-    if (!result.hasActionablePayload) {
-      throw FormatException(
-        '该 JAR 插件（${site.api}）未包含可静态提取的规则或接口地址，建议在「设置 → 蜘蛛扩展与网关」导入适配包或连接局域网蜘蛛网关',
-      );
-    }
-
+  CmsSite _materializeJarInspectionResult(
+    CmsSite site,
+    JarInspectionResult result,
+  ) {
     switch (result.kind) {
       case JarSpiderKind.drpyRule:
         return site.copyWith(
@@ -1628,28 +1630,242 @@ class CmsClient {
           ext: jsonEncode(result.ruleMap),
         );
       case JarSpiderKind.httpOrigin:
+        final orderedUrls = <String>[];
+        void addUrl(String raw) {
+          final t = raw.trim();
+          if (t.isNotEmpty && !orderedUrls.contains(t)) {
+            orderedUrls.add(t);
+          }
+        }
+        for (final u in result.domainPoolUrls) {
+          addUrl(u);
+        }
+        for (final u in result.extractedUrls) {
+          addUrl(u);
+        }
+        for (final d in result.candidateDomains) {
+          addUrl(d.contains('://') ? d : 'https://$d');
+        }
+        final mergedHeaders = <String, String>{
+          ...site.headers,
+          ...result.headers,
+          if (result.userAgents.isNotEmpty &&
+              !result.headers.keys.any((k) => k.toLowerCase() == 'user-agent'))
+            'User-Agent': result.userAgents.first,
+        };
         if (result.isNetdiskHint || CspBridge.isNetdiskSite(site)) {
           return site.copyWith(
             jar: '',
             spider: '',
-            ext: jsonEncode({'site_urls': result.extractedUrls}),
+            headers: mergedHeaders,
+            ext: jsonEncode({
+              'site_urls': orderedUrls,
+              if (result.userAgents.isNotEmpty) 'ua': result.userAgents.first,
+            }),
           );
         }
-        if (result.isAppApiHint) {
+        final flavor = result.appFlavorHint.trim().toLowerCase();
+        final hasAppMetadata = result.isAppApiHint ||
+            flavor.isNotEmpty ||
+            result.aesKeys.isNotEmpty ||
+            result.aesIvs.isNotEmpty;
+        if (hasAppMetadata) {
+          final targetApi = switch (flavor) {
+            'qiji' => 'csp_AppQi',
+            'app3q' => 'csp_App3Q',
+            'getapp' => 'csp_AppGet',
+            _ => result.aesKeys.isNotEmpty ? 'csp_AppGet' : 'csp_AppYsV2',
+          };
+          final payload = <String, dynamic>{
+            if (orderedUrls.isNotEmpty) 'url': orderedUrls.first,
+            if (orderedUrls.length > 1) 'urls': orderedUrls,
+            if (result.aesKeys.isNotEmpty) 'dataKey': result.aesKeys.first,
+            if (result.aesIvs.isNotEmpty) 'dataIv': result.aesIvs.first,
+            if (flavor.isNotEmpty) 'flavor': flavor,
+            if (result.userAgents.isNotEmpty) 'ua': result.userAgents.first,
+            if (result.headers.isNotEmpty) 'headers': result.headers,
+          };
+          // Preserve any user-supplied token/key/parseUrl from JSON ext when missing in DEX.
+          final rawExt = site.ext.trim();
+          if (rawExt.startsWith('{') && rawExt.endsWith('}')) {
+            try {
+              final extMap = jsonDecode(rawExt);
+              if (extMap is Map) {
+                for (final k in const [
+                  'dataKey',
+                  'dataIv',
+                  'aesKey',
+                  'aesIv',
+                  'token',
+                  'parseUrl',
+                  'parseApi',
+                  'parse_api',
+                  'jx',
+                ]) {
+                  final v = extMap[k]?.toString().trim() ?? '';
+                  if (v.isNotEmpty && !payload.containsKey(k)) {
+                    payload[k] = v;
+                  }
+                }
+              }
+            } catch (_) {}
+          }
           return site.copyWith(
-            api: 'csp_AppYsV2',
+            api: targetApi,
             jar: '',
             spider: '',
-            ext: result.extractedUrls.first,
+            headers: mergedHeaders,
+            ext: jsonEncode(payload),
+          );
+        }
+        if (orderedUrls.length > 1 ||
+            result.headers.isNotEmpty ||
+            result.userAgents.isNotEmpty) {
+          return site.copyWith(
+            jar: '',
+            spider: '',
+            headers: mergedHeaders,
+            ext: jsonEncode({
+              if (orderedUrls.isNotEmpty) 'url': orderedUrls.first,
+              if (orderedUrls.length > 1) 'urls': orderedUrls,
+              if (result.userAgents.isNotEmpty) 'ua': result.userAgents.first,
+              if (result.headers.isNotEmpty) 'headers': result.headers,
+            }),
           );
         }
         return site.copyWith(
           jar: '',
           spider: '',
-          ext: result.extractedUrls.first,
+          headers: mergedHeaders,
+          ext: orderedUrls.isNotEmpty ? orderedUrls.first : site.ext,
         );
       case JarSpiderKind.none:
         throw FormatException('该 JAR 插件（${site.api}）未包含可静态提取的规则或接口地址');
+    }
+  }
+
+  Future<CmsSite> _resolveJarInspectedSite(CmsSite site) async {
+    if (!_usesJarInspection(site)) return site;
+    final parsed = JarDexInspector.parseJarReference(site.pluginReference);
+    if (parsed.url.isEmpty) return site;
+    if (parsed.expectedMd5 != null &&
+        !RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(parsed.expectedMd5!)) {
+      throw const FormatException('插件摘要格式无效，请检查订阅中的完整地址');
+    }
+
+    var result = JarDexInspector.getCached(
+      parsed.url,
+      site.api,
+      siteKey: site.sourceKey,
+      extHint: site.ext,
+    );
+    if (result == null) {
+      final bytes = await _readJarArtifactShared(parsed.url, site.headers);
+      JarDexInspector.verifyOptionalMd5(bytes, parsed.expectedMd5);
+      result = JarDexInspector.inspectJarBytes(
+        bytes,
+        spiderApi: site.api,
+        jarUrl: parsed.url,
+        siteKey: site.sourceKey,
+        siteName: site.name,
+        extHint: site.ext,
+      );
+    }
+
+    if (!result.hasActionablePayload) {
+      throw FormatException(
+        '该 JAR 插件（${site.api}）未包含可静态提取的规则或接口地址，建议在「设置 → 蜘蛛扩展与网关」导入适配包或连接局域网蜘蛛网关',
+      );
+    }
+    return _materializeJarInspectionResult(site, result);
+  }
+
+  static bool _isGuardFallbackEligibleError(Object error) {
+    if (error is GuardBootstrapException) return true;
+    if (error is FormatException && error.message.contains('超过 16 MB')) {
+      return true;
+    }
+    return false;
+  }
+
+  CmsSite? _cachedGuardFallbackSite(CmsSite site) {
+    if (!GuardSource.supports(site)) return null;
+    final key = _scriptSessionKey(site);
+    return _guardFallbackSites[key];
+  }
+
+  void _rememberGuardFallback(String key, CmsSite? resolved) {
+    if (_guardFallbackSites.length >= 128 &&
+        !_guardFallbackSites.containsKey(key)) {
+      _guardFallbackSites.remove(_guardFallbackSites.keys.first);
+    }
+    _guardFallbackSites[key] = resolved;
+  }
+
+  /// Zero-dead-end fallback when a reviewed Guard bootstrap rejects an updated
+  /// community `.jar` (`guard_artifact_unsupported`, `guard_artifact_invalid`,
+  /// `guard_artifact_integrity`, `bootstrap_timeout`, or >16 MB): tries local
+  /// rule/netdisk handling from `site.ext` or passive read-only `.guard`/DEX
+  /// static inspection of the SAME JAR bytes (after MD5 verification).
+  Future<CmsSite?> _tryResolveGuardFallbackSite(CmsSite site) async {
+    if (!GuardSource.supports(site)) return null;
+    final cacheKey = _scriptSessionKey(site);
+    if (_guardFallbackSites.containsKey(cacheKey)) {
+      return _guardFallbackSites[cacheKey];
+    }
+
+    // 1. If the site already carries a direct actionable ext, dispatch locally.
+    final jarless = site.copyWith(jar: '', spider: '');
+    if (jarless.ext.trim().isNotEmpty &&
+        (WoggNetdiskAdapter.supports(jarless) ||
+            CspRuleEngines.supportsExplicitRule(jarless) ||
+            CspRuleEngines.isAdaptiveHttpCspSite(jarless))) {
+      _rememberGuardFallback(cacheKey, jarless);
+      return jarless;
+    }
+
+    // 2. Otherwise inspect the same JAR passively (including `.guard` XOR DEX).
+    final parsed = JarDexInspector.parseJarReference(site.pluginReference);
+    if (parsed.url.isEmpty) {
+      _rememberGuardFallback(cacheKey, null);
+      return null;
+    }
+    try {
+      var result = JarDexInspector.getCached(
+        parsed.url,
+        site.api,
+        siteKey: site.sourceKey,
+        extHint: site.ext,
+      );
+      if (result == null) {
+        final bytes = await _readJarArtifactShared(parsed.url, site.headers);
+        if (!JarDexInspector.matchesOptionalMd5(bytes, parsed.expectedMd5)) {
+          _rememberGuardFallback(cacheKey, null);
+          return null;
+        }
+        result = JarDexInspector.inspectJarBytes(
+          bytes,
+          spiderApi: site.api,
+          jarUrl: parsed.url,
+          siteKey: site.sourceKey,
+          siteName: site.name,
+          extHint: site.ext,
+        );
+      }
+      if (!result.hasActionablePayload) {
+        _rememberGuardFallback(cacheKey, null);
+        return null;
+      }
+      final materialized = _materializeJarInspectionResult(site, result);
+      if (GuardSource.supports(materialized)) {
+        _rememberGuardFallback(cacheKey, null);
+        return null;
+      }
+      _rememberGuardFallback(cacheKey, materialized);
+      return materialized;
+    } catch (_) {
+      _rememberGuardFallback(cacheKey, null);
+      return null;
     }
   }
 
@@ -2435,6 +2651,10 @@ export default _;
 
   Future<(List<CmsCategory>, CmsListing)> fetchHome(CmsSite site) async {
     site = _resolveAdapterSite(site);
+    final cachedGuard = _cachedGuardFallbackSite(site);
+    if (cachedGuard != null) {
+      site = cachedGuard;
+    }
     _requireSourceAdapter(site);
     site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
@@ -2470,29 +2690,45 @@ export default _;
     }
     if (site.isEmby) return (await EmbyLibrary.open(site)).home();
     if (_usesJs(site)) {
-      final raw = await _callJs(site, 'home', [false]);
-      final categories = CmsParser.parseCategories(raw);
-      var listing = CmsParser.parseListing(raw);
-      if (listing.videos.isEmpty) {
-        try { listing = CmsParser.parseListing(await _callJs(site, 'homeVod', [])); }
-        catch (error) {
-          if (categories.isEmpty || needsSourceVerification(site, error)) rethrow;
+      try {
+        final raw = await _callJs(site, 'home', [false]);
+        final categories = CmsParser.parseCategories(raw);
+        var listing = CmsParser.parseListing(raw);
+        if (listing.videos.isEmpty) {
+          try { listing = CmsParser.parseListing(await _callJs(site, 'homeVod', [])); }
+          catch (error) {
+            if (categories.isEmpty || needsSourceVerification(site, error)) rethrow;
+          }
+          if (listing.videos.isEmpty && categories.isNotEmpty) {
+            listing = await fetchCategory(site, categories.first.id, 1);
+          }
         }
-        if (listing.videos.isEmpty && categories.isNotEmpty) {
-          listing = await fetchCategory(site, categories.first.id, 1);
+        return (categories, listing);
+      } catch (error) {
+        if (GuardSource.supports(site) && _isGuardFallbackEligibleError(error)) {
+          final fallback = await _tryResolveGuardFallbackSite(site);
+          if (fallback != null) {
+            return fetchHome(fallback);
+          }
         }
+        rethrow;
       }
-      return (categories, listing);
     }
     if (site.isM3uVodApi) {
       final content = await _resolveM3uVodPayload(site);
       return CmsParser.parseM3uVodHome(content, origin: site.api.substring('m3u_vod://'.length));
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchHome(site, _getText, postJson: _postJson);
+      return CspBridge.fetchHome(
+        site,
+        _getText,
+        postJson: _postJson,
+        postForm: _postForm,
+      );
     }
     List<CmsCategory> categories = const [];
     CmsListing listing = const CmsListing();
+    Object? firstError;
     // Step 1: Query `ac=list` first (standard MacCMS endpoint for categories)
     try {
       final listRaw = await _getText(
@@ -2501,7 +2737,9 @@ export default _;
       );
       categories = CmsParser.parseCategories(listRaw);
       listing = CmsParser.parseListing(listRaw);
-    } catch (_) {}
+    } catch (error) {
+      firstError = error;
+    }
     // Step 2: Query `ac=detail` or `ac=videolist` for full video cards with posters
     if (listing.videos.isEmpty ||
         listing.videos.every((v) => v.poster.isEmpty)) {
@@ -2517,8 +2755,49 @@ export default _;
         if (detailListing.videos.isNotEmpty) {
           listing = detailListing;
         }
-      } catch (_) {
-        if (categories.isEmpty && listing.videos.isEmpty) rethrow;
+      } catch (error) {
+        if (categories.isEmpty && listing.videos.isEmpty) {
+          final errText = error.toString();
+          final firstText = firstError?.toString() ?? '';
+          if (errText.contains('HTTP 403') || firstText.contains('HTTP 403')) {
+            const browserUa =
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+            final retryHeaders = <String, String>{
+              'User-Agent': browserUa,
+              'Accept': 'application/json, text/html, */*;q=0.8',
+              'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+              ...site.headers,
+            };
+            if (!site.headers.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+              retryHeaders['User-Agent'] = browserUa;
+            }
+            try {
+              final retryRaw = await _getText(
+                _appendQuery(site.api, {'ac': _detailAction(site)}, ext: site.ext).toString(),
+                headers: retryHeaders,
+              );
+              categories = CmsParser.parseCategories(retryRaw);
+              listing = CmsParser.parseListing(retryRaw);
+            } catch (_) {}
+          }
+          if (categories.isEmpty &&
+              listing.videos.isEmpty &&
+              errText.contains('HTTP 404')) {
+            final uri = Uri.tryParse(site.api.trim());
+            if (uri != null &&
+                !uri.hasQuery &&
+                (uri.path.toLowerCase().endsWith('.json') ||
+                    uri.path.isEmpty ||
+                    uri.path == '/')) {
+              try {
+                final bareRaw = await _getText(site.api, headers: site.headers);
+                categories = CmsParser.parseCategories(bareRaw);
+                listing = CmsParser.parseListing(bareRaw);
+              } catch (_) {}
+            }
+          }
+          if (categories.isEmpty && listing.videos.isEmpty) rethrow;
+        }
       }
     }
     if (listing.videos.isEmpty && categories.isNotEmpty) {
@@ -2568,6 +2847,10 @@ export default _;
     CmsFilter? filter,
   }) async {
     site = _resolveAdapterSite(site);
+    final cachedGuard = _cachedGuardFallbackSite(site);
+    if (cachedGuard != null) {
+      site = cachedGuard;
+    }
     _requireSourceAdapter(site);
     site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
@@ -2609,58 +2892,74 @@ export default _;
     }
     if (site.isEmby) return (await EmbyLibrary.open(site)).list(categoryId, '', page);
     if (_usesJs(site)) {
-      final wogg = WoggSource.supports(site);
-      String normalizeWoggArea(String raw) => switch (raw.trim()) {
-            '大陆' || '内地' => '中国大陆',
-            '香港' => '中国香港',
-            '台湾' => '中国台湾',
-            final other => other,
-          };
-      final rawYear = filter?.year.trim() ?? '';
-      final exactYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(rawYear);
-      final extend = <String, String>{
-        if (filter != null &&
-            filter.genreLabel.isNotEmpty &&
-            filter.genreLabel != '全部')
-          (wogg ? '3' : 'class'): filter.genreLabel,
-        if (GuardSource.supports(site) &&
-            filter != null &&
-            filter.genreLabel.isNotEmpty)
-          'type': filter.genreLabel,
-        if (filter != null && filter.area.isNotEmpty && filter.area != '全部')
-          (wogg ? '1' : 'area'):
-              wogg ? normalizeWoggArea(filter.area) : filter.area.trim(),
-        if (filter != null &&
-            rawYear.isNotEmpty &&
-            rawYear != '全部' &&
-            (!wogg || exactYear))
-          (wogg ? '11' : 'year'): rawYear,
-      };
-      final effectiveCategoryId =
-          (wogg && !RegExp(r'^\d+$').hasMatch(categoryId.trim()))
-              ? '1'
-              : categoryId;
-      final listing = CmsParser.parseListing(await _callJs(site, 'category', [
-        effectiveCategoryId,
-        page,
-        extend.isNotEmpty,
-        extend,
-      ]));
-      if (filter == null || !filter.hasSubFilter || extend.isEmpty) {
-        return listing;
+      try {
+        final wogg = WoggSource.supports(site);
+        String normalizeWoggArea(String raw) => switch (raw.trim()) {
+              '大陆' || '内地' => '中国大陆',
+              '香港' => '中国香港',
+              '台湾' => '中国台湾',
+              final other => other,
+            };
+        final rawYear = filter?.year.trim() ?? '';
+        final exactYear = RegExp(r'^(?:19|20)\d{2}$').hasMatch(rawYear);
+        final extend = <String, String>{
+          if (filter != null &&
+              filter.genreLabel.isNotEmpty &&
+              filter.genreLabel != '全部')
+            (wogg ? '3' : 'class'): filter.genreLabel,
+          if (GuardSource.supports(site) &&
+              filter != null &&
+              filter.genreLabel.isNotEmpty)
+            'type': filter.genreLabel,
+          if (filter != null && filter.area.isNotEmpty && filter.area != '全部')
+            (wogg ? '1' : 'area'):
+                wogg ? normalizeWoggArea(filter.area) : filter.area.trim(),
+          if (filter != null &&
+              rawYear.isNotEmpty &&
+              rawYear != '全部' &&
+              (!wogg || exactYear))
+            (wogg ? '11' : 'year'): rawYear,
+        };
+        final effectiveCategoryId =
+            (wogg && !RegExp(r'^\d+$').hasMatch(categoryId.trim()))
+                ? '1'
+                : categoryId;
+        final listing = CmsParser.parseListing(await _callJs(site, 'category', [
+          effectiveCategoryId,
+          page,
+          extend.isNotEmpty,
+          extend,
+        ]));
+        if (filter == null || !filter.hasSubFilter || extend.isEmpty) {
+          return listing;
+        }
+        // When WoggSource could not send a decade bucket (`2010年代` / `更早`) in slot 11,
+        // apply year-only client-side filtering on the server-filtered result.
+        final filteredVideos =
+            (wogg && rawYear.isNotEmpty && rawYear != '全部' && !exactYear)
+                ? CmsParser.filterVideos(listing.videos, CmsFilter(year: rawYear))
+                : listing.videos;
+        return CmsListing(
+          page: listing.page,
+          pageCount: listing.pageCount,
+          videos: filteredVideos,
+          sourceFiltered: true,
+        );
+      } catch (error) {
+        if (GuardSource.supports(site) && _isGuardFallbackEligibleError(error)) {
+          final fallback = await _tryResolveGuardFallbackSite(site);
+          if (fallback != null) {
+            return fetchCategory(
+              fallback,
+              categoryId,
+              page,
+              childIds: childIds,
+              filter: filter,
+            );
+          }
+        }
+        rethrow;
       }
-      // When WoggSource could not send a decade bucket (`2010年代` / `更早`) in slot 11,
-      // apply year-only client-side filtering on the server-filtered result.
-      final filteredVideos =
-          (wogg && rawYear.isNotEmpty && rawYear != '全部' && !exactYear)
-              ? CmsParser.filterVideos(listing.videos, CmsFilter(year: rawYear))
-              : listing.videos;
-      return CmsListing(
-        page: listing.page,
-        pageCount: listing.pageCount,
-        videos: filteredVideos,
-        sourceFiltered: true,
-      );
     }
     if (site.isM3uVodApi) {
       final content = await _resolveM3uVodPayload(site);
@@ -2685,6 +2984,7 @@ export default _;
         childIds: childIds,
         filter: filter,
         postJson: _postJson,
+        postForm: _postForm,
       );
       if (listing.sourceFiltered) {
         return listing;
@@ -2783,6 +3083,10 @@ export default _;
     int page = 1,
   }) async {
     site = _resolveAdapterSite(site);
+    final cachedGuard = _cachedGuardFallbackSite(site);
+    if (cachedGuard != null) {
+      site = cachedGuard;
+    }
     _requireSourceAdapter(site);
     site = await _resolveJarInspectedSite(site);
     if (_usesSpiderGateway(site)) {
@@ -2798,7 +3102,17 @@ export default _;
     }
     if (site.isEmby) return (await EmbyLibrary.open(site)).list('', keyword, page);
     if (_usesJs(site)) {
-      return CmsParser.parseListing(await _callJs(site, 'search', [keyword, false, page]));
+      try {
+        return CmsParser.parseListing(await _callJs(site, 'search', [keyword, false, page]));
+      } catch (error) {
+        if (GuardSource.supports(site) && _isGuardFallbackEligibleError(error)) {
+          final fallback = await _tryResolveGuardFallbackSite(site);
+          if (fallback != null) {
+            return fetchSearch(fallback, keyword, page: page);
+          }
+        }
+        rethrow;
+      }
     }
     if (site.isM3uVodApi) {
       final content = await _resolveM3uVodPayload(site);
@@ -2810,7 +3124,14 @@ export default _;
       return CmsListing(page: 1, pageCount: 1, videos: matched);
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchSearch(site, keyword, page, _getText, postJson: _postJson);
+      return CspBridge.fetchSearch(
+        site,
+        keyword,
+        page,
+        _getText,
+        postJson: _postJson,
+        postForm: _postForm,
+      );
     }
     final raw = await _getText(
       _appendQuery(
@@ -3539,6 +3860,10 @@ export default _;
 
   Future<CmsVideo> _fetchDetailUncached(CmsSite site, CmsVideo fallback) async {
     site = _resolveAdapterSite(site);
+    final cachedGuard = _cachedGuardFallbackSite(site);
+    if (cachedGuard != null) {
+      site = cachedGuard;
+    }
     site = await _resolveJarInspectedSite(site);
     if (fallback.id.startsWith('mmquark://owned?')) {
       return _mergeDetail(CmsVideo(id: fallback.id, title: fallback.title,
@@ -3564,21 +3889,37 @@ export default _;
     }
     if (site.isEmby) return (await EmbyLibrary.open(site)).detail(fallback.id);
     if (_usesJs(site)) {
-      final raw = await _callJs(site, 'detail', [fallback.id,
-        if (WoggSource.supports(site)) ...[fallback.title, fallback.year],
-      ]);
-      final listing = CmsParser.parseListing(WoggSource.supports(site) ? raw : _wrapJsEpisodeIds(raw));
-      // Old versions could cache a different provider under this source. Empty
-      // plugin responses must not revive those cached playback lines.
-      return _mergeDetail(listing.videos.isEmpty
-          ? CmsVideo(id: fallback.id, title: fallback.title)
-          : listing.videos.first, fallback);
+      try {
+        final raw = await _callJs(site, 'detail', [fallback.id,
+          if (WoggSource.supports(site)) ...[fallback.title, fallback.year],
+        ]);
+        final listing = CmsParser.parseListing(WoggSource.supports(site) ? raw : _wrapJsEpisodeIds(raw));
+        // Old versions could cache a different provider under this source. Empty
+        // plugin responses must not revive those cached playback lines.
+        return _mergeDetail(listing.videos.isEmpty
+            ? CmsVideo(id: fallback.id, title: fallback.title)
+            : listing.videos.first, fallback);
+      } catch (error) {
+        if (GuardSource.supports(site) && _isGuardFallbackEligibleError(error)) {
+          final fallbackSite = await _tryResolveGuardFallbackSite(site);
+          if (fallbackSite != null) {
+            return _fetchDetailUncached(fallbackSite, fallback);
+          }
+        }
+        rethrow;
+      }
     }
     if (site.isM3uVodApi) {
       return fallback;
     }
     if (CspBridge.canHandleSite(site)) {
-      return CspBridge.fetchDetail(site, fallback, _getText, postJson: _postJson);
+      return CspBridge.fetchDetail(
+        site,
+        fallback,
+        _getText,
+        postJson: _postJson,
+        postForm: _postForm,
+      );
     }
     if (fallback.lines.isNotEmpty) return fallback;
     final raw = await _getText(
@@ -4232,6 +4573,10 @@ export default _;
         sourceOrigin: _sourceCredentialOrigin(site),
       );
     }
+    final cachedGuard = _cachedGuardFallbackSite(site);
+    if (cachedGuard != null) {
+      site = cachedGuard;
+    }
     if (WoggSource.supports(site)) {
       throw const FormatException('请刷新详情以读取原始网盘线路，旧缓存不能用于此源');
     }
@@ -4293,34 +4638,55 @@ export default _;
       return (await EmbyLibrary.open(site)).resolve(episode);
     }
     if (_usesJs(site) && episode.isScriptEpisode) {
-      final params = Uri.parse(episode.url).queryParameters;
-      final raw = jsonDecode(await _callJs(site, 'play', [params['flag'], params['id'], []]));
-      if (raw is! Map) throw const FormatException('脚本没有返回播放地址');
-      final shareResolved = await _tryResolveCloudShareFromPayload(
-        site,
-        episode,
-        raw['url'] ?? raw['urls'],
-        parses: parses,
-        rules: rules,
-        ads: ads,
-      );
-      if (shareResolved != null) return shareResolved;
-      final payload = await _maybeUnwrapSpiderPayload(
-        site,
-        raw,
-        parses: parses,
-        rules: rules,
-        ads: ads,
-      );
-      final resolved = await SourcePlayback.decode(payload, episode,
-          localUrl: _scriptHost.resolve,
-          // A plugin's import headers are not the adapted media server's
-          // credentials. The reviewed adapter returns explicit playback headers.
-          sourceHeaders: GuardSource.supports(site) ? const {} : site.headers,
-          sourceOrigin: GuardSource.supports(site) ? null : _sourceCredentialOrigin(site));
-      return _localScriptPlaybackHeaders(site, resolved);
+      try {
+        final params = Uri.parse(episode.url).queryParameters;
+        final raw = jsonDecode(await _callJs(site, 'play', [params['flag'], params['id'], []]));
+        if (raw is! Map) throw const FormatException('脚本没有返回播放地址');
+        final shareResolved = await _tryResolveCloudShareFromPayload(
+          site,
+          episode,
+          raw['url'] ?? raw['urls'],
+          parses: parses,
+          rules: rules,
+          ads: ads,
+        );
+        if (shareResolved != null) return shareResolved;
+        final payload = await _maybeUnwrapSpiderPayload(
+          site,
+          raw,
+          parses: parses,
+          rules: rules,
+          ads: ads,
+        );
+        final resolved = await SourcePlayback.decode(payload, episode,
+            localUrl: _scriptHost.resolve,
+            // A plugin's import headers are not the adapted media server's
+            // credentials. The reviewed adapter returns explicit playback headers.
+            sourceHeaders: GuardSource.supports(site) ? const {} : site.headers,
+            sourceOrigin: GuardSource.supports(site) ? null : _sourceCredentialOrigin(site));
+        return _localScriptPlaybackHeaders(site, resolved);
+      } catch (error) {
+        if (GuardSource.supports(site) && _isGuardFallbackEligibleError(error)) {
+          final fallbackSite = await _tryResolveGuardFallbackSite(site);
+          if (fallbackSite != null) {
+            return _resolveEpisodeForPlaybackInner(
+              fallbackSite,
+              episode,
+              parses: parses,
+              rules: rules,
+              ads: ads,
+            );
+          }
+        }
+        rethrow;
+      }
     }
-    var resolved = await CspBridge.resolveEpisodeForPlayback(site, episode, _getText);
+    var resolved = await CspBridge.resolveEpisodeForPlayback(
+      site,
+      episode,
+      _getText,
+      postForm: _postForm,
+    );
     if (resolved.url != episode.url &&
         (resolved.url.startsWith('mmshare://') ||
             resolved.url.toLowerCase().startsWith('push://') ||
@@ -4806,9 +5172,29 @@ export default _;
       site.isEmby ||
       CspBridge.isDoubanSite(site) ||
       CspBridge.isMyDriveSite(site) ||
+      CspBridge.isLocalUtilitySite(site) ||
+      CspBridge.isBannerNoticeSite(site) ||
       TrailerSource.matches(site) ||
       CspBridge.isFirstAidSite(site) ||
       CspBridge.isTuxiaobeiSite(site);
+
+  static String _sanitizeProbeMessage(String raw) {
+    var text = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    text = text
+        .replaceAll(RegExp(r'https?://[^\s\)\],;]+', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(
+            r'\b(?:cookie|authorization|bearer|token|password|passwd|api_key|bduss|stoken|__pu|session|secret)\s*[:=]\s*[^\s,;]+',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\(\s*\)'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (text.isEmpty || _probeSecretPattern.hasMatch(text)) return '';
+    return text.length <= 36 ? text : '${text.substring(0, 35)}…';
+  }
 
   static ({int statusCode, String reason}) _classifyProbeError(Object error) {
     if (error is TimeoutException) {
@@ -4816,6 +5202,19 @@ export default _;
     }
     if (error is HandshakeException || error is TlsException) {
       return (statusCode: 0, reason: 'TLS/证书握手失败');
+    }
+    if (error is GuardBootstrapException) {
+      final mapped = switch (error.code) {
+        'guard_artifact_unsupported' => '插件版本待适配',
+        'guard_artifact_invalid' => '插件包结构不兼容',
+        'guard_artifact_integrity' => '插件包校验未通过',
+        'bootstrap_timeout' => '插件初始化超时',
+        _ => _sanitizeProbeMessage(error.message),
+      };
+      return (
+        statusCode: 0,
+        reason: mapped.isNotEmpty ? mapped : '插件初始化失败',
+      );
     }
     final raw = error.toString();
     final lower = raw.toLowerCase();
@@ -4859,28 +5258,23 @@ export default _;
       }
     }
     if (error is FormatException) {
-      final msg = error.message.trim().replaceAll(RegExp(r'\s+'), ' ');
-      if (msg.isNotEmpty && !_probeSecretPattern.hasMatch(msg)) {
-        return (
-          statusCode: 0,
-          reason: msg.length <= 36 ? msg : '${msg.substring(0, 35)}…',
-        );
+      final msg = _sanitizeProbeMessage(error.message);
+      if (msg.isNotEmpty) {
+        return (statusCode: 0, reason: msg);
       }
       return (statusCode: 0, reason: '接口返回格式异常');
     }
-    final cleaned =
-        cleanErrorMessage(error).replaceAll(RegExp(r'\s+'), ' ').trim();
+    final cleaned = _sanitizeProbeMessage(cleanErrorMessage(error));
     if (cleaned.isNotEmpty &&
-        !_probeSecretPattern.hasMatch(cleaned) &&
         !cleaned.contains('Instance of') &&
         !cleaned.contains('ClientException')) {
-      return (
-        statusCode: 0,
-        reason: cleaned.length <= 36 ? cleaned : '${cleaned.substring(0, 35)}…',
-      );
+      return (statusCode: 0, reason: cleaned);
     }
     return (statusCode: 0, reason: '接口不可达');
   }
+
+  bool _isHeavyProbeSite(CmsSite site) =>
+      _usesJs(site) || _usesJarInspection(site);
 
   /// Probes a single [site] for live catalog/search connectivity within
   /// [timeout] and returns a structured, secret-free diagnostic result.
@@ -4923,9 +5317,16 @@ export default _;
       throw StateError('站点连通性检测已取消');
     }
 
-    final effectiveTimeout = timeout <= Duration.zero
+    final baseTimeout = timeout <= Duration.zero
         ? const Duration(milliseconds: 500)
         : timeout;
+    final needsColdStartGrace =
+        _isHeavyProbeSite(site) || CspBridge.usesWoggNetdiskAdapter(site);
+    final effectiveTimeout = (needsColdStartGrace &&
+            baseTimeout >= const Duration(seconds: 3) &&
+            baseTimeout < const Duration(seconds: 10))
+        ? const Duration(seconds: 10)
+        : baseTimeout;
     final isSearchOnly = CspBridge.isSearchOnlySite(site);
     final category = isSearchOnly ? 'search_only' : 'live';
     final localAbort = Completer<void>();
@@ -5056,6 +5457,42 @@ export default _;
           }
         }
 
+        // Some type-3 spiders only serve search endpoints and leave home empty.
+        if (site.type == 3 && site.searchable) {
+          final remainingMs =
+              effectiveTimeout.inMilliseconds - sw.elapsedMilliseconds;
+          if (remainingMs > 200) {
+            try {
+              final searchListing = await runZoned(
+                () => fetchSearch(site, '测试'),
+                zoneValues: <Object, Object>{_cancelKey: localAbort},
+              ).timeout(
+                Duration(milliseconds: remainingMs),
+                onTimeout: () {
+                  if (!localAbort.isCompleted) localAbort.complete();
+                  throw TimeoutException('连接超时', effectiveTimeout);
+                },
+              );
+              if (searchListing.videos.isNotEmpty) {
+                sw.stop();
+                return SiteConnectivityProbeResult(
+                  siteKey: site.key,
+                  siteName: site.name,
+                  subscriptionId: site.subscriptionId,
+                  api: site.api,
+                  reachable: true,
+                  latencyMs: sw.elapsedMilliseconds,
+                  statusCode: 200,
+                  reason: '联通正常',
+                  category: category,
+                );
+              }
+            } catch (_) {
+              // Fall through to report empty home listing below.
+            }
+          }
+        }
+
         sw.stop();
         return SiteConnectivityProbeResult(
           siteKey: site.key,
@@ -5108,8 +5545,10 @@ export default _;
   }
 
   /// Concurrently probes [sites] with a bounded worker pool (up to
-  /// [maxConcurrency], clamped `1..24`). Cancelling the stream subscription
-  /// aborts all in-flight probe requests immediately.
+  /// [maxConcurrency], clamped `1..24`). Heavy script / Guard / JAR sites share
+  /// a bounded sub-semaphore (max 4 concurrent) so `CatPawHost` bootstrap queues
+  /// never starve lightweight HTTP probes or trigger false cold-start timeouts.
+  /// Cancelling the stream subscription aborts all in-flight probes immediately.
   Stream<SiteConnectivityProbeResult> probeSitesConnectivity(
     List<CmsSite> sites, {
     int maxConcurrency = 16,
@@ -5119,9 +5558,14 @@ export default _;
     var cancelled = false;
     final activeAborts = <Completer<void>>{};
     final list = List<CmsSite>.of(sites, growable: false);
+    final heavyQueue = Queue<Completer<void>>();
 
     void cancelAll() {
       cancelled = true;
+      while (heavyQueue.isNotEmpty) {
+        final waiter = heavyQueue.removeFirst();
+        if (!waiter.isCompleted) waiter.complete();
+      }
       for (final abort in activeAborts.toList()) {
         if (!abort.isCompleted) abort.complete();
       }
@@ -5136,13 +5580,48 @@ export default _;
         }
         final limit = maxConcurrency.clamp(1, 24);
         final workerCount = list.length < limit ? list.length : limit;
+        final heavyLimit = limit < 4 ? limit : 4;
+        var heavyActive = 0;
         var cursor = 0;
+
+        Future<bool> acquireHeavySlot() async {
+          if (cancelled || controller.isClosed) return false;
+          if (heavyActive < heavyLimit) {
+            heavyActive++;
+            return true;
+          }
+          final waiter = Completer<void>();
+          heavyQueue.addLast(waiter);
+          await waiter.future;
+          if (cancelled || controller.isClosed) return false;
+          return true;
+        }
+
+        void releaseHeavySlot() {
+          while (heavyQueue.isNotEmpty) {
+            final next = heavyQueue.removeFirst();
+            if (!next.isCompleted) {
+              next.complete();
+              return;
+            }
+          }
+          if (heavyActive > 0) heavyActive--;
+        }
 
         Future<void> worker() async {
           while (!cancelled && !controller.isClosed) {
             final index = cursor++;
             if (index >= list.length) break;
             final site = list[index];
+            final isHeavy = _isHeavyProbeSite(site) &&
+                !_isBuiltinOrLocalProbeSite(site) &&
+                site.supported &&
+                site.canBrowse;
+            var acquiredHeavy = false;
+            if (isHeavy) {
+              acquiredHeavy = await acquireHeavySlot();
+              if (!acquiredHeavy) break;
+            }
             final abort = Completer<void>();
             activeAborts.add(abort);
             try {
@@ -5173,6 +5652,7 @@ export default _;
             } finally {
               if (!abort.isCompleted) abort.complete();
               activeAborts.remove(abort);
+              if (acquiredHeavy) releaseHeavySlot();
             }
           }
         }

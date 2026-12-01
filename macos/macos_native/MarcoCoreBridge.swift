@@ -5922,7 +5922,7 @@ final class MarcoAppStore: ObservableObject {
 
   // MARK: - Site Connectivity Probe & One-Click Cleanup
 
-  func startSitesConnectivityProbe(siteKeys: [String]? = nil, timeoutMs: Int = 5000) async {
+  func startSitesConnectivityProbe(siteKeys: [String]? = nil, timeoutMs: Int = 8000) async {
     if siteProbeStore.isProbing {
       await cancelSitesConnectivityProbe()
     }
@@ -5939,7 +5939,7 @@ final class MarcoAppStore: ObservableObject {
 
     var params: [String: Any] = [
       "probeId": probeId,
-      "timeoutMs": max(1500, min(15000, timeoutMs)),
+      "timeoutMs": max(1500, min(20000, timeoutMs)),
     ]
     if let keys = candidateKeys, !keys.isEmpty {
       params["siteKeys"] = keys

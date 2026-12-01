@@ -51,7 +51,7 @@ class CspBridge {
       return false;
     }
     return RegExp(
-      r'^csp_local(?:file|media|storage)?(?:guard|spider)?$',
+      r'^csp_(?:local(?:file|media|storage)?|danmaku|danmu)(?:guard|spider)?$',
       caseSensitive: false,
     ).hasMatch(lowerApi);
   }
@@ -81,6 +81,8 @@ class CspBridge {
     return lowerKey == 'cc' ||
         lowerKey == 'push_agent' ||
         lowerApi.startsWith('csp_push') ||
+        lowerApi.startsWith('csp_danmaku') ||
+        lowerApi.startsWith('csp_danmu') ||
         name.contains('请勿信') ||
         isBannerNoticeSite(site);
   }
@@ -784,13 +786,14 @@ class CspBridge {
     CmsSite site,
     CspHttpTextFetcher fetchText, {
     WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
   }) async {
     if (TrailerSource.matches(site)) return ([TrailerSource.category], await TrailerSource.list(1, '', fetchText));
     if (usesWoggNetdiskAdapter(site)) {
       return WoggNetdiskAdapter(site, fetchText, postJson: postJson).home();
     }
     if (CspRuleEngines.supportsExplicitRule(site)) {
-      return CspRuleEngines.fetchHome(site, fetchText);
+      return CspRuleEngines.fetchHome(site, fetchText, postForm: postForm);
     }
     if (isLocalUtilitySite(site)) {
       return (const [CmsCategory(id: 'local', name: '本地媒体')], const CmsListing());
@@ -818,7 +821,7 @@ class CspBridge {
     }
     if (site.api.trim().toLowerCase() != 'csp_portable' &&
         CspRuleEngines.isAdaptiveHttpCspSite(site)) {
-      return CspRuleEngines.fetchHome(site, fetchText);
+      return CspRuleEngines.fetchHome(site, fetchText, postForm: postForm);
     }
     return _fetchConfiguredHome(site, fetchText);
   }
@@ -831,6 +834,7 @@ class CspBridge {
     List<String> childIds = const [],
     CmsFilter? filter,
     WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
   }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, '', fetchText);
     if (usesWoggNetdiskAdapter(site)) {
@@ -838,7 +842,14 @@ class CspBridge {
           .category(categoryId, page, filter: filter);
     }
     if (CspRuleEngines.supportsExplicitRule(site)) {
-      return CspRuleEngines.fetchCategory(site, categoryId, page, fetchText, filter: filter);
+      return CspRuleEngines.fetchCategory(
+        site,
+        categoryId,
+        page,
+        fetchText,
+        filter: filter,
+        postForm: postForm,
+      );
     }
     if (isLocalUtilitySite(site)) {
       return const CmsListing();
@@ -872,6 +883,7 @@ class CspBridge {
         page,
         fetchText,
         filter: filter,
+        postForm: postForm,
       );
     }
     return _fetchConfiguredCategory(site, categoryId, page, fetchText, childIds);
@@ -909,6 +921,7 @@ class CspBridge {
     int page,
     CspHttpTextFetcher fetchText, {
     WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
   }) async {
     if (TrailerSource.matches(site)) return TrailerSource.list(page, keyword, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
@@ -916,7 +929,13 @@ class CspBridge {
           .search(keyword, page);
     }
     if (CspRuleEngines.supportsExplicitRule(site)) {
-      return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
+      return CspRuleEngines.fetchSearch(
+        site,
+        keyword,
+        page,
+        fetchText,
+        postForm: postForm,
+      );
     }
     if (isDoubanSite(site) || isMyDriveSite(site) || isLocalUtilitySite(site)) {
       return const CmsListing();
@@ -933,7 +952,13 @@ class CspBridge {
     }
     if (site.api.trim().toLowerCase() != 'csp_portable' &&
         CspRuleEngines.isAdaptiveHttpCspSite(site)) {
-      return CspRuleEngines.fetchSearch(site, keyword, page, fetchText);
+      return CspRuleEngines.fetchSearch(
+        site,
+        keyword,
+        page,
+        fetchText,
+        postForm: postForm,
+      );
     }
     return _fetchConfiguredSearch(site, keyword, page, fetchText);
   }
@@ -943,6 +968,7 @@ class CspBridge {
     CmsVideo fallback,
     CspHttpTextFetcher fetchText, {
     WoggPostFetcher? postJson,
+    CspHttpFormPoster? postForm,
   }) async {
     if (TrailerSource.matches(site)) return TrailerSource.detail(fallback, fetchText);
     if (usesWoggNetdiskAdapter(site)) {
@@ -950,7 +976,12 @@ class CspBridge {
           .detail(fallback);
     }
     if (CspRuleEngines.supportsExplicitRule(site)) {
-      return CspRuleEngines.fetchDetail(site, fallback, fetchText);
+      return CspRuleEngines.fetchDetail(
+        site,
+        fallback,
+        fetchText,
+        postForm: postForm,
+      );
     }
     if (isLocalUtilitySite(site)) {
       return fallback;
@@ -1028,7 +1059,12 @@ class CspBridge {
     if (isBiliSite(site) || isDouyuSite(site)) return fallback;
     if (site.api.trim().toLowerCase() != 'csp_portable' &&
         CspRuleEngines.isAdaptiveHttpCspSite(site)) {
-      return CspRuleEngines.fetchDetail(site, fallback, fetchText);
+      return CspRuleEngines.fetchDetail(
+        site,
+        fallback,
+        fetchText,
+        postForm: postForm,
+      );
     }
 
     final backends = _requireBackends(site);
@@ -1076,13 +1112,20 @@ class CspBridge {
   static Future<CmsEpisode> resolveEpisodeForPlayback(
     CmsSite site,
     CmsEpisode episode,
-    CspHttpTextFetcher fetchText,
-  ) async {
+    CspHttpTextFetcher fetchText, {
+    CspHttpFormPoster? postForm,
+  }) async {
     if (TrailerSource.matches(site)) return TrailerSource.resolve(episode, fetchText);
-    if (CspRuleEngines.supportsExplicitRule(site) ||
+    if (episode.url.trim().startsWith('mmappget://play?') ||
+        CspRuleEngines.supportsExplicitRule(site) ||
         (site.api.trim().toLowerCase() != 'csp_portable' &&
             CspRuleEngines.isAdaptiveHttpCspSite(site))) {
-      return CspRuleEngines.resolveEpisodeForPlayback(site, episode, fetchText);
+      return CspRuleEngines.resolveEpisodeForPlayback(
+        site,
+        episode,
+        fetchText,
+        postForm: postForm,
+      );
     }
     final rawUrl = episode.url.trim();
 
