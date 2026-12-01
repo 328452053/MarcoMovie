@@ -421,9 +421,13 @@ public enum LogoScriptVerifier {
             return VerificationOutcome(accepted: true, reason: "chinese_script_not_required")
         }
         #if canImport(Vision) && canImport(CoreGraphics) && canImport(ImageIO)
-        guard let cgImage = decodeAndCompositeForOcr(from: imageData) else {
+        guard let prepared = decodeAndCompositeForOcr(from: imageData) else {
             return VerificationOutcome(accepted: true, reason: "ocr_decode_skipped")
         }
+        guard prepared.hasMultiStrokeComplexity else {
+            return VerificationOutcome(accepted: true, reason: "no_multi_glyph_strokes")
+        }
+        let cgImage = prepared.image
 
         // Pass 1: Fast Latin screen (100% supported on iOS 13+ / macOS 10.15+ without Chinese model overhead).
         let fastRequest = VNRecognizeTextRequest()
@@ -497,7 +501,9 @@ public enum LogoScriptVerifier {
     }
 
     #if canImport(CoreGraphics) && canImport(ImageIO)
-    private static func decodeAndCompositeForOcr(from imageData: Data) -> CGImage? {
+    private static func decodeAndCompositeForOcr(
+        from imageData: Data
+    ) -> (image: CGImage, hasMultiStrokeComplexity: Bool)? {
         guard !imageData.isEmpty,
               let source = CGImageSourceCreateWithData(imageData as CFData, nil)
         else {
@@ -556,6 +562,7 @@ public enum LogoScriptVerifier {
 
         var luminanceSum = 0.0
         var visibleCount = 0
+        var hasMultiStrokeComplexity = true
         if rendered {
             let strideStep = max(1, (width * height) / 4096)
             var idx = 0
@@ -573,6 +580,44 @@ public enum LogoScriptVerifier {
                 }
                 idx += strideStep
             }
+
+            // Scan 9 horizontal rows across the image: any >= 3-letter word exhibits at least
+            // 3 distinct foreground runs or >= 4 internal contrast edges on at least one scanline,
+            // whereas a uniform single solid shape has <= 1 run and 0 internal contrast edges.
+            var maxAlphaRuns = 0
+            var maxContrastEdges = 0
+            let sampleRows = 9
+            for rowStep in 1...sampleRows {
+                let y = min(height - 1, max(0, (height * rowStep) / (sampleRows + 1)))
+                let rowOffset = y * bytesPerRow
+                var inOpaque = false
+                var alphaRuns = 0
+                var contrastEdges = 0
+                var prevLum: Int = -1
+                for x in 0..<width {
+                    let off = rowOffset + x * 4
+                    let a = pixels[off + 3]
+                    let opaque = a > 40
+                    if opaque != inOpaque {
+                        if opaque { alphaRuns += 1 }
+                        inOpaque = opaque
+                        prevLum = -1
+                    }
+                    if opaque {
+                        let lum = (Int(pixels[off]) * 77 + Int(pixels[off + 1]) * 150 + Int(pixels[off + 2]) * 29) >> 8
+                        if prevLum >= 0 && abs(lum - prevLum) >= 32 {
+                            contrastEdges += 1
+                        }
+                        prevLum = lum
+                    }
+                }
+                if alphaRuns > maxAlphaRuns { maxAlphaRuns = alphaRuns }
+                if contrastEdges > maxContrastEdges { maxContrastEdges = contrastEdges }
+                if maxAlphaRuns >= 3 || maxContrastEdges >= 4 {
+                    break
+                }
+            }
+            hasMultiStrokeComplexity = (maxAlphaRuns >= 3 || maxContrastEdges >= 4)
         }
         let isLightForeground = visibleCount == 0 || (luminanceSum / Double(visibleCount)) >= 128.0
 
@@ -589,7 +634,7 @@ public enum LogoScriptVerifier {
             space: colorSpace,
             bitmapInfo: opaqueInfo
         ) else {
-            return cgImage
+            return (cgImage, hasMultiStrokeComplexity)
         }
 
         if isLightForeground {
@@ -600,7 +645,7 @@ public enum LogoScriptVerifier {
         outCtx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
         outCtx.setBlendMode(.normal)
         outCtx.draw(cgImage, in: CGRect(x: pad, y: pad, width: width, height: height))
-        return outCtx.makeImage() ?? cgImage
+        return (outCtx.makeImage() ?? cgImage, hasMultiStrokeComplexity)
     }
     #endif
 }

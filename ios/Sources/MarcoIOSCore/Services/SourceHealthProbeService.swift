@@ -405,8 +405,7 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                             succeeded: status.isHealthyOrSlow
                         )
 
-                        let progress = await coordinator.record(result)
-                        onProgress?(progress)
+                        await coordinator.record(result, onProgress: onProgress)
                     }
                 }
             }
@@ -471,8 +470,7 @@ public final class SourceHealthProbeService: @unchecked Sendable {
                             checkedAtMs: nowMs
                         )
 
-                        let progress = await coordinator.record(result)
-                        onProgress?(progress)
+                        await coordinator.record(result, onProgress: onProgress)
                     }
                 }
             }
@@ -708,7 +706,10 @@ private actor SiteProbeCoordinator {
         return site
     }
 
-    func record(_ result: SiteHealthProbeResult) -> SiteHealthProbeProgress {
+    func record(
+        _ result: SiteHealthProbeResult,
+        onProgress: (@Sendable (SiteHealthProbeProgress) -> Void)?
+    ) {
         results[result.siteKey] = result
         completed += 1
         if result.status.isHealthyOrSlow {
@@ -716,13 +717,14 @@ private actor SiteProbeCoordinator {
         } else {
             issueCount += 1
         }
-        return SiteHealthProbeProgress(
+        let progress = SiteHealthProbeProgress(
             completed: completed,
             total: sites.count,
             healthyCount: healthyCount,
             issueCount: issueCount,
             latestResult: result
         )
+        onProgress?(progress)
     }
 
     func allResults() -> [String: SiteHealthProbeResult] {
@@ -750,7 +752,10 @@ private actor DepotProbeCoordinator {
         return depot
     }
 
-    func record(_ result: DepotHealthProbeResult) -> DepotHealthProbeProgress {
+    func record(
+        _ result: DepotHealthProbeResult,
+        onProgress: (@Sendable (DepotHealthProbeProgress) -> Void)?
+    ) {
         results[result.depotUrl] = result
         completed += 1
         if result.status.isHealthy {
@@ -758,13 +763,14 @@ private actor DepotProbeCoordinator {
         } else {
             deadCount += 1
         }
-        return DepotHealthProbeProgress(
+        let progress = DepotHealthProbeProgress(
             completed: completed,
             total: depots.count,
             healthyCount: healthyCount,
             deadCount: deadCount,
             latestResult: result
         )
+        onProgress?(progress)
     }
 
     func allResults() -> [String: DepotHealthProbeResult] {

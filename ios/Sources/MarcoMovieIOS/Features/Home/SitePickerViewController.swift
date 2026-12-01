@@ -2390,13 +2390,15 @@ public final class SitePickerViewController: UIViewController,
         ) { [weak self] progress in
             Task { @MainActor [weak self] in
                 guard let self = self, self.probeRunID == currentRunID else { return }
-                self.probeProgress = progress
                 if let latest = progress.latestResult {
                     self.healthResultsBySiteKey[latest.siteKey] = latest
                     self.refreshVisibleRow(forSiteKey: latest.siteKey)
                 }
-                self.probeStatusLabel.text = "正在核验 \(progress.completed)/\(progress.total) · 可用 \(progress.healthyCount) · 异常 \(progress.issueCount)"
-                self.probeProgressView.setProgress(Float(progress.fraction), animated: true)
+                if progress.completed >= (self.probeProgress?.completed ?? 0) {
+                    self.probeProgress = progress
+                    self.probeStatusLabel.text = "正在核验 \(progress.completed)/\(progress.total) · 可用 \(progress.healthyCount) · 异常 \(progress.issueCount)"
+                    self.probeProgressView.setProgress(Float(progress.fraction), animated: true)
+                }
                 self.updateHealthActionBarState()
                 self.updateQuickSelectBarState()
             }

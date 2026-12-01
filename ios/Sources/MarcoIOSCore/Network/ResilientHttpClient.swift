@@ -845,9 +845,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
             if !customSessionInjected && !useDirectFirst && !isLoopback
                 && Self.isDeadLocalSystemProxyError(targetUrl: url, error: error)
             {
-                stateLock.lock()
-                preferDirect = true
-                stateLock.unlock()
+                markPreferDirect()
                 usedDirect = true
                 let direct = getOrCreateDirectSession()
                 do {
@@ -923,6 +921,12 @@ public final class ResilientHttpClient: @unchecked Sendable {
 
             throw lastError
         }
+    }
+
+    private func markPreferDirect() {
+        stateLock.lock()
+        preferDirect = true
+        stateLock.unlock()
     }
 
     private func getOrCreateDirectSession() -> URLSession {

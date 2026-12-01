@@ -994,11 +994,13 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         ) { [weak self] progress in
             Task { @MainActor [weak self] in
                 guard let self = self, self.activeOperationID == operationID else { return }
-                self.depotProbeProgress = progress
-                self.mergeProgressText = "正在核验子仓（\(progress.completed)/\(progress.total)）· 可用 \(progress.healthyCount) · 失效 \(progress.deadCount)"
                 if let latest = progress.latestResult {
                     self.depotHealthByUrl[latest.depotUrl] = latest
                     self.refreshVisibleDepotRow(forUrl: latest.depotUrl)
+                }
+                if progress.completed >= (self.depotProbeProgress?.completed ?? 0) {
+                    self.depotProbeProgress = progress
+                    self.mergeProgressText = "正在核验子仓（\(progress.completed)/\(progress.total)）· 可用 \(progress.healthyCount) · 失效 \(progress.deadCount)"
                 }
                 self.updateSummaryProgressRowInPlace()
             }
