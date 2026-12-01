@@ -1318,7 +1318,8 @@ final class PlayerChrome {
         touchTarget.setTag("tv-player-touch-target");
         touchTarget.setFocusable(false);
         touchTarget.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        playbackLayer.addView(touchTarget, new FrameLayout.LayoutParams(-1, -1));
+        playbackLayer.addView(touchTarget, playbackLayer.indexOfChild(overlay),
+                new FrameLayout.LayoutParams(-1, -1));
         touchTarget.setOnClickListener(v -> {
             if (a.miniMode) {
                 a.expandPlayback();
