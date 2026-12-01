@@ -548,7 +548,7 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
 
     func testPythonSourceHostNetdiskSandboxFingerprintSkipsRedundantWrites() async throws {
         let storage = makeIsolatedStorage(name: "py_sandbox_fp")
-        try storage.setNetdiskCredential("v8_quark_cookie_alpha", for: "quark")
+        try storage.setNetdiskCredential("__pus=v8_quark_pus_alpha; __puus=v8_quark_puus_alpha", for: "quark")
 
         let host = PythonSourceHost()
         await host.syncNetdiskSandboxFiles(from: storage)
@@ -573,10 +573,10 @@ final class V8SourceManagerCascadingVaultAndSpeedTests: XCTestCase {
         )
 
         // Mutate credentials -> MUST rewrite sandbox file
-        try storage.setNetdiskCredential("v8_quark_cookie_beta", for: "quark")
+        try storage.setNetdiskCredential("__pus=v8_quark_pus_beta; __puus=v8_quark_puus_beta", for: "quark")
         await host.syncNetdiskSandboxFiles(from: storage)
         let updatedText = try String(contentsOf: tokenFile, encoding: .utf8)
-        XCTAssertTrue(updatedText.contains("v8_quark_cookie_beta"))
+        XCTAssertTrue(updatedText.contains("v8_quark_pus_beta"))
     }
 
     // MARK: - 5. Bing Domestic CDN turl Extraction, 680px Downsampling, Dual-Key Alias & TMDB Shared /images
