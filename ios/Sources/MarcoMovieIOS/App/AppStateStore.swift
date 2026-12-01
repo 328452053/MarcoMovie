@@ -1191,6 +1191,10 @@ public final class AppStateStore {
             return min(max(0, initialEpisodeIndex), max(0, safeLines[safeLineIdx].episodes.count - 1))
         }()
 
+        let inheritedLiveChannels = isLive ? (sharedSession?.currentContext.liveFlatChannels ?? []) : []
+        let inheritedLiveChannelIndex = isLive ? (sharedSession?.currentContext.liveChannelIndex ?? 0) : 0
+        let inheritedLiveEpgUrls = isLive ? (sharedSession?.currentContext.liveEpgUrls ?? []) : []
+
         let context = CinemaPlayerLaunchContext(
             video: video,
             site: site,
@@ -1204,6 +1208,9 @@ public final class AppStateStore {
             directStreamURL: nil,
             directHeaders: [:],
             demoPreviewMode: effectiveDemo,
+            liveFlatChannels: inheritedLiveChannels,
+            liveChannelIndex: inheritedLiveChannelIndex,
+            liveEpgUrls: inheritedLiveEpgUrls,
             initialPresentationMode: initialPresentationMode
         )
 

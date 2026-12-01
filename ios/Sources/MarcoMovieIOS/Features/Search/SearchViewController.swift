@@ -1416,7 +1416,13 @@ public final class SearchViewController: UIViewController,
             self.applySnapshot()
         }
         pendingHitFlushWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+    }
+
+    private enum SiteSearchOutcome: Sendable {
+        case success(site: CmsSite, videos: [CmsVideo])
+        case verificationRequired(site: CmsSite, message: String)
+        case failed(site: CmsSite)
     }
 
     nonisolated private static func withSiteSearchTimeout<T: Sendable>(
@@ -1437,6 +1443,65 @@ public final class SearchViewController: UIViewController,
                 throw MarcoError.networkFailure("单源搜索超时")
             }
             return first
+        }
+    }
+
+    nonisolated private static func runSiteSearchLane(
+        sites: [CmsSite],
+        keyword: String,
+        maxConcurrency: Int,
+        perSiteTimeoutSeconds: TimeInterval,
+        cmsClient: CmsClient,
+        storage: IOSStorageManager,
+        onOutcome: @escaping @Sendable (SiteSearchOutcome) async -> Void
+    ) async {
+        guard !sites.isEmpty else { return }
+        let workerLimit = max(1, min(maxConcurrency, sites.count))
+        await withTaskGroup(of: SiteSearchOutcome.self) { group in
+            var nextIdx = 0
+
+            func enqueueOne() {
+                guard nextIdx < sites.count, !Task.isCancelled else { return }
+                let site = sites[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    let startedAt = Date()
+                    do {
+                        let found = try await Self.withSiteSearchTimeout(seconds: perSiteTimeoutSeconds) {
+                            try await cmsClient.search(site: site, keyword: keyword, page: 1, storage: storage)
+                        }
+                        return .success(site: site, videos: found)
+                    } catch let verifyErr as SourceVerificationError {
+                        return .verificationRequired(
+                            site: site,
+                            message: verifyErr.errorDescription ?? "需要人工验证"
+                        )
+                    } catch {
+                        if !Task.isCancelled,
+                           let marcoErr = error as? MarcoError,
+                           marcoErr == .networkFailure("单源搜索超时")
+                        {
+                            let elapsedMs = max(0.0, Date().timeIntervalSince(startedAt) * 1000.0)
+                            cmsClient.latencyTracker.record(siteKey: site.key, latencyMs: elapsedMs, succeeded: false)
+                        }
+                        return .failed(site: site)
+                    }
+                }
+            }
+
+            for _ in 0..<workerLimit {
+                enqueueOne()
+            }
+
+            for await outcome in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                // Refill the worker pool before marshaling UI updates to the main thread.
+                enqueueOne()
+                await onOutcome(outcome)
+            }
         }
     }
 
@@ -1544,83 +1609,71 @@ public final class SearchViewController: UIViewController,
 
         let cmsClient = store.cmsClient
         let storage = store.storage
+        let fastLaneSites = targetSites.filter { CmsClient.isFastLaneSite($0) }
+        let deepWaterSites = targetSites.filter { !CmsClient.isFastLaneSite($0) }
+        let fastLaneConcurrency = 8
+        let fastLaneTimeoutSeconds: TimeInterval = 2.2
+        let deepWaterConcurrency = 4
+        let deepWaterTimeoutSeconds: TimeInterval = 3.2
 
-        enum SiteSearchOutcome: Sendable {
-            case success(site: CmsSite, videos: [CmsVideo])
-            case verificationRequired(site: CmsSite, message: String)
-            case failed(site: CmsSite)
+        let handleOutcome: @Sendable (SiteSearchOutcome) async -> Void = { [weak self] outcome in
+            await MainActor.run { [weak self] in
+                guard let self = self, self.searchEpoch == expectedEpoch else { return }
+                self.completedSitesCount += 1
+                switch outcome {
+                case .success(let site, let videos):
+                    if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                        break
+                    }
+                    if !videos.isEmpty {
+                        let wasEmpty = self.rawHits.isEmpty
+                        for v in videos {
+                            self.rawHits.append((site: site, video: v))
+                        }
+                        self.scheduleDebouncedSearchRefresh(immediate: wasEmpty)
+                    }
+                case .verificationRequired(let site, let message):
+                    if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
+                        break
+                    }
+                    self.pendingVerifications[site.key] = VerificationNotice(site: site, message: message)
+                    self.rebuildVerificationBanner()
+                case .failed:
+                    break
+                }
+                self.updateProgressPill()
+            }
         }
 
         searchTask = Task { [weak self] in
-            await withTaskGroup(of: SiteSearchOutcome.self) { group in
-                var nextIdx = 0
-                let maxConcurrency = 8
-                let perSiteTimeoutSeconds: TimeInterval = 6.0
-
-                func enqueueOne() {
-                    guard nextIdx < targetSites.count else { return }
-                    let site = targetSites[nextIdx]
-                    nextIdx += 1
-                    group.addTask {
-                        let startedAt = Date()
-                        do {
-                            let found = try await Self.withSiteSearchTimeout(seconds: perSiteTimeoutSeconds) {
-                                try await cmsClient.search(site: site, keyword: trimmed, page: 1, storage: storage)
-                            }
-                            return .success(site: site, videos: found)
-                        } catch let verifyErr as SourceVerificationError {
-                            return .verificationRequired(
-                                site: site,
-                                message: verifyErr.errorDescription ?? "需要人工验证"
-                            )
-                        } catch {
-                            if !Task.isCancelled,
-                               let marcoErr = error as? MarcoError,
-                               marcoErr == .networkFailure("单源搜索超时")
-                            {
-                                let elapsedMs = max(0.0, Date().timeIntervalSince(startedAt) * 1000.0)
-                                cmsClient.latencyTracker.record(siteKey: site.key, latencyMs: elapsedMs, succeeded: false)
-                            }
-                            return .failed(site: site)
-                        }
+            await withTaskGroup(of: Void.self) { parentGroup in
+                if !fastLaneSites.isEmpty {
+                    parentGroup.addTask {
+                        await Self.runSiteSearchLane(
+                            sites: fastLaneSites,
+                            keyword: trimmed,
+                            maxConcurrency: fastLaneConcurrency,
+                            perSiteTimeoutSeconds: fastLaneTimeoutSeconds,
+                            cmsClient: cmsClient,
+                            storage: storage,
+                            onOutcome: handleOutcome
+                        )
                     }
                 }
-
-                for _ in 0..<min(maxConcurrency, targetSites.count) {
-                    enqueueOne()
-                }
-
-                for await outcome in group {
-                    if Task.isCancelled { break }
-                    // Refill the worker pool before marshaling UI updates to the main thread.
-                    enqueueOne()
-                    await MainActor.run { [weak self] in
-                        guard let self = self, self.searchEpoch == expectedEpoch else { return }
-                        self.completedSitesCount += 1
-                        switch outcome {
-                        case .success(let site, let videos):
-                            if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
-                                break
-                            }
-                            if !videos.isEmpty {
-                                let wasEmpty = self.rawHits.isEmpty
-                                for v in videos {
-                                    self.rawHits.append((site: site, video: v))
-                                }
-                                self.scheduleDebouncedSearchRefresh(immediate: wasEmpty)
-                            }
-                        case .verificationRequired(let site, let message):
-                            if !self.store.isPrivacySpaceUnlocked && site.isEffectivelyPrivate {
-                                break
-                            }
-                            self.pendingVerifications[site.key] = VerificationNotice(site: site, message: message)
-                            self.rebuildVerificationBanner()
-                        case .failed:
-                            break
-                        }
-                        self.updateProgressPill()
+                if !deepWaterSites.isEmpty {
+                    parentGroup.addTask {
+                        await Self.runSiteSearchLane(
+                            sites: deepWaterSites,
+                            keyword: trimmed,
+                            maxConcurrency: deepWaterConcurrency,
+                            perSiteTimeoutSeconds: deepWaterTimeoutSeconds,
+                            cmsClient: cmsClient,
+                            storage: storage,
+                            onOutcome: handleOutcome
+                        )
                     }
                 }
+                await parentGroup.waitForAll()
             }
 
             await MainActor.run { [weak self] in

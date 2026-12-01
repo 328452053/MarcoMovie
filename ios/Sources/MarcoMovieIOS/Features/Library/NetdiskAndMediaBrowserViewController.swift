@@ -266,7 +266,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     UISearchBarDelegate {
 
     public enum Mode {
-        case personalNetdisk(provider: NetdiskProvider, folderId: String, driveId: String, title: String)
+        case personalNetdisk(provider: NetdiskProvider, folderId: String, driveId: String? = nil, title: String)
         case mediaLibrary(site: CmsSite, categoryId: String?, title: String)
     }
 
@@ -277,13 +277,18 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     }
 
     private static let gridLayoutDefaultsKey = "marco_ios_media_browser_grid_mode"
+    private static let posterServerGridDefaultsKey = "marco_ios_media_server_grid_mode"
 
     private let mode: Mode
     private let browserTitle: String
 
     private var cloudFiles: [PersonalCloudFile] = []
     private var libraryCategories: [CmsCategory] = []
+    private var serverViewChips: [CmsCategory] = []
+    private var selectedServerCategoryId: String?
     private var libraryVideos: [CmsVideo] = []
+    private var serverSearchVideos: [CmsVideo] = []
+    private var isServerSearchActive: Bool = false
     private var filterQuery: String = ""
     private var isGridLayout: Bool = false
 
@@ -294,24 +299,49 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     private var activeDriveId: String = ""
     private var activePaginationCategoryId: String?
     private var loadTask: Task<Void, Never>?
+    private var serverSearchTask: Task<Void, Never>?
 
     private let breadcrumbScroll = UIScrollView()
     private let breadcrumbStack = UIStackView()
     private let searchBar = UISearchBar()
+    private let categoryChipScroll = UIScrollView()
+    private let categoryChipStack = UIStackView()
+    private var categoryChipHeightConstraint: NSLayoutConstraint?
     private var collectionView: UICollectionView!
     private let refreshControl = UIRefreshControl()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let loadMoreBar = UIButton(type: .system)
     private var loadMoreHeightConstraint: NSLayoutConstraint?
 
+    private var mediaLibrarySite: CmsSite? {
+        if case .mediaLibrary(let site, _, _) = mode {
+            return site
+        }
+        return nil
+    }
+
+    private var isPosterMediaServer: Bool {
+        guard let site = mediaLibrarySite else { return false }
+        return site.api.hasPrefix(ExternalMediaLibraryDispatcher.embyPrefix)
+            || site.api.hasPrefix(ExternalMediaLibraryDispatcher.jellyfinPrefix)
+            || site.api.hasPrefix(ExternalMediaLibraryDispatcher.plexPrefix)
+    }
+
+    private var isPlexMediaServer: Bool {
+        guard let site = mediaLibrarySite else { return false }
+        return site.api.hasPrefix(ExternalMediaLibraryDispatcher.plexPrefix)
+    }
+
     public init(mode: Mode) {
         self.mode = mode
         switch mode {
         case .personalNetdisk(_, _, let driveId, let title):
-            self.activeDriveId = driveId
+            self.activeDriveId = driveId ?? ""
             self.browserTitle = title
         case .mediaLibrary(_, let categoryId, let title):
-            self.activePaginationCategoryId = categoryId
+            let cleanCat = categoryId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.activePaginationCategoryId = (cleanCat?.isEmpty == false) ? cleanCat : nil
+            self.selectedServerCategoryId = self.activePaginationCategoryId
             self.browserTitle = title
         }
         super.init(nibName: nil, bundle: nil)
@@ -325,6 +355,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     deinit {
         loadTask?.cancel()
+        serverSearchTask?.cancel()
     }
 
     // MARK: - Lifecycle
@@ -333,11 +364,21 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         navigationItem.largeTitleDisplayMode = .never
-        isGridLayout = UserDefaults.standard.bool(forKey: Self.gridLayoutDefaultsKey)
+
+        if isPosterMediaServer {
+            if UserDefaults.standard.object(forKey: Self.posterServerGridDefaultsKey) == nil {
+                isGridLayout = true
+            } else {
+                isGridLayout = UserDefaults.standard.bool(forKey: Self.posterServerGridDefaultsKey)
+            }
+        } else {
+            isGridLayout = UserDefaults.standard.bool(forKey: Self.gridLayoutDefaultsKey)
+        }
 
         rebuildNavBarItems()
         setupBreadcrumbBar()
         setupSearchBar()
+        setupCategoryChipBar()
         setupCollectionView()
         setupLoadMoreFooterBar()
         loadContents()
@@ -365,7 +406,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             target: self,
             action: #selector(toggleLayoutTapped)
         )
-        toggleItem.accessibilityLabel = isGridLayout ? "切换为列表视图" : "切换为网格视图"
+        toggleItem.accessibilityLabel = isGridLayout ? "切换为列表视图" : "切换为海报网格"
         let spinnerItem = UIBarButtonItem(customView: spinner)
         navigationItem.rightBarButtonItems = [toggleItem, spinnerItem]
     }
@@ -373,7 +414,8 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     @objc private func toggleLayoutTapped() {
         MarcoHaptics.selection()
         isGridLayout.toggle()
-        UserDefaults.standard.set(isGridLayout, forKey: Self.gridLayoutDefaultsKey)
+        let key = isPosterMediaServer ? Self.posterServerGridDefaultsKey : Self.gridLayoutDefaultsKey
+        UserDefaults.standard.set(isGridLayout, forKey: key)
         rebuildNavBarItems()
         collectionView.collectionViewLayout.invalidateLayout()
         collectionView.reloadData()
@@ -461,7 +503,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     private func setupSearchBar() {
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         searchBar.searchBarStyle = .minimal
-        searchBar.placeholder = "筛选当前目录文件夹或视频名称"
+        searchBar.placeholder = isPosterMediaServer ? "搜索媒体库影片、剧集或动漫" : "筛选当前目录文件夹或视频名称"
         searchBar.delegate = self
         view.addSubview(searchBar)
 
@@ -473,6 +515,119 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         ])
     }
 
+    private func setupCategoryChipBar() {
+        categoryChipScroll.translatesAutoresizingMaskIntoConstraints = false
+        categoryChipScroll.showsHorizontalScrollIndicator = false
+        categoryChipScroll.isHidden = true
+        view.addSubview(categoryChipScroll)
+
+        categoryChipStack.translatesAutoresizingMaskIntoConstraints = false
+        categoryChipStack.axis = .horizontal
+        categoryChipStack.alignment = .center
+        categoryChipStack.spacing = 8
+        categoryChipScroll.addSubview(categoryChipStack)
+
+        let guide = view.safeAreaLayoutGuide
+        let heightC = categoryChipScroll.heightAnchor.constraint(equalToConstant: 0)
+        categoryChipHeightConstraint = heightC
+
+        NSLayoutConstraint.activate([
+            categoryChipScroll.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
+            categoryChipScroll.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            categoryChipScroll.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            heightC,
+
+            categoryChipStack.topAnchor.constraint(equalTo: categoryChipScroll.topAnchor),
+            categoryChipStack.bottomAnchor.constraint(equalTo: categoryChipScroll.bottomAnchor),
+            categoryChipStack.leadingAnchor.constraint(equalTo: categoryChipScroll.leadingAnchor, constant: 14),
+            categoryChipStack.trailingAnchor.constraint(equalTo: categoryChipScroll.trailingAnchor, constant: -14),
+            categoryChipStack.heightAnchor.constraint(equalTo: categoryChipScroll.heightAnchor),
+        ])
+    }
+
+    private func rebuildServerCategoryChips() {
+        for view in categoryChipStack.arrangedSubviews {
+            categoryChipStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        guard isPosterMediaServer, !serverViewChips.isEmpty else {
+            categoryChipScroll.isHidden = true
+            categoryChipHeightConstraint?.constant = 0
+            return
+        }
+
+        categoryChipScroll.isHidden = false
+        categoryChipHeightConstraint?.constant = 40
+
+        let activeId = selectedServerCategoryId ?? ""
+        for cat in serverViewChips {
+            let isSelected = (cat.id == activeId)
+            let chip = UIButton(type: .system)
+            chip.setTitle(cat.name, for: .normal)
+            chip.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .medium)
+            chip.setTitleColor(isSelected ? MarcoColors.primaryActionForeground : MarcoColors.primaryText, for: .normal)
+            chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
+            chip.applyContinuousCorners(15)
+            chip.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
+            chip.accessibilityIdentifier = "marco.media_browser.chip.\(cat.id.isEmpty ? "all" : cat.id)"
+            chip.addAction(UIAction { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.selectServerCategoryChip(cat)
+            }, for: .touchUpInside)
+            categoryChipStack.addArrangedSubview(chip)
+        }
+    }
+
+    private func selectServerCategoryChip(_ category: CmsCategory) {
+        guard case .mediaLibrary(let site, _, _) = mode else { return }
+        selectedServerCategoryId = category.id
+        activePaginationCategoryId = category.id
+        rebuildServerCategoryChips()
+
+        if !filterQuery.isEmpty {
+            filterQuery = ""
+            searchBar.text = ""
+            isServerSearchActive = false
+            serverSearchVideos = []
+            serverSearchTask?.cancel()
+        }
+
+        loadTask?.cancel()
+        isLoadingMore = false
+        currentPage = 1
+        hasMore = false
+        spinner.startAnimating()
+        collectionView.backgroundView = nil
+        updateLoadMoreFooter()
+        let store = AppStateStore.shared
+
+        loadTask = Task { [weak self] in
+            guard let self = self else { return }
+            defer {
+                self.spinner.stopAnimating()
+                self.refreshControl.endRefreshing()
+            }
+            do {
+                let listing = try await store.cmsClient.fetchCategory(
+                    site: site,
+                    categoryId: category.id,
+                    page: 1,
+                    storage: store.storage
+                )
+                guard !Task.isCancelled else { return }
+                self.libraryVideos = listing.videos
+                self.currentPage = max(1, listing.page)
+                self.hasMore = listing.pageCount > self.currentPage && !listing.videos.isEmpty
+                self.reloadUI()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.showErrorBackground(error.localizedDescription)
+            }
+        }
+    }
+
     private func setupCollectionView() {
         let layout = UICollectionViewCompositionalLayout { [weak self] _, env in
             guard let self = self else { return nil }
@@ -480,7 +635,25 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let availW = max(env.container.effectiveContentSize.width - margin * 2, 280)
 
-            if self.isGridLayout {
+            if self.isGridLayout && self.isPosterMediaServer {
+                let cols = isRegular ? max(4, min(6, Int(availW / 162))) : 3
+                let spacing: CGFloat = isRegular ? 14 : 10
+                let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
+                let itemH = itemW * 1.5 + 58
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .absolute(itemH))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemH)),
+                    subitem: item,
+                    count: cols
+                )
+                group.interItemSpacing = .fixed(spacing)
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.interGroupSpacing = 16
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: margin, bottom: 24, trailing: margin)
+                return sec
+            } else if self.isGridLayout {
                 let cols = isRegular ? max(3, min(5, Int(availW / 172))) : 2
                 let spacing: CGFloat = 12
                 let itemW = (availW - spacing * CGFloat(cols - 1)) / CGFloat(cols)
@@ -519,6 +692,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         collectionView.keyboardDismissMode = .onDrag
         collectionView.dataSource = self
         collectionView.delegate = self
+        collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
         collectionView.register(MediaBrowserListCell.self, forCellWithReuseIdentifier: MediaBrowserListCell.reuseIdentifier)
         collectionView.register(MediaBrowserGridCell.self, forCellWithReuseIdentifier: MediaBrowserGridCell.reuseIdentifier)
 
@@ -527,7 +701,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         view.addSubview(collectionView)
 
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
+            collectionView.topAnchor.constraint(equalTo: categoryChipScroll.bottomAnchor, constant: 2),
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
@@ -562,6 +736,15 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
             let base = q.isEmpty ? cloudFiles : cloudFiles.filter { $0.name.lowercased().contains(q) }
             return base.map { .cloudFile($0) }
         case .mediaLibrary:
+            if isPosterMediaServer {
+                if !q.isEmpty {
+                    let pool = isServerSearchActive ? serverSearchVideos : libraryVideos.filter {
+                        $0.title.lowercased().contains(q) || $0.remarks.lowercased().contains(q)
+                    }
+                    return pool.map { .mediaVideo($0) }
+                }
+                return libraryVideos.map { .mediaVideo($0) }
+            }
             let cats = q.isEmpty ? libraryCategories : libraryCategories.filter { $0.name.lowercased().contains(q) }
             let vids = q.isEmpty ? libraryVideos : libraryVideos.filter {
                 $0.title.lowercased().contains(q) || $0.remarks.lowercased().contains(q)
@@ -572,6 +755,9 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     @objc private func loadContents() {
         loadTask?.cancel()
+        serverSearchTask?.cancel()
+        isServerSearchActive = false
+        serverSearchVideos = []
         isLoadingMore = false
         currentPage = 1
         hasMore = false
@@ -595,7 +781,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                         folderId: folderId,
                         page: 1,
                         marker: "",
-                        driveId: driveId
+                        driveId: driveId ?? ""
                     )
                     guard !Task.isCancelled else { return }
                     self.cloudFiles = page.items
@@ -605,11 +791,12 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                     if !page.driveId.isEmpty { self.activeDriveId = page.driveId }
                     self.reloadUI()
 
-                case .mediaLibrary(let site, let categoryId, _):
-                    if let catId = categoryId {
+                case .mediaLibrary(let site, let rawCategoryId, _):
+                    let trimmedCat = rawCategoryId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !trimmedCat.isEmpty {
                         let listing = try await store.cmsClient.fetchCategory(
                             site: site,
-                            categoryId: catId,
+                            categoryId: trimmedCat,
                             page: 1,
                             storage: store.storage
                         )
@@ -617,32 +804,50 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                         self.libraryCategories = []
                         self.libraryVideos = listing.videos
                         self.currentPage = max(1, listing.page)
-                        self.activePaginationCategoryId = catId
+                        self.activePaginationCategoryId = trimmedCat
+                        self.selectedServerCategoryId = trimmedCat
                         self.hasMore = listing.pageCount > self.currentPage && !listing.videos.isEmpty
                     } else {
                         let home = try await store.cmsClient.fetchHome(site: site, storage: store.storage)
                         guard !Task.isCancelled else { return }
-                        self.libraryCategories = home.categories
+                        if self.isPosterMediaServer {
+                            var chips: [CmsCategory] = []
+                            if !self.isPlexMediaServer && !home.categories.contains(where: { $0.id.isEmpty }) {
+                                chips.append(CmsCategory(id: "", name: "全部"))
+                            }
+                            chips.append(contentsOf: home.categories)
+                            self.serverViewChips = chips
+                            self.libraryCategories = []
+                            self.selectedServerCategoryId = home.categories.first?.id ?? ""
+                            self.activePaginationCategoryId = self.selectedServerCategoryId
+                            self.rebuildServerCategoryChips()
+                        } else {
+                            self.libraryCategories = home.categories
+                            self.activePaginationCategoryId = home.categories.first?.id
+                        }
                         self.libraryVideos = home.listing.videos
                         self.currentPage = max(1, home.listing.page)
-                        self.activePaginationCategoryId = home.categories.first?.id
                         self.hasMore = home.listing.pageCount > self.currentPage && !home.listing.videos.isEmpty && self.activePaginationCategoryId != nil
                     }
                     self.reloadUI()
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                let label = UILabel()
-                label.text = error.localizedDescription
-                label.font = MarcoTypography.body
-                label.textColor = MarcoColors.secondaryText
-                label.textAlignment = .center
-                label.numberOfLines = 0
-                self.collectionView.backgroundView = label
-                self.hasMore = false
-                self.updateLoadMoreFooter()
+                self.showErrorBackground(error.localizedDescription)
             }
         }
+    }
+
+    private func showErrorBackground(_ message: String) {
+        let label = UILabel()
+        label.text = message
+        label.font = MarcoTypography.body
+        label.textColor = MarcoColors.secondaryText
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        collectionView.backgroundView = label
+        hasMore = false
+        updateLoadMoreFooter()
     }
 
     @objc private func loadMoreTapped() {
@@ -684,9 +889,19 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                     self.reloadUI()
 
                 case .mediaLibrary(let site, _, _):
-                    guard let catId = self.activePaginationCategoryId else {
-                        self.hasMore = false
-                        return
+                    let catId: String
+                    if self.isPosterMediaServer {
+                        catId = self.selectedServerCategoryId ?? self.activePaginationCategoryId ?? ""
+                        if self.isPlexMediaServer && catId.isEmpty {
+                            self.hasMore = false
+                            return
+                        }
+                    } else {
+                        guard let nonEmpty = self.activePaginationCategoryId else {
+                            self.hasMore = false
+                            return
+                        }
+                        catId = nonEmpty
                     }
                     let listing = try await store.cmsClient.fetchCategory(
                         site: site,
@@ -704,6 +919,44 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 }
             } catch {
                 // Keep previously loaded items visible; user can tap "加载更多" to retry.
+            }
+        }
+    }
+
+    private func triggerServerSearch(keyword: String, immediate: Bool) {
+        guard isPosterMediaServer, case .mediaLibrary(let site, _, _) = mode else { return }
+        serverSearchTask?.cancel()
+
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            isServerSearchActive = false
+            serverSearchVideos = []
+            reloadUI()
+            return
+        }
+
+        let store = AppStateStore.shared
+        serverSearchTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            guard !Task.isCancelled, let self = self else { return }
+            self.spinner.startAnimating()
+            defer { self.spinner.stopAnimating() }
+            do {
+                let hits = try await store.cmsClient.search(
+                    site: site,
+                    keyword: trimmed,
+                    page: 1,
+                    storage: store.storage
+                )
+                guard !Task.isCancelled, self.filterQuery == trimmed else { return }
+                self.serverSearchVideos = hits
+                self.isServerSearchActive = true
+                self.reloadUI()
+            } catch {
+                guard !Task.isCancelled else { return }
+                // Fall back silently to already-loaded local filtering if server search fails.
             }
         }
     }
@@ -729,7 +982,7 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
     private func updateEmptyBackgroundIfNeeded() {
         if filteredEntries.isEmpty {
             let label = UILabel()
-            label.text = filterQuery.isEmpty ? "当前目录暂无可显示的媒体文件" : "未找到匹配「\(filterQuery)」的目录或文件"
+            label.text = filterQuery.isEmpty ? "当前目录暂无可显示的媒体文件" : "未找到匹配「\(filterQuery)」的目录或影片"
             label.font = MarcoTypography.body
             label.textColor = MarcoColors.secondaryText
             label.textAlignment = .center
@@ -744,11 +997,27 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         filterQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        reloadUI()
+        if isPosterMediaServer {
+            if filterQuery.isEmpty {
+                serverSearchTask?.cancel()
+                isServerSearchActive = false
+                serverSearchVideos = []
+                reloadUI()
+            } else {
+                isServerSearchActive = false
+                reloadUI()
+                triggerServerSearch(keyword: filterQuery, immediate: false)
+            }
+        } else {
+            reloadUI()
+        }
     }
 
     public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         searchBar.resignFirstResponder()
+        if isPosterMediaServer && !filterQuery.isEmpty {
+            triggerServerSearch(keyword: filterQuery, immediate: true)
+        }
     }
 
     // MARK: - UICollectionViewDataSource & Delegate
@@ -759,6 +1028,33 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
 
     public func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let entry = filteredEntries[indexPath.item]
+
+        if isGridLayout && isPosterMediaServer, case .mediaVideo(let vid) = entry {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: PosterCardCell.reuseIdentifier,
+                for: indexPath
+            ) as! PosterCardCell
+            let subtitleParts = [vid.year, vid.remarks]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let ratingText: String? = {
+                guard let score = vid.doubanScore, score > 0 else { return nil }
+                return String(format: "%.1f", score)
+            }()
+            cell.configure(with: PosterCardModel(
+                id: vid.id,
+                title: vid.title,
+                subtitle: subtitleParts.isEmpty ? nil : subtitleParts.joined(separator: " · "),
+                badge: vid.remarks.isEmpty ? nil : vid.remarks,
+                rating: ratingText,
+                posterURL: vid.poster,
+                headers: mediaLibrarySite?.headers ?? [:],
+                isPrivate: false,
+                year: vid.year.isEmpty ? nil : vid.year
+            ))
+            return cell
+        }
+
         let title: String
         let subtitle: String
         let symbol: String
@@ -814,10 +1110,11 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
         case .cloudFile(let file):
             guard case .personalNetdisk(let provider, _, _, _) = mode else { return }
             if file.isDir {
+                let nextFolderId = (file.provider == .baidu && !file.path.isEmpty) ? file.path : file.id
                 let next = NetdiskAndMediaBrowserViewController(
                     mode: .personalNetdisk(
                         provider: provider,
-                        folderId: file.id,
+                        folderId: nextFolderId,
                         driveId: file.driveId.isEmpty ? activeDriveId : file.driveId,
                         title: file.name
                     )
@@ -868,7 +1165,11 @@ public final class NetdiskAndMediaBrowserViewController: UIViewController,
                 navigationController?.pushViewController(next, animated: true)
             } else {
                 let detail = VideoDetailViewController(store: store, site: site, video: vid, autoResumeHistory: nil)
-                navigationController?.pushViewController(detail, animated: true)
+                if let posterCell = collectionView.cellForItem(at: indexPath) as? PosterCardCell {
+                    MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak posterCell] in posterCell?.zoomSourceView })
+                } else {
+                    navigationController?.pushViewController(detail, animated: true)
+                }
             }
         }
     }

@@ -1,13 +1,22 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Full-Bleed Cinema Detail, Cross-Site Aggregation, Two-Tier Source/Line Switcher,
-// Multi-Season Bar, Dual-Row Linked Episode Selector & Cast Strip
+// Marco Movie iOS — Stage 1 Full-Bleed Immersive Poster Detail Page, Unified 52pt Route Control Card,
+// < 2.0s Fast First-Paint & Stage 2 Split Mini-Player Handoff
 
 import MarcoIOSCore
 import UIKit
 
-// MARK: - Compact Episode Index Pill Cell (Row 1)
+// MARK: - Shared Detail Franchise Season Item
 
-private final class EpisodeIndexPillCell: UICollectionViewCell {
+internal struct DetailSiblingSeasonItem: Hashable, Sendable {
+    let seasonNumber: Int
+    let label: String
+    let site: CmsSite
+    let video: CmsVideo
+}
+
+// MARK: - Shared Compact Episode Index Pill Cell (Row 1)
+
+internal final class EpisodeIndexPillCell: UICollectionViewCell {
     static let reuseIdentifier = "EpisodeIndexPillCell"
 
     private let pillView = UIView()
@@ -73,9 +82,9 @@ private final class EpisodeIndexPillCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Rich 16:9 Episode Still Card Cell (Row 2, 220pt wide)
+// MARK: - Shared Rich 16:9 Episode Still Card Cell (Row 2, 220pt wide)
 
-private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
+internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInteractionDelegate {
     static let reuseIdentifier = "EpisodeStillCardCell"
 
     private let card = UIView()
@@ -372,9 +381,9 @@ private final class EpisodeStillCardCell: UICollectionViewCell, UIPointerInterac
     }
 }
 
-// MARK: - Offline Episode Download Picker Sheet
+// MARK: - Shared Offline Episode Download Picker Sheet
 
-private final class EpisodeDownloadPickerViewController: UITableViewController {
+internal final class EpisodeDownloadPickerViewController: UITableViewController {
     private let videoTitle: String
     private let lineName: String
     private let episodes: [CmsEpisode]
@@ -491,9 +500,9 @@ private final class EpisodeDownloadPickerViewController: UITableViewController {
     }
 }
 
-// MARK: - Compact Header Action Pill Button (Download / Favorite)
+// MARK: - Shared Compact Header Action Pill Button (Download / Favorite)
 
-private final class DetailCompactActionButton: UIButton, UIPointerInteractionDelegate {
+internal final class DetailCompactActionButton: UIButton, UIPointerInteractionDelegate {
     private var titleText: String
     private var symbolName: String
     private var isActiveHighlight: Bool = false
@@ -583,24 +592,24 @@ private final class DetailCompactActionButton: UIButton, UIPointerInteractionDel
     }
 }
 
-// MARK: - Mini-Player Circular Icon Control Button
+// MARK: - Stage 1 Floating Glass Capsule Action View
 
-private final class MiniStageIconButton: UIButton {
-    init(symbolName: String, pointSize: CGFloat = 13.5, diameter: CGFloat = 32) {
+private final class FloatingGlassActionCapsule: UIView, UIPointerInteractionDelegate {
+    private let glassSurface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let onTap: () -> Void
+
+    private var isActiveHighlight: Bool = false
+    private var isOverDarkBackdrop: Bool = true
+    private var currentSymbolName: String
+
+    init(title: String, symbolName: String, onTap: @escaping () -> Void) {
+        self.currentSymbolName = symbolName
+        self.onTap = onTap
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor.black.withAlphaComponent(0.46)
-        tintColor = .white
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = diameter * 0.5
-        layer.borderWidth = 0.6
-        layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        clipsToBounds = true
-        setSymbol(symbolName, pointSize: pointSize)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: diameter),
-            heightAnchor.constraint(equalToConstant: diameter),
-        ])
+        setup(title: title, symbolName: symbolName)
+        addInteraction(UIPointerInteraction(delegate: self))
     }
 
     @available(*, unavailable)
@@ -608,47 +617,122 @@ private final class MiniStageIconButton: UIButton {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func setSymbol(_ name: String, pointSize: CGFloat = 13.5) {
-        let img = MarcoSymbols.image(name, pointSize: pointSize, weight: .semibold)
-        setImage(img, for: .normal)
+    private func setup(title: String, symbolName: String) {
+        translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = .clear
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = title
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        glassSurface.translatesAutoresizingMaskIntoConstraints = false
+        glassSurface.overrideUserInterfaceStyle = .dark
+        addSubview(glassSurface)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.isUserInteractionEnabled = false
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = title
+        titleLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byClipping
+        titleLabel.isUserInteractionEnabled = false
+
+        let row = UIStackView(arrangedSubviews: [iconView, titleLabel])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 5
+        row.isUserInteractionEnabled = false
+        glassSurface.contentView.addSubview(row)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
+        addGestureRecognizer(tap)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 40),
+
+            glassSurface.topAnchor.constraint(equalTo: topAnchor),
+            glassSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            iconView.widthAnchor.constraint(equalToConstant: 15),
+            iconView.heightAnchor.constraint(equalToConstant: 15),
+
+            row.centerYAnchor.constraint(equalTo: glassSurface.contentView.centerYAnchor),
+            row.leadingAnchor.constraint(equalTo: glassSurface.contentView.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: glassSurface.contentView.trailingAnchor, constant: -12),
+        ])
+
+        setContent(title: title, symbolName: symbolName, active: false)
     }
 
-    override var isHighlighted: Bool {
-        didSet {
-            alpha = isHighlighted ? 0.68 : 1.0
-        }
+    func setContent(title: String, symbolName: String, active: Bool) {
+        currentSymbolName = symbolName
+        isActiveHighlight = active
+        titleLabel.text = title
+        accessibilityLabel = title
+        applyVisualStyle()
+    }
+
+    func setOverDarkBackdrop(_ overDark: Bool) {
+        guard isOverDarkBackdrop != overDark else { return }
+        isOverDarkBackdrop = overDark
+        glassSurface.overrideUserInterfaceStyle = overDark ? .dark : .unspecified
+        applyVisualStyle()
+    }
+
+    private func applyVisualStyle() {
+        let activeColor = UIColor(red: 1.0, green: 0.271, blue: 0.349, alpha: 1.0)
+        let normalColor: UIColor = isOverDarkBackdrop ? .white : MarcoColors.primaryText
+        let iconTint = isActiveHighlight ? activeColor : normalColor
+        iconView.image = MarcoSymbols.image(currentSymbolName, pointSize: 13.5, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        iconView.tintColor = iconTint
+        titleLabel.textColor = isActiveHighlight && !isOverDarkBackdrop ? MarcoColors.destructive : normalColor
+    }
+
+    @objc private func handleTapped() {
+        onTap()
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(effect: .lift(UITargetedPreview(view: self)))
     }
 }
 
-// MARK: - Video Detail View Controller (V5 Split-Screen Mini-Player + Ordered Detail Sheet)
+// MARK: - Stage 1: Full-Bleed Immersive Poster Detail View Controller
 
-/// V5 native iOS / iPadOS split-screen cinema detail controller featuring:
-/// - Upper half live 16:9 mini-player (`miniPlayerStageContainer`) powered by `MarcoSharedPlaybackSession`
-///   with zero-black-screen handoff into `.portraitCinema` & `.landscapeCinema` fullscreen modes
-/// - Dynamic Island split-screen spring push/pop transition (`DynamicIslandSplitDetailTransitionAnimator`)
-/// - Lower scrollable detail sheet (`lowerDetailContainer`) with strict top-to-bottom order:
-///   1. Header info (title, meta, 4K/DV/Atmos badges, top-right Download + Favorite, expandable synopsis)
-///   2. Primary Play CTA (`"播放"` / `"继续播放"`) + matched source filename label directly below
-///   3. 演职员 (`castSectionView`)
-///   4. 多仓 / 换仓 (`multiDepotSection`)
-///   5. 换源 (`tier1Section`, streaming cross-site hits via `streamPlayableDetailAcrossSites`)
-///   6. 选线路 (`tier2Section`, 2-stage netdisk share expansion via `fetchDetailFastTwoStage`)
-///   7. 选集 (`episodesSection`, integrated multi-season bar + pagination + index pills + 16:9 stills)
+/// Stage 1 native iOS / iPadOS full-bleed immersive cinema detail controller:
+/// - Edge-to-edge full-bleed ultra-HD poster hero (`y = 0`, `77%` viewport height on iPhone portrait /
+///   `min(76%, 680pt)` on iPad & landscape) with hidden `UINavigationBar` and preserved left-edge pop gesture.
+/// - Bottom `34%` smoothstep 9-stop Alpha mask dissolving seamlessly into the poster-extracted dynamic
+///   full-screen cinema backdrop (`AmbientGlowView`), which smoothly fades back to `MarcoColors.canvasBackground`
+///   as the user scrolls down.
+/// - Floating Liquid Glass top controls pinned to top safe area: left `40×40` `<` back circle, right `下载` & `收藏` capsules.
+/// - Strictly centered lower-middle Hero Content Stack:
+///   1. `CinemaDepthTitleView` (single-plane clearlogo / white bold title)
+///   2. `MediaBadgeRowView` (`.center` aligned, `onDarkBackdrop: true`)
+///   3. Metadata line (`年代 · 国家/地区 · 类型`)
+///   4. 2-line centered synopsis (tap to expand/collapse, tight spacing)
+///   5. Compact centered primary CTA pill (`44pt`, `"播放"` / `"继续播放"`)
+///   6. Centered `12pt` matched source filename directly below CTA
+/// - Below Hero (tight vertical rhythm):
+///   1. `演职员` (`CastAvatarSectionView`, id `"cast"`)
+///   2. `一体化路由收纳栏` (`PlaybackRouteControlCardView`, id `"route"`, default collapsed `52pt`)
+///   3. `选集` (`episodesSection`, id `"episodes"`)
+/// - `< 2.0s` Fast First-Paint (`onFirstMatchedCard` + `1.5s` watchdog + `fetchDetailFastTwoStage(..., primaryLimit: 1, stage1TimeoutSeconds: 1.1)`).
+/// - Pushes Stage 2 (`SplitMiniPlayerViewController`) ONLY when user taps `播放`/`继续播放` or any episode pill/still card!
 public final class VideoDetailViewController: UIViewController,
     UICollectionViewDataSource,
     UICollectionViewDelegateFlowLayout,
     UIGestureRecognizerDelegate,
-    UIPointerInteractionDelegate,
-    MarcoAvPlayerEngineDelegate,
-    MarcoMpvMetalViewDelegate
+    UIPointerInteractionDelegate
 {
-    private struct SiblingSeasonItem: Hashable, Sendable {
-        let seasonNumber: Int
-        let label: String
-        let site: CmsSite
-        let video: CmsVideo
-    }
-
     // MARK: - Dependencies & State
 
     private let store: AppStateStore
@@ -659,9 +743,9 @@ public final class VideoDetailViewController: UIViewController,
     private let autoResumeHistory: WatchHistoryItem?
     private let onActorSearch: ((String) -> Void)?
 
-    private var sharedPlaybackSession: MarcoSharedPlaybackSession
-    private var hasExistingLiveSessionOnInit: Bool
-    private var isSessionHandedOffToFullscreen: Bool = false
+    /// Preserved only for rare legacy handoffs (`existingSharedSession != nil`), immediately forwarded to Stage 2.
+    private var pendingLegacySharedSession: MarcoSharedPlaybackSession?
+    private var hasHandedOffLegacySession: Bool = false
 
     private var sourceDetailCache: [String: CmsVideo] = [:]
     private var selectedLineIndex: Int = 0
@@ -669,7 +753,7 @@ public final class VideoDetailViewController: UIViewController,
     private var isSynopsisExpanded: Bool = false
     private var selectedInLineSeasonNumber: Int?
     private var inLineSeasons: [InLineSeason] = []
-    private var siblingSeasons: [SiblingSeasonItem] = []
+    private var siblingSeasons: [DetailSiblingSeasonItem] = []
 
     private var scrapedLineResult = LineEpisodeScrapeResult()
     private var orderedEpisodeIndices: [Int] = []
@@ -685,68 +769,67 @@ public final class VideoDetailViewController: UIViewController,
     private var isDiscoveringSources = false
     private var isResolvingCurated = false
     private var curatedResolutionFailed = false
+    private var isExpandingPlaceholder = false
+    private var hasReceivedFirstPlayableDetail = false
     private var isSwitchingDepot = false
     private var currentPrimaryPlayButtonTitle: String = "播放"
-    private var hasTriggeredInitialMiniAutoPlay = false
-
-    private var isMiniPlaying: Bool = false
-    private var isMiniMuted: Bool = false
-    private var miniControlsVisible: Bool = true
-    private var miniStatusText: String = "正在预解析片源…"
+    private var isHeroOverCinemaBackdrop: Bool = true
+    private var currentHeroStageHeight: CGFloat = 620.0
 
     private var detailTask: Task<Void, Never>?
+    private var firstPaintWatchdogTask: Task<Void, Never>?
     private var aggregationTask: Task<Void, Never>?
     private var metadataScrapeTask: Task<Void, Never>?
-    private var miniResolveTask: Task<Void, Never>?
     private var depotSwitchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
     private var artworkLoadGeneration: UInt64 = 0
     private var stateObserver: NSObjectProtocol?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
-    // MARK: - Public Split-Screen Structural Containers (Used by DynamicIslandSplitDetailTransitionAnimator)
+    // MARK: - Layer 0 Full-Screen Dynamic Backdrop & Scroll Hierarchy
 
-    public let miniPlayerStageContainer = UIView()
-    public let lowerDetailContainer = UIView()
-    internal let miniPlayerOverlayControlsView = UIView()
-
-    // MARK: - Upper Mini-Player Subviews
-
-    private let miniStageMediaArea = UIView()
-    private var miniStageHeightConstraint: NSLayoutConstraint?
-    private let miniPlayerVideoHostView = UIView()
-    private let miniStagePosterView = UIImageView()
-    private let miniTopScrimLayer = CAGradientLayer()
-    private let miniBottomScrimLayer = CAGradientLayer()
-    private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let floatingBackIconView = UIImageView()
-    private let miniLoadingSpinner = UIActivityIndicatorView(style: .medium)
-    private let miniBottomBarStack = UIStackView()
-    private let miniPlayToggleButton = MiniStageIconButton(symbolName: "play.fill")
-    private let miniMuteToggleButton = MiniStageIconButton(symbolName: "speaker.wave.2.fill")
-    private let miniStatusPillView = UIView()
-    private let miniStatusLabel = UILabel()
-    private let miniExpandPortraitButton = MiniStageIconButton(symbolName: "rectangle.portrait")
-    private let miniExpandLandscapeButton = MiniStageIconButton(symbolName: "arrow.up.left.and.arrow.down.right")
-
-    // MARK: - Lower Scrollable Detail Subviews
-
+    private let ambientGlowView = AmbientGlowView()
     private let scrollView = UIScrollView()
     private let mainStack = UIStackView()
 
-    // Section 1: Header Info
-    private let headerInfoSection = UIView()
-    private let titleLabel = UILabel()
-    private let heroMetaLabel = UILabel()
-    private let mediaBadgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
-    private let downloadButton = DetailCompactActionButton(title: "下载", symbolName: "arrow.down.circle")
-    private let favoriteButton = DetailCompactActionButton(title: "收藏", symbolName: "heart")
-    private let synopsisLabel = UILabel()
-    private let synopsisToggleButton = UIButton(type: .system)
+    // Floating Top Safe-Area Glass Controls (Left Back + Right Download & Favorite)
+    private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    private let floatingBackIconView = UIImageView()
+    private let topRightGlassContainer = MarcoGlassContainerView(spacing: 8)
+    private lazy var floatingDownloadGlass = FloatingGlassActionCapsule(
+        title: "下载",
+        symbolName: "arrow.down.circle"
+    ) { [weak self] in
+        self?.handleOpenDownloadPicker()
+    }
+    private lazy var floatingFavoriteGlass = FloatingGlassActionCapsule(
+        title: "收藏",
+        symbolName: "heart"
+    ) { [weak self] in
+        self?.handleToggleFavorite()
+    }
 
-    // Section 2: Primary Play CTA + Matched File Name
-    private let primaryPlaySection = UIView()
-    private let primaryPlayButton = MarcoPrimaryButton(title: "播放", symbolName: "play.fill", appearance: .adaptiveSolid)
+    // MARK: - Full-Bleed Hero Subviews
+
+    private let heroContainer = UIView()
+    private let heroArtworkContainer = UIView()
+    private var heroStageHeightConstraint: NSLayoutConstraint?
+    private let heroPosterImageView = UIImageView()
+    private let heroArtworkAlphaMaskLayer = CAGradientLayer()
+    private let heroTopVignetteLayer = CAGradientLayer()
+    private let heroReadabilityScrimLayer = CAGradientLayer()
+
+    private let heroContentStack = UIStackView()
+    private let depthTitleView = CinemaDepthTitleView()
+    private let mediaBadgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
+    private let heroMetaLabel = UILabel()
+    private let synopsisLabel = UILabel()
+    private let primaryPlayButton = MarcoPrimaryButton(
+        title: "播放",
+        symbolName: "play.fill",
+        appearance: .heroWhite,
+        isPill: true
+    )
     private let matchedFileNameLabel = UILabel()
 
     // Collapsible Status & Netdisk Notice Banners
@@ -761,32 +844,14 @@ public final class VideoDetailViewController: UIViewController,
     private let noticeLabel = UILabel()
     private let noticeActionButton = UIButton(type: .system)
 
-    // Section 3: Cast & Crew (演职员)
+    // Section 1: Cast & Crew (演职员)
     private let castSectionView = CastAvatarSectionView()
 
-    // Section 4: Multi-Depot Quick Switcher (多仓 / 换仓)
-    private let multiDepotSection = UIView()
-    private let multiDepotTitleLabel = UILabel()
-    private let multiDepotSpinner = UIActivityIndicatorView(style: .medium)
-    private let multiDepotManageButton = UIButton(type: .system)
-    private let multiDepotScroll = UIScrollView()
-    private let multiDepotStack = UIStackView()
+    // Section 2: Unified 52pt Route Control Card (一体化路由收纳栏)
+    private let routeControlCard = PlaybackRouteControlCardView()
+    private var routeCardWrapper: UIView?
 
-    // Section 5: Cross-Site Source Switcher (换源)
-    private let tier1Section = UIView()
-    private let tier1TitleLabel = UILabel()
-    private let tier1Spinner = UIActivityIndicatorView(style: .medium)
-    private let tier1Scroll = UIScrollView()
-    private let tier1Stack = UIStackView()
-
-    // Section 6: Playback Lines Switcher (选线路)
-    private let tier2Section = UIView()
-    private let tier2TitleLabel = UILabel()
-    private let tier2DriveSortButton = UIButton(type: .system)
-    private let tier2Scroll = UIScrollView()
-    private let tier2Stack = UIStackView()
-
-    // Section 7: Episodes Section (选集 — integrates multi-season bar + pagination + pills + 16:9 stills)
+    // Section 3: Episodes Section (选集)
     private let episodesSection = UIView()
     private let seasonSection = UIView()
     private let seasonScroll = UIScrollView()
@@ -797,10 +862,14 @@ public final class VideoDetailViewController: UIViewController,
     private let scrapeTriggerButton = UIButton(type: .system)
     private let paginationScroll = UIScrollView()
     private let paginationStack = UIStackView()
+    private let expandingEpisodesPlaceholderCard = UIView()
+    private let expandingEpisodesSpinner = UIActivityIndicatorView(style: .medium)
+    private let expandingEpisodesLabel = UILabel()
+    private var expandingPlaceholderWrapper: UIView?
     private var pillsCollectionView: UICollectionView!
     private var stillsCollectionView: UICollectionView!
 
-    // MARK: - Locked Public Init + Backward-Compatible Convenience Init
+    // MARK: - Backward-Compatible Public Init
 
     public init(
         store: AppStateStore = .shared,
@@ -816,6 +885,7 @@ public final class VideoDetailViewController: UIViewController,
         self.video = video
         self.autoResumeHistory = autoResumeHistory
         self.onActorSearch = onActorSearch
+        self.pendingLegacySharedSession = existingSharedSession
 
         let currentIdentity = WorkAggregationService.extractIdentity(from: video)
         let currentRef = WorkSourceRef(site: site, video: video, identity: currentIdentity)
@@ -827,31 +897,11 @@ public final class VideoDetailViewController: UIViewController,
         }
         self.aggregatedSources = mergedSources
         self.activeSourceId = currentRef.id
-
-        if let existing = existingSharedSession {
-            self.sharedPlaybackSession = existing
-            self.hasExistingLiveSessionOnInit = existing.isStreamLoaded
+        if !video.lines.isEmpty {
+            self.sourceDetailCache[currentRef.id] = video
+        }
+        if let existing = existingSharedSession, video.lines.indices.contains(existing.currentLineIndex) {
             self.selectedLineIndex = existing.currentLineIndex
-            self.isMiniPlaying = existing.isPlaying
-            self.isMiniMuted = existing.isMuted
-        } else {
-            let initialCtx = CinemaPlayerLaunchContext(
-                video: video,
-                site: site,
-                lines: video.lines,
-                initialLineIndex: 0,
-                initialEpisodeIndex: 0,
-                startPositionMs: Int64(max(0, autoResumeHistory?.resumePosition ?? 0)),
-                isLive: site.isLiveRoomSource,
-                isPrivate: site.isEffectivelyPrivate,
-                demoPreviewMode: store.isSimulatorDemoMode
-            )
-            self.sharedPlaybackSession = MarcoSharedPlaybackSession(
-                context: initialCtx,
-                headerProxy: store.headerProxy,
-                rangeProxy: store.rangeProxy
-            )
-            self.hasExistingLiveSessionOnInit = false
         }
 
         super.init(nibName: nil, bundle: nil)
@@ -883,33 +933,25 @@ public final class VideoDetailViewController: UIViewController,
 
     deinit {
         detailTask?.cancel()
+        firstPaintWatchdogTask?.cancel()
         aggregationTask?.cancel()
         metadataScrapeTask?.cancel()
-        miniResolveTask?.cancel()
         depotSwitchTask?.cancel()
         posterToken?.cancel()
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
         }
-        if !isSessionHandedOffToFullscreen {
-            let sessionToClose = sharedPlaybackSession
+        if let orphaned = pendingLegacySharedSession, !hasHandedOffLegacySession {
             Task { @MainActor in
-                sessionToClose.teardown()
+                orphaned.teardown()
             }
         }
     }
 
-    // MARK: - QA Inspection Accessors (Legacy + V5)
+    // MARK: - Testing Accessors (Stage 1)
 
-    public var synopsisToPrimaryActionGapForTesting: CGFloat {
-        view.layoutIfNeeded()
-        let anchorView: UIView = (!synopsisToggleButton.isHidden && synopsisToggleButton.bounds.height > 0)
-            ? synopsisToggleButton
-            : synopsisLabel
-        guard anchorView.superview != nil, primaryPlayButton.superview != nil else { return 0 }
-        let anchorRect = anchorView.convert(anchorView.bounds, to: view)
-        let playRect = primaryPlayButton.convert(primaryPlayButton.bounds, to: view)
-        return playRect.minY - anchorRect.maxY
+    public var heroUsesAlphaMaskForTesting: Bool {
+        heroPosterImageView.layer.mask is CAGradientLayer
     }
 
     public var isDetailNavigationBarHiddenForTesting: Bool {
@@ -918,6 +960,14 @@ public final class VideoDetailViewController: UIViewController,
 
     public var floatingBackButtonForTesting: UIView {
         floatingBackGlass
+    }
+
+    public var synopsisToPrimaryActionGapForTesting: CGFloat {
+        view.layoutIfNeeded()
+        guard synopsisLabel.superview != nil, primaryPlayButton.superview != nil else { return 0 }
+        let synRect = synopsisLabel.convert(synopsisLabel.bounds, to: view)
+        let playRect = primaryPlayButton.convert(primaryPlayButton.bounds, to: view)
+        return playRect.minY - synRect.maxY
     }
 
     public var loadedEpisodeStillCountForTesting: Int {
@@ -937,27 +987,6 @@ public final class VideoDetailViewController: UIViewController,
         return max(uniqueUrls.count, renderedVisibleCells)
     }
 
-    /// Preserved for compatibility with existing V4 simulator checks; V5 uses the crisp split-screen mini-player stage.
-    public var heroUsesAlphaMaskForTesting: Bool {
-        true
-    }
-
-    public var miniPlayerStageViewForTesting: UIView {
-        miniPlayerStageContainer
-    }
-
-    public var sharedPlaybackSessionIdentifierForTesting: ObjectIdentifier {
-        ObjectIdentifier(sharedPlaybackSession)
-    }
-
-    public var isMiniPlayerStageAttachedForTesting: Bool {
-        sharedPlaybackSession.stageContainerView.superview === miniPlayerVideoHostView
-    }
-
-    public var lowerDetailContainerForTesting: UIView {
-        lowerDetailContainer
-    }
-
     public var primaryPlayButtonTitleForTesting: String {
         currentPrimaryPlayButtonTitle
     }
@@ -967,11 +996,24 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     public var headerDownloadButtonForTesting: UIView {
-        downloadButton
+        floatingDownloadGlass
     }
 
     public var headerFavoriteButtonForTesting: UIView {
-        favoriteButton
+        floatingFavoriteGlass
+    }
+
+    public var heroHeightRatioForTesting: CGFloat {
+        view.layoutIfNeeded()
+        let viewportH = max(view.bounds.height, 1.0)
+        let heroH = heroArtworkContainer.bounds.height > 1.0
+            ? heroArtworkContainer.bounds.height
+            : currentHeroStageHeight
+        return heroH / viewportH
+    }
+
+    public var routeControlCardForTesting: PlaybackRouteControlCardView {
+        routeControlCard
     }
 
     public var orderedSectionMinYsForTesting: [(id: String, minY: CGFloat)] {
@@ -979,14 +1021,78 @@ public final class VideoDetailViewController: UIViewController,
         scrollView.layoutIfNeeded()
         let orderedPairs: [(String, UIView)] = [
             ("cast", castSectionView),
-            ("depot", multiDepotSection),
-            ("sources", tier1Section),
-            ("lines", tier2Section),
+            ("route", routeCardWrapper ?? routeControlCard),
             ("episodes", episodesSection),
         ]
         return orderedPairs.map { id, sectionView in
             let rect = sectionView.convert(sectionView.bounds, to: scrollView)
             return (id: id, minY: rect.minY)
+        }
+    }
+
+    // MARK: - Stage 1 -> Stage 2 Navigation Trigger
+
+    /// Pushes Stage 2 (`SplitMiniPlayerViewController`) onto `navigationController` using the
+    /// Dynamic Island split-screen transition (`DynamicIslandSplitDetailTransitionAnimator`).
+    public func enterStage2MiniPlayer(
+        episodeIndex: Int? = nil,
+        startPositionMs: Int64? = nil,
+        animated: Bool = true
+    ) {
+        MarcoHaptics.medium()
+
+        let handoffSession: MarcoSharedPlaybackSession?
+        if let legacy = pendingLegacySharedSession, !hasHandedOffLegacySession {
+            hasHandedOffLegacySession = true
+            pendingLegacySharedSession = nil
+            handoffSession = legacy
+        } else {
+            handoffSession = nil
+        }
+
+        if handoffSession == nil && (currentActiveLine == nil || currentActiveLine?.episodes.isEmpty == true) {
+            if isResolvingCurated || isExpandingPlaceholder {
+                showAlert(title: "正在展开片源", message: "正在获取可播放剧集，请稍候片刻或在路由栏切换「片源」。")
+            } else {
+                showAlert(title: "暂无可播放线路", message: "当前片源暂未返回有效剧集，可在路由栏切换「片源」或「仓库」。")
+            }
+            return
+        }
+
+        let targetEpIdx = episodeIndex ?? targetPlaybackEpisodeIndex()
+        let hist = matchingWatchHistory()
+        let resumeMs: Int64
+        if let explicitPos = startPositionMs {
+            resumeMs = max(0, explicitPos)
+        } else if let hist = hist, hist.index == targetEpIdx {
+            resumeMs = Int64(max(0, hist.resumePosition))
+        } else {
+            resumeMs = 0
+        }
+
+        let stage2VC = SplitMiniPlayerViewController(
+            store: store,
+            site: activeSite,
+            video: effectiveVideoForDisplay,
+            aggregatedSources: aggregatedSources,
+            selectedLineIndex: selectedLineIndex,
+            selectedEpisodeIndex: targetEpIdx,
+            startPositionMs: resumeMs,
+            episodeMetadataMap: episodeMetaByNumber,
+            existingSharedSession: handoffSession,
+            fallbackStillUrls: fallbackStillUrls,
+            onActorSearch: onActorSearch
+        )
+
+        if let nav = navigationController {
+            nav.pushViewController(stage2VC, animated: animated)
+        } else {
+            MarcoModalPresenter.present(
+                stage2VC,
+                from: self,
+                options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true),
+                animated: animated
+            )
         }
     }
 
@@ -1011,21 +1117,17 @@ public final class VideoDetailViewController: UIViewController,
         navigationItem.backButtonDisplayMode = .minimal
         isDescending = store.storage.preferences().episodesDescending
 
-        setupSplitScreenContainers()
-        setupMiniPlayerStageContent()
-        setupLowerScrollHierarchy()
-        setupHeaderInfoSection()
-        setupPrimaryPlaySection()
+        setupBackdropAndScrollHierarchy()
+        setupFullBleedHeroSection()
         setupStatusBanner()
         setupNoticeBanner()
         setupCastSection()
-        setupMultiDepotSection()
-        setupTier1SourceSwitcher()
-        setupTier2LineSwitcher()
-        setupDualRowEpisodesSection()
-        updateScrollInsetsForCurrentTraits()
+        setupRouteControlCardSection()
+        setupEpisodesSection()
+        setupFloatingTopGlassControls()
 
-        attachSharedSessionToMiniPlayer()
+        updateScrollInsetsForCurrentTraits()
+        updateAtmosphereInkForFadeProgress(0.0, forceUpdate: true)
 
         stateObserver = NotificationCenter.default.addObserver(
             forName: .marcoStateDidChange,
@@ -1033,9 +1135,10 @@ public final class VideoDetailViewController: UIViewController,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.rebuildMultiDepotPills()
-                self?.renderHeaderInfoSection()
-                self?.renderPrimaryPlaySection()
+                self?.refreshRouteControlCard()
+                self?.renderHeroContent()
+                self?.renderFloatingActions()
+                self?.updateNoticeBanner()
             }
         }
 
@@ -1054,10 +1157,10 @@ public final class VideoDetailViewController: UIViewController,
             }
             previousVC.navigationItem.backButtonDisplayMode = .minimal
         }
-        if !isSessionHandedOffToFullscreen {
-            attachSharedSessionToMiniPlayer()
-            refreshMiniPlayerOverlayUI()
-        }
+        // Sync watch history ("继续播放") and favorite state when popping back from Stage 2.
+        renderHeroContent()
+        renderFloatingActions()
+        refreshRouteControlCard()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -1074,6 +1177,11 @@ public final class VideoDetailViewController: UIViewController,
                 popGesture.isEnabled = nav.viewControllers.count > 1
             }
         }
+
+        // Seamless legacy handoff if initialized directly with a live shared playback session.
+        if pendingLegacySharedSession != nil && !hasHandedOffLegacySession {
+            enterStage2MiniPlayer(animated: false)
+        }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -1082,10 +1190,6 @@ public final class VideoDetailViewController: UIViewController,
            popGesture.delegate === self
         {
             popGesture.delegate = previousPopGestureDelegate
-        }
-        if (isMovingFromParent || isBeingDismissed) && !isSessionHandedOffToFullscreen {
-            miniResolveTask?.cancel()
-            sharedPlaybackSession.teardown()
         }
     }
 
@@ -1096,16 +1200,17 @@ public final class VideoDetailViewController: UIViewController,
         super.viewWillTransition(to: size, with: coordinator)
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
-            self.syncMiniStageHeightForCurrentBounds(targetSize: size)
+            self.syncHeroHeightForCurrentBounds(targetSize: size)
             self.updateScrollInsetsForCurrentTraits()
             self.view.layoutIfNeeded()
+            self.updateHeroArtworkGeometry()
         })
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        syncMiniStageHeightForCurrentBounds()
-        updateMiniScrimFrames()
+        syncHeroHeightForCurrentBounds()
+        updateHeroArtworkGeometry()
         updateScrollInsetsForCurrentTraits()
     }
 
@@ -1113,9 +1218,11 @@ public final class VideoDetailViewController: UIViewController,
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+            || previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
         {
-            syncMiniStageHeightForCurrentBounds()
+            syncHeroHeightForCurrentBounds()
             updateScrollInsetsForCurrentTraits()
+            updateAtmosphereInkForFadeProgress(ambientGlowView.currentBackdropFadeProgress, forceUpdate: true)
             view.setNeedsLayout()
         }
     }
@@ -1123,15 +1230,6 @@ public final class VideoDetailViewController: UIViewController,
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === navigationController?.interactivePopGestureRecognizer {
             return (navigationController?.viewControllers.count ?? 0) > 1
-        }
-        return true
-    }
-
-    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if let touchedView = touch.view {
-            if touchedView is UIControl || touchedView.isDescendant(of: floatingBackGlass) {
-                return false
-            }
         }
         return true
     }
@@ -1144,283 +1242,192 @@ public final class VideoDetailViewController: UIViewController,
         return UIPointerStyle(effect: .lift(UITargetedPreview(view: floatingBackGlass)))
     }
 
-    // MARK: - Split-Screen Geometry
+    // MARK: - Full-Bleed Hero Geometry & Smoothstep Alpha Mask
 
-    private func resolvedMiniStageHeight(for size: CGSize) -> CGFloat {
-        let w = size.width > 1 ? size.width : UIScreen.main.bounds.width
-        let h = size.height > 1 ? size.height : UIScreen.main.bounds.height
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            return max(220.0, min(round(w * 9.0 / 16.0), round(h * 0.40)))
+    private func resolvedHeroHeight(for size: CGSize) -> CGFloat {
+        let viewportH = size.height > 1 ? size.height : UIScreen.main.bounds.height
+        let viewportW = size.width > 1 ? size.width : UIScreen.main.bounds.width
+        let isPadOrLandscape = UIDevice.current.userInterfaceIdiom == .pad
+            || traitCollection.verticalSizeClass == .compact
+            || viewportW > viewportH
+        if isPadOrLandscape {
+            return min(round(viewportH * 0.76), 680.0)
         }
-        if traitCollection.verticalSizeClass == .compact {
-            return min(max(round(h * 0.42), 148.0), 184.0)
-        }
-        return min(max(round(w * 9.0 / 16.0), 208.0), 252.0)
+        return round(viewportH * 0.77)
     }
 
-    private func syncMiniStageHeightForCurrentBounds(targetSize: CGSize? = nil) {
+    private func syncHeroHeightForCurrentBounds(targetSize: CGSize? = nil) {
         let size = targetSize ?? view.bounds.size
-        let targetH = resolvedMiniStageHeight(for: size)
-        if let constraint = miniStageHeightConstraint, abs(constraint.constant - targetH) > 0.5 {
+        let targetH = resolvedHeroHeight(for: size)
+        currentHeroStageHeight = targetH
+        if let constraint = heroStageHeightConstraint, abs(constraint.constant - targetH) > 0.5 {
             constraint.constant = targetH
         }
     }
 
-    private func updateMiniScrimFrames() {
-        let bounds = miniPlayerOverlayControlsView.bounds
-        guard bounds.width > 1 && bounds.height > 1 else { return }
+    private func configureBottomSmoothstepAlphaMask() {
+        // Bottom 34% smoothstep Alpha mask: 9 smoothstep stops from alpha 1.0 at 0.66 down to alpha 0.0 at 1.0.
+        heroArtworkAlphaMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        heroArtworkAlphaMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+
+        var locations: [NSNumber] = [0.0]
+        var colors: [CGColor] = [UIColor.white.cgColor]
+
+        let startLoc: CGFloat = 0.66
+        let span: CGFloat = 0.34
+        let steps = 8 // 9 stops inclusive (i = 0...8)
+        for i in 0...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            let loc = startLoc + span * t
+            let smooth = t * t * (3.0 - 2.0 * t)
+            let alpha = max(0.0, min(1.0, 1.0 - smooth))
+            locations.append(NSNumber(value: Double(loc)))
+            colors.append(UIColor.white.withAlphaComponent(alpha).cgColor)
+        }
+
+        heroArtworkAlphaMaskLayer.locations = locations
+        heroArtworkAlphaMaskLayer.colors = colors
+        heroPosterImageView.layer.mask = heroArtworkAlphaMaskLayer
+    }
+
+    private func updateHeroArtworkGeometry() {
+        let width = heroContainer.bounds.width > 1 ? heroContainer.bounds.width : view.bounds.width
+        let baseHeight = max(currentHeroStageHeight, 1.0)
+        guard width > 1 else { return }
+
+        let offsetY = scrollView.contentOffset.y
+        let overscroll = max(0, -offsetY)
+        let stretchedHeight = baseHeight + overscroll
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        miniTopScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(76.0, bounds.height * 0.42))
-        let bottomH = min(84.0, bounds.height * 0.45)
-        miniBottomScrimLayer.frame = CGRect(x: 0, y: bounds.height - bottomH, width: bounds.width, height: bottomH)
+
+        heroArtworkContainer.frame = CGRect(x: 0, y: -overscroll, width: width, height: stretchedHeight)
+        let containerBounds = heroArtworkContainer.bounds
+
+        heroPosterImageView.transform = .identity
+        if overscroll > 0 {
+            heroPosterImageView.frame = containerBounds
+            let stretchScale = min(1.0 + (overscroll / baseHeight) * 0.38, 1.30)
+            heroPosterImageView.transform = CGAffineTransform(scaleX: stretchScale, y: stretchScale)
+        } else {
+            let parallaxShift = UIAccessibility.isReduceMotionEnabled
+                ? 0
+                : min(max(0, offsetY), baseHeight) * 0.14
+            heroPosterImageView.frame = CGRect(
+                x: 0,
+                y: parallaxShift,
+                width: containerBounds.width,
+                height: containerBounds.height
+            )
+        }
+
+        heroArtworkAlphaMaskLayer.frame = heroPosterImageView.bounds
+        heroTopVignetteLayer.frame = CGRect(x: 0, y: 0, width: width, height: min(124.0, baseHeight * 0.24))
+        heroReadabilityScrimLayer.frame = CGRect(
+            x: 0,
+            y: baseHeight * 0.34,
+            width: width,
+            height: baseHeight * 0.62
+        )
+
         CATransaction.commit()
+        depthTitleView.applyVerticalParallax(offsetY)
     }
 
     private func updateScrollInsetsForCurrentTraits() {
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
         let margin = MarcoSpacing.horizontalMargin(for: traitCollection)
-        let bottomPad: CGFloat = view.safeAreaInsets.bottom + (isRegular ? 40.0 : (isCompactVertical ? 20.0 : 32.0))
-        if abs(scrollView.contentInset.top - 12.0) > 0.5 || abs(scrollView.contentInset.bottom - bottomPad) > 0.5 {
-            scrollView.contentInset = UIEdgeInsets(top: 12.0, left: 0, bottom: bottomPad, right: 0)
+        let bottomPad: CGFloat = view.safeAreaInsets.bottom + (isRegular ? 44.0 : (isCompactVertical ? 24.0 : 34.0))
+        if abs(scrollView.contentInset.bottom - bottomPad) > 0.5 {
+            scrollView.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: bottomPad, right: 0)
             scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomPad, right: 0)
         }
         castSectionView.updateHorizontalInset(margin + max(view.safeAreaInsets.left, view.safeAreaInsets.right))
     }
 
+    private func updateAtmosphereInkForFadeProgress(_ fadeProgress: CGFloat, forceUpdate: Bool = false) {
+        let t = min(max(fadeProgress, 0.0), 1.0)
+        let primaryInk = MarcoColors.primaryText.resolvedColor(with: traitCollection)
+        let secondaryInk = MarcoColors.secondaryText.resolvedColor(with: traitCollection)
+        let tertiaryInk = MarcoColors.tertiaryText.resolvedColor(with: traitCollection)
+
+        let chromeInk = AmbientGlowView.interpolateColor(from: .white, to: primaryInk, progress: t)
+        floatingBackIconView.tintColor = chromeInk
+
+        heroMetaLabel.textColor = AmbientGlowView.interpolateColor(
+            from: UIColor.white.withAlphaComponent(0.86),
+            to: secondaryInk,
+            progress: t
+        )
+        synopsisLabel.textColor = AmbientGlowView.interpolateColor(
+            from: UIColor.white.withAlphaComponent(0.88),
+            to: secondaryInk,
+            progress: t
+        )
+        matchedFileNameLabel.textColor = AmbientGlowView.interpolateColor(
+            from: UIColor.white.withAlphaComponent(0.72),
+            to: secondaryInk,
+            progress: t
+        )
+        episodesHeaderLabel.textColor = AmbientGlowView.interpolateColor(
+            from: .white,
+            to: primaryInk,
+            progress: t
+        )
+        episodesCountLabel.textColor = AmbientGlowView.interpolateColor(
+            from: UIColor.white.withAlphaComponent(0.68),
+            to: tertiaryInk,
+            progress: t
+        )
+
+        let overCinemaBackdrop = t < 0.55
+        if forceUpdate || overCinemaBackdrop != isHeroOverCinemaBackdrop {
+            isHeroOverCinemaBackdrop = overCinemaBackdrop
+            floatingBackGlass.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+            floatingDownloadGlass.setOverDarkBackdrop(overCinemaBackdrop)
+            floatingFavoriteGlass.setOverDarkBackdrop(overCinemaBackdrop)
+            mediaBadgeRow.onDarkBackdrop = overCinemaBackdrop
+            primaryPlayButton.setAppearance(overCinemaBackdrop ? .heroWhite : .adaptiveSolid)
+            castSectionView.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+            routeControlCard.setOverDarkBackdrop(overCinemaBackdrop)
+            episodesSection.overrideUserInterfaceStyle = overCinemaBackdrop ? .dark : .unspecified
+        }
+    }
+
     // MARK: - Hierarchy Construction
 
-    private func setupSplitScreenContainers() {
-        miniPlayerStageContainer.translatesAutoresizingMaskIntoConstraints = false
-        miniPlayerStageContainer.accessibilityIdentifier = "marco.detail.mini_player_stage"
-        miniPlayerStageContainer.backgroundColor = .black
-        miniPlayerStageContainer.clipsToBounds = true
-        view.addSubview(miniPlayerStageContainer)
+    private func setupBackdropAndScrollHierarchy() {
+        ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
+        let fadeSpan: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 340.0 : 280.0
+        ambientGlowView.configureFullScreenCinemaBackdrop(fadeSpan: fadeSpan, animated: false)
+        view.addSubview(ambientGlowView)
 
-        lowerDetailContainer.translatesAutoresizingMaskIntoConstraints = false
-        lowerDetailContainer.accessibilityIdentifier = "marco.detail.lower_container"
-        lowerDetailContainer.backgroundColor = MarcoColors.canvasBackground
-        view.addSubview(lowerDetailContainer)
-
-        NSLayoutConstraint.activate([
-            miniPlayerStageContainer.topAnchor.constraint(equalTo: view.topAnchor),
-            miniPlayerStageContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            miniPlayerStageContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-
-            lowerDetailContainer.topAnchor.constraint(equalTo: miniPlayerStageContainer.bottomAnchor),
-            lowerDetailContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            lowerDetailContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            lowerDetailContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-    }
-
-    private func setupMiniPlayerStageContent() {
-        miniStageMediaArea.translatesAutoresizingMaskIntoConstraints = false
-        miniStageMediaArea.backgroundColor = .black
-        miniStageMediaArea.clipsToBounds = true
-        miniPlayerStageContainer.addSubview(miniStageMediaArea)
-
-        let initialHeight = resolvedMiniStageHeight(for: view.bounds.size)
-        let heightConstraint = miniStageMediaArea.heightAnchor.constraint(equalToConstant: initialHeight)
-        heightConstraint.priority = .defaultHigh
-        miniStageHeightConstraint = heightConstraint
-
-        let safeTop = miniStageMediaArea.topAnchor.constraint(equalTo: miniPlayerStageContainer.safeAreaLayoutGuide.topAnchor)
-        safeTop.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            safeTop,
-            miniStageMediaArea.topAnchor.constraint(greaterThanOrEqualTo: miniPlayerStageContainer.topAnchor),
-            miniStageMediaArea.leadingAnchor.constraint(equalTo: miniPlayerStageContainer.leadingAnchor),
-            miniStageMediaArea.trailingAnchor.constraint(equalTo: miniPlayerStageContainer.trailingAnchor),
-            miniStageMediaArea.bottomAnchor.constraint(equalTo: miniPlayerStageContainer.bottomAnchor),
-            heightConstraint,
-        ])
-
-        // 1. Live playback video host (receives sharedPlaybackSession.stageContainerView)
-        miniPlayerVideoHostView.translatesAutoresizingMaskIntoConstraints = false
-        miniPlayerVideoHostView.backgroundColor = .black
-        miniStageMediaArea.addSubview(miniPlayerVideoHostView)
-
-        // 2. Immediate HD poster / backdrop preview until first decoded video frame renders
-        miniStagePosterView.translatesAutoresizingMaskIntoConstraints = false
-        miniStagePosterView.contentMode = .scaleAspectFill
-        miniStagePosterView.clipsToBounds = true
-        miniStagePosterView.backgroundColor = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1.0)
-        miniStageMediaArea.addSubview(miniStagePosterView)
-
-        // 3. Interactive Mini-Player Controls Overlay
-        miniPlayerOverlayControlsView.translatesAutoresizingMaskIntoConstraints = false
-        miniPlayerOverlayControlsView.backgroundColor = .clear
-        miniStageMediaArea.addSubview(miniPlayerOverlayControlsView)
-
-        miniTopScrimLayer.colors = [
-            UIColor.black.withAlphaComponent(0.62).cgColor,
-            UIColor.clear.cgColor,
-        ]
-        miniTopScrimLayer.locations = [0.0, 1.0]
-        miniPlayerOverlayControlsView.layer.addSublayer(miniTopScrimLayer)
-
-        miniBottomScrimLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.74).cgColor,
-        ]
-        miniBottomScrimLayer.locations = [0.0, 1.0]
-        miniPlayerOverlayControlsView.layer.addSublayer(miniBottomScrimLayer)
-
-        // Top-left floating Liquid Glass Back Button
-        floatingBackGlass.translatesAutoresizingMaskIntoConstraints = false
-        floatingBackGlass.overrideUserInterfaceStyle = .dark
-        floatingBackGlass.isAccessibilityElement = true
-        floatingBackGlass.accessibilityTraits = .button
-        floatingBackGlass.accessibilityIdentifier = "marco.detail.back_button"
-        floatingBackGlass.accessibilityLabel = "返回"
-        let backTap = UITapGestureRecognizer(target: self, action: #selector(handleFloatingBackTapped))
-        floatingBackGlass.addGestureRecognizer(backTap)
-        floatingBackGlass.addInteraction(UIPointerInteraction(delegate: self))
-        miniPlayerOverlayControlsView.addSubview(floatingBackGlass)
-
-        floatingBackIconView.translatesAutoresizingMaskIntoConstraints = false
-        floatingBackIconView.image = MarcoSymbols.image("chevron.backward", pointSize: 16, weight: .semibold)?
-            .withRenderingMode(.alwaysTemplate)
-        floatingBackIconView.contentMode = .scaleAspectFit
-        floatingBackIconView.isUserInteractionEnabled = false
-        floatingBackIconView.tintColor = .white
-        floatingBackGlass.contentView.addSubview(floatingBackIconView)
-
-        miniLoadingSpinner.translatesAutoresizingMaskIntoConstraints = false
-        miniLoadingSpinner.color = .white
-        miniLoadingSpinner.hidesWhenStopped = true
-        miniPlayerOverlayControlsView.addSubview(miniLoadingSpinner)
-
-        // Bottom overlay bar inside mini-player
-        miniPlayToggleButton.accessibilityIdentifier = "marco.detail.mini_play_toggle"
-        miniPlayToggleButton.accessibilityLabel = "播放或暂停"
-        miniPlayToggleButton.addTarget(self, action: #selector(handleMiniPlayToggleTapped), for: .touchUpInside)
-
-        miniMuteToggleButton.accessibilityIdentifier = "marco.detail.mini_mute_toggle"
-        miniMuteToggleButton.accessibilityLabel = "静音或取消静音"
-        miniMuteToggleButton.addTarget(self, action: #selector(handleMiniMuteToggleTapped), for: .touchUpInside)
-
-        miniStatusPillView.translatesAutoresizingMaskIntoConstraints = false
-        miniStatusPillView.backgroundColor = UIColor.black.withAlphaComponent(0.46)
-        miniStatusPillView.layer.cornerCurve = .continuous
-        miniStatusPillView.layer.cornerRadius = 13
-        miniStatusPillView.layer.borderWidth = 0.5
-        miniStatusPillView.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        miniStatusPillView.clipsToBounds = true
-
-        miniStatusLabel.translatesAutoresizingMaskIntoConstraints = false
-        miniStatusLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        miniStatusLabel.textColor = UIColor.white.withAlphaComponent(0.94)
-        miniStatusLabel.numberOfLines = 1
-        miniStatusLabel.lineBreakMode = .byTruncatingTail
-        miniStatusLabel.text = miniStatusText
-        miniStatusPillView.addSubview(miniStatusLabel)
-
-        miniExpandPortraitButton.accessibilityIdentifier = "marco.detail.expand_portrait"
-        miniExpandPortraitButton.accessibilityLabel = "竖屏全屏播放"
-        miniExpandPortraitButton.addTarget(self, action: #selector(handleExpandPortraitTapped), for: .touchUpInside)
-
-        miniExpandLandscapeButton.accessibilityIdentifier = "marco.detail.expand_landscape"
-        miniExpandLandscapeButton.accessibilityLabel = "横屏全屏播放"
-        miniExpandLandscapeButton.addTarget(self, action: #selector(handleExpandLandscapeTapped), for: .touchUpInside)
-
-        let barSpacer = UIView()
-        barSpacer.translatesAutoresizingMaskIntoConstraints = false
-        barSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        barSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        miniBottomBarStack.translatesAutoresizingMaskIntoConstraints = false
-        miniBottomBarStack.axis = .horizontal
-        miniBottomBarStack.alignment = .center
-        miniBottomBarStack.spacing = 8
-        miniBottomBarStack.addArrangedSubview(miniPlayToggleButton)
-        miniBottomBarStack.addArrangedSubview(miniMuteToggleButton)
-        miniBottomBarStack.addArrangedSubview(miniStatusPillView)
-        miniBottomBarStack.addArrangedSubview(barSpacer)
-        miniBottomBarStack.addArrangedSubview(miniExpandPortraitButton)
-        miniBottomBarStack.addArrangedSubview(miniExpandLandscapeButton)
-        miniPlayerOverlayControlsView.addSubview(miniBottomBarStack)
-
-        let stageTap = UITapGestureRecognizer(target: self, action: #selector(handleMiniStageTapped))
-        stageTap.cancelsTouchesInView = false
-        stageTap.delegate = self
-        miniStageMediaArea.addGestureRecognizer(stageTap)
-
-        let backTop = floatingBackGlass.topAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 10)
-        backTop.priority = .defaultHigh
-        let backHeight = floatingBackGlass.heightAnchor.constraint(equalToConstant: 40)
-        backHeight.priority = .defaultHigh
-        let backWidth = floatingBackGlass.widthAnchor.constraint(equalToConstant: 40)
-        backWidth.priority = .defaultHigh
-
-        let barBottom = miniBottomBarStack.bottomAnchor.constraint(equalTo: miniPlayerOverlayControlsView.bottomAnchor, constant: -10)
-        barBottom.priority = .defaultHigh
-        let barHeight = miniBottomBarStack.heightAnchor.constraint(equalToConstant: 34)
-        barHeight.priority = .defaultHigh
-
-        NSLayoutConstraint.activate([
-            miniPlayerVideoHostView.topAnchor.constraint(equalTo: miniStageMediaArea.topAnchor),
-            miniPlayerVideoHostView.leadingAnchor.constraint(equalTo: miniStageMediaArea.leadingAnchor),
-            miniPlayerVideoHostView.trailingAnchor.constraint(equalTo: miniStageMediaArea.trailingAnchor),
-            miniPlayerVideoHostView.bottomAnchor.constraint(equalTo: miniStageMediaArea.bottomAnchor),
-
-            miniStagePosterView.topAnchor.constraint(equalTo: miniStageMediaArea.topAnchor),
-            miniStagePosterView.leadingAnchor.constraint(equalTo: miniStageMediaArea.leadingAnchor),
-            miniStagePosterView.trailingAnchor.constraint(equalTo: miniStageMediaArea.trailingAnchor),
-            miniStagePosterView.bottomAnchor.constraint(equalTo: miniStageMediaArea.bottomAnchor),
-
-            miniPlayerOverlayControlsView.topAnchor.constraint(equalTo: miniStageMediaArea.topAnchor),
-            miniPlayerOverlayControlsView.leadingAnchor.constraint(equalTo: miniStageMediaArea.leadingAnchor),
-            miniPlayerOverlayControlsView.trailingAnchor.constraint(equalTo: miniStageMediaArea.trailingAnchor),
-            miniPlayerOverlayControlsView.bottomAnchor.constraint(equalTo: miniStageMediaArea.bottomAnchor),
-
-            backTop,
-            floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            backWidth,
-            backHeight,
-
-            floatingBackIconView.centerXAnchor.constraint(equalTo: floatingBackGlass.contentView.centerXAnchor, constant: -1),
-            floatingBackIconView.centerYAnchor.constraint(equalTo: floatingBackGlass.contentView.centerYAnchor),
-            floatingBackIconView.widthAnchor.constraint(equalToConstant: 18),
-            floatingBackIconView.heightAnchor.constraint(equalToConstant: 18),
-
-            miniLoadingSpinner.centerXAnchor.constraint(equalTo: miniPlayerOverlayControlsView.centerXAnchor),
-            miniLoadingSpinner.centerYAnchor.constraint(equalTo: miniPlayerOverlayControlsView.centerYAnchor),
-
-            miniStatusPillView.heightAnchor.constraint(equalToConstant: 26),
-            miniStatusLabel.leadingAnchor.constraint(equalTo: miniStatusPillView.leadingAnchor, constant: 10),
-            miniStatusLabel.trailingAnchor.constraint(equalTo: miniStatusPillView.trailingAnchor, constant: -10),
-            miniStatusLabel.centerYAnchor.constraint(equalTo: miniStatusPillView.centerYAnchor),
-
-            miniBottomBarStack.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.leadingAnchor, constant: 12),
-            miniBottomBarStack.trailingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            barBottom,
-            barHeight,
-        ])
-    }
-
-    private func setupLowerScrollHierarchy() {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.alwaysBounceVertical = true
         scrollView.showsVerticalScrollIndicator = true
         scrollView.backgroundColor = .clear
-        lowerDetailContainer.addSubview(scrollView)
+        scrollView.delegate = self
+        view.addSubview(scrollView)
 
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         mainStack.axis = .vertical
-        mainStack.spacing = 14
+        mainStack.spacing = 16
         mainStack.alignment = .fill
         scrollView.addSubview(mainStack)
 
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: lowerDetailContainer.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: lowerDetailContainer.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: lowerDetailContainer.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: lowerDetailContainer.bottomAnchor),
+            ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
+            ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            ambientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ambientGlowView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             mainStack.topAnchor.constraint(equalTo: scrollView.topAnchor),
             mainStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
@@ -1430,114 +1437,209 @@ public final class VideoDetailViewController: UIViewController,
         ])
     }
 
-    private func setupHeaderInfoSection() {
-        headerInfoSection.translatesAutoresizingMaskIntoConstraints = false
-        headerInfoSection.accessibilityIdentifier = "marco.detail.section.header"
-        mainStack.addArrangedSubview(headerInfoSection)
+    private func setupFullBleedHeroSection() {
+        heroContainer.translatesAutoresizingMaskIntoConstraints = false
+        heroContainer.backgroundColor = .clear
+        heroContainer.clipsToBounds = false
+        heroContainer.accessibilityIdentifier = "marco.detail.stage1.hero"
+        mainStack.addArrangedSubview(heroContainer)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let initialHeroH = resolvedHeroHeight(for: view.bounds.size)
+        currentHeroStageHeight = initialHeroH
 
+        // Spacer guide locking heroContainer minimum height to 76%-78% viewport height
+        let heroStageGuide = UIView()
+        heroStageGuide.translatesAutoresizingMaskIntoConstraints = false
+        heroStageGuide.isUserInteractionEnabled = false
+        heroStageGuide.backgroundColor = .clear
+        heroContainer.addSubview(heroStageGuide)
+
+        let heightConstraint = heroStageGuide.heightAnchor.constraint(equalToConstant: initialHeroH)
+        heightConstraint.priority = .required
+        heroStageHeightConstraint = heightConstraint
+
+        // Full-bleed poster artwork container (frame driven in updateHeroArtworkGeometry for smooth overscroll + parallax)
+        heroArtworkContainer.backgroundColor = .clear
+        heroArtworkContainer.clipsToBounds = false
+        heroArtworkContainer.isUserInteractionEnabled = false
+        heroContainer.addSubview(heroArtworkContainer)
+
+        heroPosterImageView.contentMode = .scaleAspectFill
+        heroPosterImageView.clipsToBounds = true
+        heroPosterImageView.backgroundColor = .clear
+        heroArtworkContainer.addSubview(heroPosterImageView)
+
+        configureBottomSmoothstepAlphaMask()
+
+        // Subtle top-edge vignette gradient ONLY (zero top blur bar, zero hairline)
+        heroTopVignetteLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        heroTopVignetteLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        heroTopVignetteLayer.colors = [
+            UIColor.black.withAlphaComponent(0.36).cgColor,
+            UIColor.black.withAlphaComponent(0.16).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        heroTopVignetteLayer.locations = [0.0, 0.48, 1.0]
+        heroArtworkContainer.layer.addSublayer(heroTopVignetteLayer)
+
+        // Subtle soft readability lift behind lower-middle hero copy fading cleanly to .clear before bottom edge
+        heroReadabilityScrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        heroReadabilityScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        heroReadabilityScrimLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.18).cgColor,
+            UIColor.black.withAlphaComponent(0.34).cgColor,
+            UIColor.black.withAlphaComponent(0.12).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        heroReadabilityScrimLayer.locations = [0.0, 0.30, 0.58, 0.82, 1.0]
+        heroArtworkContainer.layer.addSublayer(heroReadabilityScrimLayer)
+
+        // Strictly horizontally centered lower-middle Hero Content Stack
+        heroContentStack.translatesAutoresizingMaskIntoConstraints = false
+        heroContentStack.axis = .vertical
+        heroContentStack.alignment = .center
+        heroContentStack.spacing = 8
+        heroContainer.addSubview(heroContentStack)
+
+        // 1. Single-plane depth title / studio clearlogo (strictly centered)
+        depthTitleView.translatesAutoresizingMaskIntoConstraints = false
+
+        // 2. Audio/video spec & rating badges (strictly centered, dark backdrop styling)
+        mediaBadgeRow.translatesAutoresizingMaskIntoConstraints = false
+        mediaBadgeRow.onDarkBackdrop = true
+        mediaBadgeRow.alignment = .center
+
+        // 3. Metadata line (`年代 · 国家/地区 · 类型`, centered)
         heroMetaLabel.translatesAutoresizingMaskIntoConstraints = false
         heroMetaLabel.font = MarcoTypography.cardSubtitle
-        heroMetaLabel.textColor = MarcoColors.secondaryText
-        heroMetaLabel.numberOfLines = 2
+        heroMetaLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        heroMetaLabel.textAlignment = .center
+        heroMetaLabel.numberOfLines = 1
+        heroMetaLabel.lineBreakMode = .byTruncatingTail
 
-        mediaBadgeRow.translatesAutoresizingMaskIntoConstraints = false
-        mediaBadgeRow.onDarkBackdrop = false
-        mediaBadgeRow.alignment = .left
-
-        let leftTitleStack = UIStackView(arrangedSubviews: [titleLabel, heroMetaLabel, mediaBadgeRow])
-        leftTitleStack.translatesAutoresizingMaskIntoConstraints = false
-        leftTitleStack.axis = .vertical
-        leftTitleStack.spacing = 6
-        leftTitleStack.alignment = .fill
-        leftTitleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        downloadButton.accessibilityIdentifier = "marco.detail.download_button"
-        downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
-
-        favoriteButton.accessibilityIdentifier = "marco.detail.favorite_button"
-        favoriteButton.addTarget(self, action: #selector(handleToggleFavorite), for: .touchUpInside)
-
-        let topRightActions = UIStackView(arrangedSubviews: [downloadButton, favoriteButton])
-        topRightActions.translatesAutoresizingMaskIntoConstraints = false
-        topRightActions.axis = .horizontal
-        topRightActions.spacing = 8
-        topRightActions.alignment = .center
-        topRightActions.setContentHuggingPriority(.required, for: .horizontal)
-        topRightActions.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let headerTopRow = UIStackView(arrangedSubviews: [leftTitleStack, topRightActions])
-        headerTopRow.translatesAutoresizingMaskIntoConstraints = false
-        headerTopRow.axis = .horizontal
-        headerTopRow.spacing = 10
-        headerTopRow.alignment = .top
-
+        // 4. Centered 2-line synopsis (tap directly to toggle expand/collapse, tight spacing)
         synopsisLabel.translatesAutoresizingMaskIntoConstraints = false
         synopsisLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
-        synopsisLabel.textColor = MarcoColors.secondaryText
+        synopsisLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        synopsisLabel.textAlignment = .center
         synopsisLabel.numberOfLines = 2
         synopsisLabel.lineBreakMode = .byTruncatingTail
+        synopsisLabel.isUserInteractionEnabled = true
+        synopsisLabel.accessibilityIdentifier = "marco.detail.stage1.synopsis"
+        let synopsisTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
+        synopsisLabel.addGestureRecognizer(synopsisTap)
 
-        synopsisToggleButton.translatesAutoresizingMaskIntoConstraints = false
-        synopsisToggleButton.setTitle("展开", for: .normal)
-        synopsisToggleButton.titleLabel?.font = MarcoTypography.caption
-        synopsisToggleButton.setTitleColor(MarcoColors.accentTint, for: .normal)
-        synopsisToggleButton.contentHorizontalAlignment = .left
-        synopsisToggleButton.contentEdgeInsets = .zero
-        synopsisToggleButton.addTarget(self, action: #selector(toggleSynopsisExpansion), for: .touchUpInside)
+        // 5. Centered compact primary CTA button (height 44pt, compact pill width, ONLY "播放" or "继续播放")
+        primaryPlayButton.accessibilityIdentifier = "marco.detail.stage1.play_button"
+        primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
 
-        let headerStack = UIStackView(arrangedSubviews: [headerTopRow, synopsisLabel, synopsisToggleButton])
-        headerStack.translatesAutoresizingMaskIntoConstraints = false
-        headerStack.axis = .vertical
-        headerStack.spacing = 8
-        headerStack.alignment = .fill
-        headerStack.setCustomSpacing(4, after: synopsisLabel)
-        headerInfoSection.addSubview(headerStack)
+        // 6. Centered 12pt matched filename directly beneath button
+        matchedFileNameLabel.translatesAutoresizingMaskIntoConstraints = false
+        matchedFileNameLabel.accessibilityIdentifier = "marco.detail.matched_filename_label"
+        matchedFileNameLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .regular)
+        matchedFileNameLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        matchedFileNameLabel.textAlignment = .center
+        matchedFileNameLabel.numberOfLines = 2
+        matchedFileNameLabel.lineBreakMode = .byTruncatingMiddle
+
+        heroContentStack.addArrangedSubview(depthTitleView)
+        heroContentStack.addArrangedSubview(mediaBadgeRow)
+        heroContentStack.addArrangedSubview(heroMetaLabel)
+        heroContentStack.addArrangedSubview(synopsisLabel)
+        heroContentStack.addArrangedSubview(primaryPlayButton)
+        heroContentStack.addArrangedSubview(matchedFileNameLabel)
+
+        heroContentStack.setCustomSpacing(10, after: depthTitleView)
+        heroContentStack.setCustomSpacing(7, after: mediaBadgeRow)
+        heroContentStack.setCustomSpacing(8, after: heroMetaLabel)
+        heroContentStack.setCustomSpacing(14, after: synopsisLabel)
+        heroContentStack.setCustomSpacing(7, after: primaryPlayButton)
+
+        let maxContentWidth = heroContentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 560)
+        maxContentWidth.priority = .required
+        let fillContentWidth = heroContentStack.widthAnchor.constraint(equalTo: heroContainer.safeAreaLayoutGuide.widthAnchor, constant: -40)
+        fillContentWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: headerInfoSection.topAnchor),
-            headerStack.bottomAnchor.constraint(equalTo: headerInfoSection.bottomAnchor),
-            headerStack.leadingAnchor.constraint(equalTo: headerInfoSection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            headerStack.trailingAnchor.constraint(equalTo: headerInfoSection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            synopsisToggleButton.heightAnchor.constraint(equalToConstant: 22),
+            heroStageGuide.topAnchor.constraint(equalTo: heroContainer.topAnchor),
+            heroStageGuide.leadingAnchor.constraint(equalTo: heroContainer.leadingAnchor),
+            heroStageGuide.trailingAnchor.constraint(equalTo: heroContainer.trailingAnchor),
+            heightConstraint,
+            heroContainer.bottomAnchor.constraint(greaterThanOrEqualTo: heroStageGuide.bottomAnchor),
+
+            heroContentStack.centerXAnchor.constraint(equalTo: heroContainer.centerXAnchor),
+            maxContentWidth,
+            fillContentWidth,
+            heroContentStack.topAnchor.constraint(greaterThanOrEqualTo: heroContainer.topAnchor, constant: 120),
+            heroContentStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -14),
+
+            depthTitleView.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
+            mediaBadgeRow.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
+            heroMetaLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
+            synopsisLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
+
+            primaryPlayButton.heightAnchor.constraint(equalToConstant: 44),
+            primaryPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 148),
+            primaryPlayButton.widthAnchor.constraint(lessThanOrEqualToConstant: 210),
+
+            matchedFileNameLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
         ])
     }
 
-    private func setupPrimaryPlaySection() {
-        primaryPlaySection.translatesAutoresizingMaskIntoConstraints = false
-        primaryPlaySection.accessibilityIdentifier = "marco.detail.section.primary_play"
-        mainStack.addArrangedSubview(primaryPlaySection)
+    private func setupFloatingTopGlassControls() {
+        // Top-left: 40x40 floating glass back circle
+        floatingBackGlass.translatesAutoresizingMaskIntoConstraints = false
+        floatingBackGlass.overrideUserInterfaceStyle = .dark
+        floatingBackGlass.isAccessibilityElement = true
+        floatingBackGlass.accessibilityTraits = .button
+        floatingBackGlass.accessibilityIdentifier = "marco.detail.back_button"
+        floatingBackGlass.accessibilityLabel = "返回"
+        let backTap = UITapGestureRecognizer(target: self, action: #selector(handleFloatingBackTapped))
+        floatingBackGlass.addGestureRecognizer(backTap)
+        floatingBackGlass.addInteraction(UIPointerInteraction(delegate: self))
+        view.addSubview(floatingBackGlass)
 
-        primaryPlayButton.accessibilityIdentifier = "marco.detail.primary_play_button"
-        primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
+        floatingBackIconView.translatesAutoresizingMaskIntoConstraints = false
+        floatingBackIconView.image = MarcoSymbols.image("chevron.backward", pointSize: 16, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        floatingBackIconView.contentMode = .scaleAspectFit
+        floatingBackIconView.isUserInteractionEnabled = false
+        floatingBackIconView.tintColor = .white
+        floatingBackGlass.contentView.addSubview(floatingBackIconView)
 
-        matchedFileNameLabel.translatesAutoresizingMaskIntoConstraints = false
-        matchedFileNameLabel.accessibilityIdentifier = "marco.detail.matched_filename_label"
-        matchedFileNameLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
-        matchedFileNameLabel.textColor = MarcoColors.secondaryText
-        matchedFileNameLabel.numberOfLines = 2
-        matchedFileNameLabel.lineBreakMode = .byTruncatingMiddle
-        matchedFileNameLabel.textAlignment = .left
+        // Top-right: floating glass capsules for Download & Favorite
+        topRightGlassContainer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(topRightGlassContainer)
 
-        let playStack = UIStackView(arrangedSubviews: [primaryPlayButton, matchedFileNameLabel])
-        playStack.translatesAutoresizingMaskIntoConstraints = false
-        playStack.axis = .vertical
-        playStack.spacing = 7
-        playStack.alignment = .fill
-        primaryPlaySection.addSubview(playStack)
+        floatingDownloadGlass.accessibilityIdentifier = "marco.detail.download_button"
+        floatingFavoriteGlass.accessibilityIdentifier = "marco.detail.favorite_button"
+
+        let rightStack = UIStackView(arrangedSubviews: [floatingDownloadGlass, floatingFavoriteGlass])
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+        rightStack.axis = .horizontal
+        rightStack.alignment = .center
+        rightStack.spacing = 8
+        topRightGlassContainer.contentView.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
-            primaryPlayButton.heightAnchor.constraint(equalToConstant: 48),
-            playStack.topAnchor.constraint(equalTo: primaryPlaySection.topAnchor),
-            playStack.bottomAnchor.constraint(equalTo: primaryPlaySection.bottomAnchor),
-            playStack.leadingAnchor.constraint(equalTo: primaryPlaySection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            playStack.trailingAnchor.constraint(equalTo: primaryPlaySection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            floatingBackGlass.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            floatingBackGlass.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            floatingBackGlass.widthAnchor.constraint(equalToConstant: 40),
+            floatingBackGlass.heightAnchor.constraint(equalToConstant: 40),
+
+            floatingBackIconView.centerXAnchor.constraint(equalTo: floatingBackGlass.contentView.centerXAnchor, constant: -1),
+            floatingBackIconView.centerYAnchor.constraint(equalTo: floatingBackGlass.contentView.centerYAnchor),
+            floatingBackIconView.widthAnchor.constraint(equalToConstant: 18),
+            floatingBackIconView.heightAnchor.constraint(equalToConstant: 18),
+
+            topRightGlassContainer.centerYAnchor.constraint(equalTo: floatingBackGlass.centerYAnchor),
+            topRightGlassContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+
+            rightStack.topAnchor.constraint(equalTo: topRightGlassContainer.contentView.topAnchor),
+            rightStack.bottomAnchor.constraint(equalTo: topRightGlassContainer.contentView.bottomAnchor),
+            rightStack.leadingAnchor.constraint(equalTo: topRightGlassContainer.contentView.leadingAnchor),
+            rightStack.trailingAnchor.constraint(equalTo: topRightGlassContainer.contentView.trailingAnchor),
         ])
     }
 
@@ -1649,174 +1751,37 @@ public final class VideoDetailViewController: UIViewController,
         mainStack.addArrangedSubview(castSectionView)
     }
 
-    private func setupMultiDepotSection() {
-        multiDepotSection.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotSection.accessibilityIdentifier = "marco.detail.section.depot"
-        mainStack.addArrangedSubview(multiDepotSection)
+    private func setupRouteControlCardSection() {
+        routeControlCard.onSelectDepot = { [weak self] depot, sub in
+            self?.switchQuickDepot(depot, in: sub)
+        }
+        routeControlCard.onSelectSource = { [weak self] ref in
+            self?.switchToSource(ref)
+        }
+        routeControlCard.onSelectLine = { [weak self] idx in
+            self?.selectLine(at: idx)
+        }
+        routeControlCard.onOpenMultiDepotManager = { [weak self] in
+            self?.handleOpenMultiDepotManager()
+        }
+        routeControlCard.onOpenDrivePriority = { [weak self] in
+            self?.handleOpenDrivePrioritySheet()
+        }
+        routeControlCard.onExpansionChanged = { [weak self] _ in
+            self?.view.setNeedsLayout()
+        }
 
-        multiDepotTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotTitleLabel.text = "多仓 / 换仓"
-        multiDepotTitleLabel.font = MarcoTypography.cardTitle
-        multiDepotTitleLabel.textColor = MarcoColors.secondaryText
-        multiDepotSection.addSubview(multiDepotTitleLabel)
-
-        multiDepotSpinner.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotSpinner.hidesWhenStopped = true
-        multiDepotSpinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
-        multiDepotSection.addSubview(multiDepotSpinner)
-
-        multiDepotManageButton.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotManageButton.accessibilityIdentifier = "marco.detail.manage_depot_button"
-        multiDepotManageButton.setTitle("多仓管理", for: .normal)
-        multiDepotManageButton.setImage(MarcoSymbols.image("slider.horizontal.3", pointSize: 11, weight: .semibold), for: .normal)
-        multiDepotManageButton.titleLabel?.font = MarcoTypography.caption
-        multiDepotManageButton.tintColor = MarcoColors.accentTint
-        multiDepotManageButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        multiDepotManageButton.applyContinuousCorners(11)
-        multiDepotManageButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
-        multiDepotManageButton.addTarget(self, action: #selector(handleOpenMultiDepotManager), for: .touchUpInside)
-        multiDepotSection.addSubview(multiDepotManageButton)
-
-        multiDepotScroll.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotScroll.showsHorizontalScrollIndicator = false
-        multiDepotSection.addSubview(multiDepotScroll)
-
-        multiDepotStack.translatesAutoresizingMaskIntoConstraints = false
-        multiDepotStack.axis = .horizontal
-        multiDepotStack.spacing = 8
-        multiDepotStack.alignment = .center
-        multiDepotScroll.addSubview(multiDepotStack)
-
-        NSLayoutConstraint.activate([
-            multiDepotTitleLabel.topAnchor.constraint(equalTo: multiDepotSection.topAnchor),
-            multiDepotTitleLabel.leadingAnchor.constraint(equalTo: multiDepotSection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-
-            multiDepotSpinner.centerYAnchor.constraint(equalTo: multiDepotTitleLabel.centerYAnchor),
-            multiDepotSpinner.leadingAnchor.constraint(equalTo: multiDepotTitleLabel.trailingAnchor, constant: 6),
-
-            multiDepotManageButton.centerYAnchor.constraint(equalTo: multiDepotTitleLabel.centerYAnchor),
-            multiDepotManageButton.trailingAnchor.constraint(equalTo: multiDepotSection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-
-            multiDepotScroll.topAnchor.constraint(equalTo: multiDepotTitleLabel.bottomAnchor, constant: 8),
-            multiDepotScroll.leadingAnchor.constraint(equalTo: multiDepotSection.leadingAnchor),
-            multiDepotScroll.trailingAnchor.constraint(equalTo: multiDepotSection.trailingAnchor),
-            multiDepotScroll.heightAnchor.constraint(equalToConstant: 36),
-            multiDepotScroll.bottomAnchor.constraint(equalTo: multiDepotSection.bottomAnchor),
-
-            multiDepotStack.topAnchor.constraint(equalTo: multiDepotScroll.topAnchor),
-            multiDepotStack.bottomAnchor.constraint(equalTo: multiDepotScroll.bottomAnchor),
-            multiDepotStack.leadingAnchor.constraint(equalTo: multiDepotScroll.leadingAnchor, constant: 16),
-            multiDepotStack.trailingAnchor.constraint(equalTo: multiDepotScroll.trailingAnchor, constant: -16),
-            multiDepotStack.heightAnchor.constraint(equalTo: multiDepotScroll.heightAnchor),
-        ])
+        let wrapper = wrapWithMargins(routeControlCard)
+        wrapper.accessibilityIdentifier = "marco.detail.section.route"
+        routeCardWrapper = wrapper
+        mainStack.addArrangedSubview(wrapper)
     }
 
-    private func setupTier1SourceSwitcher() {
-        tier1Section.translatesAutoresizingMaskIntoConstraints = false
-        tier1Section.accessibilityIdentifier = "marco.detail.section.sources"
-        mainStack.addArrangedSubview(tier1Section)
-
-        tier1TitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        tier1TitleLabel.text = "换源"
-        tier1TitleLabel.font = MarcoTypography.cardTitle
-        tier1TitleLabel.textColor = MarcoColors.secondaryText
-        tier1Section.addSubview(tier1TitleLabel)
-
-        tier1Spinner.translatesAutoresizingMaskIntoConstraints = false
-        tier1Spinner.hidesWhenStopped = true
-        tier1Spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
-        tier1Section.addSubview(tier1Spinner)
-
-        tier1Scroll.translatesAutoresizingMaskIntoConstraints = false
-        tier1Scroll.showsHorizontalScrollIndicator = false
-        tier1Section.addSubview(tier1Scroll)
-
-        tier1Stack.translatesAutoresizingMaskIntoConstraints = false
-        tier1Stack.axis = .horizontal
-        tier1Stack.spacing = 8
-        tier1Stack.alignment = .center
-        tier1Scroll.addSubview(tier1Stack)
-
-        NSLayoutConstraint.activate([
-            tier1TitleLabel.topAnchor.constraint(equalTo: tier1Section.topAnchor),
-            tier1TitleLabel.leadingAnchor.constraint(equalTo: tier1Section.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-
-            tier1Spinner.centerYAnchor.constraint(equalTo: tier1TitleLabel.centerYAnchor),
-            tier1Spinner.leadingAnchor.constraint(equalTo: tier1TitleLabel.trailingAnchor, constant: 6),
-
-            tier1Scroll.topAnchor.constraint(equalTo: tier1TitleLabel.bottomAnchor, constant: 8),
-            tier1Scroll.leadingAnchor.constraint(equalTo: tier1Section.leadingAnchor),
-            tier1Scroll.trailingAnchor.constraint(equalTo: tier1Section.trailingAnchor),
-            tier1Scroll.heightAnchor.constraint(equalToConstant: 36),
-            tier1Scroll.bottomAnchor.constraint(equalTo: tier1Section.bottomAnchor),
-
-            tier1Stack.topAnchor.constraint(equalTo: tier1Scroll.topAnchor),
-            tier1Stack.bottomAnchor.constraint(equalTo: tier1Scroll.bottomAnchor),
-            tier1Stack.leadingAnchor.constraint(equalTo: tier1Scroll.leadingAnchor, constant: 16),
-            tier1Stack.trailingAnchor.constraint(equalTo: tier1Scroll.trailingAnchor, constant: -16),
-            tier1Stack.heightAnchor.constraint(equalTo: tier1Scroll.heightAnchor),
-        ])
-    }
-
-    private func setupTier2LineSwitcher() {
-        tier2Section.translatesAutoresizingMaskIntoConstraints = false
-        tier2Section.accessibilityIdentifier = "marco.detail.section.lines"
-        mainStack.addArrangedSubview(tier2Section)
-
-        tier2TitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        tier2TitleLabel.text = "选线路"
-        tier2TitleLabel.font = MarcoTypography.cardTitle
-        tier2TitleLabel.textColor = MarcoColors.secondaryText
-        tier2Section.addSubview(tier2TitleLabel)
-
-        tier2DriveSortButton.translatesAutoresizingMaskIntoConstraints = false
-        tier2DriveSortButton.setTitle("网盘排序", for: .normal)
-        tier2DriveSortButton.setImage(MarcoSymbols.image("arrow.up.arrow.down", pointSize: 11, weight: .semibold), for: .normal)
-        tier2DriveSortButton.titleLabel?.font = MarcoTypography.caption
-        tier2DriveSortButton.tintColor = MarcoColors.accentTint
-        tier2DriveSortButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        tier2DriveSortButton.applyContinuousCorners(11)
-        tier2DriveSortButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 9, bottom: 4, right: 9)
-        tier2DriveSortButton.addTarget(self, action: #selector(handleOpenDrivePrioritySheet), for: .touchUpInside)
-        tier2Section.addSubview(tier2DriveSortButton)
-
-        tier2Scroll.translatesAutoresizingMaskIntoConstraints = false
-        tier2Scroll.showsHorizontalScrollIndicator = false
-        tier2Section.addSubview(tier2Scroll)
-
-        tier2Stack.translatesAutoresizingMaskIntoConstraints = false
-        tier2Stack.axis = .horizontal
-        tier2Stack.spacing = 8
-        tier2Stack.alignment = .center
-        tier2Scroll.addSubview(tier2Stack)
-
-        NSLayoutConstraint.activate([
-            tier2TitleLabel.topAnchor.constraint(equalTo: tier2Section.topAnchor),
-            tier2TitleLabel.leadingAnchor.constraint(equalTo: tier2Section.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-
-            tier2DriveSortButton.centerYAnchor.constraint(equalTo: tier2TitleLabel.centerYAnchor),
-            tier2DriveSortButton.trailingAnchor.constraint(equalTo: tier2Section.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-
-            tier2Scroll.topAnchor.constraint(equalTo: tier2TitleLabel.bottomAnchor, constant: 8),
-            tier2Scroll.leadingAnchor.constraint(equalTo: tier2Section.leadingAnchor),
-            tier2Scroll.trailingAnchor.constraint(equalTo: tier2Section.trailingAnchor),
-            tier2Scroll.heightAnchor.constraint(equalToConstant: 36),
-            tier2Scroll.bottomAnchor.constraint(equalTo: tier2Section.bottomAnchor),
-
-            tier2Stack.topAnchor.constraint(equalTo: tier2Scroll.topAnchor),
-            tier2Stack.bottomAnchor.constraint(equalTo: tier2Scroll.bottomAnchor),
-            tier2Stack.leadingAnchor.constraint(equalTo: tier2Scroll.leadingAnchor, constant: 16),
-            tier2Stack.trailingAnchor.constraint(equalTo: tier2Scroll.trailingAnchor, constant: -16),
-            tier2Stack.heightAnchor.constraint(equalTo: tier2Scroll.heightAnchor),
-        ])
-    }
-
-    private func setupDualRowEpisodesSection() {
+    private func setupEpisodesSection() {
         episodesSection.translatesAutoresizingMaskIntoConstraints = false
         episodesSection.accessibilityIdentifier = "marco.detail.section.episodes"
         mainStack.addArrangedSubview(episodesSection)
 
-        // Header + controls
         episodesHeaderLabel.font = MarcoTypography.sectionHeader
         episodesHeaderLabel.textColor = MarcoColors.primaryText
         episodesHeaderLabel.text = "选集"
@@ -1854,7 +1819,7 @@ public final class VideoDetailViewController: UIViewController,
         controlsRow.spacing = 8
         controlsRow.alignment = .center
 
-        // Integrated multi-season pills row (shown only when >= 2 seasons)
+        // Multi-season pills row
         seasonSection.translatesAutoresizingMaskIntoConstraints = false
         seasonSection.isHidden = true
 
@@ -1882,7 +1847,33 @@ public final class VideoDetailViewController: UIViewController,
             seasonStack.heightAnchor.constraint(equalTo: seasonScroll.heightAnchor),
         ])
 
-        // Pagination strip (`1·50`, `51·100` when > 30 episodes)
+        // Fast first-paint placeholder card shown during < 2.0s stream expansion
+        expandingEpisodesPlaceholderCard.backgroundColor = MarcoColors.cardSurface
+        expandingEpisodesPlaceholderCard.applyContinuousCorners(14)
+        expandingEpisodesPlaceholderCard.applyHairlineBorder()
+
+        expandingEpisodesSpinner.hidesWhenStopped = true
+        expandingEpisodesLabel.font = MarcoTypography.cardSubtitle
+        expandingEpisodesLabel.textColor = MarcoColors.secondaryText
+        expandingEpisodesLabel.text = "正在展开剧集…"
+
+        let placeholderRow = UIStackView(arrangedSubviews: [expandingEpisodesSpinner, expandingEpisodesLabel])
+        placeholderRow.translatesAutoresizingMaskIntoConstraints = false
+        placeholderRow.axis = .horizontal
+        placeholderRow.alignment = .center
+        placeholderRow.spacing = 8
+        expandingEpisodesPlaceholderCard.addSubview(placeholderRow)
+        NSLayoutConstraint.activate([
+            placeholderRow.topAnchor.constraint(equalTo: expandingEpisodesPlaceholderCard.topAnchor, constant: 12),
+            placeholderRow.bottomAnchor.constraint(equalTo: expandingEpisodesPlaceholderCard.bottomAnchor, constant: -12),
+            placeholderRow.leadingAnchor.constraint(equalTo: expandingEpisodesPlaceholderCard.leadingAnchor, constant: 14),
+            placeholderRow.trailingAnchor.constraint(equalTo: expandingEpisodesPlaceholderCard.trailingAnchor, constant: -14),
+        ])
+        let phWrapper = wrapWithMargins(expandingEpisodesPlaceholderCard)
+        phWrapper.isHidden = true
+        expandingPlaceholderWrapper = phWrapper
+
+        // Pagination strip
         paginationScroll.translatesAutoresizingMaskIntoConstraints = false
         paginationScroll.showsHorizontalScrollIndicator = false
         paginationScroll.isHidden = true
@@ -1908,7 +1899,7 @@ public final class VideoDetailViewController: UIViewController,
         pillsCollectionView.delegate = self
         pillsCollectionView.register(EpisodeIndexPillCell.self, forCellWithReuseIdentifier: EpisodeIndexPillCell.reuseIdentifier)
 
-        // Row 2: Rich 16:9 Horizontal Stills Cards (220pt wide)
+        // Row 2: Rich 16:9 Horizontal Episode Still Cards
         let stillsFlow = UICollectionViewFlowLayout()
         stillsFlow.scrollDirection = .horizontal
         stillsFlow.itemSize = CGSize(width: 220, height: 212)
@@ -1926,6 +1917,7 @@ public final class VideoDetailViewController: UIViewController,
         let stack = UIStackView(arrangedSubviews: [
             wrapWithMargins(controlsRow),
             seasonSection,
+            phWrapper,
             paginationScroll,
             pillsCollectionView,
             stillsCollectionView,
@@ -1967,576 +1959,15 @@ public final class VideoDetailViewController: UIViewController,
         return container
     }
 
-    // MARK: - Shared Session Attachment & Zero-Black-Screen Fullscreen Handoff
-
-    private func attachSharedSessionToMiniPlayer() {
-        sharedPlaybackSession.attachStage(to: miniPlayerVideoHostView)
-        sharedPlaybackSession.avEngine.delegate = self
-        sharedPlaybackSession.mpvMetalView.delegate = self
-        isMiniPlaying = sharedPlaybackSession.isPlaying
-        isMiniMuted = sharedPlaybackSession.isMuted
-
-        if sharedPlaybackSession.isStreamLoaded && !store.isSimulatorDemoMode {
-            miniStagePosterView.alpha = 0.0
-            miniLoadingSpinner.stopAnimating()
-            updateMiniStatusForActiveTier()
-        }
-        refreshMiniPlayerOverlayUI()
-    }
-
-    private func refreshMiniPlayerOverlayUI() {
-        miniPlayToggleButton.setSymbol(isMiniPlaying ? "pause.fill" : "play.fill")
-        miniMuteToggleButton.setSymbol(isMiniMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-        miniStatusLabel.text = miniStatusText
-    }
-
-    private func updateMiniStatusForActiveTier() {
-        let tierLabel = sharedPlaybackSession.activeDecoderTier.shortLabel
-        let spec = sharedPlaybackSession.activeTrackSpec
-        let resTag: String
-        if spec.width >= 3600 || spec.height >= 2000 {
-            resTag = "4K"
-        } else if spec.width >= 1800 || spec.height >= 1000 {
-            resTag = "1080P"
-        } else if spec.width >= 1200 || spec.height >= 680 {
-            resTag = "720P"
-        } else if !sharedPlaybackSession.currentResolutionBadge.isEmpty {
-            resTag = sharedPlaybackSession.currentResolutionBadge
-        } else {
-            resTag = tierLabel
-        }
-        miniStatusText = isMiniPlaying ? "小窗播放中 · \(resTag)" : "小窗已暂停 · \(resTag)"
-        miniStatusLabel.text = miniStatusText
-    }
-
-    private func targetPlaybackEpisodeIndex() -> Int {
-        guard let line = currentActiveLine, !line.episodes.isEmpty else { return 0 }
-        let pageIndices = currentPageEpisodeIndices
-        if focusedVisibleIndex >= 0 && focusedVisibleIndex < pageIndices.count {
-            let candidate = pageIndices[focusedVisibleIndex]
-            if line.episodes.indices.contains(candidate) {
-                return candidate
-            }
-        }
-        if let hist = matchingWatchHistory(), line.episodes.indices.contains(hist.index) {
-            return hist.index
-        }
-        return min(max(0, orderedEpisodeIndices.first ?? 0), line.episodes.count - 1)
-    }
-
-    private func focusedEpisode() -> CmsEpisode? {
-        guard let line = currentActiveLine, !line.episodes.isEmpty else { return nil }
-        let idx = targetPlaybackEpisodeIndex()
-        guard line.episodes.indices.contains(idx) else { return line.episodes.first }
-        return line.episodes[idx]
-    }
-
-    private func prewarmFocusedEpisode() {
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode { return }
-        #endif
-        guard !isLiveRoomDetail,
-              let line = currentActiveLine,
-              let ep = focusedEpisode(),
-              !ep.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return }
-
-        PlaybackStreamPrewarmer.shared.prewarm(
-            site: activeSite,
-            line: line,
-            episode: ep,
-            cmsClient: store.cmsClient,
-            parses: store.storage.mergedConfig().parses,
-            storage: store.storage,
-            headerProxy: store.headerProxy,
-            rangeProxy: store.rangeProxy
-        )
-    }
-
-    private func autoStartMiniPlayerIfReady(forceEpisodeIndex: Int? = nil, startPositionMs: Int64? = nil) {
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode {
-            miniLoadingSpinner.stopAnimating()
-            miniStagePosterView.alpha = 1.0
-            isMiniPlaying = true
-            miniStatusText = "小窗播放中 · 4K HDR"
-            refreshMiniPlayerOverlayUI()
-            return
-        }
-        #endif
-
-        guard !isSessionHandedOffToFullscreen else { return }
-        guard let line = currentActiveLine, !line.episodes.isEmpty else { return }
-
-        let targetEpIdx: Int
-        if let forced = forceEpisodeIndex, line.episodes.indices.contains(forced) {
-            targetEpIdx = forced
-        } else {
-            targetEpIdx = targetPlaybackEpisodeIndex()
-        }
-        guard line.episodes.indices.contains(targetEpIdx) else { return }
-        let ep = line.episodes[targetEpIdx]
-
-        // Already playing/loaded this exact episode inside sharedPlaybackSession -> zero reload!
-        if sharedPlaybackSession.matchesLoadedStream(
-            siteKey: activeSite.key,
-            lineIndex: selectedLineIndex,
-            episodeIndex: targetEpIdx,
-            episodeUrl: ep.url
-        ) {
-            attachSharedSessionToMiniPlayer()
-            return
-        }
-
-        let hist = matchingWatchHistory()
-        let resumeMs: Int64
-        if let explicitPos = startPositionMs {
-            resumeMs = max(0, explicitPos)
-        } else if let hist = hist, hist.index == targetEpIdx {
-            resumeMs = Int64(max(0, hist.resumePosition))
-        } else {
-            resumeMs = 0
-        }
-
-        startMiniPlaybackForEpisode(
-            line: line,
-            lineIndex: selectedLineIndex,
-            episode: ep,
-            episodeIndex: targetEpIdx,
-            startPositionMs: resumeMs
-        )
-    }
-
-    private func startMiniPlaybackForEpisode(
-        line: CmsLine,
-        lineIndex: Int,
-        episode: CmsEpisode,
-        episodeIndex: Int,
-        startPositionMs: Int64
-    ) {
-        miniResolveTask?.cancel()
-        miniLoadingSpinner.startAnimating()
-        miniStatusText = "正在预解析片源…"
-        refreshMiniPlayerOverlayUI()
-
-        let targetSite = activeSite
-        let targetVideo = effectiveVideoForDisplay
-        let liveMode = isLiveRoomDetail
-        let cmsClient = store.cmsClient
-        let storage = store.storage
-        let headerProxy = sharedPlaybackSession.headerProxy
-        let rangeProxy = sharedPlaybackSession.rangeProxy
-        let streamKey = MarcoSharedPlaybackSession.makeStreamKey(
-            siteKey: targetSite.key,
-            lineIndex: lineIndex,
-            episodeIndex: episodeIndex,
-            episodeUrl: episode.url
-        )
-
-        miniResolveTask = Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                let resolved: ResolvedPlayback
-                if let prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
-                    siteKey: targetSite.key,
-                    lineId: line.id,
-                    episodeUrl: episode.url,
-                    timeoutSeconds: 3.0
-                ) {
-                    resolved = prewarmed
-                } else {
-                    let parses = storage.mergedConfig().parses
-                    resolved = try await cmsClient.resolvePlayableStream(
-                        site: targetSite,
-                        lineName: line.name,
-                        episode: episode,
-                        parses: parses,
-                        storage: storage,
-                        headerProxy: headerProxy,
-                        rangeProxy: rangeProxy
-                    )
-                }
-                try Task.checkCancellation()
-
-                var finalPlayableUrl = resolved.playableUrl
-                var headerProxySid = resolved.headerProxySessionId
-                let originalUrlStr = resolved.originalUrl.isEmpty ? resolved.playableUrl.absoluteString : resolved.originalUrl
-                let resolvedHeaders = resolved.headers
-
-                let probeResult: StreamFirstPacketProbeResult?
-                if !finalPlayableUrl.isFileURL,
-                   let probeUrl = URL(string: originalUrlStr),
-                   let scheme = probeUrl.scheme?.lowercased(),
-                   (scheme == "http" || scheme == "https"),
-                   let host = probeUrl.host?.lowercased(),
-                   host != "127.0.0.1" && host != "localhost" && host != "::1"
-                {
-                    probeResult = await StreamFirstPacketProbeResult.probeHead(
-                        url: probeUrl,
-                        headers: resolvedHeaders,
-                        timeoutMs: 200
-                    )
-                } else {
-                    probeResult = nil
-                }
-                try Task.checkCancellation()
-
-                let prefs = storage.preferences()
-                let hardware = DeviceHardwareProfile.current(
-                    maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
-                )
-                let epDescriptor = episode.originalFileName.isEmpty
-                    ? episode.name
-                    : "\(episode.name) \(episode.originalFileName)"
-                let streamProfile = StreamFeatureProfile(
-                    url: originalUrlStr,
-                    episodeName: epDescriptor,
-                    lineName: line.name,
-                    videoTitle: targetVideo.title,
-                    videoRemarks: targetVideo.remarks,
-                    subtitleUrl: episode.subtitleUrls.first ?? "",
-                    isLive: liveMode
-                )
-                let decision = StreamQualityAutoRouter.route(
-                    stream: streamProfile,
-                    headers: resolvedHeaders,
-                    probe: probeResult,
-                    hardware: hardware,
-                    preferredTierOverride: prefs.preferredDecoderTier,
-                    preferredMode: prefs.iosEngineMode,
-                    preferredToneMapping: prefs.hdrToneMapping,
-                    vocalLoudness: prefs.vocalLoudness,
-                    mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
-                )
-
-                // Tier 2 (Proxy Wash): automatically wrap through LocalHeaderProxyServer if not already proxied.
-                if decision.effectiveExecutionTier == .avPlayerProxyWash,
-                   headerProxySid == nil,
-                   let scheme = finalPlayableUrl.scheme?.lowercased(),
-                   (scheme == "http" || scheme == "https"),
-                   let host = finalPlayableUrl.host?.lowercased(),
-                   host != "127.0.0.1" && host != "localhost" && host != "::1"
-                {
-                    if let wrapped = try? await headerProxy.registerStreamWithId(
-                        url: finalPlayableUrl,
-                        headers: resolvedHeaders,
-                        isLive: liveMode,
-                        stripHlsAds: prefs.hlsAdStripEnabled,
-                        adHosts: storage.mergedConfig().ads
-                    ) {
-                        headerProxySid = wrapped.sessionId
-                        finalPlayableUrl = wrapped.proxyUrl
-                    }
-                }
-                try Task.checkCancellation()
-
-                await MainActor.run { [weak self] in
-                    guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
-                    let session = self.sharedPlaybackSession
-                    session.revokeActiveProxyLeases()
-                    session.activeHeaderProxySessionId = headerProxySid
-                    session.activeRangeProxyResourceId = resolved.rangeProxyResourceId
-                    session.currentLineIndex = lineIndex
-                    session.currentEpisodeIndex = episodeIndex
-                    session.currentPositionMs = startPositionMs
-                    session.currentResolvedPlayback = resolved
-                    session.currentResolvedURL = finalPlayableUrl
-                    session.currentOriginalStreamURL = originalUrlStr
-                    session.currentResolvedHeaders = resolvedHeaders
-                    session.currentResolutionBadge = resolved.resolutionBadge
-                    session.loadedStreamKey = streamKey
-                    session.isStreamLoaded = true
-                    session.fallbackEscalator = SilentFallbackEscalator(initialTier: decision.effectiveExecutionTier)
-                    session.currentContext = CinemaPlayerLaunchContext(
-                        video: targetVideo,
-                        site: targetSite,
-                        lines: self.video.lines,
-                        initialLineIndex: lineIndex,
-                        initialEpisodeIndex: episodeIndex,
-                        startPositionMs: startPositionMs,
-                        isLive: liveMode,
-                        isPrivate: targetSite.isEffectivelyPrivate,
-                        liveChannelName: liveMode ? targetVideo.title : nil,
-                        demoPreviewMode: false
-                    )
-
-                    self.startMiniEnginePlayback(
-                        tier: decision.effectiveExecutionTier,
-                        plan: decision.adaptivePlan,
-                        url: finalPlayableUrl,
-                        headers: resolvedHeaders,
-                        startPositionMs: startPositionMs,
-                        isLive: liveMode,
-                        title: targetVideo.title,
-                        subtitle: episode.name
-                    )
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                await MainActor.run { [weak self] in
-                    guard let self = self else { return }
-                    self.miniLoadingSpinner.stopAnimating()
-                    self.miniStatusText = "点击「播放」启动影院"
-                    self.refreshMiniPlayerOverlayUI()
-                }
-            }
-        }
-    }
-
-    private func startMiniEnginePlayback(
-        tier: IosDecoderTier,
-        plan: AdaptivePlaybackPlan,
-        url: URL,
-        headers: [String: String],
-        startPositionMs: Int64,
-        isLive: Bool,
-        title: String,
-        subtitle: String
-    ) {
-        let session = sharedPlaybackSession
-        session.activeDecoderTier = tier
-        session.activeAdaptivePlan = plan
-        session.configureActiveEngineVisibility(tier.engineMode)
-        session.attachStage(to: miniPlayerVideoHostView)
-        session.avEngine.delegate = self
-        session.mpvMetalView.delegate = self
-
-        let prefs = store.storage.preferences()
-        let rate = Float(prefs.playSpeed)
-        let aspect = MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode)
-
-        switch tier.engineMode {
-        case .avplayer:
-            session.mpvMetalView.stop()
-            session.avLayerView.setAspectMode(aspect)
-            session.avEngine.setRate(rate)
-            session.avEngine.setVocalLoudness(prefs.vocalLoudness)
-            session.avEngine.isMuted = isMiniMuted
-            session.avEngine.open(
-                url: url,
-                headers: headers,
-                startPositionMs: startPositionMs,
-                isLive: isLive,
-                title: title,
-                subtitle: subtitle,
-                posterImage: currentPosterImage,
-                autoPlay: true,
-                preferredForwardBufferDuration: plan.avPreferredForwardBufferSeconds
-            )
-        case .mpv:
-            session.avEngine.stop()
-            session.mpvMetalView.setAspectMode(aspect)
-            session.mpvMetalView.setRate(rate)
-            session.mpvMetalView.setVocalLoudness(prefs.vocalLoudness)
-            session.mpvMetalView.setHdrToneMapping(plan.effectiveToneMapping)
-            session.mpvMetalView.setAnime4kEnabled(prefs.anime4kLightweight)
-            session.mpvMetalView.setVolume(isMiniMuted ? 0.0 : 1.0)
-            session.mpvMetalView.applyDecoderTier(tier)
-            session.mpvMetalView.open(
-                url: url,
-                headers: headers,
-                startPositionMs: startPositionMs,
-                isLive: isLive,
-                adaptivePlan: plan
-            )
-        }
-
-        isMiniPlaying = true
-        session.isPlaying = true
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    /// Silent 4-tier escalation for mini-player failures (zero toast!).
-    private func escalateMiniPlayerSilently(positionMs: Int64) {
-        guard !isSessionHandedOffToFullscreen else { return }
-        let session = sharedPlaybackSession
-        guard var escalator = session.fallbackEscalator,
-              let rawUrlStr = session.currentOriginalStreamURL.isEmpty ? session.currentResolvedURL?.absoluteString : session.currentOriginalStreamURL,
-              let baseUrl = URL(string: rawUrlStr) ?? session.currentResolvedURL
-        else {
-            miniLoadingSpinner.stopAnimating()
-            return
-        }
-
-        let scheme = baseUrl.scheme?.lowercased() ?? ""
-        let allowWash = (scheme == "http" || scheme == "https") && !baseUrl.isFileURL
-        guard let step = escalator.escalateAfterFailure(
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
-            allowProxyWash: allowWash
-        ) else {
-            miniLoadingSpinner.stopAnimating()
-            return
-        }
-        session.fallbackEscalator = escalator
-
-        let targetTier = step.nextTier
-        let prefs = store.storage.preferences()
-        let hardware = DeviceHardwareProfile.current(
-            maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
-        )
-        let streamProfile = StreamFeatureProfile(
-            url: rawUrlStr,
-            episodeName: focusedEpisode()?.name ?? "",
-            lineName: currentActiveLine?.name ?? "",
-            videoTitle: effectiveDisplayTitle,
-            videoRemarks: video.remarks,
-            subtitleUrl: "",
-            isLive: isLiveRoomDetail
-        )
-        let decision = StreamQualityAutoRouter.route(
-            stream: streamProfile,
-            headers: session.currentResolvedHeaders,
-            probe: nil,
-            hardware: hardware,
-            preferredTierOverride: targetTier,
-            preferredMode: targetTier.engineMode,
-            preferredToneMapping: prefs.hdrToneMapping,
-            vocalLoudness: prefs.vocalLoudness,
-            mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
-        )
-
-        let carryMs = max(session.currentPositionMs, positionMs)
-        let headers = session.currentResolvedHeaders
-        let liveMode = isLiveRoomDetail
-        let displayTitle = effectiveDisplayTitle
-        let epTitle = focusedEpisode()?.name ?? ""
-
-        if targetTier == .avPlayerProxyWash && session.activeHeaderProxySessionId == nil && allowWash {
-            Task { [weak self] in
-                guard let self = self else { return }
-                let proxyUrl: URL
-                if let wrapped = try? await session.headerProxy.registerStreamWithId(
-                    url: baseUrl,
-                    headers: headers,
-                    isLive: liveMode,
-                    stripHlsAds: prefs.hlsAdStripEnabled,
-                    adHosts: self.store.storage.mergedConfig().ads
-                ) {
-                    session.activeHeaderProxySessionId = wrapped.sessionId
-                    proxyUrl = wrapped.proxyUrl
-                } else {
-                    proxyUrl = session.currentResolvedURL ?? baseUrl
-                }
-                await MainActor.run { [weak self] in
-                    guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
-                    session.currentResolvedURL = proxyUrl
-                    self.startMiniEnginePlayback(
-                        tier: targetTier,
-                        plan: decision.adaptivePlan,
-                        url: proxyUrl,
-                        headers: headers,
-                        startPositionMs: carryMs,
-                        isLive: liveMode,
-                        title: displayTitle,
-                        subtitle: epTitle
-                    )
-                }
-            }
-            return
-        }
-
-        let playUrl = session.currentResolvedURL ?? baseUrl
-        startMiniEnginePlayback(
-            tier: targetTier,
-            plan: decision.adaptivePlan,
-            url: playUrl,
-            headers: headers,
-            startPositionMs: carryMs,
-            isLive: liveMode,
-            title: displayTitle,
-            subtitle: epTitle
-        )
-    }
-
-    public func openFullscreenPlayer(mode: CinemaPresentationMode) {
-        MarcoHaptics.medium()
-        guard let line = currentActiveLine, !line.episodes.isEmpty else {
-            showAlert(title: "暂无可播放线路", message: "当前片源未返回有效的播放线路，可切换下方「换源」或「多仓 / 换仓」。")
-            return
-        }
-        let targetEpIdx = targetPlaybackEpisodeIndex()
-        let hist = matchingWatchHistory()
-        let startMs: Int
-        if sharedPlaybackSession.isStreamLoaded && sharedPlaybackSession.currentEpisodeIndex == targetEpIdx {
-            startMs = Int(max(0, sharedPlaybackSession.currentPositionMs))
-        } else if let hist = hist, hist.index == targetEpIdx {
-            startMs = max(0, hist.resumePosition)
-        } else {
-            startMs = 0
-        }
-        launchPlayer(
-            lineIndex: selectedLineIndex,
-            episodeIndex: targetEpIdx,
-            startPositionMs: startMs,
-            presentationMode: mode
-        )
-    }
-
-    private func launchPlayer(
-        lineIndex: Int,
-        episodeIndex: Int,
-        startPositionMs: Int,
-        presentationMode: CinemaPresentationMode = .landscapeCinema
-    ) {
-        let displayVideo = effectiveVideoForDisplay
-        let liveMode = isLiveRoomDetail
-        miniResolveTask?.cancel()
-        isSessionHandedOffToFullscreen = true
-
-        store.presentPlayer(
-            from: self,
-            video: displayVideo,
-            site: activeSite,
-            lines: video.lines,
-            initialLineIndex: lineIndex,
-            initialEpisodeIndex: episodeIndex,
-            startPositionMs: liveMode ? 0 : startPositionMs,
-            isLive: liveMode,
-            liveChannelName: liveMode ? displayVideo.title : nil,
-            demoPreviewMode: store.isSimulatorDemoMode,
-            sharedSession: sharedPlaybackSession,
-            initialPresentationMode: presentationMode,
-            onReturnToMiniDetail: { [weak self] returnedSession in
-                guard let self = self else { return }
-                self.reclaimSharedSessionFromFullscreen(returnedSession)
-            }
-        )
-    }
-
-    private func reclaimSharedSessionFromFullscreen(_ returnedSession: MarcoSharedPlaybackSession) {
-        sharedPlaybackSession = returnedSession
-        isSessionHandedOffToFullscreen = false
-
-        if video.lines.indices.contains(returnedSession.currentLineIndex) {
-            selectedLineIndex = returnedSession.currentLineIndex
-        }
-        rebuildEpisodeOrderingForCurrentLine()
-        if let idxOnPage = currentPageEpisodeIndices.firstIndex(of: returnedSession.currentEpisodeIndex) {
-            focusedVisibleIndex = idxOnPage
-        }
-        attachSharedSessionToMiniPlayer()
-        renderPrimaryPlaySection()
-        rebuildTier2LinePills()
-        renderEpisodesSection()
-    }
-
-    // MARK: - Hydration Pipeline (Streaming Cross-Site + 2-Stage Fast Detail + Prewarmer)
+    // MARK: - < 2.0s Fast First-Paint Hydration Pipeline (Stage 1 — Zero Video Playback Overhead)
 
     private var isLiveRoomDetail: Bool {
-        if activeSite.isLiveRoomSource {
-            return true
-        }
+        if activeSite.isLiveRoomSource { return true }
         let displayVideo = effectiveVideoForDisplay
-        if displayVideo.remarks.contains("直播") {
-            return true
-        }
+        if displayVideo.remarks.contains("直播") { return true }
         let lines = video.lines
         guard !lines.isEmpty else { return false }
-        if lines.allSatisfy({ $0.name.contains("直播") }) {
-            return true
-        }
+        if lines.allSatisfy({ $0.name.contains("直播") }) { return true }
         return lines.allSatisfy { line in
             line.episodes.count <= 4 && (
                 line.name.contains("直播")
@@ -2558,6 +1989,20 @@ public final class VideoDetailViewController: UIViewController,
             || (video.lines.isEmpty && CmsClient.isGenericPlaceholderVodId(video.id))
     }
 
+    private func startFirstPaintWatchdog() {
+        firstPaintWatchdogTask?.cancel()
+        firstPaintWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self, !self.hasReceivedFirstPlayableDetail, self.video.lines.isEmpty else { return }
+                self.isExpandingPlaceholder = true
+                self.refreshRouteControlCard()
+                self.renderEpisodesSection()
+            }
+        }
+    }
+
     private func startHydrationPipeline() {
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -2572,26 +2017,14 @@ public final class VideoDetailViewController: UIViewController,
                 ]
                 activeSourceId = aggregatedSources[0].id
             }
+            hasReceivedFirstPlayableDetail = true
+            isExpandingPlaceholder = false
             applyLineSortingAndScrape()
             populateDemoEpisodeMetadata()
             renderAllSections()
-            autoStartMiniPlayerIfReady()
             return
         }
         #endif
-
-        if hasExistingLiveSessionOnInit && !video.lines.isEmpty {
-            applyLineSortingAndScrape()
-            renderAllSections()
-            attachSharedSessionToMiniPlayer()
-            if !isLiveRoomDetail {
-                triggerAsyncEpisodeMetadataEnrichment()
-                if aggregatedSources.count <= 1 {
-                    discoverAdditionalCrossSiteSourcesInBackground()
-                }
-            }
-            return
-        }
 
         if isCuratedOrDoubanPlaceholder(activeSite, video: video) {
             resolveCuratedOrDoubanAcrossSites()
@@ -2607,8 +2040,12 @@ public final class VideoDetailViewController: UIViewController,
     private func resolveCuratedOrDoubanAcrossSites() {
         isResolvingCurated = true
         curatedResolutionFailed = false
+        hasReceivedFirstPlayableDetail = false
+        isExpandingPlaceholder = true
         updateStatusBanner()
-        tier1Spinner.startAnimating()
+        refreshRouteControlCard()
+        renderEpisodesSection()
+        startFirstPaintWatchdog()
 
         let targetVideo = video
         let sitesPool = store.visibleAvailableSites()
@@ -2621,11 +2058,20 @@ public final class VideoDetailViewController: UIViewController,
                 video: targetVideo,
                 sites: sitesPool,
                 storage: storage,
+                onFirstMatchedCard: { [weak self] matchedSite, matchedCard in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, !self.hasReceivedFirstPlayableDetail else { return }
+                        self.handleFirstMatchedCard(site: matchedSite, card: matchedCard)
+                    }
+                },
                 onFirstPlayable: { [weak self] hitSite, hitDetail in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
+                        self.firstPaintWatchdogTask?.cancel()
+                        self.hasReceivedFirstPlayableDetail = true
                         self.isResolvingCurated = false
                         self.curatedResolutionFailed = false
+                        self.isExpandingPlaceholder = false
                         self.activeSite = hitSite
                         self.video = hitDetail
                         let identity = WorkAggregationService.extractIdentity(from: hitDetail)
@@ -2639,10 +2085,6 @@ public final class VideoDetailViewController: UIViewController,
                         self.applyLineSortingAndScrape()
                         self.renderAllSections()
                         self.prewarmFocusedEpisode()
-                        if !self.hasTriggeredInitialMiniAutoPlay {
-                            self.hasTriggeredInitialMiniAutoPlay = true
-                            self.autoStartMiniPlayerIfReady()
-                        }
                         if !self.isLiveRoomDetail {
                             self.triggerAsyncEpisodeMetadataEnrichment()
                         }
@@ -2653,7 +2095,7 @@ public final class VideoDetailViewController: UIViewController,
                         guard let self = self else { return }
                         if !self.aggregatedSources.contains(where: { $0.id == extraRef.id }) {
                             self.aggregatedSources.append(extraRef)
-                            self.rebuildTier1SourcePills()
+                            self.refreshRouteControlCard()
                         }
                     }
                 }
@@ -2661,34 +2103,97 @@ public final class VideoDetailViewController: UIViewController,
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self else { return }
+                self.firstPaintWatchdogTask?.cancel()
                 self.isResolvingCurated = false
-                self.tier1Spinner.stopAnimating()
                 if winner == nil && self.video.lines.isEmpty {
+                    self.isExpandingPlaceholder = false
                     self.curatedResolutionFailed = true
                     self.updateStatusBanner()
+                    self.refreshRouteControlCard()
+                    self.renderEpisodesSection()
                 }
             }
         }
     }
 
+    private func handleFirstMatchedCard(site matchedSite: CmsSite, card matchedCard: CmsVideo) {
+        let identity = WorkAggregationService.extractIdentity(from: matchedCard)
+        let ref = WorkSourceRef(site: matchedSite, video: matchedCard, identity: identity, qualityScore: 90)
+        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            aggregatedSources.insert(ref, at: 0)
+        }
+        if isCuratedOrDoubanPlaceholder(activeSite, video: video) {
+            activeSite = matchedSite
+            activeSourceId = ref.id
+        }
+
+        // Hydrate any richer metadata from matchedCard without discarding curated poster/synopsis
+        var updatedPoster = false
+        if video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.poster.isEmpty {
+            video.poster = matchedCard.poster
+            updatedPoster = true
+        }
+        if video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.backdropUrl.isEmpty {
+            video.backdropUrl = matchedCard.backdropUrl
+            updatedPoster = true
+        }
+        if video.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.title.isEmpty {
+            video.title = matchedCard.title
+        }
+        if video.remarks.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.remarks.isEmpty {
+            video.remarks = matchedCard.remarks
+        }
+        if video.year.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.year.isEmpty {
+            video.year = matchedCard.year
+        }
+        if video.area.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.area.isEmpty {
+            video.area = matchedCard.area
+        }
+        if video.tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.tag.isEmpty {
+            video.tag = matchedCard.tag
+        }
+        if video.actor.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.actor.isEmpty {
+            video.actor = matchedCard.actor
+        }
+        if video.director.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.director.isEmpty {
+            video.director = matchedCard.director
+        }
+        if video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !matchedCard.description.isEmpty {
+            video.description = matchedCard.description
+        }
+
+        isExpandingPlaceholder = video.lines.isEmpty
+        if updatedPoster {
+            renderHeroPosterArtwork()
+        }
+        renderHeroContent()
+        renderCastSection()
+        refreshRouteControlCard()
+        renderEpisodesSection()
+    }
+
     private func fetchDetailForCurrentSite() {
         if let cached = sourceDetailCache[activeSourceId], !cached.lines.isEmpty {
+            firstPaintWatchdogTask?.cancel()
+            hasReceivedFirstPlayableDetail = true
+            isExpandingPlaceholder = false
             video = cached
             applyLineSortingAndScrape()
             renderAllSections()
             prewarmFocusedEpisode()
-            if !hasTriggeredInitialMiniAutoPlay {
-                hasTriggeredInitialMiniAutoPlay = true
-                autoStartMiniPlayerIfReady()
-            }
             if isLiveRoomDetail {
                 aggregationTask?.cancel()
                 isDiscoveringSources = false
-                tier1Spinner.stopAnimating()
+                refreshRouteControlCard()
             } else {
                 triggerAsyncEpisodeMetadataEnrichment()
             }
             return
+        }
+
+        hasReceivedFirstPlayableDetail = !video.lines.isEmpty
+        if video.lines.isEmpty {
+            startFirstPaintWatchdog()
         }
 
         let targetSite = activeSite
@@ -2705,8 +2210,8 @@ public final class VideoDetailViewController: UIViewController,
                     site: targetSite,
                     video: targetVideo,
                     storage: storage,
-                    primaryLimit: 2,
-                    stage1TimeoutSeconds: 6.0,
+                    primaryLimit: 1,
+                    stage1TimeoutSeconds: 1.1,
                     onRemainingExpanded: { [weak self] mergedStage2 in
                         Task { @MainActor [weak self] in
                             guard let self = self, self.activeSourceId == targetSourceId else { return }
@@ -2728,22 +2233,27 @@ public final class VideoDetailViewController: UIViewController,
                 }
             }
 
-            guard !Task.isCancelled, let hydrated = stage1Video else { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self, self.activeSourceId == targetSourceId else { return }
+                self.firstPaintWatchdogTask?.cancel()
+                guard let hydrated = stage1Video else {
+                    self.isExpandingPlaceholder = false
+                    self.refreshRouteControlCard()
+                    self.renderEpisodesSection()
+                    return
+                }
+                self.hasReceivedFirstPlayableDetail = !hydrated.lines.isEmpty
+                self.isExpandingPlaceholder = false
                 self.video = hydrated
                 self.sourceDetailCache[targetSourceId] = hydrated
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
                 self.prewarmFocusedEpisode()
-                if !self.hasTriggeredInitialMiniAutoPlay {
-                    self.hasTriggeredInitialMiniAutoPlay = true
-                    self.autoStartMiniPlayerIfReady()
-                }
                 if self.isLiveRoomDetail {
                     self.aggregationTask?.cancel()
                     self.isDiscoveringSources = false
-                    self.tier1Spinner.stopAnimating()
+                    self.refreshRouteControlCard()
                 } else {
                     self.triggerAsyncEpisodeMetadataEnrichment()
                 }
@@ -2756,6 +2266,8 @@ public final class VideoDetailViewController: UIViewController,
         let prevLineName = currentActiveLine?.name
         video = merged
         sourceDetailCache[sourceId] = merged
+        hasReceivedFirstPlayableDetail = !merged.lines.isEmpty
+        isExpandingPlaceholder = false
 
         let prefs = store.storage.preferences()
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
@@ -2780,18 +2292,19 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         rebuildEpisodeOrderingForCurrentLine()
-        rebuildTier2LinePills()
+        refreshRouteControlCard()
         updateNoticeBanner()
         rebuildMultiSeasonBar()
         renderEpisodesSection()
-        renderPrimaryPlaySection()
+        renderHeroContent()
+        prewarmFocusedEpisode()
     }
 
     private func discoverAdditionalCrossSiteSourcesInBackground() {
         guard !isLiveRoomDetail else {
             aggregationTask?.cancel()
             isDiscoveringSources = false
-            tier1Spinner.stopAnimating()
+            refreshRouteControlCard()
             return
         }
         let query = CspBridge.searchTitleForVideo(video)
@@ -2814,7 +2327,7 @@ public final class VideoDetailViewController: UIViewController,
         guard !candidateSites.isEmpty else { return }
 
         isDiscoveringSources = true
-        tier1Spinner.startAnimating()
+        refreshRouteControlCard()
 
         let cappedSites = Array(candidateSites.prefix(10))
         let cmsClient = store.cmsClient
@@ -2822,7 +2335,7 @@ public final class VideoDetailViewController: UIViewController,
 
         aggregationTask?.cancel()
         aggregationTask = Task { [weak self] in
-            await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [SiblingSeasonItem]).self) { group in
+            await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [DetailSiblingSeasonItem]).self) { group in
                 var nextIdx = 0
                 let maxConcurrent = 4
 
@@ -2835,7 +2348,7 @@ public final class VideoDetailViewController: UIViewController,
                             return ([], [])
                         }
                         var refs: [WorkSourceRef] = []
-                        var seasons: [SiblingSeasonItem] = []
+                        var seasons: [DetailSiblingSeasonItem] = []
                         for hit in hits {
                             let candId = WorkAggregationService.extractIdentity(from: hit)
                             if WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) {
@@ -2843,7 +2356,7 @@ public final class VideoDetailViewController: UIViewController,
                             } else if let seasonMatch = WorkAggregationService.isSameFranchiseSeasonCandidate(base: baseVideo, candidate: hit),
                                       let sNum = seasonMatch.seasonNumber
                             {
-                                seasons.append(SiblingSeasonItem(seasonNumber: sNum, label: seasonMatch.label, site: site, video: hit))
+                                seasons.append(DetailSiblingSeasonItem(seasonNumber: sNum, label: seasonMatch.label, site: site, video: hit))
                             }
                         }
                         return (refs, seasons)
@@ -2868,7 +2381,7 @@ public final class VideoDetailViewController: UIViewController,
                                 changedSeasons = true
                             }
                             if changedSources {
-                                self.rebuildTier1SourcePills()
+                                self.refreshRouteControlCard()
                             }
                             if changedSeasons {
                                 self.siblingSeasons.sort { $0.seasonNumber < $1.seasonNumber }
@@ -2882,7 +2395,7 @@ public final class VideoDetailViewController: UIViewController,
 
             await MainActor.run { [weak self] in
                 self?.isDiscoveringSources = false
-                self?.tier1Spinner.stopAnimating()
+                self?.refreshRouteControlCard()
             }
         }
     }
@@ -2948,6 +2461,28 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    private func prewarmFocusedEpisode() {
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode { return }
+        #endif
+        guard !isLiveRoomDetail,
+              let line = currentActiveLine,
+              let ep = focusedEpisode(),
+              !ep.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+
+        PlaybackStreamPrewarmer.shared.prewarm(
+            site: activeSite,
+            line: line,
+            episode: ep,
+            cmsClient: store.cmsClient,
+            parses: store.storage.mergedConfig().parses,
+            storage: store.storage,
+            headerProxy: store.headerProxy,
+            rangeProxy: store.rangeProxy
+        )
+    }
+
     #if DEBUG || targetEnvironment(simulator)
     private func populateDemoEpisodeMetadata() {
         guard let line = currentActiveLine else { return }
@@ -2958,7 +2493,7 @@ public final class VideoDetailViewController: UIViewController,
     }
     #endif
 
-    // MARK: - Line Sorting, Override Application & Episode Ordering
+    // MARK: - Line Sorting, Overrides & Episode Ordering
 
     private func loadScrapeOverrides() {
         activeSeriesOverride = SeriesScrapeSheetViewController.loadSeriesOverride(
@@ -3126,6 +2661,28 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    private func targetPlaybackEpisodeIndex() -> Int {
+        guard let line = currentActiveLine, !line.episodes.isEmpty else { return 0 }
+        let pageIndices = currentPageEpisodeIndices
+        if focusedVisibleIndex >= 0 && focusedVisibleIndex < pageIndices.count {
+            let candidate = pageIndices[focusedVisibleIndex]
+            if line.episodes.indices.contains(candidate) {
+                return candidate
+            }
+        }
+        if let hist = matchingWatchHistory(), line.episodes.indices.contains(hist.index) {
+            return hist.index
+        }
+        return min(max(0, orderedEpisodeIndices.first ?? 0), line.episodes.count - 1)
+    }
+
+    private func focusedEpisode() -> CmsEpisode? {
+        guard let line = currentActiveLine, !line.episodes.isEmpty else { return nil }
+        let idx = targetPlaybackEpisodeIndex()
+        guard line.episodes.indices.contains(idx) else { return line.episodes.first }
+        return line.episodes[idx]
+    }
+
     private func resolvedMatchedFileName() -> String {
         if let ep = focusedEpisode() {
             let orig = ep.originalFileName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3151,20 +2708,18 @@ public final class VideoDetailViewController: UIViewController,
     // MARK: - Section Rendering
 
     private func renderAllSections() {
-        renderMiniStagePosterArtwork()
-        renderHeaderInfoSection()
-        renderPrimaryPlaySection()
+        renderHeroPosterArtwork()
+        renderHeroContent()
+        renderFloatingActions()
         updateStatusBanner()
         updateNoticeBanner()
         renderCastSection()
-        rebuildMultiDepotPills()
-        rebuildTier1SourcePills()
-        rebuildTier2LinePills()
+        refreshRouteControlCard()
         rebuildMultiSeasonBar()
         renderEpisodesSection()
     }
 
-    private func renderMiniStagePosterArtwork() {
+    private func renderHeroPosterArtwork() {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = activeSite.headers
@@ -3174,15 +2729,20 @@ public final class VideoDetailViewController: UIViewController,
         artworkLoadGeneration &+= 1
         let expectedGen = artworkLoadGeneration
 
-        let backdropUrl = resolvedSeriesBackdropFallbackUrl
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primaryUrl = !backdropUrl.isEmpty ? backdropUrl : posterUrl
+        let backdropUrl = resolvedSeriesBackdropFallbackUrl
+        let isLandscapeOrPad = UIDevice.current.userInterfaceIdiom == .pad
+            || traitCollection.verticalSizeClass == .compact
+            || (view.bounds.width > view.bounds.height && view.bounds.width > 1)
+        let primaryUrl: String = isLandscapeOrPad
+            ? (!backdropUrl.isEmpty ? backdropUrl : posterUrl)
+            : (!posterUrl.isEmpty ? posterUrl : backdropUrl)
 
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: displayVideo.title,
             subtitle: displayVideo.remarks,
             seed: displayVideo.id,
-            aspectRatio: 16.0 / 9.0,
+            aspectRatio: isLandscapeOrPad ? (16.0 / 9.0) : (2.0 / 3.0),
             includeText: false
         )
 
@@ -3191,14 +2751,24 @@ public final class VideoDetailViewController: UIViewController,
             headers: siteHeaders,
             isPrivate: isPrivate,
             title: displayVideo.title,
-            year: displayVideo.year
+            year: displayVideo.year,
+            preferHighRes: true,
+            maxPixelDimension: 2160
         ) {
-            miniStagePosterView.image = cached
-            currentPosterImage = cached
+            applyHeroPosterImage(cached, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
         } else {
-            miniStagePosterView.image = placeholder
+            heroPosterImageView.image = placeholder
             if currentPosterImage == nil {
                 currentPosterImage = placeholder
+            }
+            if let cachedBackdropColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
+                for: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate
+            ) {
+                ambientGlowView.setDominantColor(cachedBackdropColor, animated: false)
+            } else {
+                ambientGlowView.updateFromImage(placeholder, animated: false)
             }
         }
 
@@ -3210,28 +2780,78 @@ public final class VideoDetailViewController: UIViewController,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 1440
+            maxPixelDimension: 2160,
+            onHighResUpgrade: { [weak self] upgraded in
+                guard let self = self, self.artworkLoadGeneration == expectedGen else { return }
+                self.applyHeroPosterImage(
+                    upgraded,
+                    urlString: primaryUrl,
+                    headers: siteHeaders,
+                    isPrivate: isPrivate,
+                    animated: true
+                )
+            }
         ) { [weak self] img in
             guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
-            self.currentPosterImage = img
-            self.miniStagePosterView.image = img
+            self.applyHeroPosterImage(
+                img,
+                urlString: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate,
+                animated: true
+            )
         }
     }
 
-    private func renderHeaderInfoSection() {
-        let displayVideo = effectiveVideoForDisplay
-        titleLabel.text = displayVideo.title
-
-        var metaParts: [String] = []
-        if !displayVideo.year.isEmpty { metaParts.append(displayVideo.year) }
-        if !displayVideo.area.isEmpty { metaParts.append(displayVideo.area) }
-        if !displayVideo.tag.isEmpty { metaParts.append(displayVideo.tag) }
-        if let score = displayVideo.doubanScore, score > 0 {
-            metaParts.append(String(format: "★ %.1f", score))
+    private func applyHeroPosterImage(
+        _ image: UIImage,
+        urlString: String,
+        headers: [String: String],
+        isPrivate: Bool,
+        animated: Bool
+    ) {
+        currentPosterImage = image
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: heroPosterImageView, duration: 0.24, options: [.transitionCrossDissolve]) {
+                self.heroPosterImageView.image = image
+            }
+        } else {
+            heroPosterImageView.image = image
         }
-        heroMetaLabel.text = metaParts.joined(separator: " · ")
-        heroMetaLabel.isHidden = metaParts.isEmpty
 
+        PosterImageLoader.shared.dominantColor(
+            for: image,
+            urlString: urlString,
+            headers: headers,
+            isPrivate: isPrivate
+        ) { [weak self] color in
+            guard let self = self else { return }
+            if let color = color {
+                self.ambientGlowView.setDominantColor(color, animated: animated)
+            } else {
+                self.ambientGlowView.updateFromImage(image, animated: animated)
+            }
+        }
+    }
+
+    private func renderHeroContent() {
+        let displayVideo = effectiveVideoForDisplay
+        let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+        let maxW = min(max(view.bounds.width - 44, 240), 360)
+
+        depthTitleView.configure(
+            video: displayVideo,
+            override: activeSeriesOverride,
+            headers: activeSite.headers,
+            tmdbApiKey: store.storage.tmdbApiKey(),
+            isPrivate: isPriv,
+            maxWidth: maxW,
+            maxHeight: 74,
+            alignment: .center
+        )
+
+        mediaBadgeRow.alignment = .center
+        mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop
         mediaBadgeRow.configure(
             video: displayVideo,
             line: currentActiveLine,
@@ -3239,22 +2859,17 @@ public final class VideoDetailViewController: UIViewController,
             compact: true
         )
 
-        let isFav = store.storage.isFavorite(site: activeSite.key, id: video.id)
-        favoriteButton.setContent(
-            title: isFav ? "已收藏" : "收藏",
-            symbolName: isFav ? "heart.fill" : "heart",
-            active: isFav
-        )
+        var metaParts: [String] = []
+        if !displayVideo.year.isEmpty { metaParts.append(displayVideo.year) }
+        if !displayVideo.area.isEmpty { metaParts.append(displayVideo.area) }
+        if !displayVideo.tag.isEmpty { metaParts.append(displayVideo.tag) }
+        heroMetaLabel.text = metaParts.joined(separator: " · ")
+        heroMetaLabel.isHidden = metaParts.isEmpty
 
         let rawSynopsis = displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines)
         synopsisLabel.text = rawSynopsis.isEmpty ? "暂无剧情简介" : rawSynopsis
         synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
-        let needsToggle = rawSynopsis.count > 44
-        synopsisToggleButton.isHidden = !needsToggle
-        synopsisToggleButton.setTitle(isSynopsisExpanded ? "收起" : "展开", for: .normal)
-    }
 
-    private func renderPrimaryPlaySection() {
         // STRICT COPY RULE: ONLY "继续播放" when watch history exists, else ONLY "播放"!
         let nextTitle = matchingWatchHistory() != nil ? "继续播放" : "播放"
         currentPrimaryPlayButtonTitle = nextTitle
@@ -3262,8 +2877,17 @@ public final class VideoDetailViewController: UIViewController,
         matchedFileNameLabel.text = resolvedMatchedFileName()
     }
 
+    private func renderFloatingActions() {
+        let isFav = store.storage.isFavorite(site: activeSite.key, id: video.id)
+        floatingFavoriteGlass.setContent(
+            title: isFav ? "已收藏" : "收藏",
+            symbolName: isFav ? "heart.fill" : "heart",
+            active: isFav
+        )
+    }
+
     private func updateStatusBanner() {
-        if isResolvingCurated {
+        if isResolvingCurated && !isExpandingPlaceholder {
             statusBannerWrapper?.isHidden = false
             statusBannerCard.isHidden = false
             statusSpinner.startAnimating()
@@ -3317,150 +2941,37 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func rebuildMultiDepotPills() {
-        for sub in multiDepotStack.arrangedSubviews {
-            multiDepotStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
-        // ALWAYS visible so users can switch/manage multi-depots right from Detail!
-        multiDepotSection.isHidden = false
-
-        if let activeSub = store.activeMultiDepotSubscription() {
-            let visibleDepots = activeSub.depots.filter { store.isPrivacySpaceUnlocked || !$0.isPrivate }
-            multiDepotTitleLabel.text = visibleDepots.isEmpty
-                ? "多仓 / 换仓"
-                : "多仓 / 换仓（\(visibleDepots.count) 仓）"
-
-            let activeUrl = activeSub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-            let activeName = activeSub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            for depot in visibleDepots.prefix(16) {
-                let isSelected = (!activeUrl.isEmpty && depot.url == activeUrl)
-                    || (!activeName.isEmpty && depot.name == activeName)
-                let chip = makeHorizontalPillButton(
-                    title: depot.name.isEmpty ? "子仓" : depot.name,
-                    isSelected: isSelected
-                ) { [weak self] in
-                    self?.switchQuickDepot(depot, in: activeSub)
-                }
-                chip.isEnabled = !isSwitchingDepot
-                multiDepotStack.addArrangedSubview(chip)
+    private func refreshRouteControlCard() {
+        let activeSub = store.activeMultiDepotSubscription()
+        let visibleDepots = activeSub?.depots.filter { store.isPrivacySpaceUnlocked || !$0.isPrivate } ?? []
+        let sourcesToRender: [WorkSourceRef] = {
+            if aggregatedSources.isEmpty {
+                let identity = WorkAggregationService.extractIdentity(from: video)
+                return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
             }
-        } else {
-            multiDepotTitleLabel.text = "多仓 / 换仓"
-            let currentChip = makeHorizontalPillButton(
-                title: "当前片源 · \(activeSite.name)",
-                isSelected: true
-            ) { [weak self] in
-                self?.handleOpenMultiDepotManager()
-            }
-            multiDepotStack.addArrangedSubview(currentChip)
+            return aggregatedSources
+        }()
+        var lineCounts: [String: Int] = [:]
+        for (sourceId, cached) in sourceDetailCache where !cached.lines.isEmpty {
+            lineCounts[sourceId] = cached.lines.count
         }
+        let loggedInDrives = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
 
-        let managePill = UIButton(type: .system)
-        managePill.setTitle("多仓管理", for: .normal)
-        managePill.setImage(MarcoSymbols.image("folder", pointSize: 11.5, weight: .semibold), for: .normal)
-        managePill.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
-        managePill.tintColor = MarcoColors.accentTint
-        managePill.setTitleColor(MarcoColors.accentTint, for: .normal)
-        managePill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        managePill.applyContinuousCorners(16)
-        managePill.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-        managePill.addTarget(self, action: #selector(handleOpenMultiDepotManager), for: .touchUpInside)
-        multiDepotStack.addArrangedSubview(managePill)
-    }
-
-    private func rebuildTier1SourcePills() {
-        for sub in tier1Stack.arrangedSubviews {
-            tier1Stack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
-        // Always visible with active source pill so section order stays deterministic.
-        tier1Section.isHidden = false
-        let sourcesToRender: [WorkSourceRef]
-        if aggregatedSources.isEmpty {
-            let identity = WorkAggregationService.extractIdentity(from: video)
-            sourcesToRender = [WorkSourceRef(site: activeSite, video: video, identity: identity)]
-        } else {
-            sourcesToRender = aggregatedSources
-        }
-
-        tier1TitleLabel.text = sourcesToRender.count > 1 ? "换源（\(sourcesToRender.count)）" : "换源"
-
-        for ref in sourcesToRender {
-            let isSelected = ref.id == activeSourceId || ref.site.key == activeSite.key
-            var title = ref.sourceLabel
-            if let cached = sourceDetailCache[ref.id], !cached.lines.isEmpty {
-                title += " · \(cached.lines.count)线"
-            } else if !ref.video.remarks.isEmpty {
-                let firstPart = ref.video.remarks.components(separatedBy: "·").first ?? ref.video.remarks
-                let shortRemark = String(firstPart.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8))
-                    .trimmingCharacters(in: CharacterSet(charactersIn: " ·•/|-"))
-                if !shortRemark.isEmpty {
-                    title += " · \(shortRemark)"
-                }
-            }
-            let chip = makeHorizontalPillButton(title: title, isSelected: isSelected) { [weak self] in
-                self?.switchToSource(ref)
-            }
-            tier1Stack.addArrangedSubview(chip)
-        }
-    }
-
-    private func rebuildTier2LinePills() {
-        for sub in tier2Stack.arrangedSubviews {
-            tier2Stack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
-        }
-        tier2Section.isHidden = false
-        tier2TitleLabel.text = video.lines.count > 1 ? "选线路（\(video.lines.count)）" : "选线路"
-
-        if video.lines.isEmpty {
-            let placeholderChip = makeHorizontalPillButton(
-                title: isResolvingCurated ? "正在检索线路…" : "暂无可用线路",
-                isSelected: false
-            ) {}
-            placeholderChip.isEnabled = false
-            tier2Stack.addArrangedSubview(placeholderChip)
-            return
-        }
-
-        for (idx, line) in video.lines.enumerated() {
-            let isSelected = idx == selectedLineIndex
-            let driveKey = line.netdiskDriveKey
-            let chip = UIButton(type: .system)
-
-            var labelText = line.name
-            if let dk = driveKey {
-                let shortDrive = IOSDrivePrioritySheetViewController.driveShortName(for: dk)
-                let logged = store.storage.isNetdiskLoggedIn(dk)
-                let prefix = logged ? "● \(shortDrive)" : "○ \(shortDrive)"
-                if !labelText.contains(shortDrive) {
-                    labelText = "\(prefix) · \(labelText)"
-                } else {
-                    labelText = "\(logged ? "●" : "○") \(labelText)"
-                }
-            }
-            labelText += "（\(line.episodes.count)集）"
-
-            chip.setTitle(labelText, for: .normal)
-            chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
-            if isSelected {
-                let brandBg = driveKey.map { IOSDrivePrioritySheetViewController.driveBrandColor(for: $0) } ?? MarcoColors.accentTint
-                chip.backgroundColor = brandBg
-                chip.setTitleColor(.white, for: .normal)
-            } else {
-                chip.backgroundColor = MarcoColors.cardSurface
-                chip.setTitleColor(MarcoColors.primaryText, for: .normal)
-                chip.applyHairlineBorder()
-            }
-            chip.applyContinuousCorners(16)
-            chip.contentEdgeInsets = UIEdgeInsets(top: 7, left: 12, bottom: 7, right: 12)
-            chip.addAction(UIAction { [weak self] _ in
-                self?.selectLine(at: idx)
-            }, for: .touchUpInside)
-            tier2Stack.addArrangedSubview(chip)
-        }
+        routeControlCard.configure(
+            activeDepotSubscription: activeSub,
+            visibleDepots: visibleDepots,
+            activeSiteName: activeSite.name,
+            isSwitchingDepot: isSwitchingDepot,
+            sources: sourcesToRender,
+            activeSourceId: activeSourceId,
+            sourceLineCounts: lineCounts,
+            isDiscoveringSources: isDiscoveringSources || isResolvingCurated,
+            lines: video.lines,
+            selectedLineIndex: selectedLineIndex,
+            isResolvingLines: isResolvingCurated || isExpandingPlaceholder,
+            placeholderLineTitle: (isExpandingPlaceholder && video.lines.isEmpty) ? "正在展开剧集…" : nil,
+            loggedInDrives: loggedInDrives
+        )
     }
 
     private func rebuildMultiSeasonBar() {
@@ -3482,7 +2993,7 @@ public final class VideoDetailViewController: UIViewController,
                     self.rebuildEpisodeOrderingForCurrentLine()
                     self.rebuildMultiSeasonBar()
                     self.renderEpisodesSection()
-                    self.renderPrimaryPlaySection()
+                    self.renderHeroContent()
                     self.prewarmFocusedEpisode()
                     self.triggerAsyncEpisodeMetadataEnrichment()
                 }
@@ -3497,7 +3008,7 @@ public final class VideoDetailViewController: UIViewController,
             let curSeasonNum = curIdentity.effectiveSeason
             if !allSeasons.contains(where: { $0.seasonNumber == curSeasonNum }) {
                 allSeasons.append(
-                    SiblingSeasonItem(
+                    DetailSiblingSeasonItem(
                         seasonNumber: curSeasonNum,
                         label: "第 \(curSeasonNum) 季",
                         site: activeSite,
@@ -3523,25 +3034,6 @@ public final class VideoDetailViewController: UIViewController,
         seasonSection.isHidden = true
     }
 
-    private func makeHorizontalPillButton(
-        title: String,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> UIButton {
-        let chip = UIButton(type: .system)
-        chip.setTitle(title, for: .normal)
-        chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
-        chip.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
-        chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
-        chip.applyContinuousCorners(16)
-        if !isSelected {
-            chip.applyHairlineBorder()
-        }
-        chip.contentEdgeInsets = UIEdgeInsets(top: 7, left: 13, bottom: 7, right: 13)
-        chip.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return chip
-    }
-
     private func makeSeasonChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> UIButton {
         let btn = UIButton(type: .system)
         btn.setTitle(title, for: .normal)
@@ -3557,8 +3049,20 @@ public final class VideoDetailViewController: UIViewController,
 
     private func renderEpisodesSection() {
         let totalCount = orderedEpisodeIndices.count
-        episodesSection.isHidden = (currentActiveLine == nil || totalCount == 0)
-        episodesCountLabel.text = "共 \(totalCount) 集"
+        let showPlaceholder = (totalCount == 0 && isExpandingPlaceholder)
+        episodesSection.isHidden = (totalCount == 0 && !showPlaceholder)
+
+        expandingPlaceholderWrapper?.isHidden = !showPlaceholder
+        if showPlaceholder {
+            expandingEpisodesSpinner.startAnimating()
+            expandingEpisodesLabel.text = "正在展开剧集…"
+        } else {
+            expandingEpisodesSpinner.stopAnimating()
+        }
+
+        pillsCollectionView.isHidden = (totalCount == 0)
+        stillsCollectionView.isHidden = (totalCount == 0)
+        episodesCountLabel.text = totalCount > 0 ? "共 \(totalCount) 集" : (showPlaceholder ? "展开中…" : "")
         sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
 
         for sub in paginationStack.arrangedSubviews {
@@ -3586,7 +3090,7 @@ public final class VideoDetailViewController: UIViewController,
                     self.selectedPage = p
                     self.focusedVisibleIndex = 0
                     self.renderEpisodesSection()
-                    self.renderPrimaryPlaySection()
+                    self.renderHeroContent()
                     self.prewarmFocusedEpisode()
                 }, for: .touchUpInside)
                 paginationStack.addArrangedSubview(chip)
@@ -3603,10 +3107,6 @@ public final class VideoDetailViewController: UIViewController,
 
     @objc private func handleFloatingBackTapped() {
         MarcoHaptics.light()
-        miniResolveTask?.cancel()
-        if !isSessionHandedOffToFullscreen {
-            sharedPlaybackSession.teardown()
-        }
         if let nav = navigationController, nav.viewControllers.count > 1 {
             nav.popViewController(animated: true)
         } else {
@@ -3614,54 +3114,24 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    @objc private func handleMiniStageTapped() {
-        miniControlsVisible.toggle()
-        let targetAlpha: CGFloat = miniControlsVisible ? 1.0 : 0.0
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.miniBottomBarStack.alpha = targetAlpha
-        }
-    }
-
-    @objc private func handleMiniPlayToggleTapped() {
-        MarcoHaptics.light()
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode {
-            isMiniPlaying.toggle()
-            miniStatusText = isMiniPlaying ? "小窗播放中 · 4K HDR" : "小窗已暂停 · 4K HDR"
-            refreshMiniPlayerOverlayUI()
-            return
-        }
-        #endif
-        if !sharedPlaybackSession.isStreamLoaded {
-            autoStartMiniPlayerIfReady()
-            return
-        }
-        sharedPlaybackSession.togglePlayPause()
-        isMiniPlaying = sharedPlaybackSession.isPlaying
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    @objc private func handleMiniMuteToggleTapped() {
-        MarcoHaptics.light()
-        isMiniMuted.toggle()
-        sharedPlaybackSession.setMuted(isMiniMuted)
-        refreshMiniPlayerOverlayUI()
-    }
-
-    @objc private func handleExpandPortraitTapped() {
-        openFullscreenPlayer(mode: .portraitCinema)
-    }
-
-    @objc private func handleExpandLandscapeTapped() {
-        openFullscreenPlayer(mode: .landscapeCinema)
-    }
-
     @objc private func handlePlayPrimary() {
-        openFullscreenPlayer(mode: .landscapeCinema)
+        enterStage2MiniPlayer(episodeIndex: nil, startPositionMs: nil, animated: true)
     }
 
-    @objc private func handleOpenMultiDepotManager() {
+    @objc private func toggleSynopsisExpansion() {
+        MarcoHaptics.light()
+        isSynopsisExpanded.toggle()
+        synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        if UIAccessibility.isReduceMotionEnabled {
+            view.layoutIfNeeded()
+        } else {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                self.view.layoutIfNeeded()
+            }
+        }
+    }
+
+    private func handleOpenMultiDepotManager() {
         MarcoHaptics.selection()
         MultiDepotPickerViewController.presentManagementSheet(from: self, store: store) { [weak self] in
             self?.handleMultiDepotUpdated()
@@ -3672,8 +3142,7 @@ public final class VideoDetailViewController: UIViewController,
         guard !isSwitchingDepot else { return }
         MarcoHaptics.selection()
         isSwitchingDepot = true
-        multiDepotSpinner.startAnimating()
-        rebuildMultiDepotPills()
+        refreshRouteControlCard()
 
         depotSwitchTask?.cancel()
         depotSwitchTask = Task { [weak self] in
@@ -3683,15 +3152,13 @@ public final class VideoDetailViewController: UIViewController,
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.isSwitchingDepot = false
-                    self.multiDepotSpinner.stopAnimating()
                     self.handleMultiDepotUpdated()
                 }
             } catch {
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
                     self.isSwitchingDepot = false
-                    self.multiDepotSpinner.stopAnimating()
-                    self.rebuildMultiDepotPills()
+                    self.refreshRouteControlCard()
                     self.showAlert(title: "切换仓库失败", message: error.localizedDescription)
                 }
             }
@@ -3699,7 +3166,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func handleMultiDepotUpdated() {
-        rebuildMultiDepotPills()
+        refreshRouteControlCard()
         if !isLiveRoomDetail && !store.isSimulatorDemoMode {
             discoverAdditionalCrossSiteSourcesInBackground()
         }
@@ -3718,14 +3185,13 @@ public final class VideoDetailViewController: UIViewController,
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0
-        hasTriggeredInitialMiniAutoPlay = false
         loadScrapeOverrides()
         applyLineSortingAndScrape()
         renderAllSections()
         fetchDetailForCurrentSite()
     }
 
-    private func switchToSiblingSeason(_ item: SiblingSeasonItem) {
+    private func switchToSiblingSeason(_ item: DetailSiblingSeasonItem) {
         guard !(item.video.id == video.id && item.site.key == activeSite.key) else { return }
         MarcoHaptics.selection()
         if item.video.poster != video.poster {
@@ -3741,7 +3207,6 @@ public final class VideoDetailViewController: UIViewController,
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0
-        hasTriggeredInitialMiniAutoPlay = false
         episodeMetaByNumber.removeAll()
         loadScrapeOverrides()
         applyLineSortingAndScrape()
@@ -3756,28 +3221,12 @@ public final class VideoDetailViewController: UIViewController,
         selectedPage = 0
         focusedVisibleIndex = 0
         rebuildEpisodeOrderingForCurrentLine()
-        rebuildTier2LinePills()
+        refreshRouteControlCard()
         updateNoticeBanner()
         rebuildMultiSeasonBar()
         renderEpisodesSection()
-        renderPrimaryPlaySection()
-        mediaBadgeRow.configure(video: effectiveVideoForDisplay, line: currentActiveLine, maxBadges: 6, compact: true)
+        renderHeroContent()
         prewarmFocusedEpisode()
-        autoStartMiniPlayerIfReady()
-    }
-
-    @objc private func toggleSynopsisExpansion() {
-        MarcoHaptics.light()
-        isSynopsisExpanded.toggle()
-        synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
-        synopsisToggleButton.setTitle(isSynopsisExpanded ? "收起" : "展开", for: .normal)
-        if UIAccessibility.isReduceMotionEnabled {
-            view.layoutIfNeeded()
-        } else {
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
-                self.view.layoutIfNeeded()
-            }
-        }
     }
 
     @objc private func handleToggleEpisodeSort() {
@@ -3788,14 +3237,12 @@ public final class VideoDetailViewController: UIViewController,
         focusedVisibleIndex = 0
         rebuildEpisodeOrderingForCurrentLine()
         renderEpisodesSection()
-        renderPrimaryPlaySection()
+        renderHeroContent()
     }
 
-    @objc private func handleToggleFavorite() {
+    private func handleToggleFavorite() {
         MarcoHaptics.light()
-        if let iv = favoriteButton.imageView {
-            MarcoSymbols.bounce(iv)
-        }
+        MarcoSymbols.bounce(floatingFavoriteGlass.iconView)
         let nowFav = store.storage.toggleFavorite(
             site: activeSite.key,
             video: effectiveVideoForDisplay,
@@ -3806,19 +3253,19 @@ public final class VideoDetailViewController: UIViewController,
         } else {
             store.notifyMutatedPublicData()
         }
-        renderHeaderInfoSection()
+        renderFloatingActions()
 
         if let window = view.window {
             FavoritePostcardFlightOverlay.play(
                 in: window,
                 video: effectiveVideoForDisplay,
-                posterImage: currentPosterImage ?? miniStagePosterView.image,
+                posterImage: currentPosterImage ?? heroPosterImageView.image,
                 isFavorite: nowFav
             )
         }
     }
 
-    @objc private func handleOpenDrivePrioritySheet() {
+    private func handleOpenDrivePrioritySheet() {
         MarcoHaptics.selection()
         IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store) { [weak self] in
             guard let self = self else { return }
@@ -3847,7 +3294,7 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    @objc private func handleOpenDownloadPicker() {
+    private func handleOpenDownloadPicker() {
         MarcoHaptics.selection()
         if activeSite.isEffectivelyPrivate {
             showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)
@@ -3958,7 +3405,16 @@ public final class VideoDetailViewController: UIViewController,
         present(alert, animated: true)
     }
 
-    // MARK: - Dual-Row Linked UICollectionViewDataSource & Delegate
+    // MARK: - Scroll Driven Cinema Backdrop Fade & Parallax
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === self.scrollView else { return }
+        let fadeProgress = ambientGlowView.updateCinemaBackdropScrollOffset(scrollView.contentOffset.y)
+        updateAtmosphereInkForFadeProgress(fadeProgress)
+        updateHeroArtworkGeometry()
+    }
+
+    // MARK: - Dual-Row Linked Episodes UICollectionViewDataSource & Delegate
 
     public func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         currentPageEpisodeIndices.count
@@ -4046,33 +3502,17 @@ public final class VideoDetailViewController: UIViewController,
         return CGSize(width: max(46, ceil(measured) + 26), height: 34)
     }
 
+    /// Tapping ANY episode pill or episode still card in Stage 1 enters Stage 2 (`SplitMiniPlayerViewController`) for that episode!
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let pageIndices = currentPageEpisodeIndices
         guard indexPath.item < pageIndices.count else { return }
         let origIdx = pageIndices[indexPath.item]
 
-        if collectionView === pillsCollectionView {
-            MarcoHaptics.selection()
-            if focusedVisibleIndex == indexPath.item {
-                launchPlayer(lineIndex: selectedLineIndex, episodeIndex: origIdx, startPositionMs: 0)
-                return
-            }
-            focusedVisibleIndex = indexPath.item
-            pillsCollectionView.reloadData()
-            stillsCollectionView.reloadData()
-            stillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
-            pillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
-            renderPrimaryPlaySection()
-            prewarmFocusedEpisode()
-            autoStartMiniPlayerIfReady(forceEpisodeIndex: origIdx, startPositionMs: 0)
-            return
-        }
-
-        MarcoHaptics.medium()
         focusedVisibleIndex = indexPath.item
         pillsCollectionView.reloadData()
-        renderPrimaryPlaySection()
-        launchPlayer(lineIndex: selectedLineIndex, episodeIndex: origIdx, startPositionMs: 0)
+        stillsCollectionView.reloadData()
+        renderHeroContent()
+        enterStage2MiniPlayer(episodeIndex: origIdx, startPositionMs: 0, animated: true)
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -4100,210 +3540,7 @@ public final class VideoDetailViewController: UIViewController,
         if indexPath.item < pillsCollectionView.numberOfItems(inSection: 0) {
             pillsCollectionView.scrollToItem(at: indexPath, at: .centeredHorizontally, animated: true)
         }
-        renderPrimaryPlaySection()
+        renderHeroContent()
         prewarmFocusedEpisode()
     }
-
-    // MARK: - MarcoAvPlayerEngineDelegate (Mini-Player Live Updates)
-
-    public func avPlayerEngine(
-        _ engine: MarcoAvPlayerEngine,
-        onPositionUpdate positionMs: Int64,
-        durationMs: Int64,
-        bufferedMs: Int64
-    ) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        sharedPlaybackSession.currentPositionMs = positionMs
-        if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
-        sharedPlaybackSession.currentBufferedMs = bufferedMs
-        if positionMs > 0 && miniStagePosterView.alpha > 0.01 {
-            UIView.animate(withDuration: 0.22) {
-                self.miniStagePosterView.alpha = 0.0
-            }
-        }
-    }
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        if isBuffering {
-            miniLoadingSpinner.startAnimating()
-        } else {
-            miniLoadingSpinner.stopAnimating()
-            if miniStagePosterView.alpha > 0.01 {
-                UIView.animate(withDuration: 0.22) {
-                    self.miniStagePosterView.alpha = 0.0
-                }
-            }
-        }
-    }
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onPlaybackStateChanged state: MarcoAvPlayerState) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        isMiniPlaying = state.isPlaying
-        sharedPlaybackSession.isPlaying = state.isPlaying
-        if state.videoSize.width > 1 && state.videoSize.height > 1 {
-            sharedPlaybackSession.naturalVideoSize = state.videoSize
-        }
-        if state.trackSpec.width > 0 || state.trackSpec.height > 0 {
-            sharedPlaybackSession.activeTrackSpec = state.trackSpec
-        }
-        if state.isPlaying && miniStagePosterView.alpha > 0.01 {
-            UIView.animate(withDuration: 0.22) {
-                self.miniStagePosterView.alpha = 0.0
-            }
-        }
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onTrackSpecUpdated spec: MediaTrackSpec) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        sharedPlaybackSession.activeTrackSpec = spec
-        _ = sharedPlaybackSession.refreshNaturalVideoSize()
-        updateMiniStatusForActiveTier()
-    }
-
-    public func avPlayerEngine(
-        _ engine: MarcoAvPlayerEngine,
-        onTracksUpdated audioTracks: [MarcoMediaTrack],
-        subtitleTracks: [MarcoMediaTrack]
-    ) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        sharedPlaybackSession.audioTracks = audioTracks
-        sharedPlaybackSession.subtitleTracks = subtitleTracks
-    }
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {}
-
-    public func avPlayerEngine(
-        _ engine: MarcoAvPlayerEngine,
-        onPipStateChanged isActive: Bool,
-        isPossible: Bool,
-        phase: String,
-        error: String?
-    ) {}
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onAirPlayChanged isActive: Bool, deviceName: String) {}
-
-    public func avPlayerEngineDidComplete(_ engine: MarcoAvPlayerEngine) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        isMiniPlaying = false
-        sharedPlaybackSession.isPlaying = false
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        // Silent zero-toast escalation along the 4-tier decoder ladder.
-        escalateMiniPlayerSilently(positionMs: positionMs)
-    }
-
-    // MARK: - MarcoMpvMetalViewDelegate (Mini-Player Live Updates)
-
-    public func mpvMetalView(
-        _ view: MarcoMpvMetalView,
-        onPositionUpdate positionMs: Int64,
-        durationMs: Int64,
-        bufferedMs: Int64
-    ) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        sharedPlaybackSession.currentPositionMs = positionMs
-        if durationMs > 0 { sharedPlaybackSession.currentDurationMs = durationMs }
-        sharedPlaybackSession.currentBufferedMs = bufferedMs
-        if positionMs > 0 && miniStagePosterView.alpha > 0.01 {
-            UIView.animate(withDuration: 0.22) {
-                self.miniStagePosterView.alpha = 0.0
-            }
-        }
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onBufferingChanged isBuffering: Bool) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        if isBuffering {
-            miniLoadingSpinner.startAnimating()
-        } else {
-            miniLoadingSpinner.stopAnimating()
-            if miniStagePosterView.alpha > 0.01 {
-                UIView.animate(withDuration: 0.22) {
-                    self.miniStagePosterView.alpha = 0.0
-                }
-            }
-        }
-    }
-
-    public func mpvMetalView(
-        _ view: MarcoMpvMetalView,
-        onPlaybackStateChanged isPlaying: Bool,
-        isBuffering: Bool,
-        rate: Float
-    ) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        isMiniPlaying = isPlaying
-        sharedPlaybackSession.isPlaying = isPlaying
-        if isPlaying && miniStagePosterView.alpha > 0.01 {
-            UIView.animate(withDuration: 0.22) {
-                self.miniStagePosterView.alpha = 0.0
-            }
-        }
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onTracksUpdated snapshot: MarcoMpvTracksSnapshot) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        sharedPlaybackSession.audioTracks = snapshot.audioTracks
-        sharedPlaybackSession.subtitleTracks = snapshot.subtitleTracks
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onVideoSizeChanged size: CGSize) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        if size.width > 1 && size.height > 1 {
-            sharedPlaybackSession.naturalVideoSize = size
-        }
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        sharedPlaybackSession.activeTrackSpec = spec
-        _ = sharedPlaybackSession.refreshNaturalVideoSize()
-        updateMiniStatusForActiveTier()
-    }
-
-    public func mpvMetalViewDidComplete(_ view: MarcoMpvMetalView) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        isMiniPlaying = false
-        sharedPlaybackSession.isPlaying = false
-        updateMiniStatusForActiveTier()
-        refreshMiniPlayerOverlayUI()
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onError message: String) {
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        // Silent zero-toast escalation to Tier 4 multi-core software decoding.
-        escalateMiniPlayerSilently(positionMs: sharedPlaybackSession.currentPositionMs)
-    }
-
-    public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
-        guard !isSessionHandedOffToFullscreen else { return }
-        if let url = sharedPlaybackSession.currentResolvedURL {
-            let plan = AdaptivePlaybackAutoTuner.buildPlan(
-                preferredMode: .avplayer,
-                stream: StreamFeatureProfile(url: url.absoluteString, isLive: isLiveRoomDetail),
-                hardware: DeviceHardwareProfile.current(maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()),
-                mpvAvailable: false
-            )
-            startMiniEnginePlayback(
-                tier: .avPlayerHardware,
-                plan: plan,
-                url: url,
-                headers: sharedPlaybackSession.currentResolvedHeaders,
-                startPositionMs: sharedPlaybackSession.currentPositionMs,
-                isLive: isLiveRoomDetail,
-                title: effectiveDisplayTitle,
-                subtitle: focusedEpisode()?.name ?? ""
-            )
-        }
-    }
 }
-

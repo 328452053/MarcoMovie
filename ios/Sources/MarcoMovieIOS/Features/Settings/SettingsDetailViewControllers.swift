@@ -104,7 +104,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     private var isCheckingGateway = false
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "片源与订阅管理", store: store)
+        super.init(pageTitle: "订阅与片源管理", store: store)
     }
 
     public override func viewDidLoad() {
@@ -476,7 +476,7 @@ public final class NetdiskAccountsSettingsViewController: MarcoBaseSettingsTable
     private var orderedDrives: [NetdiskProvider] = NetdiskProvider.defaultOrder
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "网盘账号（11 大网盘）", store: store)
+        super.init(pageTitle: "网盘授权与配置中心", store: store)
     }
 
     public override func viewDidLoad() {
@@ -677,7 +677,8 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
             case .webdav: prefix = ExternalMediaLibraryDispatcher.webdavPrefix
             case .alist: prefix = ExternalMediaLibraryDispatcher.alistPrefix
             case .smb2: prefix = ExternalMediaLibraryDispatcher.smbPrefix
-            case .local, .personalCloud: prefix = ExternalMediaLibraryDispatcher.localPrefix
+            case .local: prefix = ExternalMediaLibraryDispatcher.localPrefix
+            case .personalCloud: prefix = ExternalMediaLibraryDispatcher.cloudPrefix
             }
             testConnection(site: CmsSite(key: "\(acc.kind.rawValue)_\(acc.key)", name: acc.label, type: 3, api: "\(prefix)\(acc.key)"))
         }
@@ -690,12 +691,15 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
     public override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete else { return }
         if indexPath.section == 1 && indexPath.row < embyAccounts.count {
-            embyAccounts.remove(at: indexPath.row)
+            let removed = embyAccounts.remove(at: indexPath.row)
+            store.storage.setEmbyAccessToken("", forAccountId: removed.id)
             store.storage.saveEmbyAccounts(embyAccounts)
         } else if indexPath.section == 2 && indexPath.row < otherAccounts.count {
-            otherAccounts.remove(at: indexPath.row)
+            let removed = otherAccounts.remove(at: indexPath.row)
+            try? store.storage.setMediaLibrarySecret("", for: removed)
             store.storage.saveMediaLibraryAccounts(otherAccounts)
         }
+        store.reloadConfig()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         reloadAccounts()
     }
@@ -716,11 +720,11 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
     }
 }
 
-// MARK: - 4. 播放与双内核
+// MARK: - 4. 播放与解码内核
 
 public final class PlaybackSettingsViewController: MarcoBaseSettingsTableController {
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "播放与双内核", store: store)
+        super.init(pageTitle: "播放与解码内核", store: store)
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -728,24 +732,38 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         tableView.reloadData()
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    private func updatePlaybackPreference(_ mutation: (inout PlaybackPreferences) -> Void) {
+        store.storage.updatePreferences(mutation)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+    }
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "工具栏与线路策略"
-        case 1: return "双解码内核与画质音效"
-        case 2: return "播放行为、HUD 与片头片尾"
-        case 3: return "网络缓冲、缓存上限与去广告"
+        case 1: return "全屏播放双击手势自定义"
+        case 2: return "双解码内核与画质音效"
+        case 3: return "播放行为、HUD 与片头片尾"
+        case 4: return "网络缓冲、缓存上限与去广告"
         default: return nil
         }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 1 {
+            return "全屏播放时双击屏幕左 / 中 / 右区域可触发对应快捷操作，修改后立即同步至播放器。"
+        }
+        return nil
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 2
-        case 1: return 5
-        case 2: return 6
-        case 3: return 3
+        case 1: return 3
+        case 2: return 5
+        case 3: return 6
+        case 4: return 3
         default: return 0
         }
     }
@@ -764,13 +782,41 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 1:
             switch indexPath.row {
             case 0:
+                let cell = makeValueCell(
+                    title: "左区双击（< 33%）",
+                    detail: prefs.doubleTapLeftAction.title,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.double_tap.left"
+                return cell
+            case 1:
+                let cell = makeValueCell(
+                    title: "中区双击（33%–67%）",
+                    detail: prefs.doubleTapCenterAction.title,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.double_tap.center"
+                return cell
+            default:
+                let cell = makeValueCell(
+                    title: "右区双击（> 67%）",
+                    detail: prefs.doubleTapRightAction.title,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.double_tap.right"
+                return cell
+            }
+
+        case 2:
+            switch indexPath.row {
+            case 0:
                 let mpvHint = MarcoBuildCapabilities.hasMpv ? "" : "（仅 AVPlayer 可用）"
                 return makeValueCell(title: "默认播放内核", detail: "\(prefs.iosEngineMode.shortLabel)\(mpvHint)", accessory: .disclosureIndicator)
             case 1:
                 return makeValueCell(title: "HDR 色调映射", detail: prefs.hdrToneMapping.labelZh, accessory: .disclosureIndicator)
             case 2:
                 return makeToggleCell(title: "Anime4K 轻量化超分", subtitle: "在 libmpv 模式下启用低功耗动漫锐化着色器", isOn: prefs.anime4kLightweight) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.anime4kLightweight = on }
+                    self?.updatePlaybackPreference { $0.anime4kLightweight = on }
                 }
             case 3:
                 return makeToggleCell(
@@ -778,17 +824,17 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     subtitle: "在 6 GB 及以上内存设备的 libmpv 模式下增大预读缓存，减少 4K 卡顿",
                     isOn: prefs.iosMpvLargeBuffer
                 ) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.iosMpvLargeBuffer = on }
+                    self?.updatePlaybackPreference { $0.iosMpvLargeBuffer = on }
                 }
             default:
                 return makeValueCell(title: "人声增强预设", detail: prefs.vocalLoudness.labelZh, accessory: .disclosureIndicator)
             }
 
-        case 2:
+        case 3:
             switch indexPath.row {
             case 0:
                 return makeToggleCell(title: "自动连播下一集", isOn: prefs.autoNext) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.autoNext = on }
+                    self?.updatePlaybackPreference { $0.autoNext = on }
                 }
             case 1:
                 return makeValueCell(title: "默认播放倍速", detail: String(format: "%.2gx", prefs.playSpeed), accessory: .disclosureIndicator)
@@ -796,11 +842,11 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 return makeValueCell(title: "默认画面缩放", detail: MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode).displayTitle, accessory: .disclosureIndicator)
             case 3:
                 return makeStepperCell(title: "默认跳过片头", valueSec: prefs.skipIntroSec) { [weak self] sec in
-                    self?.store.storage.updatePreferences { $0.skipIntroSec = sec }
+                    self?.updatePlaybackPreference { $0.skipIntroSec = sec }
                 }
             case 4:
                 return makeStepperCell(title: "默认跳过片尾", valueSec: prefs.skipOutroSec) { [weak self] sec in
-                    self?.store.storage.updatePreferences { $0.skipOutroSec = sec }
+                    self?.updatePlaybackPreference { $0.skipOutroSec = sec }
                 }
             default:
                 return makeToggleCell(
@@ -808,7 +854,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     subtitle: "全屏播放时在顶栏持续显示当前系统时钟",
                     isOn: prefs.playerAlwaysShowClock
                 ) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.playerAlwaysShowClock = on }
+                    self?.updatePlaybackPreference { $0.playerAlwaysShowClock = on }
                 }
             }
 
@@ -820,7 +866,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     subtitle: "启用本地 Range Proxy 以提升高码率网盘拖动与起播速度",
                     isOn: prefs.playerKernel == "range_proxy"
                 ) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.playerKernel = on ? "range_proxy" : "avkit" }
+                    self?.updatePlaybackPreference { $0.playerKernel = on ? "range_proxy" : "avkit" }
                 }
             case 1:
                 return makeToggleCell(
@@ -828,7 +874,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     subtitle: "自动剥离 M3U8 中混入的第三方插播广告切片",
                     isOn: prefs.hlsAdStripEnabled
                 ) { [weak self] on in
-                    self?.store.storage.updatePreferences { $0.hlsAdStripEnabled = on }
+                    self?.updatePlaybackPreference { $0.hlsAdStripEnabled = on }
                 }
             default:
                 let capText = prefs.diskCacheMaxMb == 0 ? "关闭磁盘预缓" : "\(prefs.diskCacheMaxMb) MB"
@@ -856,6 +902,48 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         return cell
     }
 
+    private func presentDoubleTapActionPicker(forZone zone: Int, indexPath: IndexPath, sourceView: UIView?) {
+        let prefs = store.storage.preferences()
+        let currentAction: DoubleTapZoneAction
+        let title: String
+        switch zone {
+        case 0:
+            currentAction = prefs.doubleTapLeftAction
+            title = "左区双击（< 33%）"
+        case 1:
+            currentAction = prefs.doubleTapCenterAction
+            title = "中区双击（33%–67%）"
+        default:
+            currentAction = prefs.doubleTapRightAction
+            title = "右区双击（> 67%）"
+        }
+
+        let sheet = UIAlertController(
+            title: title,
+            message: "选择全屏播放时双击该区域执行的快捷操作",
+            preferredStyle: .actionSheet
+        )
+        anchorActionSheet(sheet, to: sourceView)
+
+        for action in DoubleTapZoneAction.allCases {
+            let label = (action == currentAction) ? "✓ \(action.title)" : action.title
+            sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                MarcoHaptics.selection()
+                self.updatePlaybackPreference { next in
+                    switch zone {
+                    case 0: next.doubleTapLeftAction = action
+                    case 1: next.doubleTapCenterAction = action
+                    default: next.doubleTapRightAction = action
+                    }
+                }
+                self.tableView.reloadRows(at: [indexPath], with: .none)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(sheet, animated: true)
+    }
+
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let tappedCell = tableView.cellForRow(at: indexPath)
@@ -863,6 +951,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         switch (indexPath.section, indexPath.row) {
         case (0, 0):
             let vc = PlayerToolbarCustomizerViewController(store: store) { [weak self] _ in
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
                 self?.tableView.reloadData()
             }
             navigationController?.pushViewController(vc, animated: true)
@@ -870,36 +959,15 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case (0, 1):
             IOSDrivePrioritySheetViewController.presentSheet(from: self, store: store)
 
-        case (1, 0):
+        case (1, 0), (1, 1), (1, 2):
+            presentDoubleTapActionPicker(forZone: indexPath.row, indexPath: indexPath, sourceView: tappedCell)
+
+        case (2, 0):
             let sheet = UIAlertController(title: "选择默认播放内核", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for mode in IosPlaybackEngineMode.allCases {
                 sheet.addAction(UIAlertAction(title: mode.labelZh, style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.iosEngineMode = mode }
-                    self?.tableView.reloadData()
-                })
-            }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            present(sheet, animated: true)
-
-        case (1, 1):
-            let sheet = UIAlertController(title: "HDR 色调映射算法", message: nil, preferredStyle: .actionSheet)
-            anchorActionSheet(sheet, to: tappedCell)
-            for mode in IosHdrToneMappingMode.allCases {
-                sheet.addAction(UIAlertAction(title: mode.labelZh, style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.hdrToneMapping = mode }
-                    self?.tableView.reloadData()
-                })
-            }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            present(sheet, animated: true)
-
-        case (1, 4):
-            let sheet = UIAlertController(title: "人声增强预设", message: nil, preferredStyle: .actionSheet)
-            anchorActionSheet(sheet, to: tappedCell)
-            for preset in VocalLoudnessPreset.allCases {
-                sheet.addAction(UIAlertAction(title: preset.labelZh, style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.vocalLoudness = preset }
+                    self?.updatePlaybackPreference { $0.iosEngineMode = mode }
                     self?.tableView.reloadData()
                 })
             }
@@ -907,24 +975,36 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             present(sheet, animated: true)
 
         case (2, 1):
-            let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
-            let sheet = UIAlertController(title: "默认播放倍速", message: nil, preferredStyle: .actionSheet)
+            let sheet = UIAlertController(title: "HDR 色调映射算法", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
-            for sp in speeds {
-                sheet.addAction(UIAlertAction(title: String(format: "%.2gx", sp), style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.playSpeed = sp }
+            for mode in IosHdrToneMappingMode.allCases {
+                sheet.addAction(UIAlertAction(title: mode.labelZh, style: .default) { [weak self] _ in
+                    self?.updatePlaybackPreference { $0.hdrToneMapping = mode }
                     self?.tableView.reloadData()
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
 
-        case (2, 2):
-            let sheet = UIAlertController(title: "默认画面缩放", message: nil, preferredStyle: .actionSheet)
+        case (2, 4):
+            let sheet = UIAlertController(title: "人声增强预设", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
-            for mode in MarcoVideoAspectMode.allCases {
-                sheet.addAction(UIAlertAction(title: mode.displayTitle, style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.defaultAspectMode = mode.rawValue }
+            for preset in VocalLoudnessPreset.allCases {
+                sheet.addAction(UIAlertAction(title: preset.labelZh, style: .default) { [weak self] _ in
+                    self?.updatePlaybackPreference { $0.vocalLoudness = preset }
+                    self?.tableView.reloadData()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sheet, animated: true)
+
+        case (3, 1):
+            let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+            let sheet = UIAlertController(title: "默认播放倍速", message: nil, preferredStyle: .actionSheet)
+            anchorActionSheet(sheet, to: tappedCell)
+            for sp in speeds {
+                sheet.addAction(UIAlertAction(title: String(format: "%.2gx", sp), style: .default) { [weak self] _ in
+                    self?.updatePlaybackPreference { $0.playSpeed = sp }
                     self?.tableView.reloadData()
                 })
             }
@@ -932,12 +1012,24 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             present(sheet, animated: true)
 
         case (3, 2):
+            let sheet = UIAlertController(title: "默认画面缩放", message: nil, preferredStyle: .actionSheet)
+            anchorActionSheet(sheet, to: tappedCell)
+            for mode in MarcoVideoAspectMode.allCases {
+                sheet.addAction(UIAlertAction(title: mode.displayTitle, style: .default) { [weak self] _ in
+                    self?.updatePlaybackPreference { $0.defaultAspectMode = mode.rawValue }
+                    self?.tableView.reloadData()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sheet, animated: true)
+
+        case (4, 2):
             let options: [(Int, String)] = [(0, "关闭磁盘预缓"), (256, "256 MB"), (512, "512 MB（推荐）"), (1024, "1024 MB"), (2048, "2048 MB")]
             let sheet = UIAlertController(title: "磁盘流媒体缓存上限", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for (mb, label) in options {
                 sheet.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
-                    self?.store.storage.updatePreferences { $0.diskCacheMaxMb = mb }
+                    self?.updatePlaybackPreference { $0.diskCacheMaxMb = mb }
                     self?.tableView.reloadData()
                 })
             }
@@ -1059,7 +1151,7 @@ private final class DanmuBlockRulesViewController: MarcoBaseSettingsTableControl
 
 public final class DanmuSettingsViewController: MarcoBaseSettingsTableController {
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "弹幕设置", store: store)
+        super.init(pageTitle: "弹幕与字幕", store: store)
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -1067,7 +1159,14 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         tableView.reloadData()
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
+    private func updateDanmuSettings(_ mutation: (inout DanmuSettings) -> Void) {
+        var next = store.storage.danmuSettings()
+        mutation(&next)
+        store.storage.saveDanmuSettings(next)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+    }
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
@@ -1075,12 +1174,19 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         case 1: return "三轨道过滤开关"
         case 2: return "屏蔽词与正则规则（\(store.storage.danmuSettings().blockRules.count) 条）"
         case 3: return "弹幕显示与排版参数"
+        case 4: return "AI 字幕精译与残缺覆盖"
         default: return nil
         }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        section == 0 ? "不内置任何默认地址，请自行添加兼容 DandanPlay 协议的自有服务器。" : nil
+        if section == 0 {
+            return "不内置任何默认地址，请自行添加兼容 DandanPlay 协议的自有服务器。"
+        }
+        if section == 4 {
+            return "播放已有匹配字幕时可一键替换为 AI 精译版本；检测到未译、乱码或截断类残缺字幕时支持直接覆盖修正。"
+        }
+        return nil
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -1089,6 +1195,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         case 1: return 3
         case 2: return 1
         case 3: return 6
+        case 4: return 4
         default: return 0
         }
     }
@@ -1099,10 +1206,7 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         case 0:
             if indexPath.row == 0 {
                 return makeToggleCell(title: "启用弹幕渲染", isOn: ds.enabled) { [weak self] on in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.enabled = on
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.enabled = on }
                 }
             }
             if indexPath.row == 1 {
@@ -1115,24 +1219,15 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             switch indexPath.row {
             case 0:
                 return makeToggleCell(title: "滚动弹幕轨道", isOn: ds.showScroll) { [weak self] on in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.showScroll = on
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.showScroll = on }
                 }
             case 1:
                 return makeToggleCell(title: "顶部固定弹幕轨道", isOn: ds.showTop) { [weak self] on in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.showTop = on
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.showTop = on }
                 }
             default:
                 return makeToggleCell(title: "底部固定弹幕轨道", isOn: ds.showBottom) { [weak self] on in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.showBottom = on
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.showBottom = on }
                 }
             }
 
@@ -1140,42 +1235,27 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
             let preview = ds.blockRules.isEmpty ? "暂无屏蔽规则 · 轻点添加关键词或 /正则/" : ds.blockRules.prefix(4).joined(separator: "、")
             return makeSubtitleCell(title: "管理屏蔽关键词与正则（\(ds.blockRules.count) 条）", subtitle: preview, accessory: .disclosureIndicator)
 
-        default:
+        case 3:
             switch indexPath.row {
             case 0:
                 return makeSliderCell(title: "不透明度", value: Float(ds.opacity), min: 0.2, max: 1.0, format: { "\(Int($0 * 100))%" }) { [weak self] v in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.opacity = Double(v)
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.opacity = Double(v) }
                 }
             case 1:
                 return makeSliderCell(title: "字体大小", value: Float(ds.fontSize), min: 14, max: 32, format: { "\(Int($0)) pt" }) { [weak self] v in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.fontSize = Double(Int(v))
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.fontSize = Double(Int(v)) }
                 }
             case 2:
                 return makeSliderCell(title: "滚动速度", value: Float(ds.speedMultiplier), min: 0.75, max: 1.5, format: { String(format: "%.2fx", $0) }) { [weak self] v in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.speedMultiplier = Double(v)
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.speedMultiplier = Double(v) }
                 }
             case 3:
                 return makeSliderCell(title: "显示区域", value: Float(ds.displayArea), min: 0.25, max: 1.0, format: { "\(Int($0 * 100))%" }) { [weak self] v in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.displayArea = Double(v)
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.displayArea = Double(v) }
                 }
             case 4:
                 return makeSliderCell(title: "最大同屏行数", value: Float(ds.maxRows), min: 2, max: 14, format: { "\(Int($0)) 行" }) { [weak self] v in
-                    guard let self = self else { return }
-                    var next = self.store.storage.danmuSettings()
-                    next.maxRows = Int(v)
-                    self.store.storage.saveDanmuSettings(next)
+                    self?.updateDanmuSettings { $0.maxRows = Int(v) }
                 }
             default:
                 let secOffset = Double(ds.timeOffsetMs) / 1000.0
@@ -1191,14 +1271,52 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
                     MarcoHaptics.light()
                     let val = stepper.value
                     cell?.detailTextLabel?.text = String(format: "%+.1f 秒", val)
-                    var next = self.store.storage.danmuSettings()
-                    next.timeOffsetMs = Int((val * 1000).rounded())
-                    self.store.storage.saveDanmuSettings(next)
+                    self.updateDanmuSettings { $0.timeOffsetMs = Int((val * 1000).rounded()) }
                 }, for: .valueChanged)
                 cell.accessoryView = stepper
                 return cell
             }
+
+        default:
+            let aiCfg = store.storage.aiConfig()
+            switch indexPath.row {
+            case 0:
+                return makeToggleCell(
+                    title: "启用 AI 字幕精译",
+                    subtitle: "将原匹配字幕润色精译为地道中文字幕",
+                    isOn: aiCfg.subtitleTranslateEnabled
+                ) { [weak self] on in
+                    self?.updateAiSubtitleConfig { $0.subtitleTranslateEnabled = on }
+                }
+            case 1:
+                return makeValueCell(
+                    title: "精译替换策略",
+                    detail: aiCfg.subtitleRefinementMode.title,
+                    accessory: .disclosureIndicator
+                )
+            case 2:
+                return makeToggleCell(
+                    title: "残缺字幕自动直接覆盖",
+                    subtitle: "检测到未译/乱码/中途截断字幕时直接覆盖修正",
+                    isOn: aiCfg.autoOverwriteIncompleteSubtitles
+                ) { [weak self] on in
+                    self?.updateAiSubtitleConfig { $0.autoOverwriteIncompleteSubtitles = on }
+                }
+            default:
+                return makeValueCell(
+                    title: "精译字幕显示样式",
+                    detail: aiCfg.subtitleDisplayStyle.title,
+                    accessory: .disclosureIndicator
+                )
+            }
         }
+    }
+
+    private func updateAiSubtitleConfig(_ mutation: (inout AiConfig) -> Void) {
+        var next = store.storage.aiConfig()
+        mutation(&next)
+        store.storage.saveAiConfig(next)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
     }
 
     private func makeSliderCell(
@@ -1300,6 +1418,32 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         } else if indexPath.section == 2 {
             let rulesVC = DanmuBlockRulesViewController(store: store)
             navigationController?.pushViewController(rulesVC, animated: true)
+        } else if indexPath.section == 4 && indexPath.row == 1 {
+            let current = store.storage.aiConfig().subtitleRefinementMode
+            let sheet = UIAlertController(title: "AI 字幕精译策略", message: "选择匹配字幕与残缺字幕的精译覆盖方式", preferredStyle: .actionSheet)
+            for mode in AiSubtitleRefinementMode.allCases {
+                let mark = mode == current ? " ✓" : ""
+                sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
+                    self?.updateAiSubtitleConfig { $0.subtitleRefinementMode = mode }
+                    self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            present(sheet, animated: true)
+        } else if indexPath.section == 4 && indexPath.row == 3 {
+            let current = store.storage.aiConfig().subtitleDisplayStyle
+            let sheet = UIAlertController(title: "精译字幕显示样式", message: nil, preferredStyle: .actionSheet)
+            for style in AiSubtitleDisplayStyle.allCases {
+                let mark = style == current ? " ✓" : ""
+                sheet.addAction(UIAlertAction(title: "\(style.title)\(mark)", style: .default) { [weak self] _ in
+                    self?.updateAiSubtitleConfig { $0.subtitleDisplayStyle = style }
+                    self?.tableView.reloadSections(IndexSet(integer: 4), with: .none)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            present(sheet, animated: true)
         }
     }
 }
@@ -1322,7 +1466,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
     private var isTestingWebDav = false
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "云同步与扫码快传", store: store)
+        super.init(pageTitle: "云同步与局域网快传", store: store)
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -1711,7 +1855,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         switch section {
         case 0: return 1
         case 1: return 5
-        case 2: return 6
+        case 2: return 9
         case 3: return 1
         default: return 0
         }
@@ -1768,10 +1912,31 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                     self?.updateAiToggle(on) { $0.danmuMatchEnabled = on }
                 }
             case 3:
+                return makeToggleCell(
+                    title: "AI 字幕精译（替换 / 残缺覆盖）",
+                    subtitle: "已有匹配字幕可替换为 AI 精译版，残缺字幕直接覆盖",
+                    isOn: unlocked && cfg.subtitleTranslateEnabled
+                ) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.subtitleTranslateEnabled = on }
+                }
+            case 4:
+                return makeValueCell(
+                    title: "AI 字幕精译策略",
+                    detail: cfg.subtitleRefinementMode.title,
+                    accessory: .disclosureIndicator
+                )
+            case 5:
+                return makeToggleCell(
+                    title: "残缺字幕自动直接覆盖",
+                    isOn: unlocked && cfg.autoOverwriteIncompleteSubtitles
+                ) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.autoOverwriteIncompleteSubtitles = on }
+                }
+            case 6:
                 return makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
                 }
-            case 4:
+            case 7:
                 return makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
                 }
@@ -1816,6 +1981,19 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             promptModelEndpoints()
         } else if indexPath.section == 1 && indexPath.row == 4 {
             testAiConnectivity()
+        } else if indexPath.section == 2 && indexPath.row == 4 {
+            let current = store.storage.aiConfig().subtitleRefinementMode
+            let sheet = UIAlertController(title: "AI 字幕精译策略", message: "选择已有匹配字幕与残缺字幕的处理策略", preferredStyle: .actionSheet)
+            for mode in AiSubtitleRefinementMode.allCases {
+                let mark = mode == current ? " ✓" : ""
+                sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
+                    self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
+                    self?.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            configurePopover(sheet, sourceView: tableView.cellForRow(at: indexPath))
+            present(sheet, animated: true)
         }
     }
 
@@ -1975,7 +2153,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     private var cacheSizeText = "计算中…"
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "外观与主题", store: store)
+        super.init(pageTitle: "外观与首页定制", store: store)
     }
 
     public override func viewDidLoad() {
@@ -2323,7 +2501,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private var updateStatusText = "点击检查 GitHub Releases 最新版本"
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "检查更新与关于", store: store)
+        super.init(pageTitle: "关于与检查更新", store: store)
     }
 
     private var currentVersionString: String {

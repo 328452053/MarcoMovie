@@ -82,7 +82,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "迅雷4K",
                 manualPlaceholder: "粘贴迅雷云盘 Cookie 或 refresh_token / access_token…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         case .guangya:
             return NetdiskBrandStyle(
@@ -93,7 +93,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "光鸭4K",
                 manualPlaceholder: "粘贴光鸭网盘 Cookie 或会话 Token…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         case .tianyi:
             return NetdiskBrandStyle(
@@ -104,7 +104,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "天翼189",
                 manualPlaceholder: "粘贴天翼云盘 Cookie（含 COOKIE_LOGIN_USER / SESSIONKEY）…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         case .yidong:
             return NetdiskBrandStyle(
@@ -115,7 +115,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "移动139",
                 manualPlaceholder: "粘贴移动云盘 Cookie（含 ORCHES-C-TOKEN / authorization）…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         case .pan123:
             return NetdiskBrandStyle(
@@ -126,7 +126,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "123云盘",
                 manualPlaceholder: "粘贴 123 云盘 Cookie 或 authorToken…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         case .pikpak:
             return NetdiskBrandStyle(
@@ -137,7 +137,7 @@ internal struct NetdiskBrandStyle {
                 shortTag: "PikPak",
                 manualPlaceholder: "粘贴 PikPak refresh_token / access_token 或 Cookie…",
                 supportsNativeQr: false,
-                supportsPersonalBrowse: false
+                supportsPersonalBrowse: true
             )
         }
     }
@@ -161,8 +161,9 @@ private final class ExpandableNetdiskCardView: UIView {
     private let detailStack = UIStackView()
     private let divider = UIView()
     private let actionRowPrimary = UIStackView()
-    private let webAuthButton = UIButton(type: .system)
+    private let openAppAuthButton = UIButton(type: .system)
     private let qrAuthButton = UIButton(type: .system)
+    private let webAuthButton = UIButton(type: .system)
 
     private let actionRowSecondary = UIStackView()
     private let browseButton = UIButton(type: .system)
@@ -189,6 +190,7 @@ private final class ExpandableNetdiskCardView: UIView {
     private let verifySaveButton = UIButton(type: .system)
 
     var onToggleExpand: (() -> Void)?
+    var onOpenAppAuth: (() -> Void)?
     var onWebAuth: (() -> Void)?
     var onStartQr: (() -> Void)?
     var onCancelQr: (() -> Void)?
@@ -335,32 +337,65 @@ private final class ExpandableNetdiskCardView: UIView {
         divider.heightAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)).isActive = true
         detailStack.addArrangedSubview(divider)
 
-        // Row 1: Web Auth (+ QR Login for native-QR providers)
+        // Row 1: Open Native App Auth (when supported) + QR Login (when supported) + Web Auth
+        let supportsNativeApp = NetdiskService.supportsNativeAppLaunch(driveKey: provider.rawValue)
+
         styleActionPill(
-            webAuthButton,
-            title: brand.supportsNativeQr ? "网页授权登录" : "网页 / 扫码授权登录",
-            symbol: "safari.fill",
+            openAppAuthButton,
+            title: "打开 App 授权",
+            symbol: "arrow.up.forward.app",
             fillColor: brand.colorStart,
             foreground: .white
         )
-        webAuthButton.addTarget(self, action: #selector(handleWebAuth), for: .touchUpInside)
+        openAppAuthButton.accessibilityIdentifier = "marco.config_center.open_app.\(provider.rawValue)"
+        openAppAuthButton.titleLabel?.minimumScaleFactor = 0.72
+        openAppAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        openAppAuthButton.addTarget(self, action: #selector(handleOpenAppAuth), for: .touchUpInside)
+        openAppAuthButton.isHidden = !supportsNativeApp
 
         styleActionPill(
             qrAuthButton,
-            title: "二维码扫码登录",
+            title: "扫码登录",
             symbol: "qrcode",
             fillColor: MarcoColors.subtleFill,
             foreground: MarcoColors.primaryText
         )
+        qrAuthButton.accessibilityIdentifier = "marco.config_center.qr_auth.\(provider.rawValue)"
+        qrAuthButton.titleLabel?.minimumScaleFactor = 0.75
+        qrAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         qrAuthButton.addTarget(self, action: #selector(handleStartQr), for: .touchUpInside)
         qrAuthButton.isHidden = !brand.supportsNativeQr
 
+        styleActionPill(
+            webAuthButton,
+            title: "网页登录",
+            symbol: "safari.fill",
+            fillColor: supportsNativeApp ? MarcoColors.subtleFill : brand.colorStart,
+            foreground: supportsNativeApp ? MarcoColors.primaryText : .white
+        )
+        webAuthButton.accessibilityIdentifier = "marco.config_center.web_auth.\(provider.rawValue)"
+        webAuthButton.titleLabel?.minimumScaleFactor = 0.75
+        webAuthButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        webAuthButton.addTarget(self, action: #selector(handleWebAuth), for: .touchUpInside)
+
         actionRowPrimary.axis = .horizontal
-        actionRowPrimary.distribution = .fillEqually
-        actionRowPrimary.spacing = 10
-        actionRowPrimary.addArrangedSubview(webAuthButton)
-        if brand.supportsNativeQr {
+        actionRowPrimary.spacing = 8
+        if supportsNativeApp && brand.supportsNativeQr {
+            actionRowPrimary.distribution = .fillProportionally
+            actionRowPrimary.addArrangedSubview(openAppAuthButton)
             actionRowPrimary.addArrangedSubview(qrAuthButton)
+            actionRowPrimary.addArrangedSubview(webAuthButton)
+        } else if supportsNativeApp {
+            actionRowPrimary.distribution = .fillEqually
+            actionRowPrimary.addArrangedSubview(openAppAuthButton)
+            actionRowPrimary.addArrangedSubview(webAuthButton)
+        } else if brand.supportsNativeQr {
+            actionRowPrimary.distribution = .fillEqually
+            actionRowPrimary.addArrangedSubview(qrAuthButton)
+            actionRowPrimary.addArrangedSubview(webAuthButton)
+        } else {
+            actionRowPrimary.distribution = .fillEqually
+            actionRowPrimary.addArrangedSubview(webAuthButton)
         }
         detailStack.addArrangedSubview(actionRowPrimary)
 
@@ -652,6 +687,11 @@ private final class ExpandableNetdiskCardView: UIView {
         onToggleExpand?()
     }
 
+    @objc private func handleOpenAppAuth() {
+        MarcoHaptics.selection()
+        onOpenAppAuth?()
+    }
+
     @objc private func handleWebAuth() {
         MarcoHaptics.selection()
         onWebAuth?()
@@ -750,6 +790,8 @@ public final class ConfigCenterViewController: UIViewController {
     private var activeQrSession: NetdiskQrSession?
     private var activeQrImage: UIImage?
     private var qrPollTask: Task<Void, Never>?
+    private var immediateQrPollTask: Task<Void, Never>?
+    private var isImmediateQrPollInFlight = false
     private var didScrollToInitialDrive = false
 
     public init(store: AppStateStore = .shared, initialDriveFilter: NetdiskProvider? = nil) {
@@ -768,6 +810,7 @@ public final class ConfigCenterViewController: UIViewController {
 
     deinit {
         qrPollTask?.cancel()
+        immediateQrPollTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -819,6 +862,18 @@ public final class ConfigCenterViewController: UIViewController {
         )
         nc.addObserver(
             self,
+            selector: #selector(handleAppReturnedToForeground),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleAppReturnedToForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        nc.addObserver(
+            self,
             selector: #selector(handleKeyboardWillChangeFrame(_:)),
             name: UIResponder.keyboardWillChangeFrameNotification,
             object: nil
@@ -859,11 +914,16 @@ public final class ConfigCenterViewController: UIViewController {
 
     @objc private func closeSheetTapped() {
         qrPollTask?.cancel()
+        immediateQrPollTask?.cancel()
         dismiss(animated: true)
     }
 
     @objc private func handleStateChanged() {
         refreshAllUI()
+    }
+
+    @objc private func handleAppReturnedToForeground() {
+        pollActiveQrSessionNow()
     }
 
     @objc private func handleKeyboardWillChangeFrame(_ note: Notification) {
@@ -1132,8 +1192,9 @@ public final class ConfigCenterViewController: UIViewController {
                     self.view.layoutIfNeeded()
                 }
             }
+            card.onOpenAppAuth = { [weak self] in self?.launchNativeAppAuth(for: provider) }
             card.onWebAuth = { [weak self] in self?.startWebAuth(for: provider) }
-            card.onStartQr = { [weak self] in self?.startQrLogin(for: provider) }
+            card.onStartQr = { [weak self] in self?.startQrLogin(for: provider, autoOpenNativeApp: false) }
             card.onCancelQr = { [weak self] in self?.cancelActiveQr() }
             card.onOpenQrApp = { [weak self] in self?.openNativeDriveAppForActiveQr() }
             card.onShareQr = { [weak self] anchor in self?.shareActiveQrImage(from: anchor) }
@@ -1261,10 +1322,15 @@ public final class ConfigCenterViewController: UIViewController {
         isUsable: Bool
     ) -> String {
         guard isLoggedIn else {
+            let supportsApp = NetdiskService.supportsNativeAppLaunch(driveKey: provider.rawValue)
             let brand = NetdiskBrandStyle.style(for: provider)
-            return brand.supportsNativeQr
-                ? "未授权 · 展开支持网页登录、二维码扫码或手动粘贴凭证"
-                : "未授权 · 展开支持网页/扫码授权自动捕获或手动粘贴凭证"
+            if supportsApp && brand.supportsNativeQr {
+                return "未授权 · 展开支持打开 App 授权、扫码登录、网页登录或手动粘贴"
+            }
+            if supportsApp {
+                return "未授权 · 展开支持打开 App 授权、网页登录或手动粘贴凭证"
+            }
+            return "未授权 · 展开支持网页授权自动捕获或手动粘贴凭证"
         }
         let meta = extractCredentialMetadata(credential)
         var parts: [String] = []
@@ -1417,12 +1483,39 @@ public final class ConfigCenterViewController: UIViewController {
                     self.refreshCard(for: provider)
                 }
             case .openScanApp:
-                self.startQrLogin(for: provider)
+                self.launchNativeAppAuth(for: provider)
             }
         }
     }
 
-    private func startQrLogin(for provider: NetdiskProvider) {
+    private func launchNativeAppAuth(for provider: NetdiskProvider) {
+        let brand = NetdiskBrandStyle.style(for: provider)
+        if brand.supportsNativeQr {
+            expandedProviders.insert(provider)
+            if activeQrProvider == provider, activeQrSession != nil {
+                refreshCard(for: provider)
+                openNativeDriveAppForActiveQr()
+                pollActiveQrSessionNow()
+                return
+            }
+            startQrLogin(for: provider, autoOpenNativeApp: true)
+            return
+        }
+
+        // Drives with native app deep links that do not expose a native QR polling endpoint (e.g. Xunlei).
+        let isPad = traitCollection.userInterfaceIdiom == .pad
+        let webUrl = NetdiskService.buildNativeWebAuthUrl(driveKey: provider.rawValue)
+        let links = NetdiskService.buildNativeAppDeepLinks(
+            driveKey: provider.rawValue,
+            qrContent: webUrl,
+            isTablet: isPad
+        )
+        openFirstSupportedDeepLink(links)
+        feedbackByProvider[provider] = ("已尝试唤起 \(provider.displayName) 客户端，若未自动回调可使用「网页登录」完成授权", false)
+        refreshCard(for: provider)
+    }
+
+    private func startQrLogin(for provider: NetdiskProvider, autoOpenNativeApp: Bool = false) {
         cancelActiveQr()
         expandedProviders.insert(provider)
         activeQrProvider = provider
@@ -1434,7 +1527,9 @@ public final class ConfigCenterViewController: UIViewController {
             active: true,
             loading: true,
             qrImage: nil,
-            statusText: "正在连接 \(provider.displayName) 生成登录二维码…",
+            statusText: autoOpenNativeApp
+                ? "正在创建 \(provider.displayName) 授权会话并唤起客户端…"
+                : "正在连接 \(provider.displayName) 生成登录二维码…",
             canOpenApp: false
         )
         refreshCard(for: provider)
@@ -1459,44 +1554,22 @@ public final class ConfigCenterViewController: UIViewController {
                     active: true,
                     loading: false,
                     qrImage: img,
-                    statusText: hint,
+                    statusText: autoOpenNativeApp ? "正在唤起 \(provider.displayName) App，授权确认后返回 Marco Movie 即自动完成" : hint,
                     canOpenApp: !deepLinks.isEmpty
                 )
 
+                if autoOpenNativeApp {
+                    self.openNativeDriveAppForActiveQr()
+                }
+
                 for _ in 0..<75 {
                     try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+                    guard !Task.isCancelled, self.activeQrProvider == provider, self.activeQrSession?.token == session.token else { return }
                     let poll = await self.store.netdiskService.pollQrSession(session)
-                    guard !Task.isCancelled, self.activeQrProvider == provider else { return }
+                    guard !Task.isCancelled, self.activeQrProvider == provider, self.activeQrSession?.token == session.token else { return }
 
-                    self.driveCards[provider]?.updateQrState(
-                        active: true,
-                        loading: false,
-                        qrImage: self.activeQrImage,
-                        statusText: poll.message,
-                        canOpenApp: !deepLinks.isEmpty
-                    )
-
-                    if poll.state == .confirmed && !poll.credential.isEmpty {
-                        let normalized = NetdiskSessionValidator.normalizeCredential(
-                            driveKey: provider.rawValue,
-                            rawCredential: poll.credential
-                        )
-                        do {
-                            try self.store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
-                            MarcoHaptics.success()
-                            self.feedbackByProvider[provider] = ("\(provider.displayName)扫码授权成功，凭证已安全存入钥匙串并同步至全部订阅源", false)
-                            self.cancelActiveQr()
-                            self.syncAllCredentialsAfterMutation()
-                            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                            self.refreshAllUI()
-                        } catch {
-                            self.feedbackByProvider[provider] = ("凭据保存失败：\(error.localizedDescription)", true)
-                            self.refreshCard(for: provider)
-                        }
-                        return
-                    }
-                    if poll.state == .expired {
+                    let shouldStop = self.applyQrPollResult(poll, for: provider, session: session, canOpenApp: !deepLinks.isEmpty)
+                    if shouldStop {
                         return
                     }
                 }
@@ -1513,9 +1586,92 @@ public final class ConfigCenterViewController: UIViewController {
         }
     }
 
+    /// Immediately executes an out-of-band QR status poll when Marco Movie returns to foreground,
+    /// avoiding any 2.5s sleep latency after returning from a native netdisk app authorization flow.
+    public func pollActiveQrSessionNow() {
+        guard let provider = activeQrProvider,
+              let session = activeQrSession,
+              !isImmediateQrPollInFlight
+        else {
+            return
+        }
+        isImmediateQrPollInFlight = true
+        let isPad = traitCollection.userInterfaceIdiom == .pad
+        let canOpenApp = !NetdiskService.buildNativeAppDeepLinks(
+            driveKey: provider.rawValue,
+            qrContent: session.qrUrl,
+            isTablet: isPad
+        ).isEmpty
+
+        immediateQrPollTask?.cancel()
+        immediateQrPollTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.isImmediateQrPollInFlight = false }
+            let poll = await self.store.netdiskService.pollQrSession(session)
+            guard !Task.isCancelled,
+                  self.activeQrProvider == provider,
+                  self.activeQrSession?.token == session.token
+            else {
+                return
+            }
+            _ = self.applyQrPollResult(poll, for: provider, session: session, canOpenApp: canOpenApp)
+        }
+    }
+
+    /// Processes a poll result for an active QR/App auth session. Returns `true` when polling should terminate.
+    @discardableResult
+    private func applyQrPollResult(
+        _ poll: NetdiskPollResult,
+        for provider: NetdiskProvider,
+        session: NetdiskQrSession,
+        canOpenApp: Bool
+    ) -> Bool {
+        guard activeQrProvider == provider, activeQrSession?.token == session.token else {
+            return true
+        }
+        driveCards[provider]?.updateQrState(
+            active: true,
+            loading: false,
+            qrImage: activeQrImage,
+            statusText: poll.message,
+            canOpenApp: canOpenApp
+        )
+
+        if poll.state == .confirmed && !poll.credential.isEmpty {
+            let normalized = NetdiskSessionValidator.normalizeCredential(
+                driveKey: provider.rawValue,
+                rawCredential: poll.credential
+            )
+            do {
+                try store.storage.setNetdiskCredential(normalized, for: provider.rawValue)
+                MarcoHaptics.success()
+                feedbackByProvider[provider] = ("\(provider.displayName)授权成功，凭证已安全存入钥匙串并同步至全部订阅源", false)
+                cancelActiveQr()
+                let report = store.syncAllNetdiskCredentials()
+                showSyncReceiptBanner("\(provider.displayName)授权成功 · \(formatSyncReceipt(report))")
+                syncCatPawIfAvailable()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+                refreshAllUI()
+            } catch {
+                feedbackByProvider[provider] = ("凭据保存失败：\(error.localizedDescription)", true)
+                refreshCard(for: provider)
+            }
+            return true
+        }
+        if poll.state == .expired {
+            qrPollTask?.cancel()
+            qrPollTask = nil
+            return true
+        }
+        return false
+    }
+
     private func cancelActiveQr() {
         qrPollTask?.cancel()
         qrPollTask = nil
+        immediateQrPollTask?.cancel()
+        immediateQrPollTask = nil
+        isImmediateQrPollInFlight = false
         if let prev = activeQrProvider {
             driveCards[prev]?.updateQrState(active: false, loading: false, qrImage: nil, statusText: "", canOpenApp: false)
         }
@@ -1532,6 +1688,10 @@ public final class ConfigCenterViewController: UIViewController {
             qrContent: session.qrUrl,
             isTablet: isPad
         )
+        openFirstSupportedDeepLink(links)
+    }
+
+    private func openFirstSupportedDeepLink(_ links: [String]) {
         for raw in links {
             if let url = URL(string: raw), UIApplication.shared.canOpenURL(url) {
                 UIApplication.shared.open(url)

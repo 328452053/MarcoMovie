@@ -18,9 +18,23 @@ private final class AllowInvalidCertSessionDelegate: NSObject, URLSessionDelegat
     }
 }
 
+public typealias EmbyAuthResult = ExternalMediaLibraryDispatcher.EmbyAuthResult
+
 /// Unified external media library protocol dispatcher supporting Emby, Jellyfin, Plex,
 /// WebDAV media folders, AList/OpenList NAS, SMB2 NAS shares, and local on-device folders.
 public enum ExternalMediaLibraryDispatcher {
+    public struct EmbyAuthResult: Equatable, Sendable {
+        public let userId: String
+        public let accessToken: String
+        public let serverName: String?
+
+        public init(userId: String, accessToken: String, serverName: String? = nil) {
+            self.userId = userId
+            self.accessToken = accessToken
+            self.serverName = serverName
+        }
+    }
+
     public static let embyPrefix = "emby://account/"
     public static let jellyfinPrefix = "jellyfin://account/"
     public static let plexPrefix = "plex://account/"
@@ -35,6 +49,14 @@ public enum ExternalMediaLibraryDispatcher {
         "mp4", "mkv", "mov", "m4v", "avi", "ts", "m2ts", "flv", "webm", "wmv", "rmvb", "m3u8", "iso",
     ]
 
+    private static let defaultConnectorSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
+
     private static let invalidCertDelegate = AllowInvalidCertSessionDelegate()
     private static let insecureTlsSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -46,16 +68,26 @@ public enum ExternalMediaLibraryDispatcher {
 
     /// Returns a URLSession trusting self-signed TLS certificates when `allowInvalidCert == true`,
     /// while preserving custom test `URLProtocol` sessions when injected.
-    public static func sessionFor(allowInvalidCert: Bool, fallback: URLSession) -> URLSession {
-        guard allowInvalidCert else { return fallback }
-        let hasCustomProtocol = (fallback.configuration.protocolClasses ?? []).contains { cls in
+    public static func sessionFor(allowInvalidCert: Bool, fallback: URLSession? = nil) -> URLSession {
+        let base = fallback ?? defaultConnectorSession
+        guard allowInvalidCert else { return base }
+        let hasCustomProtocol = (base.configuration.protocolClasses ?? []).contains { cls in
             let name = NSStringFromClass(cls)
             return !name.hasPrefix("_") && !name.hasPrefix("NS")
         }
         if hasCustomProtocol {
-            return fallback
+            return base
         }
         return insecureTlsSession
+    }
+
+    private static func resolvedEmbyToken(for account: EmbyAccount, storage: IOSStorageManager) -> String {
+        let inlineToken = account.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !inlineToken.isEmpty {
+            return inlineToken
+        }
+        return storage.embyAccessToken(forAccountId: account.id)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     public static func isVideoFileName(_ name: String) -> Bool {
@@ -84,10 +116,11 @@ public enum ExternalMediaLibraryDispatcher {
                 throw MarcoError.unsupportedSite("未找到对应的 Emby 账号配置")
             }
             let effectiveSession = sessionFor(allowInvalidCert: account.allowInvalidCert, fallback: session)
+            let token = resolvedEmbyToken(for: account, storage: storage)
             return try await embyOrJellyfinHome(
                 baseUrl: account.baseUrl,
                 userId: account.userId,
-                token: account.accessToken,
+                token: token,
                 isJellyfin: false,
                 session: effectiveSession
             )
@@ -186,10 +219,11 @@ public enum ExternalMediaLibraryDispatcher {
             let key = String(site.api.dropFirst(embyPrefix.count))
             guard let acc = storage.embyAccounts().first(where: { $0.key == key }) else { return CmsListing() }
             let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            let token = resolvedEmbyToken(for: acc, storage: storage)
             return try await embyOrJellyfinList(
                 baseUrl: acc.baseUrl,
                 userId: acc.userId,
-                token: acc.accessToken,
+                token: token,
                 parentId: categoryId,
                 query: query,
                 page: page,
@@ -284,10 +318,11 @@ public enum ExternalMediaLibraryDispatcher {
             let key = String(site.api.dropFirst(embyPrefix.count))
             guard let acc = storage.embyAccounts().first(where: { $0.key == key }) else { return fallback }
             let effectiveSession = sessionFor(allowInvalidCert: acc.allowInvalidCert, fallback: session)
+            let token = resolvedEmbyToken(for: acc, storage: storage)
             return try await embyOrJellyfinDetail(
                 baseUrl: acc.baseUrl,
                 userId: acc.userId,
-                token: acc.accessToken,
+                token: token,
                 fallback: fallback,
                 scheme: "mmemby",
                 accountKey: key,
@@ -365,7 +400,9 @@ public enum ExternalMediaLibraryDispatcher {
         site: CmsSite,
         episode: CmsEpisode,
         storage: IOSStorageManager,
-        session: URLSession
+        session: URLSession,
+        rangeProxy: NetdiskRangeProxyServer? = nil,
+        headerProxy: LocalHeaderProxyServer? = nil
     ) async throws -> CmsEpisode {
         let lower = episode.url.lowercased()
         if lower.hasPrefix("mmemby://play?") || lower.hasPrefix("mmjellyfin://play?") {
@@ -383,7 +420,7 @@ public enum ExternalMediaLibraryDispatcher {
             } else {
                 guard let acc = storage.embyAccounts().first(where: { $0.key == key }) else { return episode }
                 baseUrl = acc.baseUrl
-                token = acc.accessToken
+                token = resolvedEmbyToken(for: acc, storage: storage)
             }
             let cleanBase = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
             let tokenQuery = token.isEmpty ? "" : "&api_key=\(qEnc(token))"
@@ -438,19 +475,362 @@ public enum ExternalMediaLibraryDispatcher {
                 return CmsEpisode(name: episode.name, url: URL(fileURLWithPath: path).absoluteString)
             }
         }
-        if lower.hasPrefix("mmcloudlib://") {
-            guard let parsed = parseCloudEpisodeUrl(episode.url, fallbackName: episode.name) else {
+        if lower.hasPrefix("mmcloudlib://") || site.api.hasPrefix(cloudPrefix) {
+            if let parsed = parseCloudEpisodeUrl(episode.url, fallbackName: episode.name) {
+                let lib = PersonalNetdiskLibrary(storage: storage, session: session)
+                let resolved = try await lib.resolveFile(
+                    parsed,
+                    rangeProxy: rangeProxy,
+                    headerProxy: headerProxy
+                )
+                return CmsEpisode(
+                    name: episode.name,
+                    url: resolved.playableUrl.absoluteString,
+                    headers: resolved.headers
+                )
+            }
+            if lower.hasPrefix("mmcloudlib://") {
                 throw MarcoError.invalidFormat("无效的个人网盘播放地址")
             }
-            let lib = PersonalNetdiskLibrary(storage: storage, session: session)
-            let resolved = try await lib.resolveFile(parsed)
-            return CmsEpisode(
-                name: episode.name,
-                url: resolved.playableUrl.absoluteString,
-                headers: resolved.headers
-            )
         }
         return episode
+    }
+
+    // MARK: - Production Authentication & Connectivity Verification Helpers
+
+    private static func normalizeHttpBaseUrl(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
+    }
+
+    /// Authenticates against an Emby or Jellyfin server using `/Users/AuthenticateByName`
+    /// and returns the real server-issued `User.Id` and `AccessToken`.
+    public static func authenticateEmbyOrJellyfin(
+        baseUrl: String,
+        username: String,
+        password: String,
+        isJellyfin: Bool = false,
+        allowInvalidCert: Bool = false,
+        session: URLSession? = nil
+    ) async throws -> EmbyAuthResult {
+        let cleanBase = normalizeHttpBaseUrl(baseUrl)
+        let serviceLabel = isJellyfin ? "Jellyfin" : "Emby"
+        guard !cleanBase.isEmpty,
+              let url = URL(string: "\(cleanBase)/Users/AuthenticateByName"),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            throw MarcoError.invalidFormat("无效的 \(serviceLabel) 服务器地址")
+        }
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUser.isEmpty else {
+            throw MarcoError.invalidFormat("请输入 \(serviceLabel) 用户名")
+        }
+
+        let effectiveSession = sessionFor(allowInvalidCert: allowInvalidCert, fallback: session)
+        let authHeader = #"MediaBrowser Client="Marco Movie", Device="iOS", DeviceId="marco-ios-v6", Version="0.8.0""#
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(authHeader, forHTTPHeaderField: "X-Emby-Authorization")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "Username": cleanUser,
+            "Pw": password,
+        ])
+
+        let (data, resp) = try await effectiveSession.marcoData(for: req)
+        if let http = resp as? HTTPURLResponse {
+            if http.statusCode == 401 || http.statusCode == 403 {
+                throw MarcoError.networkFailure("\(serviceLabel) 认证失败（HTTP \(http.statusCode)），请检查用户名或密码")
+            }
+            if !(200...299).contains(http.statusCode) {
+                throw MarcoError.networkFailure("\(serviceLabel) 认证接口返回 HTTP \(http.statusCode)")
+            }
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw MarcoError.networkFailure("\(serviceLabel) 认证响应格式无效")
+        }
+        let accessToken = (obj["AccessToken"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let userObj = obj["User"] as? [String: Any]
+        let userId = (userObj?["Id"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !accessToken.isEmpty, !userId.isEmpty else {
+            throw MarcoError.networkFailure("\(serviceLabel) 认证响应缺少 AccessToken 或 User.Id")
+        }
+
+        let serverNameCandidates: [String?] = [
+            obj["ServerName"] as? String,
+            obj["ServerId"] as? String,
+            userObj?["Name"] as? String,
+        ]
+        let serverName = serverNameCandidates
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+
+        return EmbyAuthResult(userId: userId, accessToken: accessToken, serverName: serverName)
+    }
+
+    /// Authenticates against an AList / OpenList server using `POST /api/auth/login` and extracts `data.token`.
+    public static func authenticateAList(
+        baseUrl: String,
+        username: String,
+        password: String,
+        allowInvalidCert: Bool = false,
+        session: URLSession? = nil
+    ) async throws -> String {
+        let cleanBase = normalizeHttpBaseUrl(baseUrl)
+        guard !cleanBase.isEmpty,
+              let url = URL(string: "\(cleanBase)/api/auth/login"),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else {
+            throw MarcoError.invalidFormat("无效的 AList 服务器地址")
+        }
+        let effectiveSession = sessionFor(allowInvalidCert: allowInvalidCert, fallback: session)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
+            "password": password,
+        ])
+        let (data, resp) = try await effectiveSession.marcoData(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw MarcoError.networkFailure("AList 登录返回 HTTP \(http.statusCode)")
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw MarcoError.networkFailure("AList 登录响应不是有效 JSON")
+        }
+        if let code = (obj["code"] as? NSNumber)?.intValue, code != 200 {
+            let msg = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw MarcoError.networkFailure(msg.isEmpty ? "AList 登录失败（错误码 \(code)）" : msg)
+        }
+        let token = ((obj["data"] as? [String: Any])?["token"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !token.isEmpty else {
+            throw MarcoError.networkFailure("AList 登录未返回有效 Token")
+        }
+        return token
+    }
+
+    /// Verifies live connectivity & credentials for any supported external media library backend.
+    public static func testConnectivity(
+        kind: MediaLibraryKind,
+        hostUrl: String,
+        username: String,
+        secret: String,
+        shareName: String = "",
+        rootPath: String = "/",
+        port: Int = 445,
+        allowInvalidCert: Bool = false,
+        session: URLSession? = nil
+    ) async throws -> String {
+        let effectiveSession = sessionFor(allowInvalidCert: allowInvalidCert, fallback: session)
+        let cleanBase = normalizeHttpBaseUrl(hostUrl)
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch kind {
+        case .emby, .jellyfin:
+            let label = (kind == .jellyfin) ? "Jellyfin" : "Emby"
+            guard !cleanBase.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 \(label) 服务器地址")
+            }
+            if !cleanUser.isEmpty && !cleanSecret.isEmpty {
+                do {
+                    let auth = try await authenticateEmbyOrJellyfin(
+                        baseUrl: cleanBase,
+                        username: cleanUser,
+                        password: secret,
+                        isJellyfin: kind == .jellyfin,
+                        allowInvalidCert: allowInvalidCert,
+                        session: effectiveSession
+                    )
+                    let viewsObj = try await getJson(
+                        urlString: "\(cleanBase)/Users/\(qEnc(auth.userId))/Views",
+                        headers: ["X-Emby-Token": auth.accessToken],
+                        session: effectiveSession
+                    )
+                    let items = (viewsObj["Items"] as? [[String: Any]]) ?? []
+                    return "连接成功 · 发现 \(items.count) 个媒体库"
+                } catch let authError {
+                    // Fallback when caller supplied existing `(userId, accessToken)` directly instead of password.
+                    if let viewsObj = try? await getJson(
+                        urlString: "\(cleanBase)/Users/\(qEnc(cleanUser))/Views",
+                        headers: ["X-Emby-Token": cleanSecret],
+                        session: effectiveSession
+                    ),
+                        let items = viewsObj["Items"] as? [[String: Any]]
+                    {
+                        return "连接成功 · 发现 \(items.count) 个媒体库"
+                    }
+                    throw authError
+                }
+            } else if !cleanSecret.isEmpty {
+                let infoObj = try await getJson(
+                    urlString: "\(cleanBase)/System/Info/Public",
+                    headers: ["X-Emby-Token": cleanSecret],
+                    session: effectiveSession
+                )
+                let serverName = (infoObj["ServerName"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if let foldersUrl = URL(string: "\(cleanBase)/Library/VirtualFolders") {
+                    var req = URLRequest(url: foldersUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                    req.httpMethod = "GET"
+                    req.setValue(cleanSecret, forHTTPHeaderField: "X-Emby-Token")
+                    if let (fData, fResp) = try? await effectiveSession.marcoData(for: req),
+                       let fHttp = fResp as? HTTPURLResponse,
+                       (200...299).contains(fHttp.statusCode),
+                       let parsed = try? JSONSerialization.jsonObject(with: fData)
+                    {
+                        if let arr = parsed as? [[String: Any]] {
+                            return "连接成功 · 发现 \(arr.count) 个媒体库"
+                        }
+                        if let dict = parsed as? [String: Any], let items = dict["Items"] as? [[String: Any]] {
+                            return "连接成功 · 发现 \(items.count) 个媒体库"
+                        }
+                    }
+                }
+                return serverName.isEmpty ? "连接成功 · \(label) 服务在线" : "连接成功 · \(serverName)"
+            } else {
+                let infoObj = try await getJson(
+                    urlString: "\(cleanBase)/System/Info/Public",
+                    headers: [:],
+                    session: effectiveSession
+                )
+                let serverName = (infoObj["ServerName"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return serverName.isEmpty ? "连接成功 · \(label) 服务在线" : "连接成功 · \(serverName)"
+            }
+
+        case .plex:
+            guard !cleanBase.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 Plex 服务器地址")
+            }
+            let obj = try await getJson(
+                urlString: "\(cleanBase)/library/sections",
+                headers: [
+                    "X-Plex-Token": cleanSecret,
+                    "Accept": "application/json",
+                ],
+                session: effectiveSession
+            )
+            let mc = (obj["MediaContainer"] as? [String: Any]) ?? [:]
+            let dirs = (mc["Directory"] as? [[String: Any]]) ?? []
+            return "连接成功 · 发现 \(dirs.count) 个媒体库"
+
+        case .webdav:
+            guard !cleanBase.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 WebDAV 服务器地址")
+            }
+            let probeAccount = MediaLibraryAccount(
+                kind: .webdav,
+                key: "probe",
+                label: "WebDAV",
+                baseUrl: cleanBase,
+                path: rootPath,
+                username: cleanUser,
+                allowInvalidCert: allowInvalidCert
+            )
+            let listing = try await webdavList(
+                account: probeAccount,
+                password: secret,
+                subPath: rootPath,
+                query: "",
+                session: effectiveSession
+            )
+            return "WebDAV 连接成功 · 发现 \(listing.videos.count) 项"
+
+        case .alist:
+            guard !cleanBase.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 AList 服务器地址")
+            }
+            let effectiveToken: String
+            if !cleanUser.isEmpty && !cleanSecret.isEmpty {
+                effectiveToken = try await authenticateAList(
+                    baseUrl: cleanBase,
+                    username: cleanUser,
+                    password: secret,
+                    allowInvalidCert: allowInvalidCert,
+                    session: effectiveSession
+                )
+            } else {
+                effectiveToken = cleanSecret
+            }
+            let targetPath = rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "/" : rootPath
+            let obj = try await postJson(
+                urlString: "\(cleanBase)/api/fs/list",
+                headers: effectiveToken.isEmpty ? [:] : ["Authorization": effectiveToken],
+                payload: ["path": targetPath, "password": "", "page": 1, "per_page": 100, "refresh": false],
+                session: effectiveSession
+            )
+            if let code = (obj["code"] as? NSNumber)?.intValue, code != 200 {
+                let msg = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                throw MarcoError.networkFailure(msg.isEmpty ? "AList 目录访问失败（错误码 \(code)）" : msg)
+            }
+            let dataMap = (obj["data"] as? [String: Any]) ?? [:]
+            let content = (dataMap["content"] as? [[String: Any]]) ?? []
+            return "AList 连接成功 · 发现 \(content.count) 项"
+
+        case .smb2:
+            var parsedHost = cleanBase
+            var parsedPort = port > 0 ? port : 445
+            var parsedShare = shareName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: cleanBase), let h = url.host, !h.isEmpty {
+                parsedHost = h
+                if let p = url.port, p > 0 { parsedPort = p }
+                if parsedShare.isEmpty {
+                    let comps = url.path.split(separator: "/").map(String.init)
+                    if let first = comps.first, !first.isEmpty {
+                        parsedShare = first
+                    }
+                }
+            } else if parsedHost.lowercased().hasPrefix("smb://") {
+                parsedHost = String(parsedHost.dropFirst("smb://".count))
+                    .split(separator: "/").first.map(String.init) ?? ""
+            }
+            parsedHost = parsedHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !parsedHost.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 SMB 服务器主机地址")
+            }
+            guard !parsedShare.isEmpty else {
+                throw MarcoError.invalidFormat("请输入 SMB 共享名称")
+            }
+            let client = try await Smb2Client.connect(
+                host: parsedHost,
+                port: UInt16(clamping: parsedPort),
+                share: parsedShare,
+                username: cleanUser,
+                password: secret,
+                domain: ""
+            )
+            let entries: [Smb2Entry]
+            do {
+                let cleanRel = rootPath.trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
+                entries = try await client.listDirectory(cleanRel)
+                await client.close()
+            } catch {
+                await client.close()
+                throw error
+            }
+            return "SMB2 连接成功 · 发现 \(entries.count) 项"
+
+        case .local:
+            let path = rootPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanBase : rootPath
+            var isDir: ObjCBool = false
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                throw MarcoError.invalidFormat("本地媒体目录不存在或不可访问")
+            }
+            let listing = localList(rootPath: path, subPath: "")
+            return "本地目录可用 · 发现 \(listing.videos.count) 项"
+
+        case .personalCloud:
+            return "个人网盘库就绪"
+        }
     }
 
     // MARK: - Emby / Jellyfin

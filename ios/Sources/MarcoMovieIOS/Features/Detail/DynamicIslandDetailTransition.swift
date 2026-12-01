@@ -1,17 +1,28 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Dynamic Island Split-Screen Push/Pop Transition for VideoDetailViewController
+// Marco Movie iOS — Dynamic Island Split-Screen Push/Pop Transition for Stage 2 SplitMiniPlayerViewController
 
 import MarcoIOSCore
 import UIKit
 
-/// Custom `UIViewControllerAnimatedTransitioning` driving the V5 Dynamic Island split-screen
-/// presentation of `VideoDetailViewController` across iOS 14–26:
+/// Protocol adopted by Stage 2 split-screen mini-player detail controllers (`SplitMiniPlayerViewController`)
+/// so `DynamicIslandSplitDetailTransitionAnimator` can expand/retract the upper mini-player stage directly
+/// out of and back into the physical Dynamic Island pill while sliding the lower sheet cleanly in sync.
+@MainActor
+public protocol DynamicIslandSplitStageTransitionable: UIViewController {
+    var miniPlayerStageContainer: UIView { get }
+    var lowerDetailContainer: UIView { get }
+    var miniPlayerOverlayControlsView: UIView { get }
+}
+
+/// Custom `UIViewControllerAnimatedTransitioning` driving the V6 Dynamic Island split-screen
+/// presentation of `any DynamicIslandSplitStageTransitionable` across iOS 14–26:
 /// - **Push**: Upper `miniPlayerStageContainer` springs downward and outward from the exact
 ///   Dynamic Island pill rect `(midX - 63, 11, 126, 37)` (`cornerRadius = 18.5`) to its upper
 ///   half-screen 16:9 cinema frame while `lowerDetailContainer` simultaneously rises from below
 ///   the bottom edge (`24pt` rounded top corners) to dock seamlessly beneath the mini-player.
 /// - **Pop**: Smoothly contracts `miniPlayerStageContainer` back into the Dynamic Island pill
 ///   while `lowerDetailContainer` glides off the bottom edge.
+@MainActor
 public final class DynamicIslandSplitDetailTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     public let operation: UINavigationController.Operation
 
@@ -64,9 +75,9 @@ public final class DynamicIslandSplitDetailTransitionAnimator: NSObject, UIViewC
 
         switch operation {
         case .push:
-            if let detailVC = toVC as? VideoDetailViewController {
+            if let splitVC = toVC as? any DynamicIslandSplitStageTransitionable {
                 animatePush(
-                    detailVC: detailVC,
+                    detailVC: splitVC,
                     containerView: containerView,
                     toView: toView,
                     finalFrame: finalFrame,
@@ -86,9 +97,9 @@ public final class DynamicIslandSplitDetailTransitionAnimator: NSObject, UIViewC
             }
 
         case .pop:
-            if let detailVC = fromVC as? VideoDetailViewController {
+            if let splitVC = fromVC as? any DynamicIslandSplitStageTransitionable {
                 animatePop(
-                    detailVC: detailVC,
+                    detailVC: splitVC,
                     containerView: containerView,
                     fromView: fromView,
                     toView: toView,
@@ -177,7 +188,7 @@ public final class DynamicIslandSplitDetailTransitionAnimator: NSObject, UIViewC
     }
 
     private func animatePush(
-        detailVC: VideoDetailViewController,
+        detailVC: any DynamicIslandSplitStageTransitionable,
         containerView: UIView,
         toView: UIView,
         finalFrame: CGRect,
@@ -267,7 +278,7 @@ public final class DynamicIslandSplitDetailTransitionAnimator: NSObject, UIViewC
     }
 
     private func animatePop(
-        detailVC: VideoDetailViewController,
+        detailVC: any DynamicIslandSplitStageTransitionable,
         containerView: UIView,
         fromView: UIView,
         toView: UIView,

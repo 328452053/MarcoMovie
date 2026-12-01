@@ -993,9 +993,47 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "StudioRibbonHelixViewController must not reintroduce hintPill overlay",
         )
         self.assertIn(
+            "StudioLensDialSwitcherView",
+            helix_src,
+            "StudioRibbonHelixViewController must use V6 StudioLensDialSwitcherView",
+        )
+        self.assertNotIn(
             "CircularPokerDeckSwitcherView",
             helix_src,
-            "StudioRibbonHelixViewController must use CircularPokerDeckSwitcherView",
+            "StudioRibbonHelixViewController must not retain removed CircularPokerDeckSwitcherView",
+        )
+
+        # V6 guardrails: two-stage detail, streaming proxy, orientation arbitration, URL schemes & AI precision subtitles
+        v6_required_sources = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "PlaybackRouteControlCardView.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V6MasterArchitectureTests.swift",
+        )
+        for v6_src in v6_required_sources:
+            self.assertTrue(v6_src.is_file(), f"Missing required V6 source file: {v6_src.relative_to(IOS_DIR)}")
+
+        proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "LocalHeaderProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("proxyLeafFileName", proxy_src, "LocalHeaderProxyServer must use proxyLeafFileName to prevent fake .m3u8 suffix")
+        self.assertIn("URLSessionDataDelegate", proxy_src, "LocalHeaderProxyServer must use URLSessionDataDelegate streaming forwarding")
+
+        app_delegate_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "AppDelegate.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "supportedInterfaceOrientationsFor",
+            app_delegate_src,
+            "AppDelegate must implement global supportedInterfaceOrientationsFor window arbitration",
+        )
+
+        ai_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "AiSubtitleRefinementService",
+            ai_src,
+            "AiService must provide AiSubtitleRefinementService for AI precision subtitle replacement and incomplete overwrite",
         )
 
         self.assertNotIn(
@@ -1032,9 +1070,19 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "FavoritePostcardFlightOverlay must anchor expanded toast via DynamicIslandDockingMath.favoriteExpandedCapsuleRect",
         )
 
-        # Verify Info.plist generator keeps 120Hz ProMotion enabled
+        # Verify Info.plist generator keeps 120Hz ProMotion, photo library description & all native netdisk URL schemes
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
         self.assertIn("CADisableMinimumFrameDurationOnPhone", prep_src)
+        self.assertIn("NSPhotoLibraryUsageDescription", prep_src)
+        info_plist = plistlib.loads((prepare_ios.RUNNER_DIR / "Info.plist").read_bytes())
+        self.assertIn("NSPhotoLibraryUsageDescription", info_plist)
+        schemes = set(info_plist.get("LSApplicationQueriesSchemes", []))
+        for required_scheme in (
+            "qklink", "quark", "uclink", "ucbrowser",
+            "smartdrive", "alipan", "aliyundrive",
+            "bdnetdisk", "baiduyun", "oof", "115", "thunder",
+        ):
+            self.assertIn(required_scheme, schemes, f"Missing required netdisk URL scheme {required_scheme!r} in Info.plist")
 
         # Reject invalid / iOS 15-only SF Symbols across UI layer (outside MarcoDesignTokens fallback map)
         banned_symbols = (

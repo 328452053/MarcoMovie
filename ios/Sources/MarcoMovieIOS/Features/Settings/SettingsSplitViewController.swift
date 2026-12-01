@@ -20,29 +20,29 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case .sources: return "片源与订阅管理"
-        case .netdisk: return "网盘账号管理"
-        case .mediaLibrary: return "媒体库与局域网"
-        case .playback: return "播放与双内核"
-        case .danmu: return "弹幕设置"
-        case .cloudSync: return "云同步与扫码快传"
+        case .sources: return "订阅与片源管理"
+        case .netdisk: return "网盘授权与配置中心"
+        case .mediaLibrary: return "个人媒体库"
+        case .playback: return "播放与解码内核"
+        case .danmu: return "弹幕与字幕"
+        case .cloudSync: return "云同步与局域网快传"
         case .aiLab: return "AI 观影实验室"
-        case .appearance: return "外观与主题"
+        case .appearance: return "外观与首页定制"
         case .privacy: return "隐私空间"
-        case .about: return "检查更新与关于"
+        case .about: return "关于与检查更新"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .sources: return "订阅源、多仓切换、配置中心与运行时"
+        case .sources: return "订阅源、多仓切换、蜘蛛网关与运行时"
         case .netdisk: return "夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak"
         case .mediaLibrary: return "Emby / Jellyfin / Plex / WebDAV / SMB / AList"
-        case .playback: return "AVPlayer / libmpv、工具栏、HDR 与片头片尾"
+        case .playback: return "AVPlayer / libmpv、双击手势、工具栏与片头片尾"
         case .danmu: return "三轨道、速度字号、屏蔽词与弹弹服务器"
         case .cloudSync: return "WebDAV 预设与连通测试、局域网扫码快传"
         case .aiLab: return "Ed25519 口令、13 家模型预设与连通测试"
-        case .appearance: return "主题、卡片密度、首页板块排序与环境光晕"
+        case .appearance: return "深浅外观、海报密度、首页板块排序与缓存"
         case .privacy: return "PBKDF2 PIN、自动锁定、面容 ID 与五连击"
         case .about:
             let info = Bundle.main.infoDictionary
@@ -57,11 +57,11 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     public var symbolName: String {
         switch self {
         case .sources: return "globe"
-        case .netdisk: return "externaldrive.fill.badge.icloud"
+        case .netdisk: return "icloud.fill"
         case .mediaLibrary: return "server.rack"
-        case .playback: return "play.rectangle.fill"
-        case .danmu: return "captions.bubble.fill"
-        case .cloudSync: return "icloud.and.arrow.up"
+        case .playback: return "play.circle.fill"
+        case .danmu: return "text.bubble.fill"
+        case .cloudSync: return "arrow.triangle.2.circlepath"
         case .aiLab: return "sparkles"
         case .appearance: return "paintbrush.fill"
         case .privacy: return "lock.shield.fill"
@@ -85,9 +85,11 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     }
 
     public static let groupedSections: [(title: String, items: [SettingsCategory])] = [
-        ("内容与媒体源", [.sources, .netdisk, .mediaLibrary]),
-        ("播放、同步与实验室", [.playback, .danmu, .cloudSync, .aiLab]),
-        ("外观、隐私与关于", [.appearance, .privacy, .about]),
+        ("资源与云盘", [.sources, .netdisk]),
+        ("播放与弹幕", [.playback, .danmu]),
+        ("外观与定制", [.appearance]),
+        ("同步、AI 与安全", [.cloudSync, .aiLab, .privacy]),
+        ("关于", [.about]),
     ]
 }
 
@@ -121,13 +123,13 @@ private struct SettingsSearchEntry {
     }
 
     static let index: [SettingsSearchEntry] = [
-        // Sources & Subscriptions
-        SettingsSearchEntry(title: "片源与订阅管理", subtitle: "导入 URL / JSON / 多仓切换与刷新", category: .sources, keywords: ["订阅", "片源", "多仓", "tvbox", "catvod", "json", "source"], action: .categoryOnly),
+        // 1. 资源与云盘
+        SettingsSearchEntry(title: "订阅与片源管理", subtitle: "导入 URL / JSON / 多仓切换与刷新", category: .sources, keywords: ["订阅", "片源", "多仓", "tvbox", "catvod", "json", "source"], action: .categoryOnly),
         SettingsSearchEntry(title: "蜘蛛网关（Spider Gateway）", subtitle: "Android JAR 源转发网关与连通性检测", category: .sources, keywords: ["蜘蛛", "网关", "jar", "spider", "gateway"], action: .categoryOnly),
         SettingsSearchEntry(title: "本机脚本与解码运行时", subtitle: "QuickJS / CatPaw Node / CPython / libmpv", category: .sources, keywords: ["quickjs", "catpaw", "python", "cpython", "运行时", "内核"], action: .categoryOnly),
+        SettingsSearchEntry(title: "添加个人媒体资源库", subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList", category: .sources, keywords: ["资源库", "媒体库", "emby", "jellyfin", "plex", "smb", "nas", "alist", "openlist", "蓝光", "iso"], action: .openAddResourceLibrary),
 
-        // Netdisks & Config Center
-        SettingsSearchEntry(title: "统一配置中心（11 大网盘）", subtitle: "夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak 一键同步", category: .netdisk, keywords: ["配置中心", "网盘", "11大网盘", "夸克", "quark", "uc", "阿里", "alipan", "百度", "baidu", "115", "迅雷", "xunlei", "光鸭", "guangya", "天翼", "189", "tianyi", "移动", "139", "yidong", "123", "pan123", "pikpak", "cookie", "token", "扫码", "一键同步"], action: .openConfigCenter(nil)),
+        SettingsSearchEntry(title: "网盘授权与配置中心（11 大网盘）", subtitle: "夸克 / UC / 阿里 / 百度 / 115 / 迅雷 / 光鸭 / 天翼 / 移动 / 123 / PikPak 一键同步", category: .netdisk, keywords: ["配置中心", "网盘", "11大网盘", "夸克", "quark", "uc", "阿里", "alipan", "百度", "baidu", "115", "迅雷", "xunlei", "光鸭", "guangya", "天翼", "189", "tianyi", "移动", "139", "yidong", "123", "pan123", "pikpak", "cookie", "token", "扫码", "一键同步"], action: .openConfigCenter(nil)),
         SettingsSearchEntry(title: "夸克网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 验证", category: .netdisk, keywords: ["夸克", "夸父", "quark"], action: .openConfigCenter(.quark)),
         SettingsSearchEntry(title: "UC 网盘账号授权", subtitle: "网页登录 / 二维码扫码 / Cookie 保存", category: .netdisk, keywords: ["uc", "优汐"], action: .openConfigCenter(.uc)),
         SettingsSearchEntry(title: "阿里云盘账号授权", subtitle: "网页登录 / 二维码扫码 / Refresh Token", category: .netdisk, keywords: ["阿里", "阿狸", "alipan", "aliyundrive"], action: .openConfigCenter(.ali)),
@@ -139,38 +141,30 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "移动云盘账号授权", subtitle: "网页登录 / 139 彩云 Cookie 捕获", category: .netdisk, keywords: ["移动", "139", "yidong", "caiyun", "和彩云"], action: .openConfigCenter(.yidong)),
         SettingsSearchEntry(title: "123 云盘账号授权", subtitle: "网页登录 / authorToken 与 Cookie 保存", category: .netdisk, keywords: ["123", "123pan", "pan123", "123云盘"], action: .openConfigCenter(.pan123)),
         SettingsSearchEntry(title: "PikPak 账号授权", subtitle: "网页登录 / 自动捕获 OAuth Token 与 Cookie", category: .netdisk, keywords: ["pikpak", "mypikpak", "pp"], action: .openConfigCenter(.pikpak)),
-        SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整 11 大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority", "11大网盘", "迅雷", "光鸭", "天翼", "189", "移动", "139", "123", "pikpak"], action: .openDrivePriority),
+        SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整 11 大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority", "11大网盘"], action: .openDrivePriority),
 
-        // Media Library
-        SettingsSearchEntry(title: "添加资源库向导", subtitle: "Emby / Jellyfin / Plex / WebDAV / SMB / AList", category: .mediaLibrary, keywords: ["资源库", "emby", "jellyfin", "plex", "smb", "nas", "alist", "openlist", "蓝光", "iso"], action: .openAddResourceLibrary),
-        SettingsSearchEntry(title: "媒体库与局域网服务器", subtitle: "管理已绑定的 Emby / NAS 账号并测试连通性", category: .mediaLibrary, keywords: ["媒体库", "服务器", "局域网", "emby", "jellyfin", "plex", "smb", "alist"], action: .categoryOnly),
-
-        // Playback
+        // 2. 播放与弹幕
+        SettingsSearchEntry(title: "全屏播放双击手势自定义", subtitle: "自定义左区、中区、右区双击快捷操作", category: .playback, keywords: ["双击手势", "左区双击", "中区双击", "右区双击", "快进", "快退", "双击", "手势", "doubletap"], action: .categoryOnly),
         SettingsSearchEntry(title: "自定义播放器工具栏", subtitle: "14 项播放器底栏按钮拖拽排序与增减", category: .playback, keywords: ["工具栏", "按钮", "播放器", "自定义", "toolbar"], action: .openPlayerToolbar),
-        SettingsSearchEntry(title: "双解码内核（AVPlayer / libmpv）", subtitle: "切换低功耗硬件解码与全能软硬解内核", category: .playback, keywords: ["播放", "内核", "avplayer", "mpv", "libmpv", "解码"], action: .categoryOnly),
+        SettingsSearchEntry(title: "播放与解码内核（AVPlayer / libmpv）", subtitle: "切换低功耗硬件解码与全能软硬解内核", category: .playback, keywords: ["播放", "解码", "内核", "avplayer", "mpv", "libmpv"], action: .categoryOnly),
         SettingsSearchEntry(title: "HDR 色调映射 / Anime4K / 人声增强", subtitle: "画质映射、超分着色器与夜间对白增强", category: .playback, keywords: ["hdr", "anime4k", "超分", "人声", "音效", "大缓冲", "256"], action: .categoryOnly),
         SettingsSearchEntry(title: "跳过片头片尾 / 倍速 / 自动连播 / 缓存", subtitle: "片头片尾秒数、常驻时钟、Range Proxy 与去广告", category: .playback, keywords: ["片头", "片尾", "跳过", "倍速", "连播", "时钟", "去广告", "hls", "缓存", "proxy"], action: .categoryOnly),
 
-        // Danmu
-        SettingsSearchEntry(title: "弹幕设置与三轨道开关", subtitle: "滚动 / 顶部 / 底部轨道、速度、字号与透明度", category: .danmu, keywords: ["弹幕", "轨道", "速度", "字号", "透明度", "行数", "danmu"], action: .categoryOnly),
+        SettingsSearchEntry(title: "弹幕与字幕（三轨道与排版）", subtitle: "滚动 / 顶部 / 底部轨道、速度、字号与透明度", category: .danmu, keywords: ["弹幕与字幕", "弹幕", "字幕", "轨道", "速度", "字号", "透明度", "行数", "danmu"], action: .categoryOnly),
         SettingsSearchEntry(title: "弹幕屏蔽词与自定义弹弹服务器", subtitle: "管理关键词 / 正则屏蔽规则与 DandanPlay 服务器", category: .danmu, keywords: ["弹幕", "屏蔽", "正则", "弹弹", "dandan", "服务器"], action: .categoryOnly),
 
-        // Cloud Sync
+        // 3. 外观与定制
+        SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb"], action: .categoryOnly),
+        SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "home"], action: .openHomeSectionsOrder),
+
+        // 4. 同步、AI 与安全
         SettingsSearchEntry(title: "WebDAV 预设与连通测试", subtitle: "坚果云 / Nextcloud / 群晖 NAS / AList 一键填入与测通", category: .cloudSync, keywords: ["webdav", "云同步", "坚果云", "nextcloud", "群晖", "synology", "alist", "同步"], action: .categoryOnly),
         SettingsSearchEntry(title: "局域网扫码快传与本地备份", subtitle: "局域网互传配置二维码、导出/恢复 JSON 备份", category: .cloudSync, keywords: ["扫码", "快传", "局域网", "二维码", "备份", "恢复", "qr", "lan"], action: .categoryOnly),
-
-        // AI Lab
         SettingsSearchEntry(title: "AI 观影实验室与连通性测试", subtitle: "Ed25519 口令解锁、13 家模型预设与接口测通", category: .aiLab, keywords: ["ai", "实验室", "口令", "ed25519", "模型", "deepseek", "openai", "claude", "gemini", "语义"], action: .categoryOnly),
-
-        // Appearance
-        SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "home"], action: .openHomeSectionsOrder),
-        SettingsSearchEntry(title: "外观主题、网格密度与副标题模式", subtitle: "深浅模式、卡片密度、环境光晕与海报缓存清理", category: .appearance, keywords: ["外观", "主题", "深色", "浅色", "密度", "副标题", "光晕", "缓存", "ambient"], action: .categoryOnly),
-
-        // Privacy
         SettingsSearchEntry(title: "隐私空间、自动锁定与 PIN 长度", subtitle: "4/6 位 PBKDF2 PIN、自动锁定时长、面容 ID 与五连击", category: .privacy, keywords: ["隐私", "私密", "pin", "密码", "面容", "指纹", "faceid", "自动锁定", "五连击"], action: .categoryOnly),
 
-        // About
-        SettingsSearchEntry(title: "检查更新与关于", subtitle: "当前版本号、GitHub Releases 更新与无损迁移记录", category: .about, keywords: ["更新", "关于", "版本", "迁移", "trollstore", "about", "update"], action: .categoryOnly),
+        // 5. 关于
+        SettingsSearchEntry(title: "关于与检查更新", subtitle: "当前版本号、GitHub Releases 更新与无损迁移记录", category: .about, keywords: ["更新", "关于", "版本", "迁移", "trollstore", "about", "update"], action: .categoryOnly),
     ]
 }
 
@@ -359,6 +353,14 @@ public final class SettingsSplitViewController: UIViewController,
         inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
     }
 
+    public var settingsGroupCountForTesting: Int {
+        SettingsCategory.groupedSections.count
+    }
+
+    public var settingsGroupTitlesForTesting: [String] {
+        SettingsCategory.groupedSections.map(\.title)
+    }
+
     public init(store: AppStateStore = .shared) {
         self.store = store
         super.init(nibName: nil, bundle: nil)
@@ -451,7 +453,7 @@ public final class SettingsSplitViewController: UIViewController,
 
         inlineSearchBar.translatesAutoresizingMaskIntoConstraints = false
         inlineSearchBar.searchBarStyle = .minimal
-        inlineSearchBar.placeholder = "搜索设置项（弹幕 / 夸克 / WebDAV）"
+        inlineSearchBar.placeholder = "搜索设置项（双击手势 / 弹幕 / 网盘 / WebDAV）"
         inlineSearchBar.returnKeyType = .search
         inlineSearchBar.delegate = self
         inlineSearchBar.searchTextField.backgroundColor = MarcoColors.subtleFill
@@ -466,8 +468,8 @@ public final class SettingsSplitViewController: UIViewController,
         masterTableView.rowHeight = UITableView.automaticDimension
         masterTableView.estimatedRowHeight = 52
         masterTableView.tableHeaderView = UIView(frame: CGRect(x: 0, y: 0, width: 0, height: 6))
-        masterTableView.contentInset.bottom = 16
-        masterTableView.verticalScrollIndicatorInsets.bottom = 16
+        masterTableView.contentInset.bottom = 28
+        masterTableView.verticalScrollIndicatorInsets.bottom = 28
         masterTableView.dataSource = self
         masterTableView.delegate = self
         masterTableView.register(SettingsCategoryCell.self, forCellReuseIdentifier: SettingsCategoryCell.reuseIdentifier)
@@ -555,8 +557,12 @@ public final class SettingsSplitViewController: UIViewController,
         navigationItem.searchController = isRegular ? searchController : nil
         if isRegular {
             searchController.searchBar.text = searchQuery
+            masterTableView.contentInset.bottom = 16
+            masterTableView.verticalScrollIndicatorInsets.bottom = 16
         } else {
             inlineSearchBar.text = searchQuery
+            masterTableView.contentInset.bottom = 28
+            masterTableView.verticalScrollIndicatorInsets.bottom = 28
         }
 
         verticalDivider.isHidden = !isRegular

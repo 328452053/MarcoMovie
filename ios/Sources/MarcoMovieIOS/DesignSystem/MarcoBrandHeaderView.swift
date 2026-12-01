@@ -58,6 +58,13 @@ public final class MarcoBrandHeaderView: UIView {
         return logoImageView.image?.size ?? .zero
     }
 
+    public var renderedLockupHeightForTesting: CGFloat {
+        if !brandLockupImageView.isHidden {
+            return max(brandLockupImageView.bounds.height, brandLockupHeightConstraint.constant)
+        }
+        return max(logoImageView.bounds.height, logoHeightConstraint.constant)
+    }
+
     private let rootStack = UIStackView()
     private let logoContainer = UIView()
     private let logoStack = UIStackView()
@@ -132,18 +139,20 @@ public final class MarcoBrandHeaderView: UIView {
         brandLockupImageView.contentMode = .scaleAspectFit
         brandLockupImageView.clipsToBounds = false
         brandLockupImageView.isUserInteractionEnabled = false
-        brandLockupWidthConstraint = brandLockupImageView.widthAnchor.constraint(equalToConstant: 147)
-        brandLockupHeightConstraint = brandLockupImageView.heightAnchor.constraint(equalToConstant: 32)
+        brandLockupWidthConstraint = brandLockupImageView.widthAnchor.constraint(equalToConstant: 193)
+        brandLockupWidthConstraint.priority = .defaultHigh
+        brandLockupHeightConstraint = brandLockupImageView.heightAnchor.constraint(equalToConstant: 42)
+        brandLockupHeightConstraint.priority = .defaultHigh
 
         logoImageView.translatesAutoresizingMaskIntoConstraints = false
         logoImageView.image = UIImage(named: "BrandLogoMark")?.withRenderingMode(.alwaysOriginal)
-            ?? MarcoSymbols.image("film.fill", pointSize: 24, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+            ?? MarcoSymbols.image("film.fill", pointSize: 28, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
         logoImageView.contentMode = .scaleAspectFit
         logoImageView.clipsToBounds = false
         logoImageView.isUserInteractionEnabled = false
         logoImageView.isHidden = true
-        logoWidthConstraint = logoImageView.widthAnchor.constraint(equalToConstant: 36)
-        logoHeightConstraint = logoImageView.heightAnchor.constraint(equalToConstant: 36)
+        logoWidthConstraint = logoImageView.widthAnchor.constraint(equalToConstant: 44)
+        logoHeightConstraint = logoImageView.heightAnchor.constraint(equalToConstant: 44)
 
         logoStack.addArrangedSubview(brandLockupImageView)
         logoStack.addArrangedSubview(logoImageView)
@@ -201,6 +210,12 @@ public final class MarcoBrandHeaderView: UIView {
         rootStack.addArrangedSubview(logoContainer)
         rootStack.addArrangedSubview(privacyPillView)
 
+        let aspectLock = brandLockupImageView.widthAnchor.constraint(
+            equalTo: brandLockupImageView.heightAnchor,
+            multiplier: 4.6
+        )
+        aspectLock.priority = .required
+
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: topAnchor),
             rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -214,6 +229,8 @@ public final class MarcoBrandHeaderView: UIView {
             logoStack.leadingAnchor.constraint(equalTo: logoContainer.leadingAnchor),
             logoStack.trailingAnchor.constraint(equalTo: logoContainer.trailingAnchor),
 
+            aspectLock,
+            brandLockupImageView.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
             brandLockupWidthConstraint,
             brandLockupHeightConstraint,
             logoWidthConstraint,
@@ -259,12 +276,12 @@ public final class MarcoBrandHeaderView: UIView {
     }
 
     private func applySizeMetrics() {
-        let lockupHeight: CGFloat = compact ? 26 : 32
+        let lockupHeight: CGFloat = compact ? 36 : 42
         let lockupWidth: CGFloat = round(lockupHeight * 4.6)
         brandLockupHeightConstraint.constant = lockupHeight
         brandLockupWidthConstraint.constant = lockupWidth
 
-        let iconDimension: CGFloat = compact ? 32 : 36
+        let iconDimension: CGFloat = compact ? 38 : 44
         logoWidthConstraint.constant = iconDimension
         logoHeightConstraint.constant = iconDimension
         applyInkAppearance()

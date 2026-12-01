@@ -687,6 +687,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var searchHistoryCache: [String] = []
     private var privateSearchHistoryCache: [String] = []
     private var preferencesCache = PlaybackPreferences()
+    private var userProfileCache = UserProfile()
     private var tombstonesCache: [String: Int64] = [:]
     private var videoSkipRecordsCache: [String: VideoSkipRecord] = [:]
     private var privateVideoSkipRecordsCache: [String: VideoSkipRecord] = [:]
@@ -770,6 +771,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
         preferencesCache = readCodable(from: file("preferences.json")) ?? PlaybackPreferences()
+        userProfileCache = readCodable(from: file("user_profile.json")) ?? UserProfile()
         tombstonesCache = readCodable(from: file("tombstones.json")) ?? [:]
         videoSkipRecordsCache = readCodable(from: file("video_skip_records.json")) ?? [:]
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
@@ -2308,6 +2310,93 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(preferencesCache, to: file("preferences.json"))
     }
 
+    // MARK: - User Profile & Custom Avatar
+
+    public func userProfile() -> UserProfile {
+        lock.lock()
+        defer { lock.unlock() }
+        return userProfileCache
+    }
+
+    public func updateUserProfile(_ transform: (inout UserProfile) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        var next = userProfileCache
+        transform(&next)
+        next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        userProfileCache = UserProfile(
+            nickname: next.nickname,
+            bio: next.bio,
+            presetAvatarId: next.presetAvatarId,
+            customAvatarFileName: next.customAvatarFileName,
+            updatedAtMs: next.updatedAtMs
+        )
+        writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+    }
+
+    @discardableResult
+    public func saveCustomAvatarImageData(_ data: Data) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !data.isEmpty else { return nil }
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        let fileName = "user_profile_avatar.jpg"
+        let targetUrl = file(fileName)
+        do {
+            try data.write(to: targetUrl, options: [.atomic])
+            var next = userProfileCache
+            next.customAvatarFileName = fileName
+            next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            userProfileCache = next
+            writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+            return targetUrl
+        } catch {
+            return nil
+        }
+    }
+
+    public func customAvatarFileURL() -> URL? {
+        lock.lock()
+        let fileName = userProfileCache.customAvatarFileName
+        lock.unlock()
+        guard let fileName, !fileName.isEmpty else { return nil }
+        let url = file(fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    public func removeCustomAvatar() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let fileName = userProfileCache.customAvatarFileName, !fileName.isEmpty {
+            try? FileManager.default.removeItem(at: file(fileName))
+        }
+        var next = userProfileCache
+        next.customAvatarFileName = nil
+        next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        userProfileCache = next
+        writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+    }
+
+    public func setEmbyAccessToken(_ token: String, forAccountId accountId: String) {
+        let key = "emby_token_\(accountId)"
+        if token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try? keychain.removeData(forAccount: key)
+        } else {
+            try? keychain.setData(Data(token.utf8), forAccount: key)
+        }
+    }
+
+    public func embyAccessToken(forAccountId accountId: String) -> String? {
+        let key = "emby_token_\(accountId)"
+        guard let data = try? keychain.data(forAccount: key),
+              let token = String(data: data, encoding: .utf8),
+              !token.isEmpty
+        else {
+            return nil
+        }
+        return token
+    }
+
     // MARK: - Danmaku, AI, Media Libraries & Downloads
 
     public func danmuSettings() -> DanmuSettings {
@@ -2985,7 +3074,20 @@ public final class IOSStorageManager: @unchecked Sendable {
         historyCache = Array((incomingPublicHist + retainedPrivateHist).prefix(CmsParser.maxHistoryEntries))
         favoritesCache = Array((incomingPublicFavs + retainedPrivateFavs).prefix(CmsParser.maxFavoriteEntries))
         searchHistoryCache = Array(decoded.searchHistory.prefix(24))
-        preferencesCache = decoded.preferences
+        var mergedPrefs = decoded.preferences
+        mergedPrefs.iosPlayerToolbarItems = preferencesCache.iosPlayerToolbarItems
+        mergedPrefs.doubleTapLeftAction = preferencesCache.doubleTapLeftAction
+        mergedPrefs.doubleTapCenterAction = preferencesCache.doubleTapCenterAction
+        mergedPrefs.doubleTapRightAction = preferencesCache.doubleTapRightAction
+        mergedPrefs.playerAlwaysShowClock = preferencesCache.playerAlwaysShowClock
+        mergedPrefs.defaultAspectMode = preferencesCache.defaultAspectMode
+        mergedPrefs.iosEngineMode = preferencesCache.iosEngineMode
+        mergedPrefs.preferredDecoderTier = preferencesCache.preferredDecoderTier
+        mergedPrefs.hdrToneMapping = preferencesCache.hdrToneMapping
+        mergedPrefs.vocalLoudness = preferencesCache.vocalLoudness
+        mergedPrefs.anime4kLightweight = preferencesCache.anime4kLightweight
+        mergedPrefs.iosMpvLargeBuffer = preferencesCache.iosMpvLargeBuffer
+        preferencesCache = mergedPrefs
         persistAllFilesLocked()
         lock.unlock()
         return mergedConfig()

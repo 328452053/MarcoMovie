@@ -573,13 +573,15 @@ public final class NetdiskWebAuthViewController: UIViewController,
             target: self,
             action: #selector(reloadTapped)
         ))
-        if drive == .ali {
-            rightItems.append(UIBarButtonItem(
-                title: "App扫码",
+        if NetdiskService.supportsNativeAppLaunch(driveKey: drive.providerKey) {
+            let openAppItem = UIBarButtonItem(
+                title: "打开 App 授权",
                 style: .plain,
                 target: self,
                 action: #selector(openScanAppTapped)
-            ))
+            )
+            openAppItem.accessibilityIdentifier = "marco.netdisk_web_auth.open_app_button"
+            rightItems.append(openAppItem)
         }
         navigationItem.rightBarButtonItems = rightItems
 
@@ -715,7 +717,28 @@ public final class NetdiskWebAuthViewController: UIViewController,
 
     @objc private func openScanAppTapped() {
         MarcoHaptics.selection()
-        finish(with: .openScanApp, dismissModal: true)
+        if onComplete != nil {
+            finish(with: .openScanApp, dismissModal: true)
+            return
+        }
+        let content = !qrUrlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? qrUrlString
+            : initialUrlString
+        let isPad = traitCollection.userInterfaceIdiom == .pad
+        let links = NetdiskService.buildNativeAppDeepLinks(
+            driveKey: drive.providerKey,
+            qrContent: content,
+            isTablet: isPad
+        )
+        for raw in links {
+            if let url = URL(string: raw), UIApplication.shared.canOpenURL(url) {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                return
+            }
+        }
+        if let first = links.first, let url = URL(string: first) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
     }
 
     // MARK: - Provider Helpers
@@ -728,15 +751,15 @@ public final class NetdiskWebAuthViewController: UIViewController,
                     return "正在唤起百度网盘 App，确认「授权登录」后返回即可自动完成登录"
                 }
             }
-            return "支持唤起百度 App 授权或直接在此页面登录，完成后自动同步"
+            return "可点右上角「打开 App 授权」或直接在此页面登录，完成后自动同步"
         case .ali:
-            return "支持本机免密 / 淘宝跳转 / 验证码登录，或点右上角用阿里云盘扫码"
+            return "支持本机免密 / 验证码登录，或点右上角「打开 App 授权」一键跳转阿里云盘"
         case .drive115:
-            return "登录 115 网盘账号或扫码授权后，将自动捕获会话凭证并同步返回"
+            return "可点右上角「打开 App 授权」跳转 115 生活，或直接在此登录自动捕获凭证"
         case .quark, .uc:
-            return "登录完成后将自动同步网盘状态并返回"
+            return "可点右上角「打开 App 授权」一键跳转客户端，或在此登录完成后自动同步"
         case .xunlei:
-            return "登录迅雷云盘账号或扫码后，将自动捕获 Cookie / Token 凭证并返回"
+            return "可点右上角「打开 App 授权」跳转迅雷客户端，或在此登录后自动捕获凭证"
         case .guangya:
             return "登录光鸭网盘账号后，将自动捕获会话 Cookie / Token 并同步返回"
         case .tianyi:

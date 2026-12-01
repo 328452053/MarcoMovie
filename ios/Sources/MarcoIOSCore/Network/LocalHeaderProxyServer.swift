@@ -22,7 +22,341 @@ public typealias ProxyUpstreamFetcher = @Sendable (
     _ headers: [String: String]
 ) async throws -> ProxyUpstreamResponse
 
-private final class LocalHeaderNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+private struct OpenedHeaderStreamResponse: @unchecked Sendable {
+    let statusCode: Int
+    let finalUrl: URL
+    let headers: [String: String]
+    let bodyStream: HeaderStreamBodyReader?
+}
+
+private final class HeaderStreamBodyReader: @unchecked Sendable {
+    private let transfer: ActiveHeaderStreamTransfer
+
+    init(transfer: ActiveHeaderStreamTransfer) {
+        self.transfer = transfer
+    }
+
+    deinit {
+        transfer.cancel()
+    }
+
+    func nextChunk() async throws -> Data? {
+        try await transfer.nextChunk()
+    }
+
+    func cancel() {
+        transfer.cancel()
+    }
+}
+
+private final class ActiveHeaderStreamTransfer: @unchecked Sendable {
+    private static let highWaterMark = 524_288 // 512 KiB
+    private static let lowWaterMark = 131_072  // 128 KiB
+
+    let task: URLSessionDataTask
+    let requestUrl: URL
+    let discardBodyImmediately: Bool
+
+    private let lock = NSLock()
+    private var headerContinuation: CheckedContinuation<OpenedHeaderStreamResponse, Error>?
+    private var headerDelivered = false
+    private var bodyQueue: [Data] = []
+    private var bufferedBytes = 0
+    private var isSuspended = false
+    private var bodyWaiter: CheckedContinuation<Data?, Error>?
+    private var isFinished = false
+    private var completionError: Error?
+    private var isCancelled = false
+
+    init(
+        task: URLSessionDataTask,
+        requestUrl: URL,
+        discardBodyImmediately: Bool
+    ) {
+        self.task = task
+        self.requestUrl = requestUrl
+        self.discardBodyImmediately = discardBodyImmediately
+    }
+
+    func attachHeaderContinuation(_ cont: CheckedContinuation<OpenedHeaderStreamResponse, Error>) -> Bool {
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            cont.resume(throwing: CancellationError())
+            return false
+        }
+        if isFinished {
+            let err = completionError ?? MarcoError.networkFailure("上游连接提前中断")
+            lock.unlock()
+            cont.resume(throwing: err)
+            return false
+        }
+        headerContinuation = cont
+        lock.unlock()
+        return true
+    }
+
+    func handleResponse(
+        _ response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        let http = response as? HTTPURLResponse
+        let statusCode = http?.statusCode ?? 200
+        let finalUrl = http?.url ?? requestUrl
+        var respHeaders: [String: String] = [:]
+        if let all = http?.allHeaderFields {
+            for (rk, rv) in all {
+                respHeaders[String(describing: rk)] = String(describing: rv)
+            }
+        }
+
+        let isRedirect = [301, 302, 303, 307, 308].contains(statusCode)
+        let shouldCancelBody = discardBodyImmediately || isRedirect
+
+        lock.lock()
+        if isCancelled {
+            let cont = headerContinuation
+            headerContinuation = nil
+            headerDelivered = true
+            lock.unlock()
+            completionHandler(.cancel)
+            cont?.resume(throwing: CancellationError())
+            return
+        }
+        let cont = headerContinuation
+        headerContinuation = nil
+        headerDelivered = true
+        if shouldCancelBody { isFinished = true }
+        lock.unlock()
+
+        if shouldCancelBody {
+            completionHandler(.cancel)
+            cont?.resume(
+                returning: OpenedHeaderStreamResponse(
+                    statusCode: statusCode,
+                    finalUrl: finalUrl,
+                    headers: respHeaders,
+                    bodyStream: nil
+                )
+            )
+        } else {
+            let stream = HeaderStreamBodyReader(transfer: self)
+            completionHandler(.allow)
+            cont?.resume(
+                returning: OpenedHeaderStreamResponse(
+                    statusCode: statusCode,
+                    finalUrl: finalUrl,
+                    headers: respHeaders,
+                    bodyStream: stream
+                )
+            )
+        }
+    }
+
+    func handleData(_ data: Data) {
+        guard !data.isEmpty else { return }
+
+        lock.lock()
+        if isCancelled || discardBodyImmediately {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        if let waiter = bodyWaiter {
+            bodyWaiter = nil
+            lock.unlock()
+            waiter.resume(returning: data)
+            return
+        }
+        bodyQueue.append(data)
+        bufferedBytes += data.count
+        let shouldSuspend = bufferedBytes >= Self.highWaterMark && !isSuspended
+        if shouldSuspend { isSuspended = true }
+        lock.unlock()
+
+        if shouldSuspend { task.suspend() }
+    }
+
+    func handleCompletion(error: Error?) {
+        lock.lock()
+        isFinished = true
+        let pendingHeader = headerContinuation
+        headerContinuation = nil
+        let pendingBody = bodyWaiter
+        bodyWaiter = nil
+        let cancelledNow = isCancelled
+        let effectiveError: Error? = {
+            if cancelledNow { return CancellationError() }
+            if let error = error {
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                    return CancellationError()
+                }
+                return error
+            }
+            return nil
+        }()
+        if completionError == nil { completionError = effectiveError }
+        let storedErr = completionError
+        lock.unlock()
+
+        if let cont = pendingHeader {
+            cont.resume(throwing: storedErr ?? MarcoError.networkFailure("上游未返回响应头"))
+        }
+        if let waiter = pendingBody {
+            if let err = storedErr { waiter.resume(throwing: err) }
+            else { waiter.resume(returning: nil) }
+        }
+    }
+
+    private enum ImmediateChunkPoll {
+        case chunk(Data)
+        case eof
+        case wait
+    }
+
+    private func pollImmediateChunk() throws -> ImmediateChunkPoll {
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            throw CancellationError()
+        }
+        if !bodyQueue.isEmpty {
+            let chunk = bodyQueue.removeFirst()
+            bufferedBytes = max(0, bufferedBytes - chunk.count)
+            let shouldResume = isSuspended && bufferedBytes <= Self.lowWaterMark && !isFinished
+            if shouldResume { isSuspended = false }
+            lock.unlock()
+            if shouldResume { task.resume() }
+            return .chunk(chunk)
+        }
+        if isFinished {
+            let err = completionError
+            lock.unlock()
+            if let err = err { throw err }
+            return .eof
+        }
+        lock.unlock()
+        return .wait
+    }
+
+    private func attachBodyWaiter(_ cont: CheckedContinuation<Data?, Error>) {
+        lock.lock()
+        if isCancelled {
+            lock.unlock()
+            cont.resume(throwing: CancellationError())
+            return
+        }
+        if !bodyQueue.isEmpty {
+            let chunk = bodyQueue.removeFirst()
+            bufferedBytes = max(0, bufferedBytes - chunk.count)
+            let shouldResume = isSuspended && bufferedBytes <= Self.lowWaterMark && !isFinished
+            if shouldResume { isSuspended = false }
+            lock.unlock()
+            if shouldResume { task.resume() }
+            cont.resume(returning: chunk)
+            return
+        }
+        if isFinished {
+            let err = completionError
+            lock.unlock()
+            if let err = err { cont.resume(throwing: err) }
+            else { cont.resume(returning: nil) }
+            return
+        }
+        bodyWaiter = cont
+        lock.unlock()
+    }
+
+    func nextChunk() async throws -> Data? {
+        try Task.checkCancellation()
+        switch try pollImmediateChunk() {
+        case .chunk(let data): return data
+        case .eof: return nil
+        case .wait: break
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
+                self.attachBodyWaiter(cont)
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        let alreadyDone = isCancelled || isFinished
+        let wasSuspended = isSuspended
+        isSuspended = false
+        isCancelled = true
+        bodyQueue.removeAll(keepingCapacity: false)
+        bufferedBytes = 0
+        let pendingHeader = headerContinuation
+        headerContinuation = nil
+        let pendingBody = bodyWaiter
+        bodyWaiter = nil
+        lock.unlock()
+
+        if !alreadyDone {
+            if wasSuspended { task.resume() }
+            task.cancel()
+        }
+        pendingHeader?.resume(throwing: CancellationError())
+        pendingBody?.resume(throwing: CancellationError())
+    }
+}
+
+private final class LocalHeaderStreamingDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var transfers: [Int: ActiveHeaderStreamTransfer] = [:]
+
+    func openStream(
+        session: URLSession,
+        request: URLRequest,
+        requestUrl: URL,
+        discardBodyImmediately: Bool
+    ) async throws -> OpenedHeaderStreamResponse {
+        try Task.checkCancellation()
+        let task = session.dataTask(with: request)
+        let transfer = ActiveHeaderStreamTransfer(
+            task: task,
+            requestUrl: requestUrl,
+            discardBodyImmediately: discardBodyImmediately
+        )
+
+        storeTransfer(transfer, for: task.taskIdentifier)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if transfer.attachHeaderContinuation(cont) {
+                    task.resume()
+                }
+            }
+        } onCancel: {
+            transfer.cancel()
+            self.removeTransfer(for: task.taskIdentifier)
+        }
+    }
+
+    private func storeTransfer(_ transfer: ActiveHeaderStreamTransfer, for taskIdentifier: Int) {
+        lock.lock()
+        transfers[taskIdentifier] = transfer
+        lock.unlock()
+    }
+
+    private func transfer(for taskIdentifier: Int) -> ActiveHeaderStreamTransfer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return transfers[taskIdentifier]
+    }
+
+    private func removeTransfer(for taskIdentifier: Int) {
+        lock.lock()
+        transfers.removeValue(forKey: taskIdentifier)
+        lock.unlock()
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -32,31 +366,32 @@ private final class LocalHeaderNoRedirectDelegate: NSObject, URLSessionTaskDeleg
     ) {
         completionHandler(nil)
     }
-}
 
-private final class CancellableDataTaskState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: URLSessionDataTask?
-    private var cancelled = false
-
-    func attach(_ dataTask: URLSessionDataTask) {
-        lock.lock()
-        let shouldCancel = cancelled
-        task = dataTask
-        lock.unlock()
-        if shouldCancel {
-            dataTask.cancel()
-        } else {
-            dataTask.resume()
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let transfer = transfer(for: dataTask.taskIdentifier) else {
+            completionHandler(.cancel)
+            return
         }
+        transfer.handleResponse(response, completionHandler: completionHandler)
     }
 
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let current = task
-        lock.unlock()
-        current?.cancel()
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let transfer = transfer(for: dataTask.taskIdentifier) else {
+            dataTask.cancel()
+            return
+        }
+        transfer.handleData(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let transfer = transfer(for: task.taskIdentifier)
+        removeTransfer(for: task.taskIdentifier)
+        transfer?.handleCompletion(error: error)
     }
 }
 
@@ -152,10 +487,32 @@ public actor DiskBlockCache {
 /// `NetdiskHeaderPolicy` isolation across HLS manifests, sub-playlists, segments, and redirects,
 /// supports HLS VOD discontinuity ad stripping (`stripHlsAdsIfVod`), and disguised MPEG-TS `0x47` header stripping.
 public final class LocalHeaderProxyServer: @unchecked Sendable {
+    public static let streamingChunkSizeBytes: Int = 65_536
+
     private static let maxRedirects = 8
     private static let prewarmMaxEntries = 12
     private static let prewarmTtlSeconds: TimeInterval = 60.0
     private static let prewarmMaxBodyBytes = 2 * 1024 * 1024
+    private static let maxManifestBytes = 4 * 1024 * 1024
+    private static let disguisedTsProbeMaxBytes = 65_536
+    private static let knownMediaExtensions: Set<String> = [
+        "mp4", "mkv", "mov", "ts", "flv", "webm", "m4s", "mp3",
+        "aac", "flac", "mpd", "avi", "wmv", "mpg", "mpeg", "m4v", "m4a",
+    ]
+
+    /// Computes a truthful loopback proxy leaf filename for `url` without fabricating a fake
+    /// `.m3u8` suffix on non-HLS direct media or extensionless streams.
+    public static func proxyLeafFileName(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        let lowerPath = url.path.lowercased()
+        if ext == "m3u8" || ext == "m3u" || lowerPath.hasSuffix(".m3u8") {
+            return "master.m3u8"
+        }
+        if Self.knownMediaExtensions.contains(ext) {
+            return "stream.\(ext)"
+        }
+        return "stream"
+    }
 
     private struct StreamSession: Sendable {
         let id: String
@@ -186,69 +543,35 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var prewarmCache: [String: PrewarmCacheEntry] = [:]
     private var prewarmAccessOrder: [String] = []
     private var cancelledRequestsTotal: Int = 0
+    private var totalStreamedChunks: Int = 0
+    private var totalStreamedBytes: Int64 = 0
     private var listener: NWListener?
     private(set) public var port: UInt16 = 0
-    private let redirectDelegate: LocalHeaderNoRedirectDelegate
+    private let streamingDelegate: LocalHeaderStreamingDelegate?
     private let urlSession: URLSession?
-    private let upstreamFetcher: ProxyUpstreamFetcher
+    private let customUpstreamFetcher: ProxyUpstreamFetcher?
 
     public init(upstreamFetcher: ProxyUpstreamFetcher? = nil) {
-        let delegate = LocalHeaderNoRedirectDelegate()
-        self.redirectDelegate = delegate
         if let custom = upstreamFetcher {
+            self.streamingDelegate = nil
             self.urlSession = nil
-            self.upstreamFetcher = custom
+            self.customUpstreamFetcher = custom
         } else {
+            let delegate = LocalHeaderStreamingDelegate()
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 20
-            config.timeoutIntervalForResource = 60
+            config.timeoutIntervalForResource = 0
             config.httpShouldSetCookies = false
             config.httpCookieAcceptPolicy = .never
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            self.streamingDelegate = delegate
             self.urlSession = session
-            self.upstreamFetcher = { url, method, headers in
-                try Task.checkCancellation()
-                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-                request.httpMethod = method
-                request.httpShouldHandleCookies = false
-                for (k, v) in headers {
-                    request.setValue(v, forHTTPHeaderField: k)
-                }
-                let state = CancellableDataTaskState()
-                return try await withTaskCancellationHandler {
-                    try await withCheckedThrowingContinuation { continuation in
-                        let dataTask = session.dataTask(with: request) { data, resp, error in
-                            if let error = error {
-                                let nsErr = error as NSError
-                                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-                                    continuation.resume(throwing: CancellationError())
-                                } else {
-                                    continuation.resume(throwing: error)
-                                }
-                                return
-                            }
-                            let httpResp = resp as? HTTPURLResponse
-                            var respHeaders: [String: String] = [:]
-                            if let all = httpResp?.allHeaderFields {
-                                for (rk, rv) in all {
-                                    respHeaders[String(describing: rk)] = String(describing: rv)
-                                }
-                            }
-                            continuation.resume(
-                                returning: ProxyUpstreamResponse(
-                                    statusCode: httpResp?.statusCode ?? 200,
-                                    headers: respHeaders,
-                                    body: data ?? Data()
-                                )
-                            )
-                        }
-                        state.attach(dataTask)
-                    }
-                } onCancel: {
-                    state.cancel()
-                }
-            }
+            self.customUpstreamFetcher = nil
         }
+    }
+
+    public func streamingMetricsSnapshot() -> (streamedChunks: Int, streamedBytes: Int64) {
+        withLock { (totalStreamedChunks, totalStreamedBytes) }
     }
 
     deinit {
@@ -546,15 +869,44 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
     }
 
-    private func fetchFollowingRedirects(
+    private static func headerValue(_ headers: [String: String], name: String) -> String? {
+        let target = name.lowercased()
+        return headers.first(where: { $0.key.lowercased() == target })?.value
+    }
+
+    private static func startsWithExtM3u(_ data: Data) -> Bool {
+        var prefixStr = String(decoding: data.prefix(64), as: UTF8.self)
+        while prefixStr.hasPrefix("\u{FEFF}") {
+            prefixStr.removeFirst()
+        }
+        return prefixStr.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U")
+    }
+
+    private static func isHlsManifestCandidate(url: URL, response: OpenedHeaderStreamResponse) -> Bool {
+        let lowerPath = url.path.lowercased()
+        if lowerPath.hasSuffix(".m3u8") || lowerPath.hasSuffix(".m3u") {
+            return true
+        }
+        if let ct = headerValue(response.headers, name: "content-type")?.lowercased(),
+           ct.contains("mpegurl")
+        {
+            return true
+        }
+        return false
+    }
+
+    private func openStreamFollowingRedirects(
         targetUrl: URL,
         method: String,
         requestedRange: String?,
-        session streamSession: StreamSession
-    ) async throws -> (resolvedUrl: URL, response: ProxyUpstreamResponse)? {
-        let fetcher = self.upstreamFetcher
+        session streamSession: StreamSession,
+        discardBodyImmediately: Bool = false
+    ) async throws -> (resolvedUrl: URL, response: OpenedHeaderStreamResponse)? {
+        guard let urlSession = self.urlSession, let delegate = self.streamingDelegate else {
+            return nil
+        }
         var currentUrl = targetUrl
-        var currentMethod = method
+        var currentMethod = method.uppercased()
 
         for _ in 0...Self.maxRedirects {
             try Task.checkCancellation()
@@ -562,34 +914,128 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             guard let scheme = currentUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
                 throw MarcoError.networkFailure("Unsupported redirect scheme")
             }
+
+            var request = URLRequest(url: currentUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.httpMethod = currentMethod
+            request.httpShouldHandleCookies = false
             let hopHeaders = streamSession.policy.headers(for: currentUrl, range: requestedRange)
-            let hopResponse = try await fetcher(currentUrl, currentMethod, hopHeaders)
+            for (k, v) in hopHeaders {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+
+            let opened = try await delegate.openStream(
+                session: urlSession,
+                request: request,
+                requestUrl: currentUrl,
+                discardBodyImmediately: discardBodyImmediately || currentMethod == "HEAD"
+            )
             try Task.checkCancellation()
-            guard hasActiveSession(streamSession.id) else { throw CancellationError() }
-            if [301, 302, 303, 307, 308].contains(hopResponse.statusCode),
-               let rawLoc = hopResponse.headers.first(where: { $0.key.lowercased() == "location" })?.value
+            guard hasActiveSession(streamSession.id) else {
+                opened.bodyStream?.cancel()
+                throw CancellationError()
+            }
+
+            if [301, 302, 303, 307, 308].contains(opened.statusCode),
+               let rawLoc = Self.headerValue(opened.headers, name: "location")?
                    .trimmingCharacters(in: .whitespacesAndNewlines),
                !rawLoc.isEmpty,
                let nextUrl = URL(string: rawLoc, relativeTo: currentUrl)?.absoluteURL
             {
-                if hopResponse.statusCode == 303 && currentMethod != "HEAD" {
+                opened.bodyStream?.cancel()
+                if opened.statusCode == 303 && currentMethod != "HEAD" {
                     currentMethod = "GET"
                 }
                 currentUrl = nextUrl
                 continue
             }
-            return (currentUrl, hopResponse)
+            return (currentUrl, opened)
         }
         return nil
     }
 
+    private func fetchFollowingRedirects(
+        targetUrl: URL,
+        method: String,
+        requestedRange: String?,
+        session streamSession: StreamSession,
+        maxBodyBytes: Int = LocalHeaderProxyServer.prewarmMaxBodyBytes
+    ) async throws -> (resolvedUrl: URL, response: ProxyUpstreamResponse)? {
+        if let fetcher = self.customUpstreamFetcher {
+            var currentUrl = targetUrl
+            var currentMethod = method
+
+            for _ in 0...Self.maxRedirects {
+                try Task.checkCancellation()
+                guard hasActiveSession(streamSession.id) else { throw CancellationError() }
+                guard let scheme = currentUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                    throw MarcoError.networkFailure("Unsupported redirect scheme")
+                }
+                let hopHeaders = streamSession.policy.headers(for: currentUrl, range: requestedRange)
+                let hopResponse = try await fetcher(currentUrl, currentMethod, hopHeaders)
+                try Task.checkCancellation()
+                guard hasActiveSession(streamSession.id) else { throw CancellationError() }
+                if [301, 302, 303, 307, 308].contains(hopResponse.statusCode),
+                   let rawLoc = Self.headerValue(hopResponse.headers, name: "location")?
+                       .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawLoc.isEmpty,
+                   let nextUrl = URL(string: rawLoc, relativeTo: currentUrl)?.absoluteURL
+                {
+                    if hopResponse.statusCode == 303 && currentMethod != "HEAD" {
+                        currentMethod = "GET"
+                    }
+                    currentUrl = nextUrl
+                    continue
+                }
+                return (currentUrl, hopResponse)
+            }
+            return nil
+        }
+
+        let byteCap = max(0, maxBodyBytes)
+        guard let (resolvedUrl, opened) = try await openStreamFollowingRedirects(
+            targetUrl: targetUrl,
+            method: method,
+            requestedRange: requestedRange,
+            session: streamSession,
+            discardBodyImmediately: (method.uppercased() == "HEAD" || byteCap == 0)
+        ) else {
+            return nil
+        }
+        defer { opened.bodyStream?.cancel() }
+
+        if let declaredLenStr = Self.headerValue(opened.headers, name: "content-length"),
+           let declaredLen = Int64(declaredLenStr.trimmingCharacters(in: .whitespaces)),
+           declaredLen > Int64(byteCap)
+        {
+            opened.bodyStream?.cancel()
+            return nil
+        }
+
+        guard let bodyStream = opened.bodyStream, byteCap > 0 else {
+            return (resolvedUrl, ProxyUpstreamResponse(statusCode: opened.statusCode, headers: opened.headers, body: Data()))
+        }
+
+        var collected = Data()
+        while let chunk = try await bodyStream.nextChunk() {
+            try Task.checkCancellation()
+            guard hasActiveSession(streamSession.id) else { throw CancellationError() }
+            if chunk.isEmpty { continue }
+            if collected.count + chunk.count > byteCap {
+                bodyStream.cancel()
+                return nil
+            }
+            collected.append(chunk)
+        }
+        return (resolvedUrl, ProxyUpstreamResponse(statusCode: opened.statusCode, headers: opened.headers, body: collected))
+    }
+
     private static func isHlsResponse(url: URL, response: ProxyUpstreamResponse) -> Bool {
-        let contentType = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? ""
-        let bodyPrefix = String(decoding: response.body.prefix(32), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return url.path.lowercased().hasSuffix(".m3u8")
+        let contentType = headerValue(response.headers, name: "content-type") ?? ""
+        let lowerPath = url.path.lowercased()
+        return lowerPath.hasSuffix(".m3u8")
+            || lowerPath.hasSuffix(".m3u")
             || contentType.lowercased().contains("mpegurl")
-            || bodyPrefix.hasPrefix("#EXTM3U")
+            || startsWithExtM3u(response.body)
     }
 
     private static func extractFirstHlsMediaUri(_ manifestText: String, baseUrl: URL) -> URL? {
@@ -649,8 +1095,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
         for h in evictedHandles { h.cancel() }
 
-        let ext = url.pathExtension.lowercased()
-        let leaf = (ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "ts") ? "stream.\(ext)" : "master.m3u8"
+        let leaf = Self.proxyLeafFileName(for: url)
         guard let proxyUrl = URL(string: "http://127.0.0.1:\(activePort)/proxy/\(sessionId)/\(leaf)") else {
             throw MarcoError.networkFailure("无法构造本地代理播放地址")
         }
@@ -1162,15 +1607,25 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 self.unregisterActiveRequest(sessionId: sessionId, requestId: requestId)
             }
             do {
-                let currentUrl: URL
-                let upstream: ProxyUpstreamResponse
-
                 if requestedRange == nil,
                    let cached = self.lookupPrewarmEntry(sessionId: sessionId, requestUrl: targetUrl)
                 {
-                    currentUrl = cached.resolvedUrl
-                    upstream = cached.response
-                } else {
+                    try Task.checkCancellation()
+                    guard self.hasActiveSession(sessionId) else { throw CancellationError() }
+                    self.serveBufferedUpstreamResponse(
+                        connection: connection,
+                        method: method,
+                        requestedRange: requestedRange,
+                        currentUrl: cached.resolvedUrl,
+                        upstream: cached.response,
+                        streamSession: streamSession,
+                        activePort: activePort,
+                        sessionId: sessionId
+                    )
+                    return
+                }
+
+                if self.customUpstreamFetcher != nil {
                     guard let fetched = try await self.fetchFollowingRedirects(
                         targetUrl: targetUrl,
                         method: method,
@@ -1180,85 +1635,30 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                         self.sendError(connection: connection, status: 502, message: "Too many upstream redirects")
                         return
                     }
-                    currentUrl = fetched.resolvedUrl
-                    upstream = fetched.response
-                }
-
-                try Task.checkCancellation()
-                guard self.hasActiveSession(sessionId) else { throw CancellationError() }
-
-                let isHls = Self.isHlsResponse(url: currentUrl, response: upstream)
-
-                if isHls && upstream.statusCode >= 200 && upstream.statusCode < 300 {
-                    let manifestText = String(decoding: upstream.body, as: UTF8.self)
-                    let cleanedManifest: String
-                    if streamSession.stripHlsAds && !streamSession.isLive {
-                        cleanedManifest = Self.stripHlsAdsIfVod(
-                            manifestText,
-                            origin: currentUrl,
-                            enabled: true,
-                            isLive: false,
-                            adHosts: streamSession.adHosts
-                        ).playlist
-                    } else {
-                        cleanedManifest = manifestText
-                    }
-                    let rewritten = Self.rewriteM3u8Playlist(
-                        cleanedManifest,
-                        baseUrl: currentUrl,
-                        proxyPort: activePort,
+                    try Task.checkCancellation()
+                    guard self.hasActiveSession(sessionId) else { throw CancellationError() }
+                    self.serveBufferedUpstreamResponse(
+                        connection: connection,
+                        method: method,
+                        requestedRange: requestedRange,
+                        currentUrl: fetched.resolvedUrl,
+                        upstream: fetched.response,
+                        streamSession: streamSession,
+                        activePort: activePort,
                         sessionId: sessionId
                     )
-                    let payload = Data(rewritten.utf8)
-                    self.sendResponse(
-                        connection: connection,
-                        status: 200,
-                        headers: [
-                            "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
-                            "Cache-Control": "no-store",
-                            "Content-Length": "\(payload.count)",
-                        ],
-                        body: method == "HEAD" ? Data() : payload
-                    )
-                } else {
-                    var bodyOut = upstream.body
-                    var outContentType = upstream.headers.first(where: { $0.key.lowercased() == "content-type" })?.value
-                    var strippedTsOffset = 0
-                    let canStripDisguisedTs = (upstream.statusCode == 200)
-                        || (upstream.statusCode == 206 && Self.isZeroStartByteRange(requestedRange))
-                    if canStripDisguisedTs {
-                        let tsOffset = Self.findDisguisedTsOffset(bodyOut)
-                        if tsOffset > 0 && tsOffset < bodyOut.count {
-                            bodyOut = bodyOut.subdata(in: tsOffset..<bodyOut.count)
-                            outContentType = "video/mp2t"
-                            strippedTsOffset = tsOffset
-                        }
-                    }
-                    var respHeaders: [String: String] = [
-                        "Cache-Control": "no-store",
-                        "Content-Length": "\(bodyOut.count)",
-                    ]
-                    for forwarded in ["content-range", "accept-ranges"] {
-                        if let match = upstream.headers.first(where: { $0.key.lowercased() == forwarded }) {
-                            if forwarded == "content-range" && strippedTsOffset > 0 && upstream.statusCode == 206 {
-                                respHeaders[match.key] = Self.adjustContentRangeAfterStrip(
-                                    match.value,
-                                    strippedBytes: strippedTsOffset,
-                                    newLength: bodyOut.count
-                                )
-                            } else {
-                                respHeaders[match.key] = match.value
-                            }
-                        }
-                    }
-                    respHeaders["Content-Type"] = outContentType ?? "application/octet-stream"
-                    self.sendResponse(
-                        connection: connection,
-                        status: upstream.statusCode,
-                        headers: respHeaders,
-                        body: method == "HEAD" ? Data() : bodyOut
-                    )
+                    return
                 }
+
+                await self.serveStreamingRequest(
+                    connection: connection,
+                    targetUrl: targetUrl,
+                    method: method,
+                    requestedRange: requestedRange,
+                    streamSession: streamSession,
+                    activePort: activePort,
+                    sessionId: sessionId
+                )
             } catch is CancellationError {
                 connection.cancel()
             } catch {
@@ -1295,6 +1695,333 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
     }
 
+    private func serveBufferedUpstreamResponse(
+        connection: NWConnection,
+        method: String,
+        requestedRange: String?,
+        currentUrl: URL,
+        upstream: ProxyUpstreamResponse,
+        streamSession: StreamSession,
+        activePort: UInt16,
+        sessionId: String
+    ) {
+        let isHls = Self.isHlsResponse(url: currentUrl, response: upstream)
+
+        if isHls && upstream.statusCode >= 200 && upstream.statusCode < 300 {
+            let manifestText = String(decoding: upstream.body, as: UTF8.self)
+            let cleanedManifest: String
+            if streamSession.stripHlsAds && !streamSession.isLive {
+                cleanedManifest = Self.stripHlsAdsIfVod(
+                    manifestText,
+                    origin: currentUrl,
+                    enabled: true,
+                    isLive: false,
+                    adHosts: streamSession.adHosts
+                ).playlist
+            } else {
+                cleanedManifest = manifestText
+            }
+            let rewritten = Self.rewriteM3u8Playlist(
+                cleanedManifest,
+                baseUrl: currentUrl,
+                proxyPort: activePort,
+                sessionId: sessionId
+            )
+            let payload = Data(rewritten.utf8)
+            sendResponse(
+                connection: connection,
+                status: 200,
+                headers: [
+                    "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+                    "Cache-Control": "no-store",
+                    "Content-Length": "\(payload.count)",
+                ],
+                body: method == "HEAD" ? Data() : payload
+            )
+            return
+        }
+
+        var bodyOut = upstream.body
+        var outContentType = Self.headerValue(upstream.headers, name: "content-type")
+        var strippedTsOffset = 0
+        let canStripDisguisedTs = (upstream.statusCode == 200)
+            || (upstream.statusCode == 206 && Self.isZeroStartByteRange(requestedRange))
+        if canStripDisguisedTs && method != "HEAD" {
+            let tsOffset = Self.findDisguisedTsOffset(bodyOut)
+            if tsOffset > 0 && tsOffset < bodyOut.count {
+                bodyOut = Data(bodyOut[(bodyOut.startIndex + tsOffset)..<bodyOut.endIndex])
+                outContentType = "video/mp2t"
+                strippedTsOffset = tsOffset
+            }
+        }
+        var respHeaders: [String: String] = [
+            "Cache-Control": "no-store",
+        ]
+        if method == "HEAD" {
+            if let upstreamLen = Self.headerValue(upstream.headers, name: "content-length"), !upstreamLen.isEmpty {
+                respHeaders["Content-Length"] = upstreamLen
+            } else {
+                respHeaders["Content-Length"] = "\(bodyOut.count)"
+            }
+        } else {
+            respHeaders["Content-Length"] = "\(bodyOut.count)"
+        }
+        if let acceptRanges = Self.headerValue(upstream.headers, name: "accept-ranges"), !acceptRanges.isEmpty {
+            respHeaders["Accept-Ranges"] = acceptRanges
+        }
+        if let contentRange = Self.headerValue(upstream.headers, name: "content-range"), !contentRange.isEmpty {
+            if strippedTsOffset > 0 && upstream.statusCode == 206 {
+                respHeaders["Content-Range"] = Self.adjustContentRangeAfterStrip(
+                    contentRange,
+                    strippedBytes: strippedTsOffset,
+                    newLength: Int64(bodyOut.count)
+                )
+            } else {
+                respHeaders["Content-Range"] = contentRange
+            }
+        }
+        respHeaders["Content-Type"] = outContentType ?? "application/octet-stream"
+        sendResponse(
+            connection: connection,
+            status: upstream.statusCode,
+            headers: respHeaders,
+            body: method == "HEAD" ? Data() : bodyOut
+        )
+    }
+
+    private func serveStreamingRequest(
+        connection: NWConnection,
+        targetUrl: URL,
+        method: String,
+        requestedRange: String?,
+        streamSession: StreamSession,
+        activePort: UInt16,
+        sessionId: String
+    ) async {
+        var headersSent = false
+        do {
+            guard let (currentUrl, opened) = try await openStreamFollowingRedirects(
+                targetUrl: targetUrl,
+                method: method,
+                requestedRange: requestedRange,
+                session: streamSession,
+                discardBodyImmediately: (method == "HEAD")
+            ) else {
+                headersSent = true
+                sendError(connection: connection, status: 502, message: "Too many upstream redirects")
+                return
+            }
+            defer { opened.bodyStream?.cancel() }
+
+            try Task.checkCancellation()
+            guard hasActiveSession(sessionId) else { throw CancellationError() }
+
+            if method == "HEAD" {
+                opened.bodyStream?.cancel()
+                var headHeaders: [String: String] = [
+                    "Cache-Control": "no-store",
+                ]
+                let upstreamCt = Self.headerValue(opened.headers, name: "content-type")
+                if let ct = upstreamCt, !ct.isEmpty {
+                    headHeaders["Content-Type"] = ct
+                } else if Self.isHlsManifestCandidate(url: currentUrl, response: opened) {
+                    headHeaders["Content-Type"] = "application/vnd.apple.mpegurl; charset=utf-8"
+                } else {
+                    headHeaders["Content-Type"] = "application/octet-stream"
+                }
+                if let len = Self.headerValue(opened.headers, name: "content-length"), !len.isEmpty {
+                    headHeaders["Content-Length"] = len
+                }
+                if let ar = Self.headerValue(opened.headers, name: "accept-ranges"), !ar.isEmpty {
+                    headHeaders["Accept-Ranges"] = ar
+                }
+                if let cr = Self.headerValue(opened.headers, name: "content-range"), !cr.isEmpty {
+                    headHeaders["Content-Range"] = cr
+                }
+                headersSent = true
+                sendResponse(connection: connection, status: opened.statusCode, headers: headHeaders, body: Data())
+                return
+            }
+
+            let isSuccess = (opened.statusCode >= 200 && opened.statusCode < 300)
+            let declaredContentLength: Int64? = Self.headerValue(opened.headers, name: "content-length")
+                .flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
+
+            var firstChunk: Data?
+            if let bodyStream = opened.bodyStream {
+                while let next = try await bodyStream.nextChunk() {
+                    try Task.checkCancellation()
+                    guard hasActiveSession(sessionId) else { throw CancellationError() }
+                    if !next.isEmpty {
+                        firstChunk = next
+                        break
+                    }
+                }
+            }
+
+            let withinManifestLimit = declaredContentLength == nil || (declaredContentLength ?? 0) <= Int64(Self.maxManifestBytes)
+            let isManifest = isSuccess && withinManifestLimit && (
+                Self.isHlsManifestCandidate(url: currentUrl, response: opened)
+                    || (firstChunk.map(Self.startsWithExtM3u) ?? false)
+            )
+
+            if isManifest {
+                var manifestData = firstChunk ?? Data()
+                if let bodyStream = opened.bodyStream {
+                    while manifestData.count < Self.maxManifestBytes, let next = try await bodyStream.nextChunk() {
+                        try Task.checkCancellation()
+                        guard hasActiveSession(sessionId) else { throw CancellationError() }
+                        if next.isEmpty { continue }
+                        let remaining = Self.maxManifestBytes - manifestData.count
+                        if next.count >= remaining {
+                            manifestData.append(next.prefix(remaining))
+                            bodyStream.cancel()
+                            break
+                        }
+                        manifestData.append(next)
+                    }
+                }
+
+                let manifestText = String(decoding: manifestData, as: UTF8.self)
+                let cleanedManifest: String
+                if streamSession.stripHlsAds && !streamSession.isLive {
+                    cleanedManifest = Self.stripHlsAdsIfVod(
+                        manifestText,
+                        origin: currentUrl,
+                        enabled: true,
+                        isLive: false,
+                        adHosts: streamSession.adHosts
+                    ).playlist
+                } else {
+                    cleanedManifest = manifestText
+                }
+                let rewritten = Self.rewriteM3u8Playlist(
+                    cleanedManifest,
+                    baseUrl: currentUrl,
+                    proxyPort: activePort,
+                    sessionId: sessionId
+                )
+                let payload = Data(rewritten.utf8)
+                headersSent = true
+                sendResponse(
+                    connection: connection,
+                    status: 200,
+                    headers: [
+                        "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+                        "Cache-Control": "no-store",
+                        "Content-Length": "\(payload.count)",
+                    ],
+                    body: payload
+                )
+                return
+            }
+
+            // Non-manifest binary media / Range MP4 / MKV / FLV / TS / live stream:
+            // Zero-buffering first-packet check; only probe up to 65,536 bytes when a fake image header
+            // magic (PNG/JPEG/GIF/BMP) is present and 0x47 sync lock hasn't been found yet.
+            var initialBuffer = firstChunk ?? Data()
+            var outContentType = Self.headerValue(opened.headers, name: "content-type")
+            var strippedTsOffset = 0
+            let canStripDisguisedTs = (opened.statusCode == 200)
+                || (opened.statusCode == 206 && Self.isZeroStartByteRange(requestedRange))
+
+            if canStripDisguisedTs && !initialBuffer.isEmpty {
+                var tsOffset = Self.findDisguisedTsOffset(initialBuffer)
+                if tsOffset == 0 && Self.hasFakeImageHeaderMagic(initialBuffer), let bodyStream = opened.bodyStream {
+                    let probeCap = Self.disguisedTsProbeMaxBytes + 384
+                    while initialBuffer.count < probeCap, let next = try await bodyStream.nextChunk() {
+                        try Task.checkCancellation()
+                        guard hasActiveSession(sessionId) else { throw CancellationError() }
+                        if next.isEmpty { continue }
+                        initialBuffer.append(next)
+                        tsOffset = Self.findDisguisedTsOffset(initialBuffer)
+                        if tsOffset > 0 { break }
+                    }
+                }
+                if tsOffset > 0 && tsOffset < initialBuffer.count {
+                    initialBuffer = Data(initialBuffer[(initialBuffer.startIndex + tsOffset)..<initialBuffer.endIndex])
+                    outContentType = "video/mp2t"
+                    strippedTsOffset = tsOffset
+                }
+            }
+
+            let resolvedContentType = outContentType.flatMap { $0.isEmpty ? nil : $0 } ?? "application/octet-stream"
+            var respHeaders: [String: String] = [
+                "Cache-Control": "no-store",
+                "Content-Type": resolvedContentType,
+            ]
+            var adjustedLength: Int64?
+            if let origLen = declaredContentLength, origLen >= 0 {
+                let computedLen = strippedTsOffset > 0
+                    ? max(Int64(initialBuffer.count), origLen - Int64(strippedTsOffset))
+                    : origLen
+                adjustedLength = computedLen
+                respHeaders["Content-Length"] = "\(computedLen)"
+            }
+            if let acceptRanges = Self.headerValue(opened.headers, name: "accept-ranges"), !acceptRanges.isEmpty {
+                respHeaders["Accept-Ranges"] = acceptRanges
+            }
+            if let contentRange = Self.headerValue(opened.headers, name: "content-range"), !contentRange.isEmpty {
+                if strippedTsOffset > 0 && opened.statusCode == 206 {
+                    let rangeNewLen: Int64 = adjustedLength
+                        ?? Self.parseZeroBasedRangeEnd(contentRange).map { max(Int64(initialBuffer.count), ($0 + 1) - Int64(strippedTsOffset)) }
+                        ?? Int64(initialBuffer.count)
+                    respHeaders["Content-Range"] = Self.adjustContentRangeAfterStrip(
+                        contentRange,
+                        strippedBytes: strippedTsOffset,
+                        newLength: rangeNewLen
+                    )
+                } else {
+                    respHeaders["Content-Range"] = contentRange
+                }
+            }
+
+            headersSent = true
+            let headerPacket = Data(Self.formatHttpHeaderBlock(status: opened.statusCode, headers: respHeaders).utf8)
+            try await Self.sendPacket(connection: connection, data: headerPacket)
+
+            if !initialBuffer.isEmpty {
+                try await sendBodyChunked(connection: connection, data: initialBuffer)
+            }
+            if let bodyStream = opened.bodyStream {
+                while let chunk = try await bodyStream.nextChunk() {
+                    try Task.checkCancellation()
+                    guard hasActiveSession(sessionId) else { throw CancellationError() }
+                    if chunk.isEmpty { continue }
+                    try await sendBodyChunked(connection: connection, data: chunk)
+                }
+            }
+            Self.closeConnectionAfterBody(connection)
+        } catch is CancellationError {
+            connection.cancel()
+        } catch {
+            if headersSent || Task.isCancelled || !hasActiveSession(sessionId) {
+                connection.cancel()
+            } else {
+                sendError(connection: connection, status: 502, message: "Upstream fetch failed")
+            }
+        }
+    }
+
+    private func sendBodyChunked(connection: NWConnection, data: Data) async throws {
+        guard !data.isEmpty else { return }
+        let chunkSize = Self.streamingChunkSizeBytes
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            try Task.checkCancellation()
+            let nextOffset = min(offset + chunkSize, data.endIndex)
+            let slice = (offset == data.startIndex && nextOffset == data.endIndex)
+                ? data
+                : Data(data[offset..<nextOffset])
+            try await Self.sendPacket(connection: connection, data: slice)
+            withLock {
+                totalStreamedChunks += 1
+                totalStreamedBytes += Int64(slice.count)
+            }
+            offset = nextOffset
+        }
+    }
+
     private static func isZeroStartByteRange(_ rawRange: String?) -> Bool {
         guard let rawRange = rawRange else { return false }
         let compact = rawRange
@@ -1304,10 +2031,20 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         return compact.hasPrefix("bytes=0-")
     }
 
+    private static func parseZeroBasedRangeEnd(_ rawContentRange: String) -> Int64? {
+        let trimmed = rawContentRange.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return nil }
+        let afterBytes = String(trimmed.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+        guard let rangePart = afterBytes.split(separator: "/", maxSplits: 1).first else { return nil }
+        let bounds = rangePart.split(separator: "-", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard bounds.count == 2, bounds[0] == "0", let end = Int64(bounds[1]), end >= 0 else { return nil }
+        return end
+    }
+
     private static func adjustContentRangeAfterStrip(
         _ rawContentRange: String,
         strippedBytes: Int,
-        newLength: Int
+        newLength: Int64
     ) -> String {
         guard strippedBytes > 0, newLength > 0 else { return rawContentRange }
         let trimmed = rawContentRange.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1318,8 +2055,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         if totalStr == "*" {
             return "bytes 0-\(newEnd)/*"
         }
-        if let total = Int(totalStr) {
-            let adjustedTotal = max(newLength, total - strippedBytes)
+        if let total = Int64(totalStr) {
+            let adjustedTotal = max(newLength, total - Int64(strippedBytes))
             return "bytes 0-\(newEnd)/\(adjustedTotal)"
         }
         return rawContentRange
@@ -1351,6 +2088,56 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
     }
 
+    private static func formatHttpHeaderBlock(status: Int, headers: [String: String]) -> String {
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 206: reason = "Partial Content"
+        case 301: reason = "Moved Permanently"
+        case 302: reason = "Found"
+        case 304: reason = "Not Modified"
+        case 400: reason = "Bad Request"
+        case 401: reason = "Unauthorized"
+        case 403: reason = "Forbidden"
+        case 404: reason = "Not Found"
+        case 405: reason = "Method Not Allowed"
+        case 413: reason = "Payload Too Large"
+        case 416: reason = "Range Not Satisfiable"
+        case 500: reason = "Internal Server Error"
+        case 502: reason = "Bad Gateway"
+        case 503: reason = "Service Unavailable"
+        default: reason = "Response"
+        }
+        var headerLines = ["HTTP/1.1 \(status) \(reason)", "Connection: close"]
+        for (k, v) in headers {
+            headerLines.append("\(k): \(v)")
+        }
+        return headerLines.joined(separator: "\r\n") + "\r\n\r\n"
+    }
+
+    private static func sendPacket(connection: NWConnection, data: Data) async throws {
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                connection.send(content: data, completion: .contentProcessed { error in
+                    if let error = error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume(returning: ())
+                    }
+                })
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    private static func closeConnectionAfterBody(_ connection: NWConnection) {
+        connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
     private func sendError(connection: NWConnection, status: Int, message: String) {
         let body = Data(message.utf8)
         sendResponse(
@@ -1370,25 +2157,10 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         headers: [String: String],
         body: Data
     ) {
-        let reason: String
-        switch status {
-        case 200: reason = "OK"
-        case 206: reason = "Partial Content"
-        case 400: reason = "Bad Request"
-        case 404: reason = "Not Found"
-        case 405: reason = "Method Not Allowed"
-        case 413: reason = "Payload Too Large"
-        case 502: reason = "Bad Gateway"
-        default: reason = "Response"
-        }
-        var headerLines = ["HTTP/1.1 \(status) \(reason)", "Connection: close"]
-        for (k, v) in headers {
-            headerLines.append("\(k): \(v)")
-        }
-        let headerBlock = headerLines.joined(separator: "\r\n") + "\r\n\r\n"
+        let headerBlock = Self.formatHttpHeaderBlock(status: status, headers: headers)
         var packet = Data(headerBlock.utf8)
         packet.append(body)
-        connection.send(content: packet, completion: .contentProcessed { _ in
+        connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in
             connection.cancel()
         })
     }

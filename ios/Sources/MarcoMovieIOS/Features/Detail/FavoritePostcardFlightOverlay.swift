@@ -683,17 +683,18 @@ public final class FavoritePostcardFlightOverlay {
 
     private init() {}
 
-    /// Computes the expanded settle-toast capsule frame docked safely below the Dynamic Island cutout.
+    /// Computes the V6 unified OLED Dynamic Island expanded settle-toast capsule frame.
+    /// On Dynamic Island devices (`safeAreaTop >= 50`), locks `minY == 11.0pt` with `356×96` geometry.
     public static func resolvedExpandedCapsuleFrame(in window: UIWindow) -> CGRect {
         let rect = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
             windowWidth: Double(window.bounds.width),
             safeAreaTop: Double(window.safeAreaInsets.top),
-            capsuleHeight: 56.0
+            capsuleHeight: DynamicIslandDockingMath.expandedDynamicIslandHeight
         )
         return CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
     }
 
-    /// Required public entrypoint triggered when toggling favorite on `VideoDetailViewController`.
+    /// Required public entrypoint triggered when toggling favorite on `VideoDetailViewController` or `SplitMiniPlayerViewController`.
     public static func play(
         in window: UIWindow,
         video: CmsVideo,
@@ -787,7 +788,7 @@ public final class FavoritePostcardFlightOverlay {
         let cardH = cardW / 1.52
         let startCenter = CGPoint(x: host.bounds.midX, y: host.bounds.height * 0.46)
         let islandRect = resolveIslandTargetRect(in: window)
-        let endCenter = CGPoint(x: islandRect.midX, y: islandRect.midY + 4)
+        let endCenter = CGPoint(x: islandRect.midX, y: islandRect.midY)
 
         let style = pickNextStyle()
         let postcard = CollectiblePostcardView(
@@ -875,19 +876,14 @@ public final class FavoritePostcardFlightOverlay {
             }
         }
 
-        // Phase 4 (1.10s - 2.40s): Dynamic Island magnetic settle capsule (`已收入收藏片单`)
+        // Phase 4 (1.10s - 2.40s): V6 Unified OLED Dynamic Island Expansion (`已收入收藏片单`)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.10) {
             Task { @MainActor [weak host, weak window] in
                 guard let host = host, host.superview != nil else { return }
                 MarcoHaptics.success()
 
-                let pill = makeIslandSettleCapsule(
-                    title: "已收入收藏片单",
-                    subtitle: video.title,
-                    posterImage: posterImage,
-                    isFavorite: true
-                )
                 let liveSafeTop = Double(window?.safeAreaInsets.top ?? initialSafeAreaTop)
+                let hasIsland = DynamicIslandDockingMath.hasDynamicIsland(safeAreaTop: liveSafeTop)
                 let liveIslandRaw = DynamicIslandDockingMath.islandPillRect(
                     windowWidth: Double(host.bounds.width),
                     safeAreaTop: liveSafeTop
@@ -901,7 +897,7 @@ public final class FavoritePostcardFlightOverlay {
                 let targetRaw = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
                     windowWidth: Double(host.bounds.width),
                     safeAreaTop: liveSafeTop,
-                    capsuleHeight: 56.0
+                    capsuleHeight: DynamicIslandDockingMath.expandedDynamicIslandHeight
                 )
                 let targetFrame = CGRect(
                     x: targetRaw.x,
@@ -909,43 +905,79 @@ public final class FavoritePostcardFlightOverlay {
                     width: targetRaw.width,
                     height: targetRaw.height
                 )
+                let localContentRaw = DynamicIslandDockingMath.favoriteExpandedContentLocalRect(
+                    capsuleWidth: Double(targetFrame.width),
+                    capsuleHeight: Double(targetFrame.height),
+                    safeAreaTop: liveSafeTop
+                )
+                let localContentFrame = CGRect(
+                    x: localContentRaw.x,
+                    y: localContentRaw.y,
+                    width: localContentRaw.width,
+                    height: localContentRaw.height
+                )
                 lastDisplayedCapsuleFrameForTesting = targetFrame
 
+                let pill = makeIslandSettleCapsule(
+                    title: "已收入收藏片单",
+                    subtitle: video.title,
+                    posterImage: posterImage,
+                    isFavorite: true,
+                    hasDynamicIsland: hasIsland,
+                    contentLocalFrame: localContentFrame
+                )
+
+                let collapsedRadius = CGFloat(DynamicIslandDockingMath.dynamicIslandPillCornerRadius)
+                let expandedRadius: CGFloat = hasIsland ? 36.0 : 26.0
+
+                // Start strictly at hardware pill `(midX - 63, 11, 126, 37, r = 18.5)` with top edge locked at y = 11.0pt.
                 pill.frame = liveIslandRect
-                pill.layer.cornerRadius = liveIslandRect.height * 0.5
-                pill.alpha = 0.2
+                pill.layer.cornerRadius = hasIsland ? collapsedRadius : liveIslandRect.height * 0.5
+                pill.alpha = hasIsland ? 1.0 : 0.2
+                pill.setContentVisible(false)
                 host.addSubview(pill)
 
+                // Expand smoothly downward & outward with top edge locked at y = 11.0pt -> 356x96 (r = 36.0).
                 UIView.animate(
-                    withDuration: 0.34,
+                    withDuration: 0.38,
                     delay: 0,
-                    usingSpringWithDamping: 0.72,
-                    initialSpringVelocity: 0.65,
+                    usingSpringWithDamping: 0.76,
+                    initialSpringVelocity: 0.58,
                     options: [.curveEaseOut]
                 ) {
                     pill.frame = targetFrame
-                    pill.layer.cornerRadius = 26
+                    pill.layer.cornerRadius = expandedRadius
                     pill.alpha = 1.0
+                    pill.setContentVisible(true)
                 }
 
-                // Phase 5 (2.06s - 2.40s): Smooth retract back upward into top notch/island and clean up
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.96) {
+                // Phase 5 (2.10s - 2.46s): Smoothly contract upward & inward back to `(midX - 63, 11, 126, 37, r = 18.5)`.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.00) {
                     Task { @MainActor [weak host, weak pill] in
                         guard let host = host, let pill = pill, host.superview != nil else { return }
+                        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn]) {
+                            pill.setContentVisible(false)
+                        }
                         UIView.animate(
-                            withDuration: 0.30,
-                            delay: 0,
+                            withDuration: 0.34,
+                            delay: 0.04,
+                            usingSpringWithDamping: 0.86,
+                            initialSpringVelocity: 0.25,
                             options: [.curveEaseIn],
                             animations: {
                                 pill.frame = liveIslandRect
-                                pill.layer.cornerRadius = liveIslandRect.height * 0.5
-                                pill.alpha = 0
+                                pill.layer.cornerRadius = hasIsland ? collapsedRadius : liveIslandRect.height * 0.5
+                                pill.alpha = hasIsland ? 0.98 : 0.0
                             },
                             completion: { _ in
-                                if activeOverlayView === host {
-                                    activeOverlayView = nil
-                                }
-                                host.removeFromSuperview()
+                                UIView.animate(withDuration: 0.10, animations: {
+                                    pill.alpha = 0.0
+                                }, completion: { _ in
+                                    if activeOverlayView === host {
+                                        activeOverlayView = nil
+                                    }
+                                    host.removeFromSuperview()
+                                })
                             }
                         )
                     }
@@ -970,16 +1002,12 @@ public final class FavoritePostcardFlightOverlay {
         window.addSubview(host)
         activeOverlayView = host
 
-        let pill = makeIslandSettleCapsule(
-            title: title,
-            subtitle: subtitle,
-            posterImage: posterImage,
-            isFavorite: isFavorite
-        )
+        let liveSafeTop = Double(window.safeAreaInsets.top)
+        let hasIsland = DynamicIslandDockingMath.hasDynamicIsland(safeAreaTop: liveSafeTop)
         let targetRaw = DynamicIslandDockingMath.favoriteExpandedCapsuleRect(
             windowWidth: Double(host.bounds.width),
-            safeAreaTop: Double(window.safeAreaInsets.top),
-            capsuleHeight: 54.0
+            safeAreaTop: liveSafeTop,
+            capsuleHeight: DynamicIslandDockingMath.expandedDynamicIslandHeight
         )
         let targetFrame = CGRect(
             x: targetRaw.x,
@@ -987,10 +1015,30 @@ public final class FavoritePostcardFlightOverlay {
             width: targetRaw.width,
             height: targetRaw.height
         )
+        let localContentRaw = DynamicIslandDockingMath.favoriteExpandedContentLocalRect(
+            capsuleWidth: Double(targetFrame.width),
+            capsuleHeight: Double(targetFrame.height),
+            safeAreaTop: liveSafeTop
+        )
+        let localContentFrame = CGRect(
+            x: localContentRaw.x,
+            y: localContentRaw.y,
+            width: localContentRaw.width,
+            height: localContentRaw.height
+        )
         lastDisplayedCapsuleFrameForTesting = targetFrame
 
+        let pill = makeIslandSettleCapsule(
+            title: title,
+            subtitle: subtitle,
+            posterImage: posterImage,
+            isFavorite: isFavorite,
+            hasDynamicIsland: hasIsland,
+            contentLocalFrame: localContentFrame
+        )
         pill.frame = targetFrame
-        pill.layer.cornerRadius = 25
+        pill.layer.cornerRadius = hasIsland ? 36.0 : 25.0
+        pill.setContentVisible(true)
         pill.alpha = 0
         host.addSubview(pill)
 
@@ -1013,11 +1061,36 @@ public final class FavoritePostcardFlightOverlay {
     }
 
     private final class IslandSettleCapsuleView: UIView {
+        let contentChamberView = UIView()
+        private var expandedContentFrame: CGRect = .zero
         private var lastShadowBounds: CGRect = .zero
         private var lastShadowRadius: CGFloat = -1
 
+        func configureContentChamberFrame(_ rect: CGRect) {
+            expandedContentFrame = rect
+            contentChamberView.bounds = CGRect(origin: .zero, size: rect.size)
+            contentChamberView.center = CGPoint(x: rect.midX, y: rect.midY)
+        }
+
+        func setContentVisible(_ visible: Bool) {
+            contentChamberView.alpha = visible ? 1.0 : 0.0
+            contentChamberView.transform = visible
+                ? .identity
+                : CGAffineTransform(scaleX: 0.88, y: 0.88)
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
+            if expandedContentFrame.width > 0 && expandedContentFrame.height > 0 {
+                let savedTransform = contentChamberView.transform
+                contentChamberView.transform = .identity
+                contentChamberView.bounds = CGRect(origin: .zero, size: expandedContentFrame.size)
+                contentChamberView.center = CGPoint(
+                    x: bounds.width * 0.5,
+                    y: expandedContentFrame.midY
+                )
+                contentChamberView.transform = savedTransform
+            }
             let r = layer.cornerRadius
             if layer.shadowOpacity > 0 && bounds.width > 0 && bounds.height > 0
                 && (bounds != lastShadowBounds || abs(r - lastShadowRadius) > 0.1)
@@ -1033,91 +1106,138 @@ public final class FavoritePostcardFlightOverlay {
         title: String,
         subtitle: String,
         posterImage: UIImage?,
-        isFavorite: Bool
-    ) -> UIView {
+        isFavorite: Bool,
+        hasDynamicIsland: Bool,
+        contentLocalFrame: CGRect
+    ) -> IslandSettleCapsuleView {
         let pill = IslandSettleCapsuleView()
-        pill.backgroundColor = UIColor(red: 0.055, green: 0.059, blue: 0.075, alpha: 0.96)
+        // Pure #000000 OLED black on Dynamic Island devices so top chamber 0..38pt merges invisibly with hardware cutout.
+        pill.backgroundColor = hasDynamicIsland
+            ? .black
+            : UIColor(red: 0.055, green: 0.059, blue: 0.075, alpha: 0.96)
         pill.layer.cornerCurve = .continuous
-        pill.layer.borderWidth = 0.75
-        pill.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        pill.layer.borderWidth = hasDynamicIsland ? 0.5 : 0.75
+        pill.layer.borderColor = hasDynamicIsland
+            ? UIColor.white.withAlphaComponent(0.10).cgColor
+            : UIColor.white.withAlphaComponent(0.16).cgColor
         pill.layer.shadowColor = UIColor.black.cgColor
-        pill.layer.shadowOpacity = 0.40
+        pill.layer.shadowOpacity = hasDynamicIsland ? 0.34 : 0.40
         pill.layer.shadowRadius = 18
         pill.layer.shadowOffset = CGSize(width: 0, height: 8)
         pill.clipsToBounds = true
 
+        // Content chamber occupies strictly `42..88pt` on Dynamic Island devices (0% occlusion with 0..38pt cutout).
+        let chamber = pill.contentChamberView
+        chamber.backgroundColor = .clear
+        pill.addSubview(chamber)
+        pill.configureContentChamberFrame(contentLocalFrame)
+
         let thumbFrame = UIView()
         thumbFrame.translatesAutoresizingMaskIntoConstraints = false
         thumbFrame.backgroundColor = UIColor(red: 0.980, green: 0.965, blue: 0.933, alpha: 1.0)
-        thumbFrame.applyContinuousCorners(6)
+        thumbFrame.applyContinuousCorners(7)
 
         let thumbIv = UIImageView(image: posterImage ?? MarcoSymbols.image("film.fill", pointSize: 14, weight: .medium, hierarchicalColor: .white))
         thumbIv.translatesAutoresizingMaskIntoConstraints = false
         thumbIv.contentMode = posterImage != nil ? .scaleAspectFill : .scaleAspectFit
-        thumbIv.applyContinuousCorners(4.5)
+        thumbIv.applyContinuousCorners(5.5)
         thumbFrame.addSubview(thumbIv)
 
         let topLabel = UILabel()
         topLabel.translatesAutoresizingMaskIntoConstraints = false
         topLabel.text = title
-        topLabel.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        topLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
         topLabel.textColor = .white
+        topLabel.numberOfLines = 1
+        topLabel.lineBreakMode = .byTruncatingTail
 
         let subLabel = UILabel()
         subLabel.translatesAutoresizingMaskIntoConstraints = false
         subLabel.text = subtitle
-        subLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
-        subLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        subLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        subLabel.textColor = UIColor.white.withAlphaComponent(0.68)
+        subLabel.numberOfLines = 1
+        subLabel.lineBreakMode = .byTruncatingTail
 
-        let heartCircle = UIView()
-        heartCircle.translatesAutoresizingMaskIntoConstraints = false
-        let heartTint = isFavorite
-            ? UIColor(red: 1.0, green: 0.216, blue: 0.373, alpha: 1.0)
-            : UIColor.white.withAlphaComponent(0.65)
-        heartCircle.backgroundColor = heartTint.withAlphaComponent(0.20)
-        heartCircle.layer.cornerRadius = 14
+        let badgeCircle = UIView()
+        badgeCircle.translatesAutoresizingMaskIntoConstraints = false
+        let goldTint = UIColor(red: 0.976, green: 0.769, blue: 0.278, alpha: 1.0)
+        let badgeTint = isFavorite ? goldTint : UIColor.white.withAlphaComponent(0.65)
+        badgeCircle.backgroundColor = badgeTint.withAlphaComponent(0.20)
+        badgeCircle.layer.cornerRadius = 15
 
-        let heartIv = UIImageView(image: MarcoSymbols.image(
-            isFavorite ? "heart.fill" : "heart.slash",
+        let starIv = UIImageView(image: MarcoSymbols.image(
+            isFavorite ? "star.fill" : "heart.slash",
             pointSize: 13.5,
-            weight: .semibold,
-            hierarchicalColor: heartTint
+            weight: .bold,
+            hierarchicalColor: badgeTint
         ))
-        heartIv.translatesAutoresizingMaskIntoConstraints = false
-        heartIv.contentMode = .scaleAspectFit
-        heartCircle.addSubview(heartIv)
+        starIv.translatesAutoresizingMaskIntoConstraints = false
+        starIv.contentMode = .scaleAspectFit
+        badgeCircle.addSubview(starIv)
 
-        pill.addSubview(thumbFrame)
-        pill.addSubview(topLabel)
-        pill.addSubview(subLabel)
-        pill.addSubview(heartCircle)
+        if isFavorite {
+            let checkDot = UIView()
+            checkDot.translatesAutoresizingMaskIntoConstraints = false
+            checkDot.backgroundColor = goldTint
+            checkDot.layer.cornerRadius = 6.0
+            checkDot.layer.borderWidth = 1.0
+            checkDot.layer.borderColor = UIColor.black.cgColor
+            badgeCircle.addSubview(checkDot)
+
+            let checkIv = UIImageView(image: MarcoSymbols.image(
+                "checkmark",
+                pointSize: 7.0,
+                weight: .heavy,
+                hierarchicalColor: .black
+            ))
+            checkIv.translatesAutoresizingMaskIntoConstraints = false
+            checkIv.contentMode = .scaleAspectFit
+            checkDot.addSubview(checkIv)
+
+            NSLayoutConstraint.activate([
+                checkDot.trailingAnchor.constraint(equalTo: badgeCircle.trailingAnchor, constant: 1),
+                checkDot.bottomAnchor.constraint(equalTo: badgeCircle.bottomAnchor, constant: 1),
+                checkDot.widthAnchor.constraint(equalToConstant: 12),
+                checkDot.heightAnchor.constraint(equalToConstant: 12),
+
+                checkIv.centerXAnchor.constraint(equalTo: checkDot.centerXAnchor),
+                checkIv.centerYAnchor.constraint(equalTo: checkDot.centerYAnchor),
+            ])
+        }
+
+        let textStack = UIStackView(arrangedSubviews: [topLabel, subLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2.0
+
+        chamber.addSubview(thumbFrame)
+        chamber.addSubview(textStack)
+        chamber.addSubview(badgeCircle)
 
         NSLayoutConstraint.activate([
-            thumbFrame.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
-            thumbFrame.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
-            thumbFrame.widthAnchor.constraint(equalToConstant: 36),
-            thumbFrame.heightAnchor.constraint(equalToConstant: 32),
+            thumbFrame.leadingAnchor.constraint(equalTo: chamber.leadingAnchor),
+            thumbFrame.centerYAnchor.constraint(equalTo: chamber.centerYAnchor),
+            thumbFrame.widthAnchor.constraint(equalToConstant: 32),
+            thumbFrame.heightAnchor.constraint(equalToConstant: 38),
 
             thumbIv.topAnchor.constraint(equalTo: thumbFrame.topAnchor, constant: 1.5),
             thumbIv.leadingAnchor.constraint(equalTo: thumbFrame.leadingAnchor, constant: 1.5),
             thumbIv.trailingAnchor.constraint(equalTo: thumbFrame.trailingAnchor, constant: -1.5),
             thumbIv.bottomAnchor.constraint(equalTo: thumbFrame.bottomAnchor, constant: -1.5),
 
-            heartCircle.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
-            heartCircle.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
-            heartCircle.widthAnchor.constraint(equalToConstant: 28),
-            heartCircle.heightAnchor.constraint(equalToConstant: 28),
+            badgeCircle.trailingAnchor.constraint(equalTo: chamber.trailingAnchor),
+            badgeCircle.centerYAnchor.constraint(equalTo: chamber.centerYAnchor),
+            badgeCircle.widthAnchor.constraint(equalToConstant: 30),
+            badgeCircle.heightAnchor.constraint(equalToConstant: 30),
 
-            heartIv.centerXAnchor.constraint(equalTo: heartCircle.centerXAnchor),
-            heartIv.centerYAnchor.constraint(equalTo: heartCircle.centerYAnchor),
+            starIv.centerXAnchor.constraint(equalTo: badgeCircle.centerXAnchor),
+            starIv.centerYAnchor.constraint(equalTo: badgeCircle.centerYAnchor),
 
-            topLabel.leadingAnchor.constraint(equalTo: thumbFrame.trailingAnchor, constant: 10),
-            topLabel.trailingAnchor.constraint(lessThanOrEqualTo: heartCircle.leadingAnchor, constant: -8),
-            topLabel.topAnchor.constraint(equalTo: pill.topAnchor, constant: 11),
-
-            subLabel.leadingAnchor.constraint(equalTo: topLabel.leadingAnchor),
-            subLabel.trailingAnchor.constraint(lessThanOrEqualTo: heartCircle.leadingAnchor, constant: -8),
-            subLabel.topAnchor.constraint(equalTo: topLabel.bottomAnchor, constant: 2),
+            textStack.leadingAnchor.constraint(equalTo: thumbFrame.trailingAnchor, constant: 10),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: badgeCircle.leadingAnchor, constant: -10),
+            textStack.centerYAnchor.constraint(equalTo: chamber.centerYAnchor),
         ])
 
         return pill

@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
-// Marco Movie iOS — Requirement 6 Differentiated Curated Discovery Showcase
-// (Pure Ordinary Curated Topics + 5 Bespoke Visual Layouts + Dedicated 2-Finger Pinch & 3-Finger Creative Gestures)
+// Marco Movie iOS — V6 Spatial Curated Discovery Showcase
+// (Transparent Top Chrome + Dynamic Center-Card Ambient Glow + 5 Orderly Tactile Spatial Stages, Zero Grid Fallback)
 
 import MarcoIOSCore
 import UIKit
@@ -8,1347 +8,256 @@ import UIKit
 /// Backwards-compatible alias preserved for existing routes and simulator verification tests.
 public typealias CuratedDiscoveryViewController = CuratedPosterWallViewController
 
-// MARK: - Zoom Source Protocol for Custom Curated Cells
+// MARK: - Topic Metadata Descriptor (5 Orderly Spatial Topics, Zero Plain Grid Fallback)
 
-private protocol CuratedZoomableCell: AnyObject {
-    var zoomSourceView: UIView { get }
-}
+private struct CuratedTopicDescriptor {
+    let id: String
+    let menuTitle: String
+    let subtitle: String
+    let stageIdentifier: String
+    let accentHex: UInt32
+    let symbolName: String
 
-// MARK: - Variety Genre Cluster Classifier (cn_variety)
-
-private enum VarietyGenreCluster: Int, CaseIterable {
-    case all = 0
-    case realityTravel = 1
-    case comedyTalk = 2
-    case musicStage = 3
-    case mysteryCompete = 4
-
-    var displayTitle: String {
-        switch self {
-        case .all: return "全部综艺"
-        case .realityTravel: return "真人秀·旅行"
-        case .comedyTalk: return "喜剧·脱口秀"
-        case .musicStage: return "音综·舞台"
-        case .mysteryCompete: return "推理·竞技"
-        }
+    var accentColor: UIColor {
+        let r = CGFloat((accentHex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((accentHex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(accentHex & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 
-    var neonAccentColor: UIColor {
-        switch self {
-        case .all: return UIColor(red: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
-        case .realityTravel: return UIColor(red: 0.22, green: 0.76, blue: 0.98, alpha: 1.0)
-        case .comedyTalk: return UIColor(red: 1.00, green: 0.48, blue: 0.28, alpha: 1.0)
-        case .musicStage: return UIColor(red: 0.86, green: 0.32, blue: 0.96, alpha: 1.0)
-        case .mysteryCompete: return UIColor(red: 0.18, green: 0.86, blue: 0.62, alpha: 1.0)
-        }
+    static let allTopics: [CuratedTopicDescriptor] = [
+        CuratedTopicDescriptor(
+            id: "weekly_trending",
+            menuTitle: "院线热映",
+            subtitle: "IMAX 弧形巨幕剧场台",
+            stageIdentifier: "imax_arc",
+            accentHex: 0xFF9F0A,
+            symbolName: "film.fill"
+        ),
+        CuratedTopicDescriptor(
+            id: "cn_hot",
+            menuTitle: "华语强档",
+            subtitle: "精装画册层叠翻页台",
+            stageIdentifier: "hardcover_deck",
+            accentHex: 0xFF5E3A,
+            symbolName: "flame.fill"
+        ),
+        CuratedTopicDescriptor(
+            id: "douban_top",
+            menuTitle: "豆瓣高分",
+            subtitle: "鎏金编年史阶梯长卷",
+            stageIdentifier: "gold_chronicle",
+            accentHex: 0xD4AF37,
+            symbolName: "crown.fill"
+        ),
+        CuratedTopicDescriptor(
+            id: "rotten_tomatoes",
+            menuTitle: "烂番茄口碑",
+            subtitle: "双面影评灯箱 · 胶片轨",
+            stageIdentifier: "rotten_lightbox",
+            accentHex: 0xFA320A,
+            symbolName: "checkmark.seal.fill"
+        ),
+        CuratedTopicDescriptor(
+            id: "cn_variety",
+            menuTitle: "热门综艺",
+            subtitle: "聚光灯舞台转盘",
+            stageIdentifier: "variety_turntable",
+            accentHex: 0xBF5AF2,
+            symbolName: "sparkles"
+        ),
+    ]
+
+    static let orderedIds: [String] = allTopics.map(\.id)
+    static let validIdSet: Set<String> = Set(orderedIds)
+
+    static func descriptor(for rawId: String?) -> CuratedTopicDescriptor {
+        let normalized = normalize(rawId)
+        return allTopics.first(where: { $0.id == normalized }) ?? allTopics[0]
     }
 
-    var badgeLabel: String {
-        switch self {
-        case .all: return "舞台精选"
-        case .realityTravel: return "真人秀·旅行"
-        case .comedyTalk: return "喜剧·脱口秀"
-        case .musicStage: return "音综·舞台"
-        case .mysteryCompete: return "推理·竞技"
+    static func normalize(_ rawId: String?) -> String {
+        guard let raw = rawId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              validIdSet.contains(raw)
+        else {
+            return "weekly_trending"
         }
-    }
-
-    static func classify(_ video: CmsVideo) -> VarietyGenreCluster {
-        let haystack = "\(video.title) \(video.remarks) \(video.tag) \(video.description)"
-        let musicKeys = ["音乐", "歌手", "舞台", "声生", "乐队", "说唱", "唱"]
-        if musicKeys.contains(where: { haystack.contains($0) }) {
-            return .musicStage
-        }
-        let mysteryKeys = ["推理", "悬疑", "侦探", "密室", "竞技", "竞演", "奔跑", "探案"]
-        if mysteryKeys.contains(where: { haystack.contains($0) }) {
-            return .mysteryCompete
-        }
-        let comedyKeys = ["喜剧", "脱口秀", "喜人", "星期六", "毛雪汪", "访谈", "搞笑", "笑"]
-        if comedyKeys.contains(where: { haystack.contains($0) }) {
-            return .comedyTalk
-        }
-        let realityKeys = ["真人秀", "旅行", "出发", "花儿", "种地", "慢综", "生活", "向往"]
-        if realityKeys.contains(where: { haystack.contains($0) }) {
-            return .realityTravel
-        }
-        // Deterministic fallback bucket so demo fixtures still cluster cleanly
-        let hash = abs(video.id.hashValue) % 4
-        return VarietyGenreCluster(rawValue: hash + 1) ?? .realityTravel
-    }
-}
-
-// MARK: - Scrollable Editorial Header Cell (Pure Topic Editorial Header, Zero 3D Gallery Entry)
-
-private final class CuratedScrollableHeaderCell: UICollectionViewCell {
-    static let reuseIdentifier = "CuratedScrollableHeaderCell"
-
-    private let metaRow = UIStackView()
-    private let eyebrowContainer = UIView()
-    private let eyebrowDot = UIView()
-    private let eyebrowLabel = UILabel()
-    private let countLabel = UILabel()
-    private let titleLabel = UILabel()
-    private let subtitleLabel = UILabel()
-    private let gestureHintLabel = UILabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-
-        metaRow.translatesAutoresizingMaskIntoConstraints = false
-        metaRow.axis = .horizontal
-        metaRow.alignment = .center
-        metaRow.spacing = 10
-        contentView.addSubview(metaRow)
-
-        eyebrowContainer.translatesAutoresizingMaskIntoConstraints = false
-        eyebrowContainer.backgroundColor = MarcoColors.subtleFill
-        eyebrowContainer.applyContinuousCorners(12)
-        eyebrowContainer.applyHairlineBorder()
-
-        eyebrowDot.translatesAutoresizingMaskIntoConstraints = false
-        eyebrowDot.layer.cornerRadius = 3.5
-        eyebrowDot.clipsToBounds = true
-        eyebrowContainer.addSubview(eyebrowDot)
-
-        eyebrowLabel.translatesAutoresizingMaskIntoConstraints = false
-        eyebrowLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        eyebrowLabel.textColor = MarcoColors.secondaryText
-        eyebrowLabel.numberOfLines = 1
-        eyebrowContainer.addSubview(eyebrowLabel)
-
-        countLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .medium, textStyle: .footnote)
-        countLabel.textColor = MarcoColors.tertiaryText
-        countLabel.numberOfLines = 1
-
-        metaRow.addArrangedSubview(eyebrowContainer)
-        metaRow.addArrangedSubview(countLabel)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 28, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(titleLabel)
-
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = MarcoTypography.cardSubtitle
-        subtitleLabel.textColor = MarcoColors.secondaryText
-        subtitleLabel.numberOfLines = 2
-        subtitleLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(subtitleLabel)
-
-        gestureHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        gestureHintLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        gestureHintLabel.textColor = MarcoColors.tertiaryText
-        gestureHintLabel.numberOfLines = 1
-        gestureHintLabel.lineBreakMode = .byTruncatingTail
-        contentView.addSubview(gestureHintLabel)
-
-        NSLayoutConstraint.activate([
-            // Leave top 52pt clear for the floating Back / Mode Pill / Search Liquid Glass controls
-            metaRow.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 52),
-            metaRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            metaRow.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor),
-
-            eyebrowContainer.heightAnchor.constraint(equalToConstant: 24),
-            eyebrowDot.leadingAnchor.constraint(equalTo: eyebrowContainer.leadingAnchor, constant: 9),
-            eyebrowDot.centerYAnchor.constraint(equalTo: eyebrowContainer.centerYAnchor),
-            eyebrowDot.widthAnchor.constraint(equalToConstant: 7),
-            eyebrowDot.heightAnchor.constraint(equalToConstant: 7),
-
-            eyebrowLabel.leadingAnchor.constraint(equalTo: eyebrowDot.trailingAnchor, constant: 6),
-            eyebrowLabel.trailingAnchor.constraint(equalTo: eyebrowContainer.trailingAnchor, constant: -10),
-            eyebrowLabel.centerYAnchor.constraint(equalTo: eyebrowContainer.centerYAnchor),
-
-            titleLabel.topAnchor.constraint(equalTo: metaRow.bottomAnchor, constant: 8),
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            subtitleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            subtitleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-
-            gestureHintLabel.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 6),
-            gestureHintLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            gestureHintLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            gestureHintLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-        ])
-    }
-
-    func configure(
-        badge: String,
-        title: String,
-        subtitle: String,
-        gestureHint: String,
-        accentColor: UIColor,
-        itemCount: Int
-    ) {
-        eyebrowDot.backgroundColor = accentColor
-        eyebrowLabel.text = badge
-        countLabel.text = itemCount > 0 ? "共 \(itemCount) 部精选" : ""
-        titleLabel.text = title
-        subtitleLabel.text = subtitle
-        gestureHintLabel.text = gestureHint
+        return raw
     }
 }
 
-// MARK: - Curated Preset Filter Chip Cell (Ordinary Topics Only)
+// MARK: - Weak CADisplayLink Proxy (Zero Retain Cycles Across All Spatial Stages)
 
-private final class CuratedPresetChipCell: UICollectionViewCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedPresetChipCell"
+private final class SpatialStageDisplayLinkProxy: NSObject {
+    private let handler: (CADisplayLink) -> Void
 
-    private let pill = UIView()
-    private let dot = UIView()
-    private let label = UILabel()
-    private let stack = UIStackView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.applyContinuousCorners(17)
-        contentView.addSubview(pill)
-
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .horizontal
-        stack.spacing = 6
-        stack.alignment = .center
-        pill.addSubview(stack)
-
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        dot.layer.cornerRadius = 3.5
-        dot.clipsToBounds = true
-
-        label.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        label.numberOfLines = 1
-
-        stack.addArrangedSubview(dot)
-        stack.addArrangedSubview(label)
-
-        NSLayoutConstraint.activate([
-            pill.topAnchor.constraint(equalTo: contentView.topAnchor),
-            pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            pill.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            pill.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            dot.widthAnchor.constraint(equalToConstant: 7),
-            dot.heightAnchor.constraint(equalToConstant: 7),
-
-            stack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 7),
-            stack.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -7),
-            stack.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -13),
-        ])
-
-        addInteraction(UIPointerInteraction(delegate: self))
+    init(_ handler: @escaping (CADisplayLink) -> Void) {
+        self.handler = handler
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(title: String, accentColor: UIColor, selected: Bool) {
-        label.text = title
-        dot.backgroundColor = accentColor
-        if selected {
-            pill.backgroundColor = MarcoColors.primaryActionFill
-            label.textColor = MarcoColors.primaryActionForeground
-            pill.layer.borderWidth = 0
-        } else {
-            pill.backgroundColor = MarcoColors.subtleFill
-            label.textColor = MarcoColors.primaryText
-            pill.applyHairlineBorder()
-        }
-    }
-
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .highlight(UITargetedPreview(view: pill)))
+    @objc func tick(_ link: CADisplayLink) {
+        handler(link)
     }
 }
 
-// MARK: - Topic 1A: Giant 16:9 Spotlight Hero Card Cell (weekly_trending #1 + Spotlight X-Ray)
+// MARK: - Passthrough Container for Floating Top Chrome
 
-private final class CuratedSpotlightHeroCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedSpotlightHeroCell"
+private final class CuratedChromePassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
 
-    private let shadowContainer = UIView()
-    private let cardContainer = UIView()
-    private let artworkImageView = UIImageView()
-    private let scrimView = MarcoScrimOverlayView(
-        colors: [
-            UIColor.black.withAlphaComponent(0.10),
-            UIColor.black.withAlphaComponent(0.28),
-            UIColor.black.withAlphaComponent(0.88),
-        ],
-        locations: [0.0, 0.45, 1.0]
-    )
+// MARK: - Common Spatial Stage Protocol & Helpers
 
-    private let crownBadge = UIView()
-    private let crownIcon = UIImageView()
-    private let crownLabel = UILabel()
+private protocol CuratedSpatialStageView: UIView {
+    var stageIdentifier: String { get }
+    var interactiveStateSummary: String { get }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)? { get set }
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)? { get set }
+    func updateVideos(_ videos: [CmsVideo])
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer)
+    func applyPinchForTesting(scale: CGFloat)
+    func triggerCreativeGestureForTesting()
+    func pauseAnimations()
+}
 
-    private let xrayCalloutPill = UIView()
-    private let xrayCalloutLabel = UILabel()
-
-    private let titleLabel = UILabel()
-    private let metaStack = UIStackView()
-    private let ratingPill = UIView()
-    private let ratingStar = UIImageView()
-    private let ratingLabel = UILabel()
-    private let metaLabel = UILabel()
-
-    private let ctaPill = UIView()
-    private let ctaIcon = UIImageView()
-    private let ctaLabel = UILabel()
-
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-    private var lastShadowBounds: CGRect = .zero
-
-    var zoomSourceView: UIView { cardContainer }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-        addInteraction(UIPointerInteraction(delegate: self))
+private enum CuratedStageCopyHelper {
+    static func ratingText(for video: CmsVideo) -> String? {
+        guard let score = video.doubanScore, score > 0 else { return nil }
+        return String(format: "★ %.1f", score)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-        clipsToBounds = false
-        contentView.clipsToBounds = false
-
-        shadowContainer.translatesAutoresizingMaskIntoConstraints = false
-        shadowContainer.backgroundColor = .clear
-        shadowContainer.layer.shadowColor = UIColor.black.cgColor
-        shadowContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
-        shadowContainer.layer.shadowRadius = 20
-        contentView.addSubview(shadowContainer)
-
-        cardContainer.translatesAutoresizingMaskIntoConstraints = false
-        cardContainer.backgroundColor = MarcoColors.posterPlaceholderBase
-        cardContainer.applyContinuousCorners(MarcoRadii.hero)
-        shadowContainer.addSubview(cardContainer)
-
-        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
-        artworkImageView.contentMode = .scaleAspectFill
-        artworkImageView.clipsToBounds = true
-        cardContainer.addSubview(artworkImageView)
-
-        scrimView.translatesAutoresizingMaskIntoConstraints = false
-        cardContainer.addSubview(scrimView)
-
-        crownBadge.translatesAutoresizingMaskIntoConstraints = false
-        crownBadge.backgroundColor = UIColor(red: 0.94, green: 0.67, blue: 0.12, alpha: 0.94)
-        crownBadge.applyContinuousCorners(12)
-        cardContainer.addSubview(crownBadge)
-
-        crownIcon.translatesAutoresizingMaskIntoConstraints = false
-        crownIcon.image = MarcoSymbols.image("crown.fill", pointSize: 11.5, weight: .bold)?
-            .withRenderingMode(.alwaysTemplate)
-        crownIcon.tintColor = UIColor(red: 0.12, green: 0.08, blue: 0.02, alpha: 1.0)
-        crownIcon.contentMode = .scaleAspectFit
-        crownBadge.addSubview(crownIcon)
-
-        crownLabel.translatesAutoresizingMaskIntoConstraints = false
-        crownLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
-        crownLabel.textColor = UIColor(red: 0.12, green: 0.08, blue: 0.02, alpha: 1.0)
-        crownBadge.addSubview(crownLabel)
-
-        // Luminous amber/gold X-Ray Callout pill shown during 3-finger Spotlight X-Ray mode
-        xrayCalloutPill.translatesAutoresizingMaskIntoConstraints = false
-        xrayCalloutPill.backgroundColor = UIColor(red: 1.0, green: 0.78, blue: 0.22, alpha: 0.95)
-        xrayCalloutPill.applyContinuousCorners(11)
-        xrayCalloutPill.isHidden = true
-        cardContainer.addSubview(xrayCalloutPill)
-
-        xrayCalloutLabel.translatesAutoresizingMaskIntoConstraints = false
-        xrayCalloutLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
-        xrayCalloutLabel.textColor = UIColor(red: 0.10, green: 0.06, blue: 0.01, alpha: 1.0)
-        xrayCalloutLabel.numberOfLines = 1
-        xrayCalloutPill.addSubview(xrayCalloutLabel)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 23, weight: .bold)
-        titleLabel.textColor = .white
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        cardContainer.addSubview(titleLabel)
-
-        metaStack.translatesAutoresizingMaskIntoConstraints = false
-        metaStack.axis = .horizontal
-        metaStack.alignment = .center
-        metaStack.spacing = 8
-        cardContainer.addSubview(metaStack)
-
-        ratingPill.translatesAutoresizingMaskIntoConstraints = false
-        ratingPill.backgroundColor = UIColor.white.withAlphaComponent(0.18)
-        ratingPill.applyContinuousCorners(8)
-        ratingPill.layer.borderWidth = 0.5
-        ratingPill.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
-
-        ratingStar.translatesAutoresizingMaskIntoConstraints = false
-        ratingStar.image = MarcoSymbols.image("star.fill", pointSize: 10, weight: .semibold, hierarchicalColor: UIColor(red: 1.0, green: 0.80, blue: 0.25, alpha: 1.0))
-        ratingStar.contentMode = .scaleAspectFit
-        ratingPill.addSubview(ratingStar)
-
-        ratingLabel.translatesAutoresizingMaskIntoConstraints = false
-        ratingLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .bold, textStyle: .caption1)
-        ratingLabel.textColor = .white
-        ratingPill.addSubview(ratingLabel)
-
-        metaLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.86)
-        metaLabel.numberOfLines = 1
-        metaLabel.lineBreakMode = .byTruncatingTail
-
-        metaStack.addArrangedSubview(ratingPill)
-        metaStack.addArrangedSubview(metaLabel)
-
-        ctaPill.translatesAutoresizingMaskIntoConstraints = false
-        ctaPill.backgroundColor = .white
-        ctaPill.applyContinuousCorners(16)
-        cardContainer.addSubview(ctaPill)
-
-        ctaIcon.translatesAutoresizingMaskIntoConstraints = false
-        ctaIcon.image = MarcoSymbols.image("play.fill", pointSize: 10.5, weight: .bold)?
-            .withRenderingMode(.alwaysTemplate)
-        ctaIcon.tintColor = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1.0)
-        ctaIcon.contentMode = .scaleAspectFit
-        ctaPill.addSubview(ctaIcon)
-
-        ctaLabel.translatesAutoresizingMaskIntoConstraints = false
-        ctaLabel.text = "查看详情"
-        ctaLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
-        ctaLabel.textColor = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1.0)
-        ctaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        ctaPill.addSubview(ctaLabel)
-
-        NSLayoutConstraint.activate([
-            shadowContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
-            shadowContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            shadowContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            shadowContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            cardContainer.topAnchor.constraint(equalTo: shadowContainer.topAnchor),
-            cardContainer.leadingAnchor.constraint(equalTo: shadowContainer.leadingAnchor),
-            cardContainer.trailingAnchor.constraint(equalTo: shadowContainer.trailingAnchor),
-            cardContainer.bottomAnchor.constraint(equalTo: shadowContainer.bottomAnchor),
-
-            artworkImageView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-            artworkImageView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-            artworkImageView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            artworkImageView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
-
-            scrimView.topAnchor.constraint(equalTo: cardContainer.topAnchor),
-            scrimView.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor),
-            scrimView.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor),
-            scrimView.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor),
-
-            crownBadge.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 14),
-            crownBadge.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 14),
-            crownBadge.heightAnchor.constraint(equalToConstant: 24),
-
-            crownIcon.leadingAnchor.constraint(equalTo: crownBadge.leadingAnchor, constant: 9),
-            crownIcon.centerYAnchor.constraint(equalTo: crownBadge.centerYAnchor),
-            crownIcon.widthAnchor.constraint(equalToConstant: 13),
-            crownIcon.heightAnchor.constraint(equalToConstant: 13),
-
-            crownLabel.leadingAnchor.constraint(equalTo: crownIcon.trailingAnchor, constant: 5),
-            crownLabel.trailingAnchor.constraint(equalTo: crownBadge.trailingAnchor, constant: -10),
-            crownLabel.centerYAnchor.constraint(equalTo: crownBadge.centerYAnchor),
-
-            xrayCalloutPill.topAnchor.constraint(equalTo: cardContainer.topAnchor, constant: 14),
-            xrayCalloutPill.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -14),
-            xrayCalloutPill.leadingAnchor.constraint(greaterThanOrEqualTo: crownBadge.trailingAnchor, constant: 8),
-            xrayCalloutPill.heightAnchor.constraint(equalToConstant: 24),
-
-            xrayCalloutLabel.leadingAnchor.constraint(equalTo: xrayCalloutPill.leadingAnchor, constant: 9),
-            xrayCalloutLabel.trailingAnchor.constraint(equalTo: xrayCalloutPill.trailingAnchor, constant: -9),
-            xrayCalloutLabel.centerYAnchor.constraint(equalTo: xrayCalloutPill.centerYAnchor),
-
-            ctaPill.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -16),
-            ctaPill.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -16),
-            ctaPill.heightAnchor.constraint(equalToConstant: 32),
-
-            ctaIcon.leadingAnchor.constraint(equalTo: ctaPill.leadingAnchor, constant: 12),
-            ctaIcon.centerYAnchor.constraint(equalTo: ctaPill.centerYAnchor),
-            ctaIcon.widthAnchor.constraint(equalToConstant: 11),
-            ctaIcon.heightAnchor.constraint(equalToConstant: 11),
-
-            ctaLabel.leadingAnchor.constraint(equalTo: ctaIcon.trailingAnchor, constant: 5),
-            ctaLabel.trailingAnchor.constraint(equalTo: ctaPill.trailingAnchor, constant: -12),
-            ctaLabel.centerYAnchor.constraint(equalTo: ctaPill.centerYAnchor),
-
-            metaStack.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 16),
-            metaStack.trailingAnchor.constraint(lessThanOrEqualTo: ctaPill.leadingAnchor, constant: -10),
-            metaStack.centerYAnchor.constraint(equalTo: ctaPill.centerYAnchor),
-
-            ratingStar.leadingAnchor.constraint(equalTo: ratingPill.leadingAnchor, constant: 6),
-            ratingStar.centerYAnchor.constraint(equalTo: ratingPill.centerYAnchor),
-            ratingStar.widthAnchor.constraint(equalToConstant: 11),
-            ratingStar.heightAnchor.constraint(equalToConstant: 11),
-
-            ratingLabel.leadingAnchor.constraint(equalTo: ratingStar.trailingAnchor, constant: 3),
-            ratingLabel.trailingAnchor.constraint(equalTo: ratingPill.trailingAnchor, constant: -7),
-            ratingLabel.topAnchor.constraint(equalTo: ratingPill.topAnchor, constant: 3.5),
-            ratingLabel.bottomAnchor.constraint(equalTo: ratingPill.bottomAnchor, constant: -3.5),
-
-            titleLabel.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 16),
-            titleLabel.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -16),
-            titleLabel.bottomAnchor.constraint(equalTo: ctaPill.topAnchor, constant: -10),
-        ])
-
-        updateSurfaceStyle(spotlightGem: false)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let b = shadowContainer.bounds
-        if b != lastShadowBounds && b.width > 0 && b.height > 0 {
-            lastShadowBounds = b
-            shadowContainer.layer.shadowPath = UIBezierPath(roundedRect: b, cornerRadius: MarcoRadii.hero).cgPath
+    static func freshPercent(for video: CmsVideo) -> Int {
+        if let rt = video.rtScore, rt > 0 {
+            return min(max(rt, 50), 100)
         }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            updateSurfaceStyle(spotlightGem: !xrayCalloutPill.isHidden)
+        if video.remarks.contains("%") {
+            let digits = video.remarks.filter { $0.isNumber }
+            if let parsed = Int(digits), parsed >= 50, parsed <= 100 {
+                return parsed
+            }
         }
-    }
-
-    private func updateSurfaceStyle(spotlightGem: Bool) {
-        let isDark = traitCollection.userInterfaceStyle == .dark
-        if spotlightGem {
-            shadowContainer.layer.shadowColor = UIColor(red: 1.0, green: 0.76, blue: 0.20, alpha: 1.0).cgColor
-            shadowContainer.layer.shadowOpacity = 0.56
-            cardContainer.layer.borderWidth = 2.0
-            cardContainer.layer.borderColor = UIColor(red: 1.0, green: 0.78, blue: 0.24, alpha: 0.96).cgColor
-        } else {
-            shadowContainer.layer.shadowColor = UIColor.black.cgColor
-            shadowContainer.layer.shadowOpacity = isDark ? 0.42 : 0.16
-            cardContainer.applyHairlineBorder(color: UIColor.white.withAlphaComponent(isDark ? 0.14 : 0.22))
+        if let db = video.doubanScore, db > 0 {
+            return min(max(Int(round(db * 10.6)), 82), 99)
         }
+        return 92
     }
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        artworkImageView.image = nil
-        contentView.alpha = 1.0
-        contentView.transform = .identity
-        xrayCalloutPill.isHidden = true
-    }
-
-    func configure(video: CmsVideo, rank: Int, spotlightXRay: Bool) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-
-        crownLabel.text = "TOP \(rank) · 光影巨幕"
-        titleLabel.text = video.title
-
-        if let score = video.doubanScore, score > 0 {
-            ratingLabel.text = String(format: "%.1f", score)
-            ratingPill.isHidden = false
-        } else {
-            ratingPill.isHidden = true
+    static func audiencePercent(for video: CmsVideo) -> Int {
+        if let db = video.doubanScore, db > 0 {
+            return min(max(Int(round(db * 10.1)), 74), 98)
         }
+        return max(freshPercent(for: video) - 4, 72)
+    }
 
-        let metaParts = [video.year, video.area, video.remarks].filter { !$0.isEmpty }
-        metaLabel.text = metaParts.isEmpty ? "热门口碑佳作" : metaParts.joined(separator: " · ")
+    static func eraBucket(for yearText: String) -> String {
+        let digits = yearText.filter { $0.isNumber }
+        if digits.count >= 4, let year = Int(digits.prefix(4)) {
+            if year >= 2020 { return "2020s" }
+            if year >= 2010 { return "2010s" }
+            if year >= 2000 { return "2000s" }
+            return "经典"
+        }
+        return "2020s"
+    }
 
-        applySpotlightXRay(enabled: spotlightXRay, video: video, rank: rank, animated: false)
+    static func conciseMeta(for video: CmsVideo) -> String {
+        var parts: [String] = []
+        if !video.year.isEmpty { parts.append(video.year) }
+        if !video.area.isEmpty { parts.append(video.area) }
+        if !video.remarks.isEmpty && !video.remarks.hasPrefix("豆瓣") && !video.remarks.contains("%") {
+            parts.append(video.remarks)
+        } else if !video.tag.isEmpty {
+            parts.append(video.tag)
+        }
+        return parts.isEmpty ? "影院甄选高清片单" : parts.joined(separator: " · ")
+    }
 
-        let artworkUrl = CuratedDiscoveryService.backdropFor(video)
+    static func conciseSynopsis(for video: CmsVideo) -> String {
+        let desc = video.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !desc.isEmpty {
+            return desc
+        }
+        var chunks: [String] = []
+        if !video.director.isEmpty {
+            chunks.append("导演：\(video.director)")
+        }
+        if !video.actor.isEmpty {
+            chunks.append("主演：\(video.actor)")
+        }
+        if chunks.isEmpty {
+            return "口碑高分甄选佳作，轻点进入详情自动匹配自有高速片源。"
+        }
+        return chunks.joined(separator: " · ")
+    }
+
+    static func criticConsensus(for video: CmsVideo) -> String {
+        let desc = video.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !desc.isEmpty {
+            return desc
+        }
+        if !video.actor.isEmpty {
+            return "全球影评一致盛赞其视听质感与叙事张力，\(video.actor) 贡献了极具说服力的银幕表演。"
+        }
+        return "烂番茄新鲜认证口碑佳作，叙事节奏克制有力，摄影与配乐相得益彰。"
+    }
+
+    static func loadPoster(
+        for video: CmsVideo,
+        into imageView: UIImageView,
+        maxDimension: CGFloat = 960,
+        aspectRatio: CGFloat = 2.0 / 3.0,
+        onReady: @escaping (UIImage, Bool) -> Void
+    ) -> PosterImageLoadToken? {
         if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: artworkUrl,
+            urlString: video.poster,
             isPrivate: false,
             title: video.title,
             year: video.year
         ) {
-            artworkImageView.image = cached
-            return
+            imageView.image = cached
+            onReady(cached, true)
+            return nil
         }
 
-        artworkImageView.image = PosterImageLoader.makeStudioPlaceholder(
+        let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: video.title,
             subtitle: video.remarks,
             seed: video.id,
-            aspectRatio: 16.0 / 9.0,
+            aspectRatio: aspectRatio,
             includeText: false
         )
+        imageView.image = placeholder
+        onReady(placeholder, false)
 
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: artworkUrl,
+        return PosterImageLoader.shared.loadImage(
+            urlString: video.poster,
             isPrivate: false,
             title: video.title,
             year: video.year,
             preferHighRes: false,
-            maxPixelDimension: 1200
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.artworkImageView.image = img
+            maxPixelDimension: maxDimension
+        ) { [weak imageView] loaded in
+            guard let loaded = loaded else { return }
+            imageView?.image = loaded
+            onReady(loaded, true)
         }
-    }
-
-    func applySpotlightXRay(enabled: Bool, video: CmsVideo, rank: Int, animated: Bool) {
-        let isGem = (video.doubanScore ?? 0.0) >= 7.8 || rank <= 2
-        let scoreStr = video.doubanScore.map { String(format: "★ %.1f", $0) } ?? "TOP \(rank)"
-        let tagNote = video.remarks.isEmpty ? "高分佳作" : video.remarks
-        xrayCalloutLabel.text = "X-Ray \(scoreStr) · \(tagNote)"
-
-        let updates = {
-            if enabled {
-                if isGem {
-                    self.contentView.alpha = 1.0
-                    self.contentView.transform = .identity
-                    self.xrayCalloutPill.isHidden = false
-                    self.updateSurfaceStyle(spotlightGem: true)
-                } else {
-                    self.contentView.alpha = 0.28
-                    self.contentView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-                    self.xrayCalloutPill.isHidden = true
-                    self.updateSurfaceStyle(spotlightGem: false)
-                }
-            } else {
-                self.contentView.alpha = 1.0
-                self.contentView.transform = .identity
-                self.xrayCalloutPill.isHidden = true
-                self.updateSurfaceStyle(spotlightGem: false)
-            }
-        }
-
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.34,
-                delay: 0,
-                usingSpringWithDamping: 0.82,
-                initialSpringVelocity: 0.4,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: updates
-            )
-        } else {
-            updates()
-        }
-    }
-
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardContainer)))
     }
 }
 
-// MARK: - Topic 1B: Bento Editorial & Panoramic Wall Cell (weekly_trending Tiers 0 / 1 / 2 + X-Ray)
-
-private final class CuratedTrendingBentoCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedTrendingBentoCell"
-
-    private let cardView = UIView()
-    private let artworkImageView = UIImageView()
-    private let scrimView = MarcoScrimOverlayView(
-        colors: [
-            UIColor.black.withAlphaComponent(0.08),
-            UIColor.black.withAlphaComponent(0.24),
-            UIColor.black.withAlphaComponent(0.86),
-        ],
-        locations: [0.0, 0.46, 1.0]
-    )
-
-    private let rankBadge = UIView()
-    private let rankLabel = UILabel()
-    private let ratingPill = UIView()
-    private let ratingLabel = UILabel()
-
-    private let bottomOverlayStack = UIStackView()
-    private let xrayBadge = UIView()
-    private let xrayLabel = UILabel()
-
-    private let titleLabel = UILabel()
-    private let metaLabel = UILabel()
-    private let editorialCaptionLabel = UILabel()
-
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-    private var currentTier: Int = 1
-
-    var zoomSourceView: UIView { cardView }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-        addInteraction(UIPointerInteraction(delegate: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-        clipsToBounds = false
-        contentView.clipsToBounds = false
-
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = MarcoColors.posterPlaceholderBase
-        cardView.applyContinuousCorners(16)
-        cardView.applyHairlineBorder()
-        contentView.addSubview(cardView)
-
-        artworkImageView.translatesAutoresizingMaskIntoConstraints = false
-        artworkImageView.contentMode = .scaleAspectFill
-        artworkImageView.clipsToBounds = true
-        cardView.addSubview(artworkImageView)
-
-        scrimView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(scrimView)
-
-        rankBadge.translatesAutoresizingMaskIntoConstraints = false
-        rankBadge.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
-        rankBadge.applyContinuousCorners(8)
-        rankBadge.layer.borderWidth = 0.5
-        rankBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        cardView.addSubview(rankBadge)
-
-        rankLabel.translatesAutoresizingMaskIntoConstraints = false
-        rankLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .heavy, textStyle: .caption2)
-        rankLabel.textColor = .white
-        rankBadge.addSubview(rankLabel)
-
-        ratingPill.translatesAutoresizingMaskIntoConstraints = false
-        ratingPill.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
-        ratingPill.applyContinuousCorners(8)
-        ratingPill.layer.borderWidth = 0.5
-        ratingPill.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        cardView.addSubview(ratingPill)
-
-        ratingLabel.translatesAutoresizingMaskIntoConstraints = false
-        ratingLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        ratingLabel.textColor = UIColor(red: 1.0, green: 0.82, blue: 0.30, alpha: 1.0)
-        ratingPill.addSubview(ratingLabel)
-
-        bottomOverlayStack.translatesAutoresizingMaskIntoConstraints = false
-        bottomOverlayStack.axis = .vertical
-        bottomOverlayStack.alignment = .leading
-        bottomOverlayStack.spacing = 3
-        cardView.addSubview(bottomOverlayStack)
-
-        xrayBadge.translatesAutoresizingMaskIntoConstraints = false
-        xrayBadge.backgroundColor = UIColor(red: 1.0, green: 0.78, blue: 0.22, alpha: 0.96)
-        xrayBadge.applyContinuousCorners(8)
-        xrayBadge.isHidden = true
-
-        xrayLabel.translatesAutoresizingMaskIntoConstraints = false
-        xrayLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        xrayLabel.textColor = UIColor(red: 0.10, green: 0.06, blue: 0.01, alpha: 1.0)
-        xrayLabel.numberOfLines = 1
-        xrayLabel.lineBreakMode = .byTruncatingTail
-        xrayBadge.addSubview(xrayLabel)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.textColor = .white
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.82)
-        metaLabel.numberOfLines = 1
-        metaLabel.lineBreakMode = .byTruncatingTail
-
-        editorialCaptionLabel.translatesAutoresizingMaskIntoConstraints = false
-        editorialCaptionLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
-        editorialCaptionLabel.textColor = UIColor.white.withAlphaComponent(0.76)
-        editorialCaptionLabel.numberOfLines = 2
-        editorialCaptionLabel.lineBreakMode = .byTruncatingTail
-
-        bottomOverlayStack.addArrangedSubview(xrayBadge)
-        bottomOverlayStack.addArrangedSubview(titleLabel)
-        bottomOverlayStack.addArrangedSubview(metaLabel)
-        bottomOverlayStack.addArrangedSubview(editorialCaptionLabel)
-        bottomOverlayStack.setCustomSpacing(5, after: xrayBadge)
-
-        NSLayoutConstraint.activate([
-            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            artworkImageView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            artworkImageView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            artworkImageView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            artworkImageView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            scrimView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            scrimView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            scrimView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            scrimView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            rankBadge.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
-            rankBadge.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 8),
-
-            rankLabel.topAnchor.constraint(equalTo: rankBadge.topAnchor, constant: 3),
-            rankLabel.bottomAnchor.constraint(equalTo: rankBadge.bottomAnchor, constant: -3),
-            rankLabel.leadingAnchor.constraint(equalTo: rankBadge.leadingAnchor, constant: 7),
-            rankLabel.trailingAnchor.constraint(equalTo: rankBadge.trailingAnchor, constant: -7),
-
-            ratingPill.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
-            ratingPill.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -8),
-
-            ratingLabel.topAnchor.constraint(equalTo: ratingPill.topAnchor, constant: 3),
-            ratingLabel.bottomAnchor.constraint(equalTo: ratingPill.bottomAnchor, constant: -3),
-            ratingLabel.leadingAnchor.constraint(equalTo: ratingPill.leadingAnchor, constant: 6.5),
-            ratingLabel.trailingAnchor.constraint(equalTo: ratingPill.trailingAnchor, constant: -6.5),
-
-            xrayLabel.topAnchor.constraint(equalTo: xrayBadge.topAnchor, constant: 3),
-            xrayLabel.bottomAnchor.constraint(equalTo: xrayBadge.bottomAnchor, constant: -3),
-            xrayLabel.leadingAnchor.constraint(equalTo: xrayBadge.leadingAnchor, constant: 7),
-            xrayLabel.trailingAnchor.constraint(equalTo: xrayBadge.trailingAnchor, constant: -7),
-
-            bottomOverlayStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
-            bottomOverlayStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
-            bottomOverlayStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -9),
-            titleLabel.widthAnchor.constraint(equalTo: bottomOverlayStack.widthAnchor),
-            metaLabel.widthAnchor.constraint(equalTo: bottomOverlayStack.widthAnchor),
-            editorialCaptionLabel.widthAnchor.constraint(equalTo: bottomOverlayStack.widthAnchor),
-        ])
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        artworkImageView.image = nil
-        contentView.alpha = 1.0
-        contentView.transform = .identity
-        xrayBadge.isHidden = true
-    }
-
-    func configure(video: CmsVideo, rank: Int, tier: Int, spotlightXRay: Bool, caption: String) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-        currentTier = tier
-
-        applyTierDensity(tier)
-
-        rankLabel.text = String(format: "#%02d", rank)
-        titleLabel.text = video.title
-
-        if let score = video.doubanScore, score > 0 {
-            ratingLabel.text = String(format: "★ %.1f", score)
-            ratingPill.isHidden = false
-        } else {
-            ratingPill.isHidden = true
-        }
-
-        let metaParts = [video.year, video.area, video.remarks].filter { !$0.isEmpty }
-        metaLabel.text = metaParts.isEmpty ? "本周热映飙升" : metaParts.joined(separator: " · ")
-        editorialCaptionLabel.text = caption
-
-        applySpotlightXRay(enabled: spotlightXRay, video: video, rank: rank, animated: false)
-
-        let useBackdrop = (tier == 0)
-        let artworkUrl = useBackdrop ? CuratedDiscoveryService.backdropFor(video) : video.poster
-        let aspect: CGFloat = useBackdrop ? (16.0 / 9.0) : (2.0 / 3.0)
-
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year
-        ) {
-            artworkImageView.image = cached
-            return
-        }
-
-        artworkImageView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: aspect,
-            includeText: false
-        )
-
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: useBackdrop ? 1100 : 680
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.artworkImageView.image = img
-        }
-    }
-
-    func applyTierDensity(_ tier: Int) {
-        currentTier = tier
-        switch tier {
-        case 0:
-            // Tier 0: Giant 1-column editorial magazine spread
-            cardView.applyContinuousCorners(20)
-            titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .heavy)
-            titleLabel.numberOfLines = 2
-            metaLabel.isHidden = false
-            editorialCaptionLabel.isHidden = false
-            rankBadge.isHidden = false
-        case 2:
-            // Tier 2: Dense 4-column panoramic poster wall
-            cardView.applyContinuousCorners(11)
-            titleLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
-            titleLabel.numberOfLines = 1
-            metaLabel.isHidden = true
-            editorialCaptionLabel.isHidden = true
-            rankBadge.isHidden = true
-        default:
-            // Tier 1: Dual-column Bento editorial magazine cards
-            cardView.applyContinuousCorners(16)
-            titleLabel.font = UIFont.systemFont(ofSize: 15.5, weight: .bold)
-            titleLabel.numberOfLines = 2
-            metaLabel.isHidden = false
-            editorialCaptionLabel.isHidden = true
-            rankBadge.isHidden = false
-        }
-    }
-
-    func applySpotlightXRay(enabled: Bool, video: CmsVideo, rank: Int, animated: Bool) {
-        let isGem = (video.doubanScore ?? 0.0) >= 7.8 || rank <= 2
-        let scoreText = video.doubanScore.map { String(format: "★ %.1f", $0) } ?? "#\(rank)"
-        let coreNote = video.remarks.isEmpty ? "高分严选" : video.remarks
-        xrayLabel.text = (currentTier == 2) ? scoreText : "X-Ray \(scoreText) · \(coreNote)"
-
-        let updates = {
-            if enabled {
-                if isGem {
-                    self.contentView.alpha = 1.0
-                    self.contentView.transform = .identity
-                    self.xrayBadge.isHidden = false
-                    self.cardView.layer.borderWidth = 2.0
-                    self.cardView.layer.borderColor = UIColor(red: 1.0, green: 0.78, blue: 0.24, alpha: 0.96).cgColor
-                } else {
-                    self.contentView.alpha = 0.28
-                    self.contentView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-                    self.xrayBadge.isHidden = true
-                    self.cardView.applyHairlineBorder()
-                }
-            } else {
-                self.contentView.alpha = 1.0
-                self.contentView.transform = .identity
-                self.xrayBadge.isHidden = true
-                self.cardView.applyHairlineBorder()
-            }
-        }
-
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(
-                withDuration: 0.34,
-                delay: 0,
-                usingSpringWithDamping: 0.80,
-                initialSpringVelocity: 0.45,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: updates
-            )
-        } else {
-            updates()
-        }
-    }
-
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
-    }
-}
-
-// MARK: - Topic 2: Overlapping Fan-Deck Parallax Card Cell (cn_hot)
-
-private final class CuratedFanParallaxCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedFanParallaxCell"
-
-    private let shadowHost = UIView()
-    private let cardView = UIView()
-    private let artworkView = UIImageView()
-    private let artworkScrim = MarcoScrimOverlayView(
-        colors: [
-            UIColor.black.withAlphaComponent(0.14),
-            UIColor.black.withAlphaComponent(0.42),
-            UIColor.black.withAlphaComponent(0.86),
-        ],
-        locations: [0.0, 0.45, 1.0]
-    )
-
-    private let modePill = UIView()
-    private let modeIcon = UIImageView()
-    private let modeLabel = UILabel()
-    private let scoreBadge = UIView()
-    private let scoreLabel = UILabel()
-
-    private let bottomTextStack = UIStackView()
-    private let titleLabel = UILabel()
-    private let metaLabel = UILabel()
-    private let expandedDetailBox = UIView()
-    private let castLabel = UILabel()
-    private let commentaryLabel = UILabel()
-
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-    private var lastShadowBounds: CGRect = .zero
-
-    var zoomSourceView: UIView { cardView }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-        addInteraction(UIPointerInteraction(delegate: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-        clipsToBounds = false
-        contentView.clipsToBounds = false
-
-        shadowHost.translatesAutoresizingMaskIntoConstraints = false
-        shadowHost.backgroundColor = .clear
-        shadowHost.layer.shadowColor = UIColor.black.cgColor
-        shadowHost.layer.shadowOffset = CGSize(width: 0, height: 8)
-        shadowHost.layer.shadowRadius = 16
-        shadowHost.layer.shadowOpacity = 0.28
-        contentView.addSubview(shadowHost)
-
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = MarcoColors.cardSurface
-        cardView.applyContinuousCorners(18)
-        cardView.applyHairlineBorder(color: UIColor(red: 1.0, green: 0.42, blue: 0.24, alpha: 0.34))
-        shadowHost.addSubview(cardView)
-
-        artworkView.translatesAutoresizingMaskIntoConstraints = false
-        artworkView.contentMode = .scaleAspectFill
-        artworkView.clipsToBounds = true
-        cardView.addSubview(artworkView)
-
-        artworkScrim.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(artworkScrim)
-
-        modePill.translatesAutoresizingMaskIntoConstraints = false
-        modePill.backgroundColor = UIColor(red: 1.0, green: 0.37, blue: 0.23, alpha: 0.90)
-        modePill.applyContinuousCorners(10)
-        cardView.addSubview(modePill)
-
-        modeIcon.translatesAutoresizingMaskIntoConstraints = false
-        modeIcon.image = MarcoSymbols.image("flame.fill", pointSize: 10.5, weight: .bold)?
-            .withRenderingMode(.alwaysTemplate)
-        modeIcon.tintColor = .white
-        modeIcon.contentMode = .scaleAspectFit
-        modePill.addSubview(modeIcon)
-
-        modeLabel.translatesAutoresizingMaskIntoConstraints = false
-        modeLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
-        modeLabel.textColor = .white
-        modePill.addSubview(modeLabel)
-
-        scoreBadge.translatesAutoresizingMaskIntoConstraints = false
-        scoreBadge.backgroundColor = UIColor(white: 0.08, alpha: 0.78)
-        scoreBadge.applyContinuousCorners(9)
-        scoreBadge.layer.borderWidth = 0.5
-        scoreBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        cardView.addSubview(scoreBadge)
-
-        scoreLabel.translatesAutoresizingMaskIntoConstraints = false
-        scoreLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .bold, textStyle: .caption1)
-        scoreLabel.textColor = UIColor(red: 1.0, green: 0.82, blue: 0.28, alpha: 1.0)
-        scoreBadge.addSubview(scoreLabel)
-
-        bottomTextStack.translatesAutoresizingMaskIntoConstraints = false
-        bottomTextStack.axis = .vertical
-        bottomTextStack.alignment = .fill
-        bottomTextStack.spacing = 4
-        cardView.addSubview(bottomTextStack)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 18.5, weight: .bold)
-        titleLabel.textColor = .white
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.84)
-        metaLabel.numberOfLines = 1
-        metaLabel.lineBreakMode = .byTruncatingTail
-
-        expandedDetailBox.translatesAutoresizingMaskIntoConstraints = false
-        expandedDetailBox.backgroundColor = UIColor.black.withAlphaComponent(0.36)
-        expandedDetailBox.applyContinuousCorners(11)
-        expandedDetailBox.layer.borderWidth = 0.5
-        expandedDetailBox.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
-
-        castLabel.translatesAutoresizingMaskIntoConstraints = false
-        castLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        castLabel.textColor = UIColor.white.withAlphaComponent(0.92)
-        castLabel.numberOfLines = 1
-        castLabel.lineBreakMode = .byTruncatingTail
-        expandedDetailBox.addSubview(castLabel)
-
-        commentaryLabel.translatesAutoresizingMaskIntoConstraints = false
-        commentaryLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
-        commentaryLabel.textColor = UIColor.white.withAlphaComponent(0.78)
-        commentaryLabel.numberOfLines = 2
-        commentaryLabel.lineBreakMode = .byTruncatingTail
-        expandedDetailBox.addSubview(commentaryLabel)
-
-        bottomTextStack.addArrangedSubview(titleLabel)
-        bottomTextStack.addArrangedSubview(metaLabel)
-        bottomTextStack.addArrangedSubview(expandedDetailBox)
-        bottomTextStack.setCustomSpacing(7, after: metaLabel)
-
-        NSLayoutConstraint.activate([
-            shadowHost.topAnchor.constraint(equalTo: contentView.topAnchor),
-            shadowHost.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            shadowHost.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            shadowHost.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            cardView.topAnchor.constraint(equalTo: shadowHost.topAnchor),
-            cardView.leadingAnchor.constraint(equalTo: shadowHost.leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: shadowHost.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: shadowHost.bottomAnchor),
-
-            artworkView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            artworkView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            artworkView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            artworkView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            artworkScrim.topAnchor.constraint(equalTo: cardView.topAnchor),
-            artworkScrim.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            artworkScrim.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            artworkScrim.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            modePill.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 11),
-            modePill.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
-            modePill.heightAnchor.constraint(equalToConstant: 22),
-
-            modeIcon.leadingAnchor.constraint(equalTo: modePill.leadingAnchor, constant: 7),
-            modeIcon.centerYAnchor.constraint(equalTo: modePill.centerYAnchor),
-            modeIcon.widthAnchor.constraint(equalToConstant: 11),
-            modeIcon.heightAnchor.constraint(equalToConstant: 11),
-
-            modeLabel.leadingAnchor.constraint(equalTo: modeIcon.trailingAnchor, constant: 4),
-            modeLabel.trailingAnchor.constraint(equalTo: modePill.trailingAnchor, constant: -8),
-            modeLabel.centerYAnchor.constraint(equalTo: modePill.centerYAnchor),
-
-            scoreBadge.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 11),
-            scoreBadge.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
-            scoreBadge.heightAnchor.constraint(equalToConstant: 22),
-
-            scoreLabel.leadingAnchor.constraint(equalTo: scoreBadge.leadingAnchor, constant: 8),
-            scoreLabel.trailingAnchor.constraint(equalTo: scoreBadge.trailingAnchor, constant: -8),
-            scoreLabel.centerYAnchor.constraint(equalTo: scoreBadge.centerYAnchor),
-
-            castLabel.topAnchor.constraint(equalTo: expandedDetailBox.topAnchor, constant: 6),
-            castLabel.leadingAnchor.constraint(equalTo: expandedDetailBox.leadingAnchor, constant: 10),
-            castLabel.trailingAnchor.constraint(equalTo: expandedDetailBox.trailingAnchor, constant: -10),
-
-            commentaryLabel.topAnchor.constraint(equalTo: castLabel.bottomAnchor, constant: 3),
-            commentaryLabel.leadingAnchor.constraint(equalTo: expandedDetailBox.leadingAnchor, constant: 10),
-            commentaryLabel.trailingAnchor.constraint(equalTo: expandedDetailBox.trailingAnchor, constant: -10),
-            commentaryLabel.bottomAnchor.constraint(equalTo: expandedDetailBox.bottomAnchor, constant: -6),
-
-            bottomTextStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 13),
-            bottomTextStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -13),
-            bottomTextStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -11),
-        ])
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let b = shadowHost.bounds
-        if b != lastShadowBounds && b.width > 0 && b.height > 0 {
-            lastShadowBounds = b
-            shadowHost.layer.shadowPath = UIBezierPath(roundedRect: b, cornerRadius: 18).cgPath
-        }
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        artworkView.image = nil
-        shadowHost.layer.transform = CATransform3DIdentity
-    }
-
-    func configure(
-        video: CmsVideo,
-        rank: Int,
-        sortByRating: Bool,
-        fanSpread: CGFloat,
-        commentary: String
-    ) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-
-        updateSortBadge(rank: rank, sortByRating: sortByRating)
-
-        if let score = video.doubanScore, score > 0 {
-            scoreLabel.text = String(format: "★ %.1f", score)
-            scoreBadge.isHidden = false
-        } else {
-            scoreBadge.isHidden = true
-        }
-
-        titleLabel.text = video.title
-        let metaParts = [video.year, video.area, video.remarks].filter { !$0.isEmpty }
-        metaLabel.text = metaParts.isEmpty ? "华语热播口碑新作" : metaParts.joined(separator: " · ")
-
-        castLabel.text = video.actor.isEmpty ? "人气实力派领衔主演" : "主演：\(video.actor)"
-        commentaryLabel.text = commentary
-
-        applyFanSpread(fanSpread, cardIndex: rank - 1)
-
-        let artworkUrl = CuratedDiscoveryService.backdropFor(video)
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year
-        ) {
-            artworkView.image = cached
-            return
-        }
-
-        artworkView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: 16.0 / 9.0,
-            includeText: false
-        )
-
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: 1024
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.artworkView.image = img
-        }
-    }
-
-    func updateSortBadge(rank: Int, sortByRating: Bool) {
-        modePill.backgroundColor = sortByRating
-            ? UIColor(red: 0.90, green: 0.64, blue: 0.12, alpha: 0.94)
-            : UIColor(red: 1.00, green: 0.37, blue: 0.23, alpha: 0.92)
-        modeIcon.image = MarcoSymbols.image(
-            sortByRating ? "crown.fill" : "flame.fill",
-            pointSize: 10.5,
-            weight: .bold
-        )?.withRenderingMode(.alwaysTemplate)
-        modeLabel.text = sortByRating ? String(format: "口碑 #%02d", rank) : String(format: "热度 #%02d", rank)
-    }
-
-    func applyFanSpread(_ spread: CGFloat, cardIndex: Int) {
-        let clamped = min(max(spread, 0.0), 1.0)
-        let fold = 1.0 - clamped
-        let sign: CGFloat = (cardIndex % 2 == 0) ? -1.0 : 1.0
-
-        let angleZ: CGFloat = sign * fold * 0.058
-        let pitchX: CGFloat = fold * 0.14
-        let shiftX: CGFloat = sign * fold * 7.5
-        let scaleXY: CGFloat = 1.0 - fold * 0.035
-
-        var t = CATransform3DIdentity
-        t.m34 = -1.0 / 900.0
-        t = CATransform3DTranslate(t, shiftX, 0, -fold * 12.0)
-        t = CATransform3DRotate(t, pitchX, 1, 0, 0)
-        t = CATransform3DRotate(t, angleZ, 0, 0, 1)
-        t = CATransform3DScale(t, scaleXY, scaleXY, 1.0)
-        shadowHost.layer.transform = t
-
-        let shouldShowDetail = clamped >= 0.40
-        expandedDetailBox.isHidden = !shouldShowDetail
-        commentaryLabel.numberOfLines = (clamped >= 0.72) ? 2 : 1
-        let detailRaw: CGFloat = (clamped - 0.36) / 0.56
-        expandedDetailBox.alpha = shouldShowDetail ? min(max(detailRaw, 0.0), 1.0) : 0.0
-    }
-
-    func playShufflePulse(orderIndex: Int) {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let sign: CGFloat = (orderIndex % 2 == 0) ? 1.0 : -1.0
-        let delay = Double(min(orderIndex, 6)) * 0.035
-        UIView.animate(
-            withDuration: 0.16,
-            delay: delay,
-            options: [.curveEaseOut, .allowUserInteraction],
-            animations: {
-                var t = CATransform3DIdentity
-                t.m34 = -1.0 / 700.0
-                t = CATransform3DTranslate(t, sign * 26.0, -4.0, 18.0)
-                t = CATransform3DRotate(t, sign * 0.16, 0, 1, 0)
-                t = CATransform3DRotate(t, sign * 0.06, 0, 0, 1)
-                self.shadowHost.layer.transform = t
-            },
-            completion: { _ in
-                UIView.animate(
-                    withDuration: 0.34,
-                    delay: 0,
-                    usingSpringWithDamping: 0.72,
-                    initialSpringVelocity: 0.5,
-                    options: [.allowUserInteraction],
-                    animations: {
-                        self.shadowHost.layer.transform = CATransform3DIdentity
-                    }
-                )
-            }
-        )
-    }
-
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
-    }
-}
-
-// MARK: - Topic 3A: Gilded Decade Era Section Header (douban_top)
-
-private final class CuratedChronicleEraHeaderView: UICollectionReusableView {
-    static let reuseIdentifier = "CuratedChronicleEraHeaderView"
-    static let elementKind = "CuratedChronicleEraHeaderKind"
-
-    private let railSegment = UIView()
-    private let diamondNode = UIView()
-    private let eraLabel = UILabel()
-    private let subtitleLabel = UILabel()
-    private let countPill = UIView()
-    private let countLabel = UILabel()
+// MARK: - Reusable Glass Capsule Pill Selector Strip (Era & Genre Filters)
+
+private final class SpatialCapsuleStripView: UIView {
+    private let scrollView = UIScrollView()
+    private let stackView = UIStackView()
+    private var pillButtons: [UIButton] = []
+    private var titles: [String] = []
+    private var accents: [UIColor] = []
+    private var selectedIndex: Int = 0
+
+    var onSelectIndex: ((Int) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1362,855 +271,303 @@ private final class CuratedChronicleEraHeaderView: UICollectionReusableView {
 
     private func setup() {
         backgroundColor = .clear
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.clipsToBounds = false
+        addSubview(scrollView)
 
-        let gildedGold = UIColor(red: 0.90, green: 0.72, blue: 0.30, alpha: 1.0)
-
-        railSegment.translatesAutoresizingMaskIntoConstraints = false
-        railSegment.backgroundColor = gildedGold.withAlphaComponent(0.35)
-        addSubview(railSegment)
-
-        diamondNode.translatesAutoresizingMaskIntoConstraints = false
-        diamondNode.backgroundColor = gildedGold
-        diamondNode.layer.cornerRadius = 2.5
-        diamondNode.transform = CGAffineTransform(rotationAngle: .pi * 0.25)
-        addSubview(diamondNode)
-
-        eraLabel.translatesAutoresizingMaskIntoConstraints = false
-        eraLabel.font = MarcoTypography.monospacedDigits(size: 22, weight: .heavy, textStyle: .title2)
-        eraLabel.textColor = MarcoColors.ratingGold
-        addSubview(eraLabel)
-
-        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        subtitleLabel.textColor = MarcoColors.secondaryText
-        subtitleLabel.numberOfLines = 1
-        addSubview(subtitleLabel)
-
-        countPill.translatesAutoresizingMaskIntoConstraints = false
-        countPill.backgroundColor = gildedGold.withAlphaComponent(0.15)
-        countPill.applyContinuousCorners(9)
-        addSubview(countPill)
-
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
-        countLabel.textColor = MarcoColors.ratingGold
-        countPill.addSubview(countLabel)
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+        stackView.axis = .horizontal
+        stackView.alignment = .center
+        stackView.spacing = 8
+        scrollView.addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            railSegment.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            railSegment.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            railSegment.bottomAnchor.constraint(equalTo: bottomAnchor),
-            railSegment.widthAnchor.constraint(equalToConstant: 2),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            diamondNode.centerXAnchor.constraint(equalTo: railSegment.centerXAnchor),
-            diamondNode.centerYAnchor.constraint(equalTo: eraLabel.centerYAnchor),
-            diamondNode.widthAnchor.constraint(equalToConstant: 10),
-            diamondNode.heightAnchor.constraint(equalToConstant: 10),
-
-            eraLabel.leadingAnchor.constraint(equalTo: railSegment.trailingAnchor, constant: 14),
-            eraLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            eraLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-
-            subtitleLabel.leadingAnchor.constraint(equalTo: eraLabel.trailingAnchor, constant: 10),
-            subtitleLabel.centerYAnchor.constraint(equalTo: eraLabel.centerYAnchor),
-            subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: countPill.leadingAnchor, constant: -8),
-
-            countPill.trailingAnchor.constraint(equalTo: trailingAnchor),
-            countPill.centerYAnchor.constraint(equalTo: eraLabel.centerYAnchor),
-
-            countLabel.topAnchor.constraint(equalTo: countPill.topAnchor, constant: 3),
-            countLabel.bottomAnchor.constraint(equalTo: countPill.bottomAnchor, constant: -3),
-            countLabel.leadingAnchor.constraint(equalTo: countPill.leadingAnchor, constant: 8),
-            countLabel.trailingAnchor.constraint(equalTo: countPill.trailingAnchor, constant: -8),
+            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 14),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -14),
+            stackView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
         ])
     }
 
-    func configure(era: String, subtitle: String, count: Int) {
-        eraLabel.text = era
-        subtitleLabel.text = subtitle
-        countLabel.text = "\(count) 部典藏"
-    }
-}
-
-// MARK: - Topic 3B: Gilded Chronological Timeline Cell (douban_top)
-
-private final class CuratedChronicleCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedChronicleCell"
-
-    private let railLine = UIView()
-    private let milestoneHalo = UIView()
-    private let milestoneDot = UIView()
-
-    private let cardView = UIView()
-    private let rankLabel = UILabel()
-    private let posterImageView = UIImageView()
-    private let titleLabel = UILabel()
-    private let yearPill = UIView()
-    private let yearLabel = UILabel()
-    private let scorePill = UIView()
-    private let scoreLabel = UILabel()
-    private let detailStack = UIStackView()
-    private let metaLabel = UILabel()
-    private let reviewLabel = UILabel()
-
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-
-    var zoomSourceView: UIView { posterImageView }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-        addInteraction(UIPointerInteraction(delegate: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-        let gildedGold = UIColor(red: 0.90, green: 0.72, blue: 0.30, alpha: 1.0)
-
-        // Vertical golden timeline rail along leading margin
-        railLine.translatesAutoresizingMaskIntoConstraints = false
-        railLine.backgroundColor = gildedGold.withAlphaComponent(0.35)
-        contentView.addSubview(railLine)
-
-        milestoneHalo.translatesAutoresizingMaskIntoConstraints = false
-        milestoneHalo.backgroundColor = gildedGold.withAlphaComponent(0.20)
-        milestoneHalo.layer.cornerRadius = 8
-        contentView.addSubview(milestoneHalo)
-
-        milestoneDot.translatesAutoresizingMaskIntoConstraints = false
-        milestoneDot.backgroundColor = gildedGold
-        milestoneDot.layer.cornerRadius = 4
-        milestoneHalo.addSubview(milestoneDot)
-
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = MarcoColors.cardSurface
-        cardView.applyContinuousCorners(16)
-        cardView.layer.borderWidth = 0.85
-        cardView.layer.borderColor = gildedGold.withAlphaComponent(0.26).cgColor
-        contentView.addSubview(cardView)
-
-        // Giant gilded-gold rank numeral (#01, #02...)
-        rankLabel.translatesAutoresizingMaskIntoConstraints = false
-        rankLabel.font = MarcoTypography.monospacedDigits(size: 26, weight: .heavy, textStyle: .title2)
-        rankLabel.textColor = MarcoColors.ratingGold
-        rankLabel.textAlignment = .center
-        cardView.addSubview(rankLabel)
-
-        posterImageView.translatesAutoresizingMaskIntoConstraints = false
-        posterImageView.contentMode = .scaleAspectFill
-        posterImageView.backgroundColor = MarcoColors.posterPlaceholderBase
-        posterImageView.applyContinuousCorners(10)
-        posterImageView.applyHairlineBorder()
-        cardView.addSubview(posterImageView)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 16, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        cardView.addSubview(titleLabel)
-
-        yearPill.translatesAutoresizingMaskIntoConstraints = false
-        yearPill.backgroundColor = gildedGold.withAlphaComponent(0.14)
-        yearPill.applyContinuousCorners(6)
-        yearPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        cardView.addSubview(yearPill)
-
-        yearLabel.translatesAutoresizingMaskIntoConstraints = false
-        yearLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        yearLabel.textColor = MarcoColors.ratingGold
-        yearPill.addSubview(yearLabel)
-
-        scorePill.translatesAutoresizingMaskIntoConstraints = false
-        scorePill.backgroundColor = UIColor(red: 0.0, green: 0.71, blue: 0.11, alpha: 0.15)
-        scorePill.applyContinuousCorners(7)
-        scorePill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        cardView.addSubview(scorePill)
-
-        scoreLabel.translatesAutoresizingMaskIntoConstraints = false
-        scoreLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .bold, textStyle: .caption1)
-        scoreLabel.textColor = MarcoColors.success
-        scorePill.addSubview(scoreLabel)
-
-        detailStack.translatesAutoresizingMaskIntoConstraints = false
-        detailStack.axis = .vertical
-        detailStack.alignment = .fill
-        detailStack.spacing = 4
-        cardView.addSubview(detailStack)
-
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-        metaLabel.textColor = MarcoColors.secondaryText
-        metaLabel.numberOfLines = 1
-        metaLabel.lineBreakMode = .byTruncatingTail
-
-        reviewLabel.translatesAutoresizingMaskIntoConstraints = false
-        reviewLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
-        reviewLabel.textColor = MarcoColors.tertiaryText
-        reviewLabel.numberOfLines = 2
-        reviewLabel.lineBreakMode = .byTruncatingTail
-
-        detailStack.addArrangedSubview(metaLabel)
-        detailStack.addArrangedSubview(reviewLabel)
-
-        NSLayoutConstraint.activate([
-            railLine.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
-            railLine.topAnchor.constraint(equalTo: contentView.topAnchor),
-            railLine.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            railLine.widthAnchor.constraint(equalToConstant: 2),
-
-            milestoneHalo.centerXAnchor.constraint(equalTo: railLine.centerXAnchor),
-            milestoneHalo.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            milestoneHalo.widthAnchor.constraint(equalToConstant: 16),
-            milestoneHalo.heightAnchor.constraint(equalToConstant: 16),
-
-            milestoneDot.centerXAnchor.constraint(equalTo: milestoneHalo.centerXAnchor),
-            milestoneDot.centerYAnchor.constraint(equalTo: milestoneHalo.centerYAnchor),
-            milestoneDot.widthAnchor.constraint(equalToConstant: 8),
-            milestoneDot.heightAnchor.constraint(equalToConstant: 8),
-
-            cardView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            cardView.leadingAnchor.constraint(equalTo: railLine.trailingAnchor, constant: 14),
-            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-
-            rankLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 8),
-            rankLabel.centerYAnchor.constraint(equalTo: cardView.centerYAnchor),
-            rankLabel.widthAnchor.constraint(equalToConstant: 48),
-
-            posterImageView.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 4),
-            posterImageView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
-            posterImageView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10),
-            posterImageView.widthAnchor.constraint(equalTo: posterImageView.heightAnchor, multiplier: 2.0 / 3.0),
-
-            scorePill.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
-            scorePill.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
-
-            scoreLabel.topAnchor.constraint(equalTo: scorePill.topAnchor, constant: 3),
-            scoreLabel.bottomAnchor.constraint(equalTo: scorePill.bottomAnchor, constant: -3),
-            scoreLabel.leadingAnchor.constraint(equalTo: scorePill.leadingAnchor, constant: 7),
-            scoreLabel.trailingAnchor.constraint(equalTo: scorePill.trailingAnchor, constant: -7),
-
-            yearPill.centerYAnchor.constraint(equalTo: scorePill.centerYAnchor),
-            yearPill.trailingAnchor.constraint(equalTo: scorePill.leadingAnchor, constant: -6),
-
-            yearLabel.topAnchor.constraint(equalTo: yearPill.topAnchor, constant: 2.5),
-            yearLabel.bottomAnchor.constraint(equalTo: yearPill.bottomAnchor, constant: -2.5),
-            yearLabel.leadingAnchor.constraint(equalTo: yearPill.leadingAnchor, constant: 6),
-            yearLabel.trailingAnchor.constraint(equalTo: yearPill.trailingAnchor, constant: -6),
-
-            titleLabel.centerYAnchor.constraint(equalTo: scorePill.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: posterImageView.trailingAnchor, constant: 11),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: yearPill.leadingAnchor, constant: -6),
-
-            detailStack.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
-            detailStack.leadingAnchor.constraint(equalTo: posterImageView.trailingAnchor, constant: 11),
-            detailStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
-            detailStack.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10),
-        ])
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        posterImageView.image = nil
-    }
-
-    func configure(video: CmsVideo, rank: Int, densityMode: Int, review: String) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-
-        rankLabel.text = String(format: "#%02d", rank)
-        titleLabel.text = video.title
-
-        if !video.year.isEmpty {
-            yearLabel.text = video.year
-            yearPill.isHidden = false
-        } else {
-            yearPill.isHidden = true
-        }
-
-        if let score = video.doubanScore, score > 0 {
-            scoreLabel.text = String(format: "★ %.1f", score)
-            scorePill.isHidden = false
-        } else {
-            scorePill.isHidden = true
-        }
-
-        var metaParts: [String] = []
-        if !video.area.isEmpty { metaParts.append(video.area) }
-        if !video.director.isEmpty { metaParts.append("导演 \(video.director)") }
-        if !video.actor.isEmpty { metaParts.append(video.actor) }
-        metaLabel.text = metaParts.isEmpty ? "豆瓣影史必看殿堂" : metaParts.joined(separator: " · ")
-        reviewLabel.text = review
-
-        applyDensityMode(densityMode)
-
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: video.poster,
-            isPrivate: false,
-            title: video.title,
-            year: video.year
-        ) {
-            posterImageView.image = cached
-            return
-        }
-
-        posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: 2.0 / 3.0,
-            includeText: false
-        )
-
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: video.poster,
-            isPrivate: false,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: 640
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.posterImageView.image = img
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let contentW = stackView.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width + 28.0
+        let targetInset: CGFloat = contentW < bounds.width ? floor((bounds.width - contentW) * 0.5) : 0.0
+        if abs(scrollView.contentInset.left - targetInset) > 0.5 {
+            scrollView.contentInset = UIEdgeInsets(top: 0, left: targetInset, bottom: 0, right: targetInset)
         }
     }
 
-    func applyDensityMode(_ mode: Int) {
-        switch mode {
-        case 0:
-            // Compact decade milestone row
-            rankLabel.font = MarcoTypography.monospacedDigits(size: 20, weight: .heavy, textStyle: .title3)
-            metaLabel.isHidden = false
-            reviewLabel.isHidden = true
-        case 2:
-            // Expanded rich chronicle with full review lines
-            rankLabel.font = MarcoTypography.monospacedDigits(size: 28, weight: .heavy, textStyle: .title2)
-            metaLabel.isHidden = false
-            reviewLabel.isHidden = false
-            reviewLabel.numberOfLines = 4
-        default:
-            // Standard gilded timeline
-            rankLabel.font = MarcoTypography.monospacedDigits(size: 25, weight: .heavy, textStyle: .title2)
-            metaLabel.isHidden = false
-            reviewLabel.isHidden = false
-            reviewLabel.numberOfLines = 2
+    func configure(titles: [String], accents: [UIColor], selectedIndex: Int) {
+        self.titles = titles
+        self.accents = accents
+        self.selectedIndex = min(max(selectedIndex, 0), max(titles.count - 1, 0))
+
+        for btn in pillButtons {
+            stackView.removeArrangedSubview(btn)
+            btn.removeFromSuperview()
         }
-    }
-
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
-    }
-}
-
-// MARK: - Topic 4: Flippable 3D Dual-Rating Critic Spectrum Card Cell (rotten_tomatoes)
-
-private final class CuratedCriticCardCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedCriticCardCell"
-
-    private let cardView = UIView()
-
-    // Front Face (Poster + Dual Critic/Audience Spectrum Meter)
-    private let frontFaceView = UIView()
-    private let posterContainer = UIView()
-    private let posterImageView = UIImageView()
-    private let freshBadge = UIView()
-    private let freshBadgeLabel = UILabel()
-
-    private let spectrumBox = UIView()
-    private let tomatoLabel = UILabel()
-    private let tomatoTrack = UIView()
-    private let tomatoFill = UIView()
-    private var tomatoFillWidth: NSLayoutConstraint?
-
-    private let audienceLabel = UILabel()
-    private let audienceTrack = UIView()
-    private let audienceFill = UIView()
-    private var audienceFillWidth: NSLayoutConstraint?
-
-    private let titleLabel = UILabel()
-    private let metaLabel = UILabel()
-
-    // Back Face (3D Flipped Critic Review Dossier & Credits)
-    private let backFaceView = UIView()
-    private let backTopAccent = UIView()
-    private let backVerdictBadge = UIView()
-    private let backVerdictLabel = UILabel()
-    private let backTitleLabel = UILabel()
-    private let backQuoteTitle = UILabel()
-    private let backReviewLabel = UILabel()
-    private let backCreditsLabel = UILabel()
-    private let backFooterHint = UILabel()
-
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-    private var isCurrentlyFlipped: Bool = false
-
-    var zoomSourceView: UIView { posterContainer }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        setup()
-        addInteraction(UIPointerInteraction(delegate: self))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        contentView.backgroundColor = .clear
-
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = MarcoColors.cardSurface
-        cardView.applyContinuousCorners(16)
-        cardView.applyHairlineBorder()
-        contentView.addSubview(cardView)
-
-        // --- Front Face ---
-        frontFaceView.translatesAutoresizingMaskIntoConstraints = false
-        frontFaceView.backgroundColor = .clear
-        cardView.addSubview(frontFaceView)
-
-        posterContainer.translatesAutoresizingMaskIntoConstraints = false
-        posterContainer.backgroundColor = MarcoColors.posterPlaceholderBase
-        posterContainer.applyContinuousCorners(12)
-        frontFaceView.addSubview(posterContainer)
-
-        posterImageView.translatesAutoresizingMaskIntoConstraints = false
-        posterImageView.contentMode = .scaleAspectFill
-        posterImageView.clipsToBounds = true
-        posterContainer.addSubview(posterImageView)
-
-        freshBadge.translatesAutoresizingMaskIntoConstraints = false
-        freshBadge.backgroundColor = UIColor(red: 0.98, green: 0.20, blue: 0.04, alpha: 0.94)
-        freshBadge.applyContinuousCorners(10)
-        posterContainer.addSubview(freshBadge)
-
-        freshBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
-        freshBadgeLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        freshBadgeLabel.textColor = .white
-        freshBadge.addSubview(freshBadgeLabel)
-
-        // Dual Critic / Audience Spectrum Bar Container
-        spectrumBox.translatesAutoresizingMaskIntoConstraints = false
-        spectrumBox.backgroundColor = MarcoColors.subtleFill
-        spectrumBox.applyContinuousCorners(10)
-        frontFaceView.addSubview(spectrumBox)
-
-        tomatoLabel.translatesAutoresizingMaskIntoConstraints = false
-        tomatoLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        tomatoLabel.textColor = MarcoColors.dynamic(
-            light: UIColor(red: 0.88, green: 0.18, blue: 0.04, alpha: 1.0),
-            dark: UIColor(red: 1.0, green: 0.38, blue: 0.24, alpha: 1.0)
-        )
-        spectrumBox.addSubview(tomatoLabel)
-
-        tomatoTrack.translatesAutoresizingMaskIntoConstraints = false
-        tomatoTrack.backgroundColor = MarcoColors.separator
-        tomatoTrack.applyContinuousCorners(2.5)
-        spectrumBox.addSubview(tomatoTrack)
-
-        tomatoFill.translatesAutoresizingMaskIntoConstraints = false
-        tomatoFill.backgroundColor = UIColor(red: 0.98, green: 0.24, blue: 0.08, alpha: 1.0)
-        tomatoFill.applyContinuousCorners(2.5)
-        tomatoTrack.addSubview(tomatoFill)
-
-        audienceLabel.translatesAutoresizingMaskIntoConstraints = false
-        audienceLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        audienceLabel.textColor = MarcoColors.ratingGold
-        spectrumBox.addSubview(audienceLabel)
-
-        audienceTrack.translatesAutoresizingMaskIntoConstraints = false
-        audienceTrack.backgroundColor = MarcoColors.separator
-        audienceTrack.applyContinuousCorners(2.5)
-        spectrumBox.addSubview(audienceTrack)
-
-        audienceFill.translatesAutoresizingMaskIntoConstraints = false
-        audienceFill.backgroundColor = UIColor(red: 0.97, green: 0.74, blue: 0.20, alpha: 1.0)
-        audienceFill.applyContinuousCorners(2.5)
-        audienceTrack.addSubview(audienceFill)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
-        frontFaceView.addSubview(titleLabel)
-
-        metaLabel.translatesAutoresizingMaskIntoConstraints = false
-        metaLabel.font = MarcoTypography.caption
-        metaLabel.textColor = MarcoColors.secondaryText
-        metaLabel.numberOfLines = 1
-        metaLabel.lineBreakMode = .byTruncatingTail
-        frontFaceView.addSubview(metaLabel)
-
-        // --- Back Face (3D Flipped Critic Dossier) ---
-        backFaceView.translatesAutoresizingMaskIntoConstraints = false
-        backFaceView.backgroundColor = MarcoColors.dynamic(
-            light: UIColor(red: 0.99, green: 0.96, blue: 0.94, alpha: 1.0),
-            dark: UIColor(red: 0.11, green: 0.09, blue: 0.10, alpha: 1.0)
-        )
-        backFaceView.isHidden = true
-        cardView.addSubview(backFaceView)
-
-        backTopAccent.translatesAutoresizingMaskIntoConstraints = false
-        backTopAccent.backgroundColor = UIColor(red: 0.98, green: 0.22, blue: 0.06, alpha: 0.92)
-        backFaceView.addSubview(backTopAccent)
-
-        backVerdictBadge.translatesAutoresizingMaskIntoConstraints = false
-        backVerdictBadge.backgroundColor = UIColor(red: 0.98, green: 0.22, blue: 0.06, alpha: 0.16)
-        backVerdictBadge.applyContinuousCorners(9)
-        backFaceView.addSubview(backVerdictBadge)
-
-        backVerdictLabel.translatesAutoresizingMaskIntoConstraints = false
-        backVerdictLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
-        backVerdictLabel.textColor = MarcoColors.dynamic(
-            light: UIColor(red: 0.86, green: 0.16, blue: 0.04, alpha: 1.0),
-            dark: UIColor(red: 1.0, green: 0.42, blue: 0.28, alpha: 1.0)
-        )
-        backVerdictLabel.numberOfLines = 1
-        backVerdictBadge.addSubview(backVerdictLabel)
-
-        backTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        backTitleLabel.font = UIFont.systemFont(ofSize: 15.5, weight: .heavy)
-        backTitleLabel.textColor = MarcoColors.primaryText
-        backTitleLabel.numberOfLines = 2
-        backTitleLabel.lineBreakMode = .byTruncatingTail
-        backFaceView.addSubview(backTitleLabel)
-
-        backQuoteTitle.translatesAutoresizingMaskIntoConstraints = false
-        backQuoteTitle.text = "影评共识摘要"
-        backQuoteTitle.font = UIFont.systemFont(ofSize: 11, weight: .bold)
-        backQuoteTitle.textColor = MarcoColors.ratingGold
-        backFaceView.addSubview(backQuoteTitle)
-
-        backReviewLabel.translatesAutoresizingMaskIntoConstraints = false
-        backReviewLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
-        backReviewLabel.textColor = MarcoColors.primaryText
-        backReviewLabel.numberOfLines = 5
-        backReviewLabel.lineBreakMode = .byTruncatingTail
-        backFaceView.addSubview(backReviewLabel)
-
-        backCreditsLabel.translatesAutoresizingMaskIntoConstraints = false
-        backCreditsLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
-        backCreditsLabel.textColor = MarcoColors.secondaryText
-        backCreditsLabel.numberOfLines = 3
-        backCreditsLabel.lineBreakMode = .byTruncatingTail
-        backFaceView.addSubview(backCreditsLabel)
-
-        backFooterHint.translatesAutoresizingMaskIntoConstraints = false
-        backFooterHint.text = "三指轻点翻转海报"
-        backFooterHint.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-        backFooterHint.textColor = MarcoColors.tertiaryText
-        backFooterHint.textAlignment = .right
-        backFaceView.addSubview(backFooterHint)
-
-        let aspect = posterContainer.heightAnchor.constraint(equalTo: posterContainer.widthAnchor, multiplier: 1.24)
-        aspect.priority = UILayoutPriority(999)
-
-        let tWidth = tomatoFill.widthAnchor.constraint(equalTo: tomatoTrack.widthAnchor, multiplier: 0.9)
-        let aWidth = audienceFill.widthAnchor.constraint(equalTo: audienceTrack.widthAnchor, multiplier: 0.85)
-        tomatoFillWidth = tWidth
-        audienceFillWidth = aWidth
-
-        NSLayoutConstraint.activate([
-            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            frontFaceView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            frontFaceView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            frontFaceView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            frontFaceView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            posterContainer.topAnchor.constraint(equalTo: frontFaceView.topAnchor, constant: 8),
-            posterContainer.leadingAnchor.constraint(equalTo: frontFaceView.leadingAnchor, constant: 8),
-            posterContainer.trailingAnchor.constraint(equalTo: frontFaceView.trailingAnchor, constant: -8),
-            aspect,
-
-            posterImageView.topAnchor.constraint(equalTo: posterContainer.topAnchor),
-            posterImageView.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor),
-            posterImageView.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor),
-            posterImageView.bottomAnchor.constraint(equalTo: posterContainer.bottomAnchor),
-
-            freshBadge.topAnchor.constraint(equalTo: posterContainer.topAnchor, constant: 8),
-            freshBadge.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor, constant: 8),
-            freshBadge.trailingAnchor.constraint(lessThanOrEqualTo: posterContainer.trailingAnchor, constant: -8),
-            freshBadge.heightAnchor.constraint(equalToConstant: 21),
-
-            freshBadgeLabel.leadingAnchor.constraint(equalTo: freshBadge.leadingAnchor, constant: 7),
-            freshBadgeLabel.trailingAnchor.constraint(equalTo: freshBadge.trailingAnchor, constant: -7),
-            freshBadgeLabel.centerYAnchor.constraint(equalTo: freshBadge.centerYAnchor),
-
-            spectrumBox.topAnchor.constraint(equalTo: posterContainer.bottomAnchor, constant: 8),
-            spectrumBox.leadingAnchor.constraint(equalTo: frontFaceView.leadingAnchor, constant: 8),
-            spectrumBox.trailingAnchor.constraint(equalTo: frontFaceView.trailingAnchor, constant: -8),
-
-            tomatoLabel.topAnchor.constraint(equalTo: spectrumBox.topAnchor, constant: 6),
-            tomatoLabel.leadingAnchor.constraint(equalTo: spectrumBox.leadingAnchor, constant: 8),
-            tomatoLabel.widthAnchor.constraint(equalToConstant: 52),
-
-            tomatoTrack.centerYAnchor.constraint(equalTo: tomatoLabel.centerYAnchor),
-            tomatoTrack.leadingAnchor.constraint(equalTo: tomatoLabel.trailingAnchor, constant: 6),
-            tomatoTrack.trailingAnchor.constraint(equalTo: spectrumBox.trailingAnchor, constant: -8),
-            tomatoTrack.heightAnchor.constraint(equalToConstant: 5),
-
-            tomatoFill.topAnchor.constraint(equalTo: tomatoTrack.topAnchor),
-            tomatoFill.leadingAnchor.constraint(equalTo: tomatoTrack.leadingAnchor),
-            tomatoFill.bottomAnchor.constraint(equalTo: tomatoTrack.bottomAnchor),
-            tWidth,
-
-            audienceLabel.topAnchor.constraint(equalTo: tomatoLabel.bottomAnchor, constant: 5),
-            audienceLabel.leadingAnchor.constraint(equalTo: spectrumBox.leadingAnchor, constant: 8),
-            audienceLabel.widthAnchor.constraint(equalToConstant: 52),
-            audienceLabel.bottomAnchor.constraint(equalTo: spectrumBox.bottomAnchor, constant: -6),
-
-            audienceTrack.centerYAnchor.constraint(equalTo: audienceLabel.centerYAnchor),
-            audienceTrack.leadingAnchor.constraint(equalTo: audienceLabel.trailingAnchor, constant: 6),
-            audienceTrack.trailingAnchor.constraint(equalTo: spectrumBox.trailingAnchor, constant: -8),
-            audienceTrack.heightAnchor.constraint(equalToConstant: 5),
-
-            audienceFill.topAnchor.constraint(equalTo: audienceTrack.topAnchor),
-            audienceFill.leadingAnchor.constraint(equalTo: audienceTrack.leadingAnchor),
-            audienceFill.bottomAnchor.constraint(equalTo: audienceTrack.bottomAnchor),
-            aWidth,
-
-            titleLabel.topAnchor.constraint(equalTo: spectrumBox.bottomAnchor, constant: 8),
-            titleLabel.leadingAnchor.constraint(equalTo: frontFaceView.leadingAnchor, constant: 10),
-            titleLabel.trailingAnchor.constraint(equalTo: frontFaceView.trailingAnchor, constant: -10),
-
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 3),
-            metaLabel.leadingAnchor.constraint(equalTo: frontFaceView.leadingAnchor, constant: 10),
-            metaLabel.trailingAnchor.constraint(equalTo: frontFaceView.trailingAnchor, constant: -10),
-            metaLabel.bottomAnchor.constraint(lessThanOrEqualTo: frontFaceView.bottomAnchor, constant: -9),
-
-            // Back Face Layout
-            backFaceView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            backFaceView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            backFaceView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            backFaceView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-
-            backTopAccent.topAnchor.constraint(equalTo: backFaceView.topAnchor),
-            backTopAccent.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor),
-            backTopAccent.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor),
-            backTopAccent.heightAnchor.constraint(equalToConstant: 4),
-
-            backVerdictBadge.topAnchor.constraint(equalTo: backTopAccent.bottomAnchor, constant: 12),
-            backVerdictBadge.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backVerdictBadge.trailingAnchor.constraint(lessThanOrEqualTo: backFaceView.trailingAnchor, constant: -11),
-
-            backVerdictLabel.topAnchor.constraint(equalTo: backVerdictBadge.topAnchor, constant: 4),
-            backVerdictLabel.bottomAnchor.constraint(equalTo: backVerdictBadge.bottomAnchor, constant: -4),
-            backVerdictLabel.leadingAnchor.constraint(equalTo: backVerdictBadge.leadingAnchor, constant: 8),
-            backVerdictLabel.trailingAnchor.constraint(equalTo: backVerdictBadge.trailingAnchor, constant: -8),
-
-            backTitleLabel.topAnchor.constraint(equalTo: backVerdictBadge.bottomAnchor, constant: 10),
-            backTitleLabel.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backTitleLabel.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor, constant: -11),
-
-            backQuoteTitle.topAnchor.constraint(equalTo: backTitleLabel.bottomAnchor, constant: 10),
-            backQuoteTitle.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backQuoteTitle.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor, constant: -11),
-
-            backReviewLabel.topAnchor.constraint(equalTo: backQuoteTitle.bottomAnchor, constant: 5),
-            backReviewLabel.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backReviewLabel.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor, constant: -11),
-
-            backCreditsLabel.topAnchor.constraint(equalTo: backReviewLabel.bottomAnchor, constant: 10),
-            backCreditsLabel.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backCreditsLabel.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor, constant: -11),
-
-            backFooterHint.leadingAnchor.constraint(equalTo: backFaceView.leadingAnchor, constant: 11),
-            backFooterHint.trailingAnchor.constraint(equalTo: backFaceView.trailingAnchor, constant: -11),
-            backFooterHint.bottomAnchor.constraint(equalTo: backFaceView.bottomAnchor, constant: -10),
-            backCreditsLabel.bottomAnchor.constraint(lessThanOrEqualTo: backFooterHint.topAnchor, constant: -6),
-        ])
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        posterImageView.image = nil
-    }
-
-    private func updateSpectrumRatios(tomatoRatio: CGFloat, audienceRatio: CGFloat) {
-        let tClamped = min(max(tomatoRatio, 0.08), 1.0)
-        let aClamped = min(max(audienceRatio, 0.08), 1.0)
-
-        tomatoFillWidth?.isActive = false
-        audienceFillWidth?.isActive = false
-        let nextT = tomatoFill.widthAnchor.constraint(equalTo: tomatoTrack.widthAnchor, multiplier: tClamped)
-        let nextA = audienceFill.widthAnchor.constraint(equalTo: audienceTrack.widthAnchor, multiplier: aClamped)
-        tomatoFillWidth = nextT
-        audienceFillWidth = nextA
-        NSLayoutConstraint.activate([nextT, nextA])
-    }
-
-    func configure(video: CmsVideo, freshPercent: Int, highlight: String, flipped: Bool) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-
-        let isHallOfFame = freshPercent >= 95
-        freshBadge.backgroundColor = isHallOfFame
-            ? UIColor(red: 0.90, green: 0.14, blue: 0.04, alpha: 0.96)
-            : UIColor(red: 0.98, green: 0.24, blue: 0.06, alpha: 0.92)
-        freshBadgeLabel.text = isHallOfFame ? "🍅 \(freshPercent)% 殿堂" : "🍅 \(freshPercent)% 新鲜"
-
-        tomatoLabel.text = "🍅 \(freshPercent)%"
-        let audiencePct: Int
-        if let db = video.doubanScore, db > 0 {
-            audiencePct = min(max(Int(round(db * 10.0)), 40), 99)
-            audienceLabel.text = String(format: "🍿 %.1f", db)
-        } else {
-            audiencePct = max(freshPercent - 3, 76)
-            audienceLabel.text = "🍿 \(audiencePct)%"
-        }
-        updateSpectrumRatios(
-            tomatoRatio: CGFloat(freshPercent) / 100.0,
-            audienceRatio: CGFloat(audiencePct) / 100.0
-        )
-
-        titleLabel.text = video.title
-        let genre = CuratedDiscoveryService.genreFor(video)
-        let metaParts = [video.year, video.area, genre.isEmpty ? video.tag : genre].filter { !$0.isEmpty }
-        metaLabel.text = metaParts.isEmpty ? "海外影评高赞" : metaParts.joined(separator: " · ")
-
-        // Back Face Dossier
-        backVerdictLabel.text = isHallOfFame
-            ? "🍅 \(freshPercent)% · 殿堂级认证"
-            : "🍅 \(freshPercent)% · 新鲜口碑认证"
-        backTitleLabel.text = video.title
-        backReviewLabel.text = highlight
-
-        var credits: [String] = []
-        if !video.director.isEmpty { credits.append("导演：\(video.director)") }
-        if !video.actor.isEmpty { credits.append("主演：\(video.actor)") }
-        if !video.year.isEmpty || !video.area.isEmpty {
-            let origin = [video.year, video.area].filter { !$0.isEmpty }.joined(separator: " · ")
-            credits.append(origin)
-        }
-        backCreditsLabel.text = credits.isEmpty ? "海外权威影评认证作品" : credits.joined(separator: "\n")
-
-        setFlipped(flipped, animated: false, delay: 0)
-
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: video.poster,
-            isPrivate: false,
-            title: video.title,
-            year: video.year
-        ) {
-            posterImageView.image = cached
-            return
+        pillButtons.removeAll()
+
+        for (idx, title) in titles.enumerated() {
+            let button = UIButton(type: .system)
+            button.tag = idx
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            button.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
+            button.layer.cornerRadius = 15
+            button.layer.cornerCurve = .continuous
+            button.layer.borderWidth = 0.75
+            button.addTarget(self, action: #selector(handlePillTapped(_:)), for: .touchUpInside)
+            stackView.addArrangedSubview(button)
+            pillButtons.append(button)
         }
 
-        posterImageView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: 2.0 / 3.0,
-            includeText: false
-        )
-
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: video.poster,
-            isPrivate: false,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: 720
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.posterImageView.image = img
-        }
+        updateSelectionAppearance()
+        setNeedsLayout()
     }
 
-    func setFlipped(_ flipped: Bool, animated: Bool, delay: TimeInterval = 0) {
-        let shouldAnimate = animated && (flipped != isCurrentlyFlipped) && !UIAccessibility.isReduceMotionEnabled
-        isCurrentlyFlipped = flipped
-        if shouldAnimate {
-            let option: UIView.AnimationOptions = flipped ? .transitionFlipFromRight : .transitionFlipFromLeft
-            let performFlip: () -> Void = { [weak self] in
-                guard let self = self, self.isCurrentlyFlipped == flipped else { return }
-                UIView.transition(
-                    with: self.cardView,
-                    duration: 0.42,
-                    options: [option, .allowUserInteraction],
-                    animations: {
-                        self.frontFaceView.isHidden = flipped
-                        self.backFaceView.isHidden = !flipped
-                    }
-                )
-            }
-            if delay > 0.001 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: performFlip)
+    func select(index: Int) {
+        guard index >= 0 && index < pillButtons.count else { return }
+        selectedIndex = index
+        updateSelectionAppearance()
+    }
+
+    private func updateSelectionAppearance() {
+        for (idx, button) in pillButtons.enumerated() {
+            let isSelected = idx == selectedIndex
+            let accent = idx < accents.count ? accents[idx] : UIColor.white
+            if isSelected {
+                button.backgroundColor = accent.withAlphaComponent(0.92)
+                let darkInk = !AmbientGlowView.shouldUseLightForeground(over: accent)
+                button.setTitleColor(darkInk ? UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0) : .white, for: .normal)
+                button.layer.borderColor = UIColor.white.withAlphaComponent(0.42).cgColor
+                button.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
             } else {
-                performFlip()
+                button.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+                button.setTitleColor(UIColor.white.withAlphaComponent(0.76), for: .normal)
+                button.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+                button.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
             }
-        } else {
-            frontFaceView.isHidden = flipped
-            backFaceView.isHidden = !flipped
         }
     }
 
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
+    @objc private func handlePillTapped(_ sender: UIButton) {
+        let idx = sender.tag
+        guard idx != selectedIndex, idx >= 0, idx < titles.count else { return }
+        selectedIndex = idx
+        MarcoHaptics.selection()
+        updateSelectionAppearance()
+        onSelectIndex?(idx)
     }
 }
 
-// MARK: - Topic 5: Staggered 16:9 Stage-Lightbox Mosaic Cell (cn_variety)
+// MARK: - Stage 1: weekly_trending (院线热映) — CuratedImaxArcStageView (IMAX 弧形巨幕剧场台)
 
-private final class CuratedVarietyStageCell: UICollectionViewCell, CuratedZoomableCell, UIPointerInteractionDelegate {
-    static let reuseIdentifier = "CuratedVarietyStageCell"
+private final class CuratedImaxArcStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate {
+    private final class ImaxPosterCardView: UIView {
+        let posterImageView = UIImageView()
+        let reflectionContainer = UIView()
+        let reflectionImageView = UIImageView()
+        private let reflectionMaskLayer = CAGradientLayer()
+        private let sheenLayer = CAGradientLayer()
+        private let xrayPill = UILabel()
+        private let rankPill = UILabel()
 
-    private let cardView = UIView()
-    private let stageContainer = UIView()
-    private let stageImageView = UIImageView()
-    private let stageScrim = MarcoScrimOverlayView(
-        colors: [.clear, UIColor.black.withAlphaComponent(0.68)],
-        locations: [0.42, 1.0]
-    )
+        var loadToken: PosterImageLoadToken?
+        var loadedImage: UIImage?
+        var loadedImageIsReal: Bool = false
+        var videoId: String = ""
 
-    private let clusterBadge = UIView()
-    private let clusterDot = UIView()
-    private let clusterLabel = UILabel()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
 
-    private let scoreBadge = UIView()
-    private let scoreLabel = UILabel()
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
 
-    private let infoStack = UIStackView()
+        deinit {
+            loadToken?.cancel()
+        }
+
+        private func setup() {
+            backgroundColor = .clear
+            clipsToBounds = false
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 18
+            posterImageView.layer.cornerCurve = .continuous
+            posterImageView.layer.borderWidth = 1.0
+            posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+            addSubview(posterImageView)
+
+            sheenLayer.type = .axial
+            sheenLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+            sheenLayer.endPoint = CGPoint(x: 0.8, y: 0.65)
+            sheenLayer.colors = [
+                UIColor.white.withAlphaComponent(0.18).cgColor,
+                UIColor.white.withAlphaComponent(0.02).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            sheenLayer.locations = [0.0, 0.34, 0.72]
+            posterImageView.layer.addSublayer(sheenLayer)
+
+            rankPill.font = MarcoTypography.monospacedDigits(size: 11, weight: .heavy, textStyle: .caption2)
+            rankPill.textColor = .white
+            rankPill.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+            rankPill.textAlignment = .center
+            rankPill.layer.cornerRadius = 8
+            rankPill.layer.cornerCurve = .continuous
+            rankPill.clipsToBounds = true
+            rankPill.layer.borderWidth = 0.5
+            rankPill.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+            posterImageView.addSubview(rankPill)
+
+            xrayPill.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
+            xrayPill.textColor = UIColor(red: 0.10, green: 0.06, blue: 0.01, alpha: 1.0)
+            xrayPill.backgroundColor = UIColor(red: 1.0, green: 0.78, blue: 0.24, alpha: 0.94)
+            xrayPill.textAlignment = .center
+            xrayPill.layer.cornerRadius = 9
+            xrayPill.layer.cornerCurve = .continuous
+            xrayPill.clipsToBounds = true
+            xrayPill.isHidden = true
+            posterImageView.addSubview(xrayPill)
+
+            // Soft mirrored floor reflection directly beneath the upright IMAX screen
+            reflectionContainer.isUserInteractionEnabled = false
+            reflectionContainer.clipsToBounds = true
+            reflectionContainer.alpha = 0.0
+            addSubview(reflectionContainer)
+
+            reflectionImageView.contentMode = .scaleAspectFill
+            reflectionImageView.clipsToBounds = true
+            reflectionImageView.layer.cornerRadius = 18
+            reflectionImageView.layer.cornerCurve = .continuous
+            reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+            reflectionContainer.addSubview(reflectionImageView)
+
+            reflectionMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+            reflectionMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+            reflectionMaskLayer.colors = [
+                UIColor.white.withAlphaComponent(0.32).cgColor,
+                UIColor.white.withAlphaComponent(0.11).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            reflectionMaskLayer.locations = [0.0, 0.44, 1.0]
+            reflectionContainer.layer.mask = reflectionMaskLayer
+        }
+
+        func configure(video: CmsVideo, rank: Int, xrayEnabled: Bool, onImageReady: @escaping (UIImage, Bool) -> Void) {
+            loadToken?.cancel()
+            videoId = video.id
+            loadedImageIsReal = false
+            rankPill.text = "  #\(rank)  "
+            let scorePart = CuratedStageCopyHelper.ratingText(for: video) ?? "IMAX 热映"
+            xrayPill.text = "  \(scorePart) · \(video.remarks.isEmpty ? "高分" : video.remarks)  "
+            xrayPill.isHidden = !xrayEnabled
+
+            loadToken = CuratedStageCopyHelper.loadPoster(
+                for: video,
+                into: posterImageView,
+                maxDimension: 1200
+            ) { [weak self] img, isReal in
+                guard let self = self, self.videoId == video.id else { return }
+                self.loadedImage = img
+                self.loadedImageIsReal = isReal
+                self.reflectionImageView.image = img
+                onImageReady(img, isReal)
+            }
+        }
+
+        func setXRayEnabled(_ enabled: Bool) {
+            xrayPill.isHidden = !enabled
+        }
+
+        func layoutCard(posterSize: CGSize, focusWeight: CGFloat) {
+            let reflectionH = round(posterSize.height * 0.22)
+            bounds = CGRect(x: 0, y: 0, width: posterSize.width, height: posterSize.height)
+            posterImageView.frame = bounds
+            sheenLayer.frame = bounds
+
+            let rankSize = rankPill.sizeThatFits(CGSize(width: 120, height: 22))
+            rankPill.frame = CGRect(x: 12, y: 12, width: max(rankSize.width + 8, 36), height: 22)
+
+            let xrayW = min(max(xrayPill.sizeThatFits(CGSize(width: posterSize.width - 24, height: 22)).width + 10, 86), posterSize.width - 24)
+            xrayPill.frame = CGRect(x: posterSize.width - xrayW - 12, y: 12, width: xrayW, height: 22)
+
+            reflectionContainer.frame = CGRect(x: 0, y: posterSize.height + 6, width: posterSize.width, height: reflectionH)
+            reflectionImageView.frame = CGRect(x: 0, y: 0, width: posterSize.width, height: posterSize.height)
+            reflectionMaskLayer.frame = reflectionContainer.bounds
+            reflectionContainer.alpha = max(0.0, (focusWeight - 0.55) / 0.45)
+
+            let borderAlpha = 0.16 + focusWeight * 0.26
+            posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(borderAlpha).cgColor
+        }
+    }
+
+    var stageIdentifier: String { "imax_arc" }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+
+    var interactiveStateSummary: String {
+        let modeName = isSingleHeroMode ? "singleHero" : "fiveCardArc"
+        return String(
+            format: "weekly_trending|mode=%@|zoom=%.2f|xray=%@|idx=%d",
+            modeName,
+            zoomProgress,
+            cinemaXRayEnabled ? "true" : "false",
+            focusedIndex
+        )
+    }
+
+    private static let perspectiveDistance: CGFloat = 1100.0
+    private static let flankYawRadians: CGFloat = 22.0 * .pi / 180.0
+
+    private var videos: [CmsVideo] = []
+    private var cardViews: [ImaxPosterCardView] = []
+    private var projectedRects: [CGRect] = []
+    private var scrollOffset: CGFloat = 0.0
+    private var scrollVelocity: CGFloat = 0.0
+    private var targetSnapOffset: CGFloat?
+    private var focusedIndex: Int = 0
+    private var isPanning: Bool = false
+
+    private var isSingleHeroMode: Bool = false
+    private var zoomProgress: CGFloat = 0.0 // 0 = fiveCardArc, 1 = singleHero
+    private var targetZoomProgress: CGFloat?
+    private var pinchStartZoom: CGFloat = 0.0
+    private var cinemaXRayEnabled: Bool = false
+
+    private let carouselStage = UIView()
+    private let floorGlowLayer = CAGradientLayer()
+    private let captionStack = UIStackView()
     private let titleLabel = UILabel()
-    private let castRow = UIStackView()
-    private let castIcon = UIImageView()
-    private let castLabel = UILabel()
-    private let footerLabel = UILabel()
+    private let metaRow = UIStackView()
+    private let ratingPill = UILabel()
+    private let metaLabel = UILabel()
+    private let modeCaptionLabel = UILabel()
 
-    private var imageToken: PosterImageLoadToken?
-    private var currentVideoId: String?
-
-    var zoomSourceView: UIView { stageContainer }
+    private var panGesture: UIPanGestureRecognizer!
+    private var tapGesture: UITapGestureRecognizer!
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         setup()
-        addInteraction(UIPointerInteraction(delegate: self))
     }
 
     @available(*, unavailable)
@@ -2218,318 +575,3657 @@ private final class CuratedVarietyStageCell: UICollectionViewCell, CuratedZoomab
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        displayLink?.invalidate()
+    }
+
     private func setup() {
-        contentView.backgroundColor = .clear
+        backgroundColor = .clear
+        clipsToBounds = false
+        accessibilityIdentifier = "marco.curated.stage.imax_arc"
 
-        cardView.translatesAutoresizingMaskIntoConstraints = false
-        cardView.backgroundColor = MarcoColors.cardSurface
-        cardView.applyContinuousCorners(16)
-        cardView.layer.borderWidth = 1.0
-        cardView.layer.borderColor = UIColor(red: 0.75, green: 0.35, blue: 0.95, alpha: 0.36).cgColor
-        contentView.addSubview(cardView)
+        carouselStage.backgroundColor = .clear
+        carouselStage.clipsToBounds = false
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        carouselStage.layer.sublayerTransform = persp
+        addSubview(carouselStage)
 
-        stageContainer.translatesAutoresizingMaskIntoConstraints = false
-        stageContainer.backgroundColor = MarcoColors.posterPlaceholderBase
-        stageContainer.clipsToBounds = true
-        cardView.addSubview(stageContainer)
+        floorGlowLayer.type = .radial
+        floorGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        floorGlowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        floorGlowLayer.colors = [
+            UIColor.white.withAlphaComponent(0.12).cgColor,
+            UIColor.white.withAlphaComponent(0.03).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        floorGlowLayer.locations = [0.0, 0.52, 1.0]
+        carouselStage.layer.addSublayer(floorGlowLayer)
 
-        stageImageView.translatesAutoresizingMaskIntoConstraints = false
-        stageImageView.contentMode = .scaleAspectFill
-        stageImageView.clipsToBounds = true
-        stageContainer.addSubview(stageImageView)
+        captionStack.axis = .vertical
+        captionStack.alignment = .center
+        captionStack.spacing = 6
+        captionStack.isUserInteractionEnabled = false
+        addSubview(captionStack)
 
-        stageScrim.translatesAutoresizingMaskIntoConstraints = false
-        stageContainer.addSubview(stageScrim)
+        titleLabel.font = UIFont.systemFont(ofSize: 23, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowOpacity = 0.72
+        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 2)
+        titleLabel.layer.shadowRadius = 10
 
-        clusterBadge.translatesAutoresizingMaskIntoConstraints = false
-        clusterBadge.backgroundColor = UIColor(white: 0.08, alpha: 0.80)
-        clusterBadge.applyContinuousCorners(9)
-        clusterBadge.layer.borderWidth = 0.5
-        clusterBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        stageContainer.addSubview(clusterBadge)
+        metaRow.axis = .horizontal
+        metaRow.alignment = .center
+        metaRow.spacing = 8
 
-        clusterDot.translatesAutoresizingMaskIntoConstraints = false
-        clusterDot.backgroundColor = UIColor(red: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
-        clusterDot.layer.cornerRadius = 3.5
-        clusterDot.clipsToBounds = true
-        clusterBadge.addSubview(clusterDot)
+        ratingPill.font = MarcoTypography.monospacedDigits(size: 12, weight: .bold, textStyle: .caption1)
+        ratingPill.textColor = MarcoColors.ratingGold
+        ratingPill.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        ratingPill.layer.cornerRadius = 7
+        ratingPill.layer.cornerCurve = .continuous
+        ratingPill.clipsToBounds = true
 
-        clusterLabel.translatesAutoresizingMaskIntoConstraints = false
-        clusterLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-        clusterLabel.textColor = .white
-        clusterBadge.addSubview(clusterLabel)
+        metaLabel.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        metaLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        metaLabel.textAlignment = .center
+        metaLabel.numberOfLines = 1
+        metaLabel.lineBreakMode = .byTruncatingTail
 
-        scoreBadge.translatesAutoresizingMaskIntoConstraints = false
-        scoreBadge.backgroundColor = UIColor(white: 0.08, alpha: 0.80)
-        scoreBadge.applyContinuousCorners(8)
-        scoreBadge.layer.borderWidth = 0.5
-        scoreBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        stageContainer.addSubview(scoreBadge)
+        metaRow.addArrangedSubview(ratingPill)
+        metaRow.addArrangedSubview(metaLabel)
 
-        scoreLabel.translatesAutoresizingMaskIntoConstraints = false
-        scoreLabel.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .bold, textStyle: .caption2)
-        scoreLabel.textColor = UIColor(red: 1.0, green: 0.82, blue: 0.30, alpha: 1.0)
-        scoreBadge.addSubview(scoreLabel)
+        modeCaptionLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .medium, textStyle: .caption2)
+        modeCaptionLabel.textColor = UIColor.white.withAlphaComponent(0.48)
+        modeCaptionLabel.textAlignment = .center
 
-        infoStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.axis = .vertical
-        infoStack.alignment = .fill
-        infoStack.spacing = 4
-        cardView.addSubview(infoStack)
+        captionStack.addArrangedSubview(titleLabel)
+        captionStack.addArrangedSubview(metaRow)
+        captionStack.addArrangedSubview(modeCaptionLabel)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 15, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
+        panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.maximumNumberOfTouches = 1
+        panGesture.delegate = self
+        addGestureRecognizer(panGesture)
+
+        tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tapGesture.delegate = self
+        addGestureRecognizer(tapGesture)
+    }
+
+    func updateVideos(_ videos: [CmsVideo]) {
+        self.videos = videos
+        for v in cardViews {
+            v.removeFromSuperview()
+        }
+        cardViews.removeAll()
+        projectedRects = Array(repeating: .zero, count: videos.count)
+
+        for (idx, video) in videos.enumerated() {
+            let card = ImaxPosterCardView()
+            card.configure(video: video, rank: idx + 1, xrayEnabled: cinemaXRayEnabled) { [weak self] img, isReal in
+                guard let self = self, idx == self.focusedIndex, idx < self.videos.count else { return }
+                self.onFocusedVideoChanged?(self.videos[idx], img, isReal)
+            }
+            carouselStage.addSubview(card)
+            cardViews.append(card)
+        }
+
+        let startIdx = min(focusedIndex, max(0, videos.count - 1))
+        focusedIndex = startIdx
+        scrollOffset = CGFloat(startIdx)
+        targetSnapOffset = nil
+        scrollVelocity = 0
+        updateCaption()
+        notifyFocusedVideo()
+        setNeedsLayout()
+        layoutCards()
+    }
+
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchStartZoom = zoomProgress
+            targetZoomProgress = nil
+        case .changed:
+            let delta = CGFloat(log2(Double(max(gesture.scale, 0.25)))) * 0.95
+            zoomProgress = min(max(pinchStartZoom + delta, 0.0), 1.0)
+            isSingleHeroMode = zoomProgress >= 0.5
+            updateCaption()
+            layoutCards()
+        case .ended, .cancelled, .failed:
+            let target: CGFloat = zoomProgress >= 0.48 ? 1.0 : 0.0
+            let changed = (target >= 0.5) != isSingleHeroMode
+            isSingleHeroMode = target >= 0.5
+            if changed { MarcoHaptics.selection() }
+            targetZoomProgress = target
+            ensureDisplayLink()
+            updateCaption()
+        default:
+            break
+        }
+    }
+
+    func applyPinchForTesting(scale: CGFloat) {
+        if scale > 1.15 {
+            isSingleHeroMode = true
+            zoomProgress = 1.0
+        } else if scale < 0.85 {
+            isSingleHeroMode = false
+            zoomProgress = 0.0
+        } else {
+            isSingleHeroMode.toggle()
+            zoomProgress = isSingleHeroMode ? 1.0 : 0.0
+        }
+        targetZoomProgress = nil
+        updateCaption()
+        layoutCards()
+    }
+
+    func triggerCreativeGestureForTesting() {
+        cinemaXRayEnabled.toggle()
+        MarcoHaptics.medium()
+        for card in cardViews {
+            card.setXRayEnabled(cinemaXRayEnabled)
+        }
+        updateCaption()
+    }
+
+    func pauseAnimations() {
+        displayLink?.isPaused = true
+        lastTimestamp = 0
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        let isCompactV = b.height < 360
+        let captionH: CGFloat = isCompactV ? 66 : 92
+        carouselStage.frame = CGRect(x: 0, y: 0, width: b.width, height: max(b.height - captionH, 120))
+
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        carouselStage.layer.sublayerTransform = persp
+
+        captionStack.frame = CGRect(
+            x: 20,
+            y: carouselStage.frame.maxY + (isCompactV ? 2 : 6),
+            width: max(b.width - 40, 120),
+            height: captionH - 6
+        )
+        titleLabel.font = UIFont.systemFont(ofSize: b.width >= 700 ? 26 : (isCompactV ? 18 : 22), weight: .bold)
+
+        layoutCards()
+    }
+
+    private func cardPosterSize(in stageBounds: CGRect) -> CGSize {
+        let isCompactV = stageBounds.height < 260
+        let maxH = max(stageBounds.height * (isCompactV ? 0.82 : 0.74), 116)
+        let idealW: CGFloat = stageBounds.width >= 700
+            ? min(stageBounds.width * 0.28, 250)
+            : min(stageBounds.width * 0.56, 224)
+        let unclampedH = round(idealW * 1.46)
+        let h = min(unclampedH, maxH)
+        let w = (h < unclampedH) ? round(h / 1.46) : idealW
+        return CGSize(width: max(w, 86), height: max(h, 116))
+    }
+
+    private func layoutCards() {
+        let stageBounds = carouselStage.bounds
+        guard stageBounds.width > 1, stageBounds.height > 1, !cardViews.isEmpty else { return }
+
+        let baseSize = cardPosterSize(in: stageBounds)
+        let centerX = stageBounds.midX
+        let centerY = stageBounds.midY - (stageBounds.height > 300 ? 12.0 : 4.0)
+        let zMode = min(max(zoomProgress, 0.0), 1.0)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        let glowW = baseSize.width * (1.35 + 0.18 * zMode)
+        floorGlowLayer.frame = CGRect(
+            x: centerX - glowW * 0.5,
+            y: centerY + baseSize.height * 0.44,
+            width: glowW,
+            height: 44
+        )
+
+        if projectedRects.count != cardViews.count {
+            projectedRects = Array(repeating: .zero, count: cardViews.count)
+        }
+
+        for (idx, card) in cardViews.enumerated() {
+            let rel = CGFloat(idx) - scrollOffset
+            let absRel = abs(rel)
+
+            if absRel > 2.65 {
+                card.isHidden = true
+                projectedRects[idx] = .zero
+                continue
+            }
+            card.isHidden = false
+
+            let focusWeight = exp(-(rel * rel) / 0.34)
+            let clampedRel = min(max(rel, -2.5), 2.5)
+            let sign: CGFloat = clampedRel >= 0 ? 1.0 : -1.0
+
+            // Orderly 5-card IMAX arc spacing: +/-1 at 0.84 scale, +/-2 at 0.70 scale, curving inward at +/-22 deg
+            let baseSpreadX: CGFloat = baseSize.width * (0.76 + 0.42 * zMode)
+            let xOffset: CGFloat
+            if absRel <= 1.0 {
+                xOffset = clampedRel * baseSpreadX
+            } else {
+                let extra = absRel - 1.0
+                xOffset = sign * (baseSpreadX + extra * baseSize.width * (0.64 + 0.30 * zMode))
+            }
+
+            let arcScale: CGFloat
+            if absRel <= 1.0 {
+                arcScale = 1.0 - absRel * 0.16
+            } else {
+                arcScale = max(0.62, 0.84 - (absRel - 1.0) * 0.14)
+            }
+            let heroBoost: CGFloat = focusWeight * (0.12 * zMode)
+            let finalScale = arcScale + heroBoost
+
+            // Center card stays strictly 0 deg upright; flanking cards curve inward cleanly at +/-22 deg
+            let yawRamp = min(absRel, 1.0)
+            let smoothYawRamp = yawRamp * yawRamp * (3.0 - 2.0 * yawRamp)
+            let yaw = -sign * Self.flankYawRadians * smoothYawRamp
+
+            let posZ = focusWeight * 52.0 - absRel * (64.0 + 36.0 * zMode)
+            let yOffset = absRel * absRel * 5.0
+
+            card.layer.transform = CATransform3DIdentity
+            card.layoutCard(posterSize: baseSize, focusWeight: focusWeight)
+            card.center = CGPoint(x: centerX, y: centerY)
+
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, xOffset, yOffset, posZ)
+            t = CATransform3DRotate(t, yaw, 0, 1, 0)
+            t = CATransform3DScale(t, finalScale, finalScale, 1.0)
+            card.layer.transform = t
+            card.layer.zPosition = posZ + 120.0
+
+            let baseAlpha = max(0.0, 1.0 - max(0.0, absRel - 1.65) * 0.65)
+            let flankDimInHero = 1.0 - (1.0 - focusWeight) * (0.82 * zMode)
+            card.alpha = min(max(baseAlpha * flankDimInHero, 0.08), 1.0)
+
+            let persp = Self.perspectiveDistance / max(Self.perspectiveDistance - posZ, 180.0)
+            let projW = baseSize.width * finalScale * persp
+            let projH = baseSize.height * finalScale * persp
+            let projX = centerX + xOffset * persp
+            let projY = centerY + yOffset * persp
+            projectedRects[idx] = CGRect(x: projX - projW * 0.5, y: projY - projH * 0.5, width: projW, height: projH)
+        }
+
+        CATransaction.commit()
+    }
+
+    private func updateCaption() {
+        guard !videos.isEmpty else {
+            titleLabel.text = "院线热映"
+            ratingPill.isHidden = true
+            metaLabel.text = "正在加载精彩影单…"
+            modeCaptionLabel.text = ""
+            return
+        }
+        let idx = min(max(focusedIndex, 0), videos.count - 1)
+        let video = videos[idx]
+        titleLabel.text = video.title
+
+        if let rating = CuratedStageCopyHelper.ratingText(for: video) {
+            ratingPill.text = "  \(rating)  "
+            ratingPill.isHidden = false
+        } else {
+            ratingPill.isHidden = true
+        }
+        metaLabel.text = CuratedStageCopyHelper.conciseMeta(for: video)
+
+        let modeTitle = isSingleHeroMode ? "单张巨幕" : "五卡弧形全景"
+        let xrayTag = cinemaXRayEnabled ? " · 聚光灯开" : ""
+        modeCaptionLabel.text = "\(idx + 1) / \(videos.count) · \(modeTitle)\(xrayTag)"
+    }
+
+    private func notifyFocusedVideo() {
+        guard focusedIndex >= 0 && focusedIndex < videos.count else { return }
+        let video = videos[focusedIndex]
+        let card = focusedIndex < cardViews.count ? cardViews[focusedIndex] : nil
+        onFocusedVideoChanged?(video, card?.loadedImage, card?.loadedImageIsReal ?? false)
+    }
+
+    // MARK: - Gestures & 120Hz Physics
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGesture {
+            let startX = gestureRecognizer.location(in: self).x
+            if startX < 28.0 { return false }
+            let vel = panGesture.velocity(in: self)
+            return abs(vel.x) >= abs(vel.y) * 0.6
+        }
+        return true
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard !videos.isEmpty else { return }
+        let maxIdx = CGFloat(max(0, videos.count - 1))
+        let unitW = max(cardPosterSize(in: carouselStage.bounds).width * 0.78, 120.0)
+
+        switch gesture.state {
+        case .began:
+            isPanning = true
+            scrollVelocity = 0
+            targetSnapOffset = nil
+            pauseAnimations()
+        case .changed:
+            let tx = gesture.translation(in: self).x
+            gesture.setTranslation(.zero, in: self)
+            var next = scrollOffset - tx / unitW
+            if next < 0 {
+                next *= 0.35
+            } else if next > maxIdx {
+                next = maxIdx + (next - maxIdx) * 0.35
+            }
+            scrollOffset = next
+            syncFocusedIndex(haptic: true)
+            layoutCards()
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            let velX = gesture.velocity(in: self).x
+            let rawVel = -velX / unitW
+            scrollVelocity = min(max(rawVel, -10.0), 10.0)
+            if abs(scrollVelocity) < 0.45 {
+                scrollVelocity = 0
+                targetSnapOffset = min(max(round(scrollOffset), 0), maxIdx)
+            }
+            ensureDisplayLink()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard !videos.isEmpty else { return }
+        let pt = gesture.location(in: carouselStage)
+
+        var bestIdx: Int?
+        var highestZ: CGFloat = -CGFloat.greatestFiniteMagnitude
+        for idx in 0..<min(projectedRects.count, cardViews.count) {
+            guard !cardViews[idx].isHidden else { continue }
+            if projectedRects[idx].insetBy(dx: -8, dy: -8).contains(pt) {
+                let z = cardViews[idx].layer.zPosition
+                if z > highestZ {
+                    highestZ = z
+                    bestIdx = idx
+                }
+            }
+        }
+
+        guard let hitIdx = bestIdx else { return }
+        MarcoHaptics.selection()
+        if hitIdx == focusedIndex {
+            onSelectVideo?(videos[hitIdx], cardViews[hitIdx].posterImageView)
+        } else {
+            scrollVelocity = 0
+            targetSnapOffset = CGFloat(hitIdx)
+            ensureDisplayLink()
+        }
+    }
+
+    private func syncFocusedIndex(haptic: Bool) {
+        guard !videos.isEmpty else { return }
+        let nearest = min(max(Int(round(scrollOffset)), 0), videos.count - 1)
+        guard nearest != focusedIndex else { return }
+        focusedIndex = nearest
+        if haptic { MarcoHaptics.selection() }
+        updateCaption()
+        notifyFocusedVideo()
+    }
+
+    private func ensureDisplayLink() {
+        if displayLink == nil {
+            let proxy = SpatialStageDisplayLinkProxy { [weak self] link in
+                self?.stepDisplayLink(link)
+            }
+            let link = CADisplayLink(target: proxy, selector: #selector(SpatialStageDisplayLinkProxy.tick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        lastTimestamp = 0
+        displayLink?.isPaused = false
+    }
+
+    private func stepDisplayLink(_ link: CADisplayLink) {
+        guard !videos.isEmpty else {
+            pauseAnimations()
+            return
+        }
+        let dt: CGFloat = lastTimestamp > 0
+            ? CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
+            : (1.0 / 120.0)
+        lastTimestamp = link.timestamp
+        let maxIdx = CGFloat(max(0, videos.count - 1))
+
+        if !isPanning {
+            if let snap = targetSnapOffset {
+                let diff = snap - scrollOffset
+                if abs(diff) < 0.002 {
+                    scrollOffset = snap
+                    targetSnapOffset = nil
+                    scrollVelocity = 0
+                } else {
+                    scrollOffset += diff * (1.0 - exp(-13.0 * dt))
+                }
+            } else {
+                scrollOffset += scrollVelocity * dt
+                scrollVelocity *= pow(0.05, dt)
+                if scrollOffset < 0 {
+                    scrollOffset += (0 - scrollOffset) * (1.0 - exp(-16.0 * dt))
+                    scrollVelocity *= 0.6
+                } else if scrollOffset > maxIdx {
+                    scrollOffset += (maxIdx - scrollOffset) * (1.0 - exp(-16.0 * dt))
+                    scrollVelocity *= 0.6
+                }
+                if abs(scrollVelocity) < 0.35 {
+                    scrollVelocity = 0
+                    targetSnapOffset = min(max(round(scrollOffset), 0), maxIdx)
+                }
+            }
+        }
+
+        if let targetZ = targetZoomProgress {
+            let diffZ = targetZ - zoomProgress
+            if abs(diffZ) < 0.003 {
+                zoomProgress = targetZ
+                targetZoomProgress = nil
+            } else {
+                zoomProgress += diffZ * (1.0 - exp(-12.0 * dt))
+            }
+        }
+
+        syncFocusedIndex(haptic: true)
+        layoutCards()
+
+        if !isPanning && targetSnapOffset == nil && abs(scrollVelocity) < 0.005 && targetZoomProgress == nil {
+            pauseAnimations()
+        }
+    }
+}
+
+// MARK: - Stage 2: cn_hot (华语强档) — CuratedHardcoverDeckStageView (精装画册层叠翻页台)
+
+private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate {
+    private final class HardcoverPlateView: UIView {
+        let posterImageView = UIImageView()
+        private let spineSheenLayer = CAGradientLayer()
+        private let pageEdgeLayer = CALayer()
+        private let foldShadowLayer = CAGradientLayer()
+        private let updateBadge = UILabel()
+
+        var loadToken: PosterImageLoadToken?
+        var loadedImage: UIImage?
+        var loadedImageIsReal: Bool = false
+        var videoId: String = ""
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            loadToken?.cancel()
+        }
+
+        private func setup() {
+            backgroundColor = .clear
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.56
+            layer.shadowRadius = 16
+            layer.shadowOffset = CGSize(width: 4, height: 10)
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 14
+            posterImageView.layer.cornerCurve = .continuous
+            posterImageView.layer.borderWidth = 0.75
+            posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+            addSubview(posterImageView)
+
+            // Tactile hardcover book-spine specular ridge along left edge
+            spineSheenLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+            spineSheenLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            spineSheenLayer.colors = [
+                UIColor.black.withAlphaComponent(0.36).cgColor,
+                UIColor.white.withAlphaComponent(0.22).cgColor,
+                UIColor.black.withAlphaComponent(0.14).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            spineSheenLayer.locations = [0.0, 0.28, 0.55, 1.0]
+            posterImageView.layer.addSublayer(spineSheenLayer)
+
+            // Crisp right-edge ivory book-pages trim
+            pageEdgeLayer.backgroundColor = UIColor(red: 0.94, green: 0.92, blue: 0.87, alpha: 0.42).cgColor
+            posterImageView.layer.addSublayer(pageEdgeLayer)
+
+            foldShadowLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+            foldShadowLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            foldShadowLayer.colors = [
+                UIColor.black.withAlphaComponent(0.55).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            foldShadowLayer.opacity = 0.0
+            posterImageView.layer.addSublayer(foldShadowLayer)
+
+            updateBadge.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
+            updateBadge.textColor = .white
+            updateBadge.backgroundColor = UIColor(red: 0.92, green: 0.30, blue: 0.20, alpha: 0.94)
+            updateBadge.textAlignment = .center
+            updateBadge.layer.cornerRadius = 8
+            updateBadge.layer.cornerCurve = .continuous
+            updateBadge.clipsToBounds = true
+            posterImageView.addSubview(updateBadge)
+        }
+
+        func configure(video: CmsVideo, showBadge: Bool, onReady: @escaping (UIImage, Bool) -> Void) {
+            loadToken?.cancel()
+            videoId = video.id
+            loadedImageIsReal = false
+            let badgeText = video.remarks.isEmpty ? "热播中" : video.remarks
+            updateBadge.text = "  \(badgeText)  "
+            updateBadge.isHidden = !showBadge
+
+            loadToken = CuratedStageCopyHelper.loadPoster(
+                for: video,
+                into: posterImageView,
+                maxDimension: 1080
+            ) { [weak self] img, isReal in
+                guard let self = self, self.videoId == video.id else { return }
+                self.loadedImage = img
+                self.loadedImageIsReal = isReal
+                onReady(img, isReal)
+            }
+        }
+
+        func applyBounds(_ size: CGSize, foldDarkness: Float = 0.0) {
+            bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+            posterImageView.frame = bounds
+            spineSheenLayer.frame = CGRect(x: 0, y: 0, width: 16, height: size.height)
+            pageEdgeLayer.frame = CGRect(x: size.width - 2.0, y: 4, width: 2.0, height: max(size.height - 8, 4))
+            foldShadowLayer.frame = bounds
+            foldShadowLayer.opacity = min(max(foldDarkness, 0.0), 0.72)
+
+            let badgeFit = updateBadge.sizeThatFits(CGSize(width: size.width - 20, height: 22))
+            updateBadge.frame = CGRect(
+                x: 10,
+                y: 10,
+                width: min(max(badgeFit.width + 6, 48), size.width - 20),
+                height: 22
+            )
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 14).cgPath
+        }
+    }
+
+    var stageIdentifier: String { "hardcover_deck" }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+
+    var interactiveStateSummary: String {
+        let sortName = sortByRating ? "rating" : "heat"
+        return String(format: "cn_hot|spread=%.2f|sort=%@|idx=%d", stackSpread, sortName, focusedIndex)
+    }
+
+    private static let perspectiveDistance: CGFloat = 1050.0
+
+    private var rawVideos: [CmsVideo] = []
+    private var orderedVideos: [CmsVideo] = []
+    private var focusedIndex: Int = 0
+
+    // Continuous page-turn progress in -1...1 (+progress turns current page left to next; -progress brings previous page back)
+    private var turnProgress: CGFloat = 0.0
+    private var targetTurnProgress: CGFloat?
+    private var pendingIndexDelta: Int = 0
+    private var isPanning: Bool = false
+
+    private var stackSpread: CGFloat = 0.38 // 0.0 tight stack -> 1.0 wide fanned stack
+    private var pinchStartSpread: CGFloat = 0.38
+    private var sortByRating: Bool = false
+
+    private let bookStage = UIView()
+    private let activePlate = HardcoverPlateView()
+    private let incomingPrevPlate = HardcoverPlateView()
+    private var cascadePlates: [HardcoverPlateView] = []
+    private var cascadeHitRects: [CGRect] = []
+    private var activeHitRect: CGRect = .zero
+
+    private let infoContainer = UIStackView()
+    private let rankAndSortRow = UIStackView()
+    private let rankPill = UILabel()
+    private let sortPill = UILabel()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let castLabel = UILabel()
+    private let introLabel = UILabel()
+
+    private var panGesture: UIPanGestureRecognizer!
+    private var tapGesture: UITapGestureRecognizer!
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        clipsToBounds = false
+        accessibilityIdentifier = "marco.curated.stage.hardcover_deck"
+
+        bookStage.backgroundColor = .clear
+        bookStage.clipsToBounds = false
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        bookStage.layer.sublayerTransform = persp
+        addSubview(bookStage)
+
+        for _ in 0..<4 {
+            let plate = HardcoverPlateView()
+            bookStage.addSubview(plate)
+            cascadePlates.append(plate)
+        }
+        cascadeHitRects = Array(repeating: .zero, count: 4)
+
+        bookStage.addSubview(activePlate)
+        incomingPrevPlate.isHidden = true
+        bookStage.addSubview(incomingPrevPlate)
+
+        infoContainer.axis = .vertical
+        infoContainer.alignment = .leading
+        infoContainer.spacing = 6
+        infoContainer.isUserInteractionEnabled = false
+        addSubview(infoContainer)
+
+        rankAndSortRow.axis = .horizontal
+        rankAndSortRow.alignment = .center
+        rankAndSortRow.spacing = 8
+
+        rankPill.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .heavy, textStyle: .caption2)
+        rankPill.textColor = .white
+        rankPill.backgroundColor = UIColor(red: 1.0, green: 0.37, blue: 0.23, alpha: 0.90)
+        rankPill.layer.cornerRadius = 7
+        rankPill.layer.cornerCurve = .continuous
+        rankPill.clipsToBounds = true
+
+        sortPill.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        sortPill.textColor = UIColor.white.withAlphaComponent(0.84)
+        sortPill.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        sortPill.layer.cornerRadius = 7
+        sortPill.layer.cornerCurve = .continuous
+        sortPill.clipsToBounds = true
+
+        rankAndSortRow.addArrangedSubview(rankPill)
+        rankAndSortRow.addArrangedSubview(sortPill)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textColor = .white
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
 
-        castRow.translatesAutoresizingMaskIntoConstraints = false
-        castRow.axis = .horizontal
-        castRow.alignment = .center
-        castRow.spacing = 5
+        metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold, textStyle: .footnote)
+        metaLabel.textColor = MarcoColors.ratingGold
+        metaLabel.numberOfLines = 1
 
-        castIcon.translatesAutoresizingMaskIntoConstraints = false
-        castIcon.image = MarcoSymbols.image("person.2.fill", pointSize: 11.5, weight: .semibold)?
-            .withRenderingMode(.alwaysTemplate)
-        castIcon.tintColor = UIColor(red: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
-        castIcon.contentMode = .scaleAspectFit
-
-        castLabel.translatesAutoresizingMaskIntoConstraints = false
-        castLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
-        castLabel.textColor = MarcoColors.secondaryText
+        castLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        castLabel.textColor = UIColor.white.withAlphaComponent(0.82)
         castLabel.numberOfLines = 1
         castLabel.lineBreakMode = .byTruncatingTail
 
-        castRow.addArrangedSubview(castIcon)
-        castRow.addArrangedSubview(castLabel)
+        introLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        introLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        introLabel.numberOfLines = 2
+        introLabel.lineBreakMode = .byTruncatingTail
 
-        footerLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerLabel.font = MarcoTypography.caption
-        footerLabel.textColor = MarcoColors.tertiaryText
-        footerLabel.numberOfLines = 1
-        footerLabel.lineBreakMode = .byTruncatingTail
+        infoContainer.addArrangedSubview(rankAndSortRow)
+        infoContainer.addArrangedSubview(titleLabel)
+        infoContainer.addArrangedSubview(metaLabel)
+        infoContainer.addArrangedSubview(castLabel)
+        infoContainer.addArrangedSubview(introLabel)
 
-        infoStack.addArrangedSubview(titleLabel)
-        infoStack.addArrangedSubview(castRow)
-        infoStack.addArrangedSubview(footerLabel)
+        panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.maximumNumberOfTouches = 1
+        panGesture.delegate = self
+        addGestureRecognizer(panGesture)
 
-        let aspect = stageContainer.heightAnchor.constraint(equalTo: stageContainer.widthAnchor, multiplier: 9.0 / 16.0)
-        aspect.priority = UILayoutPriority(999)
-
-        NSLayoutConstraint.activate([
-            cardView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            cardView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            stageContainer.topAnchor.constraint(equalTo: cardView.topAnchor),
-            stageContainer.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-            stageContainer.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            aspect,
-
-            stageImageView.topAnchor.constraint(equalTo: stageContainer.topAnchor),
-            stageImageView.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
-            stageImageView.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
-            stageImageView.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
-
-            stageScrim.topAnchor.constraint(equalTo: stageContainer.topAnchor),
-            stageScrim.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor),
-            stageScrim.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor),
-            stageScrim.bottomAnchor.constraint(equalTo: stageContainer.bottomAnchor),
-
-            clusterBadge.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: 8),
-            clusterBadge.leadingAnchor.constraint(equalTo: stageContainer.leadingAnchor, constant: 8),
-            clusterBadge.heightAnchor.constraint(equalToConstant: 20),
-
-            clusterDot.leadingAnchor.constraint(equalTo: clusterBadge.leadingAnchor, constant: 7),
-            clusterDot.centerYAnchor.constraint(equalTo: clusterBadge.centerYAnchor),
-            clusterDot.widthAnchor.constraint(equalToConstant: 6.5),
-            clusterDot.heightAnchor.constraint(equalToConstant: 6.5),
-
-            clusterLabel.leadingAnchor.constraint(equalTo: clusterDot.trailingAnchor, constant: 4),
-            clusterLabel.trailingAnchor.constraint(equalTo: clusterBadge.trailingAnchor, constant: -8),
-            clusterLabel.centerYAnchor.constraint(equalTo: clusterBadge.centerYAnchor),
-
-            scoreBadge.topAnchor.constraint(equalTo: stageContainer.topAnchor, constant: 8),
-            scoreBadge.trailingAnchor.constraint(equalTo: stageContainer.trailingAnchor, constant: -8),
-            scoreBadge.heightAnchor.constraint(equalToConstant: 20),
-
-            scoreLabel.leadingAnchor.constraint(equalTo: scoreBadge.leadingAnchor, constant: 7),
-            scoreLabel.trailingAnchor.constraint(equalTo: scoreBadge.trailingAnchor, constant: -7),
-            scoreLabel.centerYAnchor.constraint(equalTo: scoreBadge.centerYAnchor),
-
-            castIcon.widthAnchor.constraint(equalToConstant: 14),
-            castIcon.heightAnchor.constraint(equalToConstant: 13),
-
-            infoStack.topAnchor.constraint(equalTo: stageContainer.bottomAnchor, constant: 8),
-            infoStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
-            infoStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
-            infoStack.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -8),
-        ])
+        tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tapGesture.delegate = self
+        addGestureRecognizer(tapGesture)
     }
 
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = nil
-        stageImageView.image = nil
+    func updateVideos(_ videos: [CmsVideo]) {
+        rawVideos = videos
+        rebuildOrdering(resetFocus: false)
     }
 
-    func configure(video: CmsVideo, columns: Int, cornerRadius: CGFloat) {
-        imageToken?.cancel()
-        imageToken = nil
-        currentVideoId = video.id
-
-        let cluster = VarietyGenreCluster.classify(video)
-        let neonColor = cluster.neonAccentColor
-
-        cardView.layer.borderColor = neonColor.withAlphaComponent(0.46).cgColor
-        clusterDot.backgroundColor = neonColor
-        castIcon.tintColor = neonColor
-        clusterLabel.text = video.remarks.isEmpty ? cluster.badgeLabel : video.remarks
-
-        if let score = video.doubanScore, score > 0 {
-            scoreLabel.text = String(format: "★ %.1f", score)
-            scoreBadge.isHidden = false
-        } else {
-            scoreBadge.isHidden = true
+    private func rebuildOrdering(resetFocus: Bool) {
+        orderedVideos = sortByRating
+            ? rawVideos.sorted { ($0.doubanScore ?? 0.0) > ($1.doubanScore ?? 0.0) }
+            : rawVideos
+        if resetFocus || focusedIndex >= orderedVideos.count {
+            focusedIndex = 0
         }
+        turnProgress = 0
+        targetTurnProgress = nil
+        pendingIndexDelta = 0
+        bindVisiblePlates()
+        layoutBookStage()
+    }
 
-        titleLabel.text = video.title
-        castLabel.text = video.actor.isEmpty ? "人气常驻嘉宾阵容" : "嘉宾：\(video.actor)"
-        let footerParts = [video.year, video.area, cluster.badgeLabel].filter { !$0.isEmpty }
-        footerLabel.text = footerParts.joined(separator: " · ")
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchStartSpread = stackSpread
+        case .changed:
+            let delta = CGFloat(log2(Double(max(gesture.scale, 0.25)))) * 0.72
+            let next = min(max(pinchStartSpread + delta, 0.0), 1.0)
+            if (next <= 0.01 && stackSpread > 0.01) || (next >= 0.99 && stackSpread < 0.99) {
+                MarcoHaptics.light()
+            }
+            stackSpread = next
+            layoutBookStage()
+        default:
+            break
+        }
+    }
 
-        applyLightboxColumns(columns, cornerRadius: cornerRadius)
+    func applyPinchForTesting(scale: CGFloat) {
+        let delta = CGFloat(log2(Double(max(scale, 0.25)))) * 0.72
+        stackSpread = min(max(stackSpread + delta, 0.0), 1.0)
+        layoutBookStage()
+    }
 
-        let artworkUrl = CuratedDiscoveryService.backdropFor(video)
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year
-        ) {
-            stageImageView.image = cached
+    func triggerCreativeGestureForTesting() {
+        sortByRating.toggle()
+        MarcoHaptics.medium()
+        rebuildOrdering(resetFocus: false)
+    }
+
+    func pauseAnimations() {
+        displayLink?.isPaused = true
+        lastTimestamp = 0
+    }
+
+    private func bindVisiblePlates() {
+        guard !orderedVideos.isEmpty else {
+            activePlate.isHidden = true
+            incomingPrevPlate.isHidden = true
+            cascadePlates.forEach { $0.isHidden = true }
+            titleLabel.text = "华语强档"
+            metaLabel.text = "正在加载精装画册…"
+            castLabel.isHidden = true
+            introLabel.isHidden = true
             return
         }
 
-        stageImageView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: video.title,
-            subtitle: video.remarks,
-            seed: video.id,
-            aspectRatio: 16.0 / 9.0,
-            includeText: false
+        let idx = min(max(focusedIndex, 0), orderedVideos.count - 1)
+        let current = orderedVideos[idx]
+
+        activePlate.isHidden = false
+        activePlate.configure(video: current, showBadge: true) { [weak self] img, isReal in
+            guard let self = self, idx == self.focusedIndex, idx < self.orderedVideos.count else { return }
+            self.onFocusedVideoChanged?(self.orderedVideos[idx], img, isReal)
+        }
+
+        if idx > 0 {
+            incomingPrevPlate.configure(video: orderedVideos[idx - 1], showBadge: true) { _, _ in }
+        }
+
+        for slot in 0..<cascadePlates.count {
+            let targetIdx = idx + 1 + slot
+            if targetIdx < orderedVideos.count {
+                cascadePlates[slot].isHidden = false
+                cascadePlates[slot].configure(video: orderedVideos[targetIdx], showBadge: slot == 0) { _, _ in }
+            } else {
+                cascadePlates[slot].isHidden = true
+            }
+        }
+
+        rankPill.text = "  #\(idx + 1) / \(orderedVideos.count)  "
+        sortPill.text = sortByRating ? "  口碑排序  " : "  热度排序  "
+        titleLabel.text = current.title
+
+        var metaParts: [String] = []
+        if let score = CuratedStageCopyHelper.ratingText(for: current) { metaParts.append(score) }
+        if !current.year.isEmpty { metaParts.append(current.year) }
+        if !current.area.isEmpty { metaParts.append(current.area) }
+        if !current.remarks.isEmpty && !current.remarks.hasPrefix("豆瓣") { metaParts.append(current.remarks) }
+        metaLabel.text = metaParts.isEmpty ? "华语热播精选" : metaParts.joined(separator: " · ")
+
+        if !current.actor.isEmpty {
+            castLabel.text = "主演：\(current.actor)"
+            castLabel.isHidden = false
+        } else if !current.director.isEmpty {
+            castLabel.text = "导演：\(current.director)"
+            castLabel.isHidden = false
+        } else {
+            castLabel.isHidden = true
+        }
+        introLabel.text = CuratedStageCopyHelper.conciseSynopsis(for: current)
+        introLabel.isHidden = false
+
+        onFocusedVideoChanged?(current, activePlate.loadedImage, activePlate.loadedImageIsReal)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        let isCompactV = b.height < 360
+        let infoH: CGFloat = isCompactV ? 98 : 136
+        let stageH = max(b.height - infoH - 12, 140)
+        bookStage.frame = CGRect(x: 0, y: 0, width: b.width, height: stageH)
+
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        bookStage.layer.sublayerTransform = persp
+
+        let infoPadX: CGFloat = b.width >= 700 ? 48 : 22
+        let infoW = min(max(b.width - infoPadX * 2, 160), 620)
+        infoContainer.frame = CGRect(
+            x: b.width >= 700 ? (b.width - infoW) * 0.5 : infoPadX,
+            y: bookStage.frame.maxY + 6,
+            width: infoW,
+            height: infoH
         )
+        introLabel.numberOfLines = isCompactV ? 1 : 2
 
-        let expectedId = video.id
-        imageToken = PosterImageLoader.shared.loadImage(
-            urlString: artworkUrl,
-            isPrivate: false,
-            title: video.title,
-            year: video.year,
-            preferHighRes: false,
-            maxPixelDimension: 1080
-        ) { [weak self] img in
-            guard let self = self, self.currentVideoId == expectedId, let img = img else { return }
-            self.stageImageView.image = img
-        }
+        layoutBookStage()
     }
 
-    func applyLightboxColumns(_ columns: Int, cornerRadius: CGFloat) {
-        cardView.applyContinuousCorners(cornerRadius)
-        switch columns {
-        case 1:
-            titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-            clusterBadge.isHidden = false
-            castRow.isHidden = false
-            footerLabel.isHidden = false
-        case 3:
-            titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
-            clusterBadge.isHidden = true
-            castRow.isHidden = true
-            footerLabel.isHidden = true
+    private func layoutBookStage() {
+        let sb = bookStage.bounds
+        guard sb.width > 1, sb.height > 1, !orderedVideos.isEmpty else { return }
+
+        let isWide = sb.width >= 600
+        let maxH = max(sb.height * 0.88, 130)
+        let idealW = isWide ? min(sb.width * 0.28, 224) : min(sb.width * 0.45, 186)
+        let unclampedH = round(idealW * 1.48)
+        let cardH = min(unclampedH, maxH)
+        let cardW = (cardH < unclampedH) ? round(cardH / 1.48) : idealW
+        let cardSize = CGSize(width: max(cardW, 92), height: max(cardH, 130))
+
+        // Left active hardcover anchor + orderly right-side depth-stacked cascade of next 4 posters
+        let spreadFactor = min(max(stackSpread, 0.0), 1.0)
+        let cascadeStepX = cardSize.width * (0.20 + spreadFactor * 0.22)
+        let totalCascadeSpan = cascadeStepX * CGFloat(min(4, max(0, orderedVideos.count - 1 - focusedIndex)))
+        let totalGroupW = cardSize.width + totalCascadeSpan + 24.0
+        let startLeftX = max(18.0, (sb.width - totalGroupW) * 0.5)
+        let activeCenterX = startLeftX + cardSize.width * 0.5
+        let centerY = sb.midY
+
+        let turn = min(max(turnProgress, -1.0), 1.0)
+        let forwardTurn = max(0.0, turn)
+        let backwardTurn = max(0.0, -turn)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        // 1. Orderly right-side cascade (next 4 upcoming dramas)
+        for (slot, plate) in cascadePlates.enumerated() {
+            guard !plate.isHidden else {
+                cascadeHitRects[slot] = .zero
+                continue
+            }
+            // As active page turns forward, slot 0 smoothly glides forward into the active left position!
+            let effectiveSlot = max(0.0, CGFloat(slot + 1) - forwardTurn)
+            let offsetX = effectiveSlot * cascadeStepX + (effectiveSlot > 0 ? 18.0 * (1.0 - max(0, 1.0 - effectiveSlot)) : 0)
+            let scale = max(0.64, 1.0 - effectiveSlot * 0.085)
+            let posZ = -effectiveSlot * 28.0
+            let yaw = -0.14 * min(effectiveSlot, 1.0)
+
+            plate.layer.transform = CATransform3DIdentity
+            plate.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            plate.applyBounds(cardSize, foldDarkness: Float(min(effectiveSlot * 0.14, 0.42)))
+            plate.center = CGPoint(x: activeCenterX + offsetX, y: centerY)
+
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, 0, 0, posZ)
+            t = CATransform3DRotate(t, yaw, 0, 1, 0)
+            t = CATransform3DScale(t, scale, scale, 1.0)
+            plate.layer.transform = t
+            plate.layer.zPosition = 60.0 - effectiveSlot * 14.0
+            plate.alpha = max(0.38, 1.0 - effectiveSlot * 0.15)
+
+            let hitW = cardSize.width * scale
+            let hitH = cardSize.height * scale
+            cascadeHitRects[slot] = CGRect(
+                x: (activeCenterX + offsetX) - hitW * 0.5,
+                y: centerY - hitH * 0.5,
+                width: hitW,
+                height: hitH
+            )
+        }
+
+        // 2. Active left hardcover (rotates smoothly around its left book spine during forward page-turn!)
+        activePlate.layer.transform = CATransform3DIdentity
+        activePlate.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
+        activePlate.applyBounds(cardSize, foldDarkness: Float(forwardTurn * 0.46))
+        activePlate.layer.position = CGPoint(x: startLeftX, y: centerY)
+
+        if forwardTurn > 0.001 {
+            let pageAngle = -forwardTurn * (116.0 * .pi / 180.0)
+            let liftZ = sin(forwardTurn * .pi) * 34.0
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, 0, 0, liftZ + 20.0)
+            t = CATransform3DRotate(t, pageAngle, 0, 1, 0)
+            activePlate.layer.transform = t
+            activePlate.layer.zPosition = 120.0
+            activePlate.alpha = max(0.0, 1.0 - max(0.0, forwardTurn - 0.65) / 0.35)
+        } else if backwardTurn > 0.001 {
+            // Gently recedes right into slot 1 as previous page flips back over it
+            let shiftX = backwardTurn * (cascadeStepX + 18.0)
+            let scale = 1.0 - backwardTurn * 0.085
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, shiftX, 0, -backwardTurn * 24.0)
+            t = CATransform3DRotate(t, -0.14 * backwardTurn, 0, 1, 0)
+            t = CATransform3DScale(t, scale, scale, 1.0)
+            activePlate.layer.transform = t
+            activePlate.layer.zPosition = 75.0
+            activePlate.alpha = 1.0 - backwardTurn * 0.14
+        } else {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, 0, 0, 14.0)
+            activePlate.layer.transform = t
+            activePlate.layer.zPosition = 90.0
+            activePlate.alpha = 1.0
+        }
+        activeHitRect = CGRect(x: startLeftX, y: centerY - cardSize.height * 0.5, width: cardSize.width, height: cardSize.height)
+
+        // 3. Incoming previous page flipping cleanly back from left during backward swipe
+        if backwardTurn > 0.001 && focusedIndex > 0 {
+            incomingPrevPlate.isHidden = false
+            incomingPrevPlate.layer.transform = CATransform3DIdentity
+            incomingPrevPlate.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
+            incomingPrevPlate.applyBounds(cardSize, foldDarkness: Float((1.0 - backwardTurn) * 0.44))
+            incomingPrevPlate.layer.position = CGPoint(x: startLeftX, y: centerY)
+            let angle = -(1.0 - backwardTurn) * (116.0 * .pi / 180.0)
+            let liftZ = sin(backwardTurn * .pi) * 34.0
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, 0, 0, liftZ + 26.0)
+            t = CATransform3DRotate(t, angle, 0, 1, 0)
+            incomingPrevPlate.layer.transform = t
+            incomingPrevPlate.layer.zPosition = 135.0
+            incomingPrevPlate.alpha = min(1.0, backwardTurn * 2.2)
+        } else {
+            incomingPrevPlate.isHidden = true
+        }
+
+        CATransaction.commit()
+    }
+
+    // MARK: - Page-Turn Gestures & 120Hz Physics
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGesture {
+            let startX = gestureRecognizer.location(in: self).x
+            if startX < 28.0 { return false }
+            let vel = panGesture.velocity(in: self)
+            return abs(vel.x) >= abs(vel.y) * 0.6
+        }
+        return true
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard orderedVideos.count > 1 else { return }
+        let span = max(bounds.width * 0.52, 160.0)
+
+        switch gesture.state {
+        case .began:
+            isPanning = true
+            targetTurnProgress = nil
+            pendingIndexDelta = 0
+            pauseAnimations()
+        case .changed:
+            let tx = gesture.translation(in: self).x
+            var raw = -tx / span
+            if raw > 0 && focusedIndex >= orderedVideos.count - 1 {
+                raw *= 0.22
+            } else if raw < 0 && focusedIndex <= 0 {
+                raw *= 0.22
+            }
+            turnProgress = min(max(raw, -1.0), 1.0)
+            layoutBookStage()
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            let velX = gesture.velocity(in: self).x
+            if (turnProgress > 0.28 || velX < -320) && focusedIndex < orderedVideos.count - 1 {
+                targetTurnProgress = 1.0
+                pendingIndexDelta = 1
+            } else if (turnProgress < -0.28 || velX > 320) && focusedIndex > 0 {
+                targetTurnProgress = -1.0
+                pendingIndexDelta = -1
+            } else {
+                targetTurnProgress = 0.0
+                pendingIndexDelta = 0
+            }
+            ensureDisplayLink()
         default:
-            titleLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
-            clusterBadge.isHidden = false
-            castRow.isHidden = false
-            footerLabel.isHidden = true
+            break
         }
     }
 
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        UIPointerStyle(effect: .lift(UITargetedPreview(view: cardView)))
-    }
-}
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard !orderedVideos.isEmpty else { return }
+        let pt = gesture.location(in: bookStage)
 
-// MARK: - Curated Poster Wall View Controller (5 Bespoke Interactive Topic Layouts)
+        if activeHitRect.contains(pt) {
+            MarcoHaptics.selection()
+            onSelectVideo?(orderedVideos[focusedIndex], activePlate.posterImageView)
+            return
+        }
 
-/// Ordinary curated discovery topics with zero 3D gallery entry buttons and 5 bespoke interactive visual layouts:
-/// 1) `weekly_trending`: 光影巨幕画报 Bento 流 — 2-finger pinch (1-col magazine <-> 2-col Bento <-> 4-col wall) + 3-finger Spotlight X-Ray
-/// 2) `cn_hot`: 层叠折扇视差卡片流 — 2-finger pinch continuous fan spread (0.0...1.0) + 3-finger 3D shuffle (`热度榜` <-> `口碑榜`)
-/// 3) `douban_top`: 时光鎏金编年史长卷 — 2-finger pinch timeline density (`0/1/2`) + 3-finger horizontal era warp (`2020s <-> 1990s`)
-/// 4) `rotten_tomatoes`: 双评口碑光谱矩阵 — 2-finger pinch Freshness Threshold Ruler (`70% <-> 85% <-> 95%`) + 3-finger staggered 3D card flip
-/// 5) `cn_variety`: 舞台灯箱错落拼图墙 — 2-finger pinch lightbox columns (`1 <-> 2 <-> 3`) + 3-finger genre cluster gather
-public final class CuratedPosterWallViewController: UIViewController,
-    UICollectionViewDelegate,
-    UICollectionViewDataSourcePrefetching,
-    UIGestureRecognizerDelegate
-{
-    private enum SectionKind: Hashable {
-        case header
-        case presets
-        case trendingHero
-        case trendingBento
-        case fanDeck
-        case chronicleEra(String)
-        case criticGrid
-        case varietyStage
-        case posterWall
-    }
-
-    private enum WallItem: Hashable {
-        case header(presetId: String, badge: String, title: String, subtitle: String, gestureHint: String, accentHex: UInt32, itemCount: Int)
-        case preset(id: String, title: String, accentHex: UInt32, selected: Bool)
-        case trendingHero(presetId: String, video: CmsVideo, rank: Int)
-        case trendingBento(presetId: String, video: CmsVideo, rank: Int)
-        case fanCard(presetId: String, video: CmsVideo, rank: Int)
-        case chronicleRow(presetId: String, era: String, video: CmsVideo, rank: Int)
-        case criticCard(presetId: String, video: CmsVideo, freshPercent: Int)
-        case varietyStage(presetId: String, video: CmsVideo)
-        case posterWallVideo(presetId: String, video: CmsVideo)
-
-        var videoAndLandscapeFlag: (video: CmsVideo, useBackdrop: Bool)? {
-            switch self {
-            case .trendingHero(_, let v, _),
-                 .fanCard(_, let v, _),
-                 .varietyStage(_, let v):
-                return (v, true)
-            case .trendingBento(_, let v, _),
-                 .chronicleRow(_, _, let v, _),
-                 .criticCard(_, let v, _),
-                 .posterWallVideo(_, let v):
-                return (v, false)
-            case .header, .preset:
-                return nil
+        // Check right-side cascade plates from front-most (slot 0) to back-most (slot 3)
+        for slot in 0..<cascadePlates.count {
+            guard !cascadePlates[slot].isHidden else { continue }
+            if cascadeHitRects[slot].contains(pt) {
+                let targetIdx = focusedIndex + 1 + slot
+                guard targetIdx < orderedVideos.count else { return }
+                MarcoHaptics.selection()
+                focusedIndex = targetIdx
+                turnProgress = 0
+                targetTurnProgress = nil
+                bindVisiblePlates()
+                UIView.animate(
+                    withDuration: 0.34,
+                    delay: 0,
+                    usingSpringWithDamping: 0.82,
+                    initialSpringVelocity: 0.4,
+                    options: [.allowUserInteraction],
+                    animations: { self.layoutBookStage() }
+                )
+                return
             }
         }
     }
 
-    private static let allPresetsId = "__all_curated__"
-    private static let ordinaryTopicIds: [String] = [
-        "weekly_trending",
-        "cn_hot",
-        "douban_top",
-        "rotten_tomatoes",
-        "cn_variety",
-    ]
-    private static let ordinaryTopicSet: Set<String> = Set(ordinaryTopicIds)
-    private static let excludedStudioIds: Set<String> = ["marvel", "dc", "disney"]
-    private static let chronicleEraOrder: [String] = ["2020s", "2010s", "2000s", "1990s"]
-    private static let rottenThresholdSteps: [Int] = [70, 85, 95]
+    private func ensureDisplayLink() {
+        if displayLink == nil {
+            let proxy = SpatialStageDisplayLinkProxy { [weak self] link in
+                self?.stepDisplayLink(link)
+            }
+            let link = CADisplayLink(target: proxy, selector: #selector(SpatialStageDisplayLinkProxy.tick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        lastTimestamp = 0
+        displayLink?.isPaused = false
+    }
+
+    private func stepDisplayLink(_ link: CADisplayLink) {
+        guard let target = targetTurnProgress else {
+            pauseAnimations()
+            return
+        }
+        let dt: CGFloat = lastTimestamp > 0
+            ? CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
+            : (1.0 / 120.0)
+        lastTimestamp = link.timestamp
+
+        let diff = target - turnProgress
+        if abs(diff) < 0.012 {
+            turnProgress = 0
+            targetTurnProgress = nil
+            if pendingIndexDelta != 0 {
+                let nextIdx = min(max(focusedIndex + pendingIndexDelta, 0), max(0, orderedVideos.count - 1))
+                pendingIndexDelta = 0
+                if nextIdx != focusedIndex {
+                    focusedIndex = nextIdx
+                    MarcoHaptics.selection()
+                    bindVisiblePlates()
+                }
+            }
+            layoutBookStage()
+            pauseAnimations()
+        } else {
+            turnProgress += diff * (1.0 - exp(-15.0 * dt))
+            layoutBookStage()
+        }
+    }
+}
+
+// MARK: - Stage 3: douban_top (豆瓣高分) — CuratedGoldChronicleStageView (鎏金编年史阶梯长卷)
+
+private final class CuratedGoldChronicleStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate, UICollectionViewDataSource, UICollectionViewDelegate {
+    private static let goldAccent = UIColor(red: 0.87, green: 0.72, blue: 0.30, alpha: 1.0)
+    private static let eraTitles = ["全部", "2020s", "2010s", "2000s", "经典"]
+
+    private final class ChronicleSteppedCardView: UIView {
+        private let cardSurface = UIView()
+        let posterImageView = UIImageView()
+        private let goldRankPill = UILabel()
+        private let titleLabel = UILabel()
+        private let metaLabel = UILabel()
+        private let scoreLabel = UILabel()
+        private let excerptLabel = UILabel()
+
+        var loadToken: PosterImageLoadToken?
+        var loadedImage: UIImage?
+        var loadedImageIsReal: Bool = false
+        var videoId: String = ""
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            loadToken?.cancel()
+        }
+
+        private func setup() {
+            backgroundColor = .clear
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.56
+            layer.shadowRadius = 18
+            layer.shadowOffset = CGSize(width: 0, height: 10)
+
+            cardSurface.backgroundColor = UIColor(red: 0.09, green: 0.095, blue: 0.125, alpha: 0.94)
+            cardSurface.layer.cornerRadius = 18
+            cardSurface.layer.cornerCurve = .continuous
+            cardSurface.layer.borderWidth = 1.0
+            cardSurface.layer.borderColor = CuratedGoldChronicleStageView.goldAccent.withAlphaComponent(0.45).cgColor
+            cardSurface.clipsToBounds = true
+            addSubview(cardSurface)
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 12
+            posterImageView.layer.cornerCurve = .continuous
+            cardSurface.addSubview(posterImageView)
+
+            goldRankPill.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .black, textStyle: .caption2)
+            goldRankPill.textColor = UIColor(red: 0.10, green: 0.08, blue: 0.02, alpha: 1.0)
+            goldRankPill.backgroundColor = CuratedGoldChronicleStageView.goldAccent
+            goldRankPill.textAlignment = .center
+            goldRankPill.layer.cornerRadius = 7
+            goldRankPill.layer.cornerCurve = .continuous
+            goldRankPill.clipsToBounds = true
+            cardSurface.addSubview(goldRankPill)
+
+            scoreLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .bold, textStyle: .footnote)
+            scoreLabel.textColor = CuratedGoldChronicleStageView.goldAccent
+            cardSurface.addSubview(scoreLabel)
+
+            titleLabel.font = UIFont.systemFont(ofSize: 18, weight: .bold)
+            titleLabel.textColor = .white
+            titleLabel.numberOfLines = 2
+            titleLabel.lineBreakMode = .byTruncatingTail
+            cardSurface.addSubview(titleLabel)
+
+            metaLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+            metaLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+            metaLabel.numberOfLines = 1
+            metaLabel.lineBreakMode = .byTruncatingTail
+            cardSurface.addSubview(metaLabel)
+
+            excerptLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+            excerptLabel.textColor = UIColor.white.withAlphaComponent(0.64)
+            excerptLabel.numberOfLines = 3
+            excerptLabel.lineBreakMode = .byTruncatingTail
+            cardSurface.addSubview(excerptLabel)
+        }
+
+        func configure(video: CmsVideo, rank: Int, onReady: @escaping (UIImage, Bool) -> Void) {
+            loadToken?.cancel()
+            videoId = video.id
+            loadedImageIsReal = false
+            goldRankPill.text = "  TOP #\(rank)  "
+            scoreLabel.text = CuratedStageCopyHelper.ratingText(for: video) ?? "★ 9.0"
+            titleLabel.text = video.title
+            metaLabel.text = CuratedStageCopyHelper.conciseMeta(for: video)
+            excerptLabel.text = CuratedStageCopyHelper.conciseSynopsis(for: video)
+
+            loadToken = CuratedStageCopyHelper.loadPoster(
+                for: video,
+                into: posterImageView,
+                maxDimension: 720
+            ) { [weak self] img, isReal in
+                guard let self = self, self.videoId == video.id else { return }
+                self.loadedImage = img
+                self.loadedImageIsReal = isReal
+                onReady(img, isReal)
+            }
+        }
+
+        func layoutCard(size: CGSize, focusWeight: CGFloat, expanded: Bool) {
+            bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+            cardSurface.frame = bounds
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
+            cardSurface.layer.borderColor = CuratedGoldChronicleStageView.goldAccent
+                .withAlphaComponent(0.22 + focusWeight * 0.56)
+                .cgColor
+
+            let pad: CGFloat = 12
+            let posterH = max(size.height - pad * 2, 72)
+            let posterW = min(round(posterH * 0.68), size.width * 0.36)
+            posterImageView.frame = CGRect(x: pad, y: pad, width: posterW, height: posterH)
+
+            let textX = posterImageView.frame.maxX + 12
+            let textW = max(size.width - textX - pad, 80)
+
+            let rankW = min(max(goldRankPill.sizeThatFits(CGSize(width: 110, height: 22)).width + 6, 62), textW * 0.58)
+            goldRankPill.frame = CGRect(x: textX, y: pad, width: rankW, height: 22)
+
+            let scoreW = max(textW - rankW - 8, 40)
+            scoreLabel.frame = CGRect(x: goldRankPill.frame.maxX + 8, y: pad, width: scoreW, height: 22)
+
+            let titleH: CGFloat = size.height >= 164 ? 44 : 24
+            titleLabel.numberOfLines = size.height >= 164 ? 2 : 1
+            titleLabel.frame = CGRect(x: textX, y: goldRankPill.frame.maxY + 6, width: textW, height: titleH)
+
+            metaLabel.frame = CGRect(x: textX, y: titleLabel.frame.maxY + 4, width: textW, height: 16)
+
+            let remainH = max(size.height - metaLabel.frame.maxY - pad - 4, 0)
+            excerptLabel.isHidden = remainH < 18
+            excerptLabel.numberOfLines = expanded ? 4 : 2
+            excerptLabel.frame = CGRect(x: textX, y: metaLabel.frame.maxY + 6, width: textW, height: remainH)
+        }
+    }
+
+    private final class GoldRankWallCell: UICollectionViewCell {
+        static let reuseId = "GoldRankWallCell"
+
+        let posterImageView = UIImageView()
+        private let rankPill = UILabel()
+        private let scoreLabel = UILabel()
+        private let titleLabel = UILabel()
+        private var token: PosterImageLoadToken?
+        private var currentId: String = ""
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            contentView.backgroundColor = UIColor(red: 0.09, green: 0.095, blue: 0.125, alpha: 0.92)
+            contentView.layer.cornerRadius = 14
+            contentView.layer.cornerCurve = .continuous
+            contentView.layer.borderWidth = 0.75
+            contentView.layer.borderColor = CuratedGoldChronicleStageView.goldAccent.withAlphaComponent(0.36).cgColor
+            contentView.clipsToBounds = true
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 10
+            posterImageView.layer.cornerCurve = .continuous
+            contentView.addSubview(posterImageView)
+
+            rankPill.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .black, textStyle: .caption2)
+            rankPill.textColor = UIColor(red: 0.10, green: 0.08, blue: 0.02, alpha: 1.0)
+            rankPill.backgroundColor = CuratedGoldChronicleStageView.goldAccent
+            rankPill.textAlignment = .center
+            rankPill.layer.cornerRadius = 6
+            rankPill.layer.cornerCurve = .continuous
+            rankPill.clipsToBounds = true
+            contentView.addSubview(rankPill)
+
+            scoreLabel.font = MarcoTypography.monospacedDigits(size: 11, weight: .bold, textStyle: .caption2)
+            scoreLabel.textColor = CuratedGoldChronicleStageView.goldAccent
+            contentView.addSubview(scoreLabel)
+
+            titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.textColor = .white
+            titleLabel.numberOfLines = 1
+            titleLabel.lineBreakMode = .byTruncatingTail
+            contentView.addSubview(titleLabel)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            token?.cancel()
+            token = nil
+            currentId = ""
+            posterImageView.image = nil
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let b = contentView.bounds
+            let pad: CGFloat = 8
+            let posterH = max(b.height - 52, 60)
+            posterImageView.frame = CGRect(x: pad, y: pad, width: b.width - pad * 2, height: posterH)
+            rankPill.frame = CGRect(x: pad + 6, y: pad + 6, width: 52, height: 19)
+            titleLabel.frame = CGRect(x: pad, y: posterImageView.frame.maxY + 6, width: b.width - pad * 2, height: 18)
+            scoreLabel.frame = CGRect(x: pad, y: titleLabel.frame.maxY + 2, width: b.width - pad * 2, height: 15)
+        }
+
+        func configure(video: CmsVideo, rank: Int) {
+            token?.cancel()
+            currentId = video.id
+            rankPill.text = "TOP #\(rank)"
+            titleLabel.text = video.title
+            let score = CuratedStageCopyHelper.ratingText(for: video) ?? "★ 9.0"
+            scoreLabel.text = video.year.isEmpty ? score : "\(score) · \(video.year)"
+            token = CuratedStageCopyHelper.loadPoster(for: video, into: posterImageView, maxDimension: 520) { _, _ in }
+        }
+    }
+
+    private final class RankScrubRailView: UIView {
+        private let railBackdrop = UIView()
+        private let ticksLayer = CAShapeLayer()
+        private let thumbDot = UIView()
+        private let topLabel = UILabel()
+        private let bottomLabel = UILabel()
+        private let calloutPill = UILabel()
+
+        private let haptic = UISelectionFeedbackGenerator()
+        private var count: Int = 1
+        private var currentIndex: Int = 0
+        var onScrubIndex: ((Int) -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        private func setup() {
+            backgroundColor = .clear
+            clipsToBounds = false
+            accessibilityIdentifier = "marco.curated.chronicle.rank_rail"
+
+            railBackdrop.backgroundColor = UIColor.white.withAlphaComponent(0.09)
+            railBackdrop.layer.cornerRadius = 13
+            railBackdrop.layer.cornerCurve = .continuous
+            railBackdrop.layer.borderWidth = 0.75
+            railBackdrop.layer.borderColor = CuratedGoldChronicleStageView.goldAccent.withAlphaComponent(0.32).cgColor
+            addSubview(railBackdrop)
+
+            ticksLayer.strokeColor = CuratedGoldChronicleStageView.goldAccent.withAlphaComponent(0.45).cgColor
+            ticksLayer.lineWidth = 1.0
+            ticksLayer.lineCap = .round
+            railBackdrop.layer.addSublayer(ticksLayer)
+
+            topLabel.font = MarcoTypography.monospacedDigits(size: 8.5, weight: .bold, textStyle: .caption2)
+            topLabel.textColor = CuratedGoldChronicleStageView.goldAccent
+            topLabel.textAlignment = .center
+            topLabel.text = "#1"
+            railBackdrop.addSubview(topLabel)
+
+            bottomLabel.font = MarcoTypography.monospacedDigits(size: 8.5, weight: .bold, textStyle: .caption2)
+            bottomLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+            bottomLabel.textAlignment = .center
+            bottomLabel.text = "#50"
+            railBackdrop.addSubview(bottomLabel)
+
+            thumbDot.backgroundColor = CuratedGoldChronicleStageView.goldAccent
+            thumbDot.layer.cornerRadius = 4.5
+            thumbDot.layer.shadowColor = CuratedGoldChronicleStageView.goldAccent.cgColor
+            thumbDot.layer.shadowRadius = 6
+            thumbDot.layer.shadowOpacity = 0.85
+            thumbDot.layer.shadowOffset = .zero
+            railBackdrop.addSubview(thumbDot)
+
+            calloutPill.font = MarcoTypography.monospacedDigits(size: 12, weight: .black, textStyle: .caption1)
+            calloutPill.textColor = UIColor(red: 0.10, green: 0.08, blue: 0.02, alpha: 1.0)
+            calloutPill.backgroundColor = CuratedGoldChronicleStageView.goldAccent
+            calloutPill.textAlignment = .center
+            calloutPill.layer.cornerRadius = 12
+            calloutPill.layer.cornerCurve = .continuous
+            calloutPill.clipsToBounds = true
+            calloutPill.alpha = 0.0
+            calloutPill.isUserInteractionEnabled = false
+            addSubview(calloutPill)
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
+            addGestureRecognizer(pan)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleRailTap(_:)))
+            addGestureRecognizer(tap)
+        }
+
+        func configure(totalCount: Int, currentIndex: Int) {
+            self.count = max(totalCount, 1)
+            self.currentIndex = min(max(currentIndex, 0), self.count - 1)
+            bottomLabel.text = "#\(max(self.count, 1))"
+            updateThumbPosition()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            railBackdrop.frame = bounds
+            topLabel.frame = CGRect(x: 0, y: 6, width: bounds.width, height: 12)
+            bottomLabel.frame = CGRect(x: 0, y: bounds.height - 18, width: bounds.width, height: 12)
+
+            let path = UIBezierPath()
+            let topY: CGFloat = 24
+            let botY: CGFloat = max(bounds.height - 24, topY + 20)
+            let tickCount = 15
+            for i in 0..<tickCount {
+                let frac = CGFloat(i) / CGFloat(max(tickCount - 1, 1))
+                let y = topY + frac * (botY - topY)
+                let halfW: CGFloat = (i % 5 == 0) ? 5.5 : 3.0
+                path.move(to: CGPoint(x: bounds.midX - halfW, y: y))
+                path.addLine(to: CGPoint(x: bounds.midX + halfW, y: y))
+            }
+            ticksLayer.frame = bounds
+            ticksLayer.path = path.cgPath
+            updateThumbPosition()
+        }
+
+        private func updateThumbPosition() {
+            let topY: CGFloat = 24
+            let botY: CGFloat = max(bounds.height - 24, topY + 20)
+            let frac: CGFloat = count > 1 ? CGFloat(currentIndex) / CGFloat(count - 1) : 0.0
+            let y = topY + frac * (botY - topY)
+            thumbDot.frame = CGRect(x: bounds.midX - 4.5, y: y - 4.5, width: 9, height: 9)
+            calloutPill.frame = CGRect(x: -60, y: y - 13, width: 52, height: 26)
+            calloutPill.text = "#\(currentIndex + 1)"
+        }
+
+        private func indexForPointY(_ y: CGFloat) -> Int {
+            let topY: CGFloat = 24
+            let botY: CGFloat = max(bounds.height - 24, topY + 20)
+            let frac = min(max((y - topY) / max(botY - topY, 1.0), 0.0), 1.0)
+            return min(max(Int(round(frac * CGFloat(max(count - 1, 0)))), 0), max(count - 1, 0))
+        }
+
+        @objc private func handleRailTap(_ gesture: UITapGestureRecognizer) {
+            let idx = indexForPointY(gesture.location(in: self).y)
+            if idx != currentIndex {
+                currentIndex = idx
+                haptic.selectionChanged()
+                updateThumbPosition()
+                onScrubIndex?(idx)
+            }
+        }
+
+        @objc private func handleScrub(_ gesture: UIPanGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                haptic.prepare()
+                UIView.animate(withDuration: 0.16) { self.calloutPill.alpha = 1.0 }
+                fallthrough
+            case .changed:
+                let idx = indexForPointY(gesture.location(in: self).y)
+                if idx != currentIndex {
+                    currentIndex = idx
+                    haptic.selectionChanged()
+                    haptic.prepare()
+                    updateThumbPosition()
+                    onScrubIndex?(idx)
+                }
+            case .ended, .cancelled, .failed:
+                UIView.animate(withDuration: 0.22) { self.calloutPill.alpha = 0.0 }
+            default:
+                break
+            }
+        }
+    }
+
+    var stageIdentifier: String { "gold_chronicle" }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+
+    var interactiveStateSummary: String {
+        let mode = isWallMode ? "gold_wall" : (isExpandedFocus ? "stepped_expanded" : "stepped_chronicle")
+        let era = Self.eraTitles[min(max(selectedEraIndex, 0), Self.eraTitles.count - 1)]
+        return "douban_top|mode=\(mode)|era=\(era)|idx=\(focusedIndex)"
+    }
+
+    private static let perspectiveDistance: CGFloat = 1000.0
+
+    private var allVideos: [(rank: Int, video: CmsVideo)] = []
+    private var filteredVideos: [(rank: Int, video: CmsVideo)] = []
+    private var selectedEraIndex: Int = 0
+
+    private var isWallMode: Bool = false
+    private var isExpandedFocus: Bool = false
+    private var pinchCommitted: Bool = false
+
+    private var cardViews: [ChronicleSteppedCardView] = []
+    private var projectedRects: [CGRect] = []
+    private var scrollOffset: CGFloat = 0.0
+    private var scrollVelocity: CGFloat = 0.0
+    private var targetSnapOffset: CGFloat?
+    private var focusedIndex: Int = 0
+    private var isPanning: Bool = false
+
+    private let eraStrip = SpatialCapsuleStripView()
+    private let steppedStage = UIView()
+    private let rankRail = RankScrubRailView()
+    private var wallCollectionView: UICollectionView!
+
+    private var panGesture: UIPanGestureRecognizer!
+    private var tapGesture: UITapGestureRecognizer!
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        clipsToBounds = false
+        accessibilityIdentifier = "marco.curated.stage.gold_chronicle"
+
+        let goldColors = Array(repeating: Self.goldAccent, count: Self.eraTitles.count)
+        eraStrip.configure(titles: Self.eraTitles, accents: goldColors, selectedIndex: 0)
+        eraStrip.onSelectIndex = { [weak self] idx in
+            self?.selectEra(index: idx, animated: true)
+        }
+        addSubview(eraStrip)
+
+        steppedStage.backgroundColor = .clear
+        steppedStage.clipsToBounds = true
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        steppedStage.layer.sublayerTransform = persp
+        addSubview(steppedStage)
+
+        rankRail.onScrubIndex = { [weak self] idx in
+            self?.jumpToRankIndex(idx, animated: false)
+        }
+        addSubview(rankRail)
+
+        let flow = UICollectionViewFlowLayout()
+        flow.minimumInteritemSpacing = 12
+        flow.minimumLineSpacing = 14
+        flow.sectionInset = UIEdgeInsets(top: 8, left: 16, bottom: 20, right: 16)
+        wallCollectionView = UICollectionView(frame: .zero, collectionViewLayout: flow)
+        wallCollectionView.backgroundColor = .clear
+        wallCollectionView.dataSource = self
+        wallCollectionView.delegate = self
+        wallCollectionView.register(GoldRankWallCell.self, forCellWithReuseIdentifier: GoldRankWallCell.reuseId)
+        wallCollectionView.alpha = 0.0
+        wallCollectionView.isHidden = true
+        addSubview(wallCollectionView)
+
+        panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.maximumNumberOfTouches = 1
+        panGesture.delegate = self
+        steppedStage.addGestureRecognizer(panGesture)
+
+        tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tapGesture.delegate = self
+        steppedStage.addGestureRecognizer(tapGesture)
+    }
+
+    func updateVideos(_ videos: [CmsVideo]) {
+        allVideos = videos.enumerated().map { (rank: $0.offset + 1, video: $0.element) }
+        applyEraFilter(animated: false)
+    }
+
+    private func selectEra(index: Int, animated: Bool) {
+        selectedEraIndex = min(max(index, 0), Self.eraTitles.count - 1)
+        eraStrip.select(index: selectedEraIndex)
+        applyEraFilter(animated: animated)
+    }
+
+    private func applyEraFilter(animated: Bool) {
+        let era = Self.eraTitles[selectedEraIndex]
+        if era == "全部" {
+            filteredVideos = allVideos
+        } else {
+            let matches = allVideos.filter { CuratedStageCopyHelper.eraBucket(for: $0.video.year) == era }
+            filteredVideos = matches.isEmpty ? allVideos : matches
+        }
+
+        for card in cardViews {
+            card.removeFromSuperview()
+        }
+        cardViews.removeAll()
+        projectedRects = Array(repeating: .zero, count: filteredVideos.count)
+
+        for (idx, entry) in filteredVideos.enumerated() {
+            let card = ChronicleSteppedCardView()
+            card.configure(video: entry.video, rank: entry.rank) { [weak self] img, isReal in
+                guard let self = self, idx == self.focusedIndex, idx < self.filteredVideos.count else { return }
+                self.onFocusedVideoChanged?(self.filteredVideos[idx].video, img, isReal)
+            }
+            steppedStage.addSubview(card)
+            cardViews.append(card)
+        }
+
+        focusedIndex = 0
+        scrollOffset = 0
+        scrollVelocity = 0
+        targetSnapOffset = nil
+        rankRail.configure(totalCount: filteredVideos.count, currentIndex: 0)
+        wallCollectionView.reloadData()
+        notifyFocusedVideo()
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            steppedStage.alpha = 0.0
+            layoutSteppedCards()
+            UIView.animate(withDuration: 0.24) {
+                self.steppedStage.alpha = self.isWallMode ? 0.0 : 1.0
+            }
+        } else {
+            layoutSteppedCards()
+        }
+    }
+
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchCommitted = false
+        case .changed:
+            guard !pinchCommitted else { return }
+            if gesture.scale < 0.80 {
+                pinchCommitted = true
+                if isExpandedFocus && !isWallMode {
+                    isExpandedFocus = false
+                    MarcoHaptics.selection()
+                    UIView.animate(withDuration: 0.24) { self.layoutSteppedCards() }
+                } else {
+                    setWallMode(true, animated: true)
+                }
+            } else if gesture.scale > 1.24 {
+                pinchCommitted = true
+                if isWallMode {
+                    setWallMode(false, animated: true)
+                } else if !isExpandedFocus {
+                    isExpandedFocus = true
+                    MarcoHaptics.selection()
+                    UIView.animate(withDuration: 0.28) { self.layoutSteppedCards() }
+                }
+            }
+        case .ended, .cancelled, .failed:
+            pinchCommitted = false
+        default:
+            break
+        }
+    }
+
+    func applyPinchForTesting(scale: CGFloat) {
+        if scale < 0.85 {
+            setWallMode(true, animated: false)
+        } else if scale > 1.15 {
+            if isWallMode {
+                setWallMode(false, animated: false)
+            } else {
+                isExpandedFocus.toggle()
+                layoutSteppedCards()
+            }
+        }
+    }
+
+    func triggerCreativeGestureForTesting() {
+        let nextEra = (selectedEraIndex + 1) % Self.eraTitles.count
+        MarcoHaptics.selection()
+        selectEra(index: nextEra, animated: false)
+    }
+
+    private func setWallMode(_ enabled: Bool, animated: Bool) {
+        guard enabled != isWallMode else { return }
+        isWallMode = enabled
+        MarcoHaptics.selection()
+        wallCollectionView.isHidden = false
+        steppedStage.isHidden = false
+        rankRail.isHidden = false
+
+        let apply = {
+            self.wallCollectionView.alpha = enabled ? 1.0 : 0.0
+            self.steppedStage.alpha = enabled ? 0.0 : 1.0
+            self.rankRail.alpha = enabled ? 0.0 : 1.0
+        }
+        let finalize: (Bool) -> Void = { _ in
+            self.wallCollectionView.isHidden = !enabled
+            self.steppedStage.isHidden = enabled
+            self.rankRail.isHidden = enabled
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.28, animations: apply, completion: finalize)
+        } else {
+            apply()
+            finalize(true)
+        }
+    }
+
+    func pauseAnimations() {
+        displayLink?.isPaused = true
+        lastTimestamp = 0
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        let stripH: CGFloat = 34
+        eraStrip.frame = CGRect(x: 0, y: 2, width: b.width, height: stripH)
+
+        let bodyY = eraStrip.frame.maxY + 6
+        let bodyH = max(b.height - bodyY, 120)
+        let railW: CGFloat = 26
+        let railH = min(max(bodyH * 0.68, 120), 280)
+        rankRail.frame = CGRect(
+            x: b.width - railW - 8,
+            y: bodyY + (bodyH - railH) * 0.5,
+            width: railW,
+            height: railH
+        )
+
+        steppedStage.frame = CGRect(x: 0, y: bodyY, width: max(b.width - railW - 14, 180), height: bodyH)
+        var persp = CATransform3DIdentity
+        persp.m34 = -1.0 / Self.perspectiveDistance
+        steppedStage.layer.sublayerTransform = persp
+
+        wallCollectionView.frame = CGRect(x: 0, y: bodyY, width: b.width, height: bodyH)
+        if let flow = wallCollectionView.collectionViewLayout as? UICollectionViewFlowLayout {
+            let cols: CGFloat = b.width >= 680 ? 3 : 2
+            let inset: CGFloat = 16
+            let spacing: CGFloat = 12
+            let itemW = floor((b.width - inset * 2 - spacing * (cols - 1)) / cols)
+            flow.itemSize = CGSize(width: max(itemW, 100), height: round(itemW * 1.32) + 46)
+        }
+
+        layoutSteppedCards()
+    }
+
+    private func layoutSteppedCards() {
+        let sb = steppedStage.bounds
+        guard sb.width > 1, sb.height > 1, !cardViews.isEmpty else { return }
+
+        let cardW = min(max(sb.width - 28, 220), 500)
+        let baseCardH: CGFloat = isExpandedFocus
+            ? min(max(sb.height * 0.44, 152), 232)
+            : min(max(sb.height * 0.36, 134), 192)
+        let stepY = baseCardH * 0.64
+        let centerX = sb.midX + 4.0
+        let centerY = sb.midY
+
+        if projectedRects.count != cardViews.count {
+            projectedRects = Array(repeating: .zero, count: cardViews.count)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for (idx, card) in cardViews.enumerated() {
+            let rel = CGFloat(idx) - scrollOffset
+            let absRel = abs(rel)
+
+            if absRel > 2.55 {
+                card.isHidden = true
+                projectedRects[idx] = .zero
+                continue
+            }
+            card.isHidden = false
+
+            let focusWeight = exp(-(rel * rel) / 0.30)
+            let yOffset = rel * stepY
+            let scale = max(0.70, 1.0 - absRel * 0.12)
+            let posZ = focusWeight * 44.0 - absRel * 54.0
+            let pitch = min(max(rel * 0.22, -0.40), 0.40) * (1.0 - focusWeight)
+
+            card.layer.transform = CATransform3DIdentity
+            card.layoutCard(size: CGSize(width: cardW, height: baseCardH), focusWeight: focusWeight, expanded: isExpandedFocus)
+            card.center = CGPoint(x: centerX, y: centerY)
+
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, 0, yOffset, posZ)
+            t = CATransform3DRotate(t, pitch, 1, 0, 0)
+            t = CATransform3DScale(t, scale, scale, 1.0)
+            card.layer.transform = t
+            card.layer.zPosition = posZ + 120.0
+            card.alpha = max(0.20, 1.0 - absRel * 0.29)
+
+            let persp = Self.perspectiveDistance / max(Self.perspectiveDistance - posZ, 180.0)
+            let projW = cardW * scale * persp
+            let projH = baseCardH * scale * persp
+            let projY = centerY + yOffset * persp
+            projectedRects[idx] = CGRect(x: centerX - projW * 0.5, y: projY - projH * 0.5, width: projW, height: projH)
+        }
+
+        CATransaction.commit()
+    }
+
+    private func jumpToRankIndex(_ idx: Int, animated: Bool) {
+        guard !filteredVideos.isEmpty else { return }
+        let clamped = min(max(idx, 0), filteredVideos.count - 1)
+        focusedIndex = clamped
+        scrollVelocity = 0
+        if animated {
+            targetSnapOffset = CGFloat(clamped)
+            ensureDisplayLink()
+        } else {
+            targetSnapOffset = nil
+            scrollOffset = CGFloat(clamped)
+            layoutSteppedCards()
+        }
+        rankRail.configure(totalCount: filteredVideos.count, currentIndex: clamped)
+        notifyFocusedVideo()
+    }
+
+    private func notifyFocusedVideo() {
+        guard focusedIndex >= 0 && focusedIndex < filteredVideos.count else { return }
+        let video = filteredVideos[focusedIndex].video
+        let card = focusedIndex < cardViews.count ? cardViews[focusedIndex] : nil
+        onFocusedVideoChanged?(video, card?.loadedImage, card?.loadedImageIsReal ?? false)
+    }
+
+    // MARK: - Gestures & 120Hz Physics
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGesture {
+            let startX = gestureRecognizer.location(in: self).x
+            if startX < 28.0 { return false }
+        }
+        return true
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard !filteredVideos.isEmpty else { return }
+        let maxIdx = CGFloat(max(0, filteredVideos.count - 1))
+        let stepH = max(steppedStage.bounds.height * 0.24, 96.0)
+
+        switch gesture.state {
+        case .began:
+            isPanning = true
+            scrollVelocity = 0
+            targetSnapOffset = nil
+            pauseAnimations()
+        case .changed:
+            let ty = gesture.translation(in: steppedStage).y
+            gesture.setTranslation(.zero, in: steppedStage)
+            var next = scrollOffset - ty / stepH
+            if next < 0 {
+                next *= 0.32
+            } else if next > maxIdx {
+                next = maxIdx + (next - maxIdx) * 0.32
+            }
+            scrollOffset = next
+            syncFocusedIndex(haptic: true)
+            layoutSteppedCards()
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            let velY = gesture.velocity(in: steppedStage).y
+            scrollVelocity = min(max(-velY / stepH, -12.0), 12.0)
+            if abs(scrollVelocity) < 0.42 {
+                scrollVelocity = 0
+                targetSnapOffset = min(max(round(scrollOffset), 0), maxIdx)
+            }
+            ensureDisplayLink()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard !filteredVideos.isEmpty else { return }
+        let pt = gesture.location(in: steppedStage)
+
+        var bestIdx: Int?
+        var highestZ: CGFloat = -CGFloat.greatestFiniteMagnitude
+        for idx in 0..<min(projectedRects.count, cardViews.count) {
+            guard !cardViews[idx].isHidden else { continue }
+            if projectedRects[idx].contains(pt) {
+                let z = cardViews[idx].layer.zPosition
+                if z > highestZ {
+                    highestZ = z
+                    bestIdx = idx
+                }
+            }
+        }
+        guard let hitIdx = bestIdx else { return }
+        MarcoHaptics.selection()
+        if hitIdx == focusedIndex {
+            onSelectVideo?(filteredVideos[hitIdx].video, cardViews[hitIdx].posterImageView)
+        } else {
+            jumpToRankIndex(hitIdx, animated: true)
+        }
+    }
+
+    private func syncFocusedIndex(haptic: Bool) {
+        guard !filteredVideos.isEmpty else { return }
+        let nearest = min(max(Int(round(scrollOffset)), 0), filteredVideos.count - 1)
+        guard nearest != focusedIndex else { return }
+        focusedIndex = nearest
+        if haptic { MarcoHaptics.selection() }
+        rankRail.configure(totalCount: filteredVideos.count, currentIndex: nearest)
+        notifyFocusedVideo()
+    }
+
+    private func ensureDisplayLink() {
+        if displayLink == nil {
+            let proxy = SpatialStageDisplayLinkProxy { [weak self] link in
+                self?.stepDisplayLink(link)
+            }
+            let link = CADisplayLink(target: proxy, selector: #selector(SpatialStageDisplayLinkProxy.tick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        lastTimestamp = 0
+        displayLink?.isPaused = false
+    }
+
+    private func stepDisplayLink(_ link: CADisplayLink) {
+        guard !filteredVideos.isEmpty else {
+            pauseAnimations()
+            return
+        }
+        let dt: CGFloat = lastTimestamp > 0
+            ? CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
+            : (1.0 / 120.0)
+        lastTimestamp = link.timestamp
+        let maxIdx = CGFloat(max(0, filteredVideos.count - 1))
+
+        if !isPanning {
+            if let snap = targetSnapOffset {
+                let diff = snap - scrollOffset
+                if abs(diff) < 0.002 {
+                    scrollOffset = snap
+                    targetSnapOffset = nil
+                    scrollVelocity = 0
+                } else {
+                    scrollOffset += diff * (1.0 - exp(-13.0 * dt))
+                }
+            } else {
+                scrollOffset += scrollVelocity * dt
+                scrollVelocity *= pow(0.05, dt)
+                if scrollOffset < 0 {
+                    scrollOffset += (0 - scrollOffset) * (1.0 - exp(-16.0 * dt))
+                    scrollVelocity *= 0.6
+                } else if scrollOffset > maxIdx {
+                    scrollOffset += (maxIdx - scrollOffset) * (1.0 - exp(-16.0 * dt))
+                    scrollVelocity *= 0.6
+                }
+                if abs(scrollVelocity) < 0.35 {
+                    scrollVelocity = 0
+                    targetSnapOffset = min(max(round(scrollOffset), 0), maxIdx)
+                }
+            }
+        }
+
+        syncFocusedIndex(haptic: true)
+        layoutSteppedCards()
+
+        if !isPanning && targetSnapOffset == nil && abs(scrollVelocity) < 0.005 {
+            pauseAnimations()
+        }
+    }
+
+    // MARK: - 2-Column Gold Rank Wall DataSource & Delegate
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        filteredVideos.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: GoldRankWallCell.reuseId,
+            for: indexPath
+        ) as! GoldRankWallCell
+        let entry = filteredVideos[indexPath.item]
+        cell.configure(video: entry.video, rank: entry.rank)
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard indexPath.item < filteredVideos.count else { return }
+        MarcoHaptics.selection()
+        let cell = collectionView.cellForItem(at: indexPath) as? GoldRankWallCell
+        onSelectVideo?(filteredVideos[indexPath.item].video, cell?.posterImageView)
+    }
+}
+
+// MARK: - Stage 4: rotten_tomatoes (烂番茄口碑) — CuratedRottenLightboxStageView (双面影评聚焦灯箱 + 底栏胶片轨)
+
+private final class CuratedRottenLightboxStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate, UICollectionViewDataSource, UICollectionViewDelegate {
+    private static let tomatoRed = UIColor(red: 0.98, green: 0.22, blue: 0.12, alpha: 1.0)
+
+    private final class FilmstripScrubberBar: UIView {
+        private final class FrameThumbView: UIView {
+            let imageView = UIImageView()
+            var token: PosterImageLoadToken?
+
+            override init(frame: CGRect) {
+                super.init(frame: frame)
+                layer.cornerRadius = 6
+                layer.cornerCurve = .continuous
+                layer.borderWidth = 1.0
+                layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+                clipsToBounds = true
+                imageView.contentMode = .scaleAspectFill
+                imageView.clipsToBounds = true
+                addSubview(imageView)
+            }
+
+            @available(*, unavailable)
+            required init?(coder: NSCoder) {
+                fatalError("init(coder:) has not been implemented")
+            }
+
+            deinit {
+                token?.cancel()
+            }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                imageView.frame = bounds
+            }
+        }
+
+        private let barContainer = UIView()
+        private var thumbViews: [FrameThumbView] = []
+        private var selectedIndex: Int = 0
+        private let haptic = UISelectionFeedbackGenerator()
+        var onSelectIndex: ((Int) -> Void)?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            setup()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        private func setup() {
+            backgroundColor = .clear
+            accessibilityIdentifier = "marco.curated.rotten.filmstrip"
+
+            barContainer.backgroundColor = UIColor.black.withAlphaComponent(0.46)
+            barContainer.layer.cornerRadius = 14
+            barContainer.layer.cornerCurve = .continuous
+            barContainer.layer.borderWidth = 0.75
+            barContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            barContainer.clipsToBounds = true
+            addSubview(barContainer)
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
+            addGestureRecognizer(pan)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+            addGestureRecognizer(tap)
+        }
+
+        func configure(videos: [CmsVideo], selectedIndex: Int) {
+            for t in thumbViews {
+                t.removeFromSuperview()
+            }
+            thumbViews.removeAll()
+            self.selectedIndex = min(max(selectedIndex, 0), max(videos.count - 1, 0))
+
+            for video in videos {
+                let thumb = FrameThumbView()
+                thumb.token = CuratedStageCopyHelper.loadPoster(
+                    for: video,
+                    into: thumb.imageView,
+                    maxDimension: 220
+                ) { _, _ in }
+                barContainer.addSubview(thumb)
+                thumbViews.append(thumb)
+            }
+            layoutThumbs(animated: false)
+        }
+
+        func select(index: Int, animated: Bool) {
+            guard !thumbViews.isEmpty else { return }
+            selectedIndex = min(max(index, 0), thumbViews.count - 1)
+            layoutThumbs(animated: animated)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            barContainer.frame = bounds
+            layoutThumbs(animated: false)
+        }
+
+        private func layoutThumbs(animated: Bool) {
+            let b = barContainer.bounds
+            guard b.width > 20, b.height > 20, !thumbViews.isEmpty else { return }
+
+            let activeH = max(b.height - 10, 36)
+            let activeW = round(activeH * 0.72)
+            let idleH = round(activeH * 0.80)
+            let idleW = round(idleH * 0.72)
+            let gap: CGFloat = 5.0
+            let centerX = b.midX
+
+            let apply = {
+                for (idx, thumb) in self.thumbViews.enumerated() {
+                    let delta = idx - self.selectedIndex
+                    let isSelected = delta == 0
+                    let w = isSelected ? activeW : idleW
+                    let h = isSelected ? activeH : idleH
+                    let xOffset: CGFloat
+                    if delta == 0 {
+                        xOffset = 0
+                    } else {
+                        let sign: CGFloat = delta > 0 ? 1.0 : -1.0
+                        xOffset = sign * ((activeW + idleW) * 0.5 + gap + CGFloat(abs(delta) - 1) * (idleW + gap))
+                    }
+                    let frame = CGRect(
+                        x: centerX + xOffset - w * 0.5,
+                        y: b.midY - h * 0.5,
+                        width: w,
+                        height: h
+                    )
+                    thumb.frame = frame
+                    thumb.layer.borderWidth = isSelected ? 1.8 : 0.75
+                    thumb.layer.borderColor = isSelected
+                        ? CuratedRottenLightboxStageView.tomatoRed.cgColor
+                        : UIColor.white.withAlphaComponent(0.18).cgColor
+                    thumb.alpha = isSelected ? 1.0 : 0.64
+                }
+            }
+
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    usingSpringWithDamping: 0.82,
+                    initialSpringVelocity: 0.4,
+                    options: [.allowUserInteraction],
+                    animations: apply
+                )
+            } else {
+                apply()
+            }
+        }
+
+        private func indexForX(_ x: CGFloat) -> Int {
+            guard thumbViews.count > 1 else { return 0 }
+            let pad: CGFloat = 14
+            let usableW = max(bounds.width - pad * 2, 20)
+            let frac = min(max((x - pad) / usableW, 0.0), 1.0)
+            return min(max(Int(round(frac * CGFloat(thumbViews.count - 1))), 0), thumbViews.count - 1)
+        }
+
+        @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+            let pt = gesture.location(in: barContainer)
+            for (idx, thumb) in thumbViews.enumerated() {
+                if thumb.frame.insetBy(dx: -3, dy: -4).contains(pt) {
+                    if idx != selectedIndex {
+                        selectedIndex = idx
+                        haptic.selectionChanged()
+                        layoutThumbs(animated: true)
+                        onSelectIndex?(idx)
+                    }
+                    return
+                }
+            }
+            let fallback = indexForX(pt.x)
+            if fallback != selectedIndex {
+                selectedIndex = fallback
+                haptic.selectionChanged()
+                layoutThumbs(animated: true)
+                onSelectIndex?(fallback)
+            }
+        }
+
+        @objc private func handleScrub(_ gesture: UIPanGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                haptic.prepare()
+                fallthrough
+            case .changed:
+                let idx = indexForX(gesture.location(in: self).x)
+                if idx != selectedIndex {
+                    selectedIndex = idx
+                    haptic.selectionChanged()
+                    haptic.prepare()
+                    layoutThumbs(animated: true)
+                    onSelectIndex?(idx)
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private final class CriticWallCell: UICollectionViewCell {
+        static let reuseId = "CriticWallCell"
+        let posterImageView = UIImageView()
+        private let freshPill = UILabel()
+        private let titleLabel = UILabel()
+        private let consensusLabel = UILabel()
+        private var token: PosterImageLoadToken?
+        private var currentId: String = ""
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            contentView.backgroundColor = UIColor(red: 0.10, green: 0.09, blue: 0.11, alpha: 0.94)
+            contentView.layer.cornerRadius = 14
+            contentView.layer.cornerCurve = .continuous
+            contentView.layer.borderWidth = 0.75
+            contentView.layer.borderColor = CuratedRottenLightboxStageView.tomatoRed.withAlphaComponent(0.32).cgColor
+            contentView.clipsToBounds = true
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 10
+            posterImageView.layer.cornerCurve = .continuous
+            contentView.addSubview(posterImageView)
+
+            freshPill.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .heavy, textStyle: .caption2)
+            freshPill.textColor = .white
+            freshPill.backgroundColor = CuratedRottenLightboxStageView.tomatoRed.withAlphaComponent(0.94)
+            freshPill.textAlignment = .center
+            freshPill.layer.cornerRadius = 6
+            freshPill.layer.cornerCurve = .continuous
+            freshPill.clipsToBounds = true
+            contentView.addSubview(freshPill)
+
+            titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+            titleLabel.textColor = .white
+            titleLabel.numberOfLines = 1
+            titleLabel.lineBreakMode = .byTruncatingTail
+            contentView.addSubview(titleLabel)
+
+            consensusLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
+            consensusLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+            consensusLabel.numberOfLines = 2
+            consensusLabel.lineBreakMode = .byTruncatingTail
+            contentView.addSubview(consensusLabel)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func prepareForReuse() {
+            super.prepareForReuse()
+            token?.cancel()
+            token = nil
+            currentId = ""
+            posterImageView.image = nil
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let b = contentView.bounds
+            let pad: CGFloat = 8
+            let posterH = max(b.height - 68, 60)
+            posterImageView.frame = CGRect(x: pad, y: pad, width: b.width - pad * 2, height: posterH)
+            freshPill.frame = CGRect(x: pad + 6, y: pad + 6, width: 62, height: 20)
+            titleLabel.frame = CGRect(x: pad, y: posterImageView.frame.maxY + 6, width: b.width - pad * 2, height: 18)
+            consensusLabel.frame = CGRect(x: pad, y: titleLabel.frame.maxY + 3, width: b.width - pad * 2, height: 32)
+        }
+
+        func configure(video: CmsVideo) {
+            token?.cancel()
+            currentId = video.id
+            let fresh = CuratedStageCopyHelper.freshPercent(for: video)
+            freshPill.text = "\(fresh)% 新鲜"
+            titleLabel.text = video.title
+            consensusLabel.text = CuratedStageCopyHelper.criticConsensus(for: video)
+            token = CuratedStageCopyHelper.loadPoster(for: video, into: posterImageView, maxDimension: 520) { _, _ in }
+        }
+    }
+
+    var stageIdentifier: String { "rotten_lightbox" }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+
+    var interactiveStateSummary: String {
+        let mode = isWallMode ? "critic_wall" : (isZoomInspected ? "lightbox_zoom" : "lightbox")
+        return "rotten_tomatoes|mode=\(mode)|flipped=\(isFlipped)|idx=\(focusedIndex)"
+    }
+
+    private var videos: [CmsVideo] = []
+    private var focusedIndex: Int = 0
+    private var isFlipped: Bool = false
+    private var isWallMode: Bool = false
+    private var isZoomInspected: Bool = false
+    private var pinchCommitted: Bool = false
+
+    private let lightboxStage = UIView()
+    private let cardFlipHost = UIView()
+
+    // Front face
+    private let frontFaceView = UIView()
+    private let frontPosterView = UIImageView()
+    private let frontBottomScrim = CAGradientLayer()
+    private let frontFreshBadge = UIView()
+    private let frontFreshIcon = UIImageView()
+    private let frontFreshLabel = UILabel()
+    private let flipToBackButton = UIButton(type: .system)
+    private let frontTitleLabel = UILabel()
+    private let frontMetaLabel = UILabel()
+
+    // Back face (Critic Consensus Dossier)
+    private let backFaceView = UIView()
+    private let backTopBar = UIStackView()
+    private let backTagLabel = UILabel()
+    private let flipToFrontButton = UIButton(type: .system)
+    private let backScoreLabel = UILabel()
+    private let backCertLabel = UILabel()
+    private let backMeterTrack = UIView()
+    private let backMeterFill = UIView()
+    private let backAudienceLabel = UILabel()
+    private let backQuoteCard = UIView()
+    private let backQuoteIcon = UIImageView()
+    private let backQuoteLabel = UILabel()
+    private let backCastLabel = UILabel()
+    private let backDetailButton = UIButton(type: .system)
+
+    private let filmstripBar = FilmstripScrubberBar()
+    private var wallCollectionView: UICollectionView!
+
+    private var activeImageToken: PosterImageLoadToken?
+    private var currentLoadedImage: UIImage?
+    private var swipePanGesture: UIPanGestureRecognizer!
+    private var twoFingerSwipeLeft: UISwipeGestureRecognizer!
+    private var twoFingerSwipeRight: UISwipeGestureRecognizer!
+    private var twoFingerTwistGesture: UIRotationGestureRecognizer!
+    private var twistCommitted: Bool = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        activeImageToken?.cancel()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        clipsToBounds = false
+        accessibilityIdentifier = "marco.curated.stage.rotten_lightbox"
+
+        lightboxStage.backgroundColor = .clear
+        lightboxStage.clipsToBounds = false
+        addSubview(lightboxStage)
+
+        cardFlipHost.backgroundColor = .clear
+        cardFlipHost.layer.shadowColor = UIColor.black.cgColor
+        cardFlipHost.layer.shadowOpacity = 0.62
+        cardFlipHost.layer.shadowRadius = 24
+        cardFlipHost.layer.shadowOffset = CGSize(width: 0, height: 14)
+        lightboxStage.addSubview(cardFlipHost)
+
+        // --- Front Face ---
+        frontFaceView.backgroundColor = UIColor(red: 0.08, green: 0.085, blue: 0.11, alpha: 1.0)
+        frontFaceView.layer.cornerRadius = 20
+        frontFaceView.layer.cornerCurve = .continuous
+        frontFaceView.layer.borderWidth = 1.0
+        frontFaceView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        frontFaceView.clipsToBounds = true
+        cardFlipHost.addSubview(frontFaceView)
+
+        frontPosterView.contentMode = .scaleAspectFill
+        frontPosterView.clipsToBounds = true
+        frontFaceView.addSubview(frontPosterView)
+
+        frontBottomScrim.startPoint = CGPoint(x: 0.5, y: 0.0)
+        frontBottomScrim.endPoint = CGPoint(x: 0.5, y: 1.0)
+        frontBottomScrim.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.22).cgColor,
+            UIColor.black.withAlphaComponent(0.88).cgColor,
+        ]
+        frontBottomScrim.locations = [0.42, 0.70, 1.0]
+        frontFaceView.layer.addSublayer(frontBottomScrim)
+
+        frontFreshBadge.backgroundColor = Self.tomatoRed.withAlphaComponent(0.92)
+        frontFreshBadge.layer.cornerRadius = 13
+        frontFreshBadge.layer.cornerCurve = .continuous
+        frontFaceView.addSubview(frontFreshBadge)
+
+        frontFreshIcon.image = MarcoSymbols.image("checkmark.seal.fill", pointSize: 12, weight: .bold)?
+            .withRenderingMode(.alwaysTemplate)
+        frontFreshIcon.tintColor = .white
+        frontFreshIcon.contentMode = .scaleAspectFit
+        frontFreshBadge.addSubview(frontFreshIcon)
+
+        frontFreshLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .heavy, textStyle: .caption1)
+        frontFreshLabel.textColor = .white
+        frontFreshBadge.addSubview(frontFreshLabel)
+
+        flipToBackButton.setTitle(" 影评背卡", for: .normal)
+        flipToBackButton.setImage(MarcoSymbols.image("arrow.2.squarepath", pointSize: 11.5, weight: .bold), for: .normal)
+        flipToBackButton.tintColor = .white
+        flipToBackButton.setTitleColor(.white, for: .normal)
+        flipToBackButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        flipToBackButton.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        flipToBackButton.layer.cornerRadius = 14
+        flipToBackButton.layer.cornerCurve = .continuous
+        flipToBackButton.layer.borderWidth = 0.75
+        flipToBackButton.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        flipToBackButton.accessibilityIdentifier = "marco.curated.rotten.flip_button"
+        flipToBackButton.addTarget(self, action: #selector(handleToggleFlipTapped), for: .touchUpInside)
+        frontFaceView.addSubview(flipToBackButton)
+
+        frontTitleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        frontTitleLabel.textColor = .white
+        frontTitleLabel.numberOfLines = 2
+        frontTitleLabel.lineBreakMode = .byTruncatingTail
+        frontFaceView.addSubview(frontTitleLabel)
+
+        frontMetaLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        frontMetaLabel.textColor = UIColor.white.withAlphaComponent(0.80)
+        frontMetaLabel.numberOfLines = 1
+        frontFaceView.addSubview(frontMetaLabel)
+
+        let frontTap = UITapGestureRecognizer(target: self, action: #selector(handleFrontCardTap))
+        frontPosterView.isUserInteractionEnabled = true
+        frontPosterView.addGestureRecognizer(frontTap)
+
+        // --- Back Face (Critic Consensus Dossier) ---
+        backFaceView.backgroundColor = UIColor(red: 0.085, green: 0.075, blue: 0.095, alpha: 0.98)
+        backFaceView.layer.cornerRadius = 20
+        backFaceView.layer.cornerCurve = .continuous
+        backFaceView.layer.borderWidth = 1.0
+        backFaceView.layer.borderColor = Self.tomatoRed.withAlphaComponent(0.50).cgColor
+        backFaceView.clipsToBounds = true
+        backFaceView.isHidden = true
+        cardFlipHost.addSubview(backFaceView)
+
+        backTopBar.axis = .horizontal
+        backTopBar.alignment = .center
+        backTopBar.distribution = .equalSpacing
+        backFaceView.addSubview(backTopBar)
+
+        backTagLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .heavy)
+        backTagLabel.textColor = Self.tomatoRed
+        backTagLabel.text = "影评档案 · CRITIC DOSSIER"
+
+        flipToFrontButton.setTitle(" 返回海报", for: .normal)
+        flipToFrontButton.setImage(MarcoSymbols.image("arrow.2.squarepath", pointSize: 11, weight: .bold), for: .normal)
+        flipToFrontButton.tintColor = .white
+        flipToFrontButton.setTitleColor(.white, for: .normal)
+        flipToFrontButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        flipToFrontButton.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        flipToFrontButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        flipToFrontButton.layer.cornerRadius = 12
+        flipToFrontButton.layer.cornerCurve = .continuous
+        flipToFrontButton.addTarget(self, action: #selector(handleToggleFlipTapped), for: .touchUpInside)
+
+        backTopBar.addArrangedSubview(backTagLabel)
+        backTopBar.addArrangedSubview(flipToFrontButton)
+
+        backScoreLabel.font = MarcoTypography.monospacedDigits(size: 38, weight: .black, textStyle: .largeTitle)
+        backScoreLabel.textColor = Self.tomatoRed
+        backFaceView.addSubview(backScoreLabel)
+
+        backCertLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        backCertLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        backFaceView.addSubview(backCertLabel)
+
+        backMeterTrack.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        backMeterTrack.layer.cornerRadius = 4
+        backFaceView.addSubview(backMeterTrack)
+
+        backMeterFill.backgroundColor = Self.tomatoRed
+        backMeterFill.layer.cornerRadius = 4
+        backMeterTrack.addSubview(backMeterFill)
+
+        backAudienceLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold, textStyle: .footnote)
+        backAudienceLabel.textColor = MarcoColors.ratingGold
+        backFaceView.addSubview(backAudienceLabel)
+
+        backQuoteCard.backgroundColor = UIColor.white.withAlphaComponent(0.06)
+        backQuoteCard.layer.cornerRadius = 14
+        backQuoteCard.layer.cornerCurve = .continuous
+        backQuoteCard.layer.borderWidth = 0.75
+        backQuoteCard.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
+        backFaceView.addSubview(backQuoteCard)
+
+        backQuoteIcon.image = MarcoSymbols.image("quote.bubble.fill", pointSize: 14, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        backQuoteIcon.tintColor = Self.tomatoRed.withAlphaComponent(0.88)
+        backQuoteCard.addSubview(backQuoteIcon)
+
+        backQuoteLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        backQuoteLabel.textColor = UIColor.white.withAlphaComponent(0.90)
+        backQuoteLabel.numberOfLines = 5
+        backQuoteLabel.lineBreakMode = .byTruncatingTail
+        backQuoteCard.addSubview(backQuoteLabel)
+
+        backCastLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        backCastLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        backCastLabel.numberOfLines = 1
+        backCastLabel.lineBreakMode = .byTruncatingTail
+        backFaceView.addSubview(backCastLabel)
+
+        backDetailButton.setTitle(" 查看完整片源详情", for: .normal)
+        backDetailButton.setImage(MarcoSymbols.image("play.fill", pointSize: 11.5, weight: .bold), for: .normal)
+        backDetailButton.tintColor = .white
+        backDetailButton.setTitleColor(.white, for: .normal)
+        backDetailButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        backDetailButton.backgroundColor = Self.tomatoRed
+        backDetailButton.layer.cornerRadius = 18
+        backDetailButton.layer.cornerCurve = .continuous
+        backDetailButton.addTarget(self, action: #selector(handleBackDetailTapped), for: .touchUpInside)
+        backFaceView.addSubview(backDetailButton)
+
+        // Bottom miniature filmstrip scrubber rail
+        filmstripBar.onSelectIndex = { [weak self] idx in
+            self?.selectMovie(at: idx, animated: true)
+        }
+        lightboxStage.addSubview(filmstripBar)
+
+        // 2-Column Critic Wall (Pinch alternate view)
+        let flow = UICollectionViewFlowLayout()
+        flow.minimumInteritemSpacing = 12
+        flow.minimumLineSpacing = 14
+        flow.sectionInset = UIEdgeInsets(top: 8, left: 16, bottom: 20, right: 16)
+        wallCollectionView = UICollectionView(frame: .zero, collectionViewLayout: flow)
+        wallCollectionView.backgroundColor = .clear
+        wallCollectionView.dataSource = self
+        wallCollectionView.delegate = self
+        wallCollectionView.register(CriticWallCell.self, forCellWithReuseIdentifier: CriticWallCell.reuseId)
+        wallCollectionView.alpha = 0.0
+        wallCollectionView.isHidden = true
+        addSubview(wallCollectionView)
+
+        // Gestures: 1-finger horizontal swipe between movies + 2-finger swipe/twist to flip 180 deg
+        swipePanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleCardPan(_:)))
+        swipePanGesture.maximumNumberOfTouches = 1
+        swipePanGesture.delegate = self
+        cardFlipHost.addGestureRecognizer(swipePanGesture)
+
+        twoFingerSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleTwoFingerFlipGesture))
+        twoFingerSwipeLeft.numberOfTouchesRequired = 2
+        twoFingerSwipeLeft.direction = .left
+        twoFingerSwipeLeft.delegate = self
+        lightboxStage.addGestureRecognizer(twoFingerSwipeLeft)
+
+        twoFingerSwipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleTwoFingerFlipGesture))
+        twoFingerSwipeRight.numberOfTouchesRequired = 2
+        twoFingerSwipeRight.direction = .right
+        twoFingerSwipeRight.delegate = self
+        lightboxStage.addGestureRecognizer(twoFingerSwipeRight)
+
+        twoFingerTwistGesture = UIRotationGestureRecognizer(target: self, action: #selector(handleTwoFingerTwist(_:)))
+        twoFingerTwistGesture.delegate = self
+        lightboxStage.addGestureRecognizer(twoFingerTwistGesture)
+    }
+
+    func updateVideos(_ videos: [CmsVideo]) {
+        self.videos = videos
+        focusedIndex = min(focusedIndex, max(0, videos.count - 1))
+        filmstripBar.configure(videos: videos, selectedIndex: focusedIndex)
+        wallCollectionView.reloadData()
+        bindCurrentMovie(animated: false)
+    }
+
+    private func selectMovie(at index: Int, animated: Bool) {
+        guard !videos.isEmpty else { return }
+        let clamped = min(max(index, 0), videos.count - 1)
+        guard clamped != focusedIndex else { return }
+        focusedIndex = clamped
+        if isFlipped {
+            setFlipped(false, animated: false)
+        }
+        filmstripBar.select(index: clamped, animated: animated)
+        bindCurrentMovie(animated: animated)
+    }
+
+    private func bindCurrentMovie(animated: Bool) {
+        activeImageToken?.cancel()
+        guard !videos.isEmpty else {
+            frontTitleLabel.text = "烂番茄口碑"
+            frontMetaLabel.text = "正在加载影评片单…"
+            return
+        }
+        let video = videos[focusedIndex]
+        let fresh = CuratedStageCopyHelper.freshPercent(for: video)
+        let audience = CuratedStageCopyHelper.audiencePercent(for: video)
+
+        frontFreshLabel.text = "\(fresh)% 新鲜"
+        frontTitleLabel.text = video.title
+        frontMetaLabel.text = CuratedStageCopyHelper.conciseMeta(for: video)
+
+        backScoreLabel.text = "\(fresh)%"
+        backCertLabel.text = fresh >= 90 ? "认证新鲜 · CERTIFIED FRESH" : "新鲜口碑 · FRESH"
+        let doubanPart = CuratedStageCopyHelper.ratingText(for: video) ?? "★ 8.5"
+        backAudienceLabel.text = "观众爆米花 \(audience)% · 豆瓣 \(doubanPart)"
+        backQuoteLabel.text = CuratedStageCopyHelper.criticConsensus(for: video)
+        backCastLabel.text = video.actor.isEmpty ? CuratedStageCopyHelper.conciseMeta(for: video) : "阵容：\(video.actor)"
+
+        let expectedId = video.id
+        activeImageToken = CuratedStageCopyHelper.loadPoster(
+            for: video,
+            into: frontPosterView,
+            maxDimension: 1200
+        ) { [weak self] img, isReal in
+            guard let self = self,
+                  self.focusedIndex < self.videos.count,
+                  self.videos[self.focusedIndex].id == expectedId
+            else { return }
+            self.currentLoadedImage = img
+            self.onFocusedVideoChanged?(video, img, isReal)
+        }
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            cardFlipHost.layer.transform = CATransform3DMakeScale(0.96, 0.96, 1.0)
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.80,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction],
+                animations: { self.cardFlipHost.layer.transform = CATransform3DIdentity }
+            )
+        }
+        setNeedsLayout()
+    }
+
+    private func setFlipped(_ flipped: Bool, animated: Bool) {
+        isFlipped = flipped
+        if !animated || UIAccessibility.isReduceMotionEnabled {
+            frontFaceView.isHidden = flipped
+            backFaceView.isHidden = !flipped
+            cardFlipHost.layer.transform = CATransform3DIdentity
+            return
+        }
+
+        MarcoHaptics.medium()
+        var p = CATransform3DIdentity
+        p.m34 = -1.0 / 950.0
+        let firstHalf = CATransform3DRotate(p, .pi * 0.5, 0, 1, 0)
+        let secondStart = CATransform3DRotate(p, -.pi * 0.5, 0, 1, 0)
+
+        UIView.animate(
+            withDuration: 0.19,
+            delay: 0,
+            options: [.curveEaseIn],
+            animations: {
+                self.cardFlipHost.layer.transform = firstHalf
+            },
+            completion: { _ in
+                self.frontFaceView.isHidden = flipped
+                self.backFaceView.isHidden = !flipped
+                self.cardFlipHost.layer.transform = secondStart
+                UIView.animate(
+                    withDuration: 0.25,
+                    delay: 0,
+                    usingSpringWithDamping: 0.82,
+                    initialSpringVelocity: 0.45,
+                    options: [.allowUserInteraction],
+                    animations: {
+                        self.cardFlipHost.layer.transform = CATransform3DIdentity
+                    }
+                )
+            }
+        )
+    }
+
+    private func setWallMode(_ enabled: Bool, animated: Bool) {
+        guard enabled != isWallMode else { return }
+        isWallMode = enabled
+        MarcoHaptics.selection()
+        wallCollectionView.isHidden = false
+        lightboxStage.isHidden = false
+
+        let apply = {
+            self.wallCollectionView.alpha = enabled ? 1.0 : 0.0
+            self.lightboxStage.alpha = enabled ? 0.0 : 1.0
+        }
+        let finish: (Bool) -> Void = { _ in
+            self.wallCollectionView.isHidden = !enabled
+            self.lightboxStage.isHidden = enabled
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.26, animations: apply, completion: finish)
+        } else {
+            apply()
+            finish(true)
+        }
+    }
+
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchCommitted = false
+        case .changed:
+            guard !pinchCommitted else { return }
+            if gesture.scale < 0.80 {
+                pinchCommitted = true
+                if isZoomInspected && !isWallMode {
+                    isZoomInspected = false
+                    MarcoHaptics.selection()
+                    UIView.animate(withDuration: 0.24) { self.layoutLightboxFrame() }
+                } else {
+                    setWallMode(true, animated: true)
+                }
+            } else if gesture.scale > 1.24 {
+                pinchCommitted = true
+                if isWallMode {
+                    setWallMode(false, animated: true)
+                } else if !isZoomInspected {
+                    isZoomInspected = true
+                    MarcoHaptics.selection()
+                    UIView.animate(withDuration: 0.26) { self.layoutLightboxFrame() }
+                }
+            }
+        case .ended, .cancelled, .failed:
+            pinchCommitted = false
+        default:
+            break
+        }
+    }
+
+    func applyPinchForTesting(scale: CGFloat) {
+        if scale < 0.85 {
+            setWallMode(true, animated: false)
+        } else if scale > 1.15 {
+            if isWallMode {
+                setWallMode(false, animated: false)
+            } else {
+                isZoomInspected.toggle()
+                layoutLightboxFrame()
+            }
+        }
+    }
+
+    func triggerCreativeGestureForTesting() {
+        setFlipped(!isFlipped, animated: false)
+    }
+
+    func pauseAnimations() {}
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        lightboxStage.frame = b
+        wallCollectionView.frame = b
+
+        let filmstripH: CGFloat = b.height < 360 ? 54 : 68
+        let stripW = min(max(b.width - 28, 200), 560)
+        filmstripBar.frame = CGRect(
+            x: (b.width - stripW) * 0.5,
+            y: b.height - filmstripH - 6,
+            width: stripW,
+            height: filmstripH
+        )
+
+        layoutLightboxFrame()
+
+        if let flow = wallCollectionView.collectionViewLayout as? UICollectionViewFlowLayout {
+            let cols: CGFloat = b.width >= 680 ? 3 : 2
+            let inset: CGFloat = 16
+            let spacing: CGFloat = 12
+            let itemW = floor((b.width - inset * 2 - spacing * (cols - 1)) / cols)
+            flow.itemSize = CGSize(width: max(itemW, 100), height: round(itemW * 1.26) + 64)
+        }
+    }
+
+    private func layoutLightboxFrame() {
+        let b = lightboxStage.bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        let availH = max(filmstripBar.frame.minY - 14, 150)
+        let zoomMult: CGFloat = isZoomInspected ? 1.07 : 1.0
+        let maxCardH = min(availH * 0.94 * zoomMult, b.width >= 680 ? 480 : 440)
+        let idealW = min(b.width * 0.72 * zoomMult, 316)
+        let unclampedH = round(idealW * 1.42)
+        let cardH = min(unclampedH, maxCardH)
+        let cardW = (cardH < unclampedH) ? round(cardH / 1.42) : idealW
+        let frame = CGRect(
+            x: (b.width - cardW) * 0.5,
+            y: (availH - cardH) * 0.5 + 4,
+            width: max(cardW, 140),
+            height: max(cardH, 160)
+        )
+
+        cardFlipHost.bounds = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+        cardFlipHost.center = CGPoint(x: frame.midX, y: frame.midY)
+        cardFlipHost.layer.shadowPath = UIBezierPath(roundedRect: cardFlipHost.bounds, cornerRadius: 20).cgPath
+
+        frontFaceView.frame = cardFlipHost.bounds
+        backFaceView.frame = cardFlipHost.bounds
+
+        // Layout Front Face
+        let fb = frontFaceView.bounds
+        frontPosterView.frame = fb
+        frontBottomScrim.frame = fb
+
+        let freshTextW = frontFreshLabel.sizeThatFits(CGSize(width: 140, height: 22)).width
+        frontFreshBadge.frame = CGRect(x: 12, y: 12, width: freshTextW + 34, height: 26)
+        frontFreshIcon.frame = CGRect(x: 9, y: 6, width: 14, height: 14)
+        frontFreshLabel.frame = CGRect(x: 26, y: 0, width: freshTextW + 4, height: 26)
+
+        let flipW: CGFloat = 94
+        flipToBackButton.frame = CGRect(x: fb.width - flipW - 12, y: 12, width: flipW, height: 28)
+
+        frontMetaLabel.frame = CGRect(x: 14, y: fb.height - 30, width: fb.width - 28, height: 18)
+        let titleH = min(frontTitleLabel.sizeThatFits(CGSize(width: fb.width - 28, height: 60)).height, 56)
+        frontTitleLabel.frame = CGRect(x: 14, y: frontMetaLabel.frame.minY - titleH - 4, width: fb.width - 28, height: titleH)
+
+        // Layout Back Face
+        let bb = backFaceView.bounds
+        let pad: CGFloat = 16
+        let innerW = max(bb.width - pad * 2, 100)
+        backTopBar.frame = CGRect(x: pad, y: 14, width: innerW, height: 26)
+        backScoreLabel.frame = CGRect(x: pad, y: backTopBar.frame.maxY + 8, width: 112, height: 42)
+        backCertLabel.frame = CGRect(x: backScoreLabel.frame.maxX + 4, y: backScoreLabel.frame.midY - 10, width: max(innerW - 116, 60), height: 20)
+        backMeterTrack.frame = CGRect(x: pad, y: backScoreLabel.frame.maxY + 6, width: innerW, height: 8)
+        let freshPct: CGFloat = videos.isEmpty ? 0.92 : CGFloat(CuratedStageCopyHelper.freshPercent(for: videos[focusedIndex])) / 100.0
+        backMeterFill.frame = CGRect(x: 0, y: 0, width: innerW * min(max(freshPct, 0.1), 1.0), height: 8)
+        backAudienceLabel.frame = CGRect(x: pad, y: backMeterTrack.frame.maxY + 8, width: innerW, height: 18)
+
+        let ctaH: CGFloat = 38
+        backDetailButton.frame = CGRect(x: pad, y: bb.height - ctaH - 14, width: innerW, height: ctaH)
+        backCastLabel.frame = CGRect(x: pad, y: backDetailButton.frame.minY - 22, width: innerW, height: 16)
+
+        let quoteTop = backAudienceLabel.frame.maxY + 10
+        let quoteH = max(backCastLabel.frame.minY - quoteTop - 8, 48)
+        backQuoteCard.frame = CGRect(x: pad, y: quoteTop, width: innerW, height: quoteH)
+        backQuoteIcon.frame = CGRect(x: 12, y: 10, width: 16, height: 16)
+        backQuoteLabel.frame = CGRect(x: 12, y: 30, width: max(innerW - 24, 60), height: max(quoteH - 38, 16))
+    }
+
+    // MARK: - Gestures & Actions
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === swipePanGesture {
+            let startX = gestureRecognizer.location(in: self).x
+            if startX < 28.0 { return false }
+            let vel = swipePanGesture.velocity(in: self)
+            return abs(vel.x) >= abs(vel.y) * 0.7
+        }
+        return true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        gestureRecognizer === twoFingerTwistGesture || otherGestureRecognizer === twoFingerTwistGesture
+    }
+
+    @objc private func handleToggleFlipTapped() {
+        guard !isWallMode else { return }
+        setFlipped(!isFlipped, animated: true)
+    }
+
+    @objc private func handleTwoFingerFlipGesture() {
+        guard !isWallMode else { return }
+        setFlipped(!isFlipped, animated: true)
+    }
+
+    @objc private func handleTwoFingerTwist(_ gesture: UIRotationGestureRecognizer) {
+        guard !isWallMode else { return }
+        switch gesture.state {
+        case .began:
+            twistCommitted = false
+        case .changed:
+            if !twistCommitted && abs(gesture.rotation) > 0.34 {
+                twistCommitted = true
+                setFlipped(!isFlipped, animated: true)
+            }
+        case .ended, .cancelled, .failed:
+            twistCommitted = false
+        default:
+            break
+        }
+    }
+
+    @objc private func handleCardPan(_ gesture: UIPanGestureRecognizer) {
+        guard videos.count > 1 else { return }
+        switch gesture.state {
+        case .changed:
+            let tx = gesture.translation(in: lightboxStage).x
+            let damped = tx * 0.42
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, damped, 0, 0)
+            t = CATransform3DRotate(t, damped / 1400.0, 0, 0, 1)
+            cardFlipHost.layer.transform = t
+        case .ended, .cancelled, .failed:
+            let tx = gesture.translation(in: lightboxStage).x
+            let vx = gesture.velocity(in: lightboxStage).x
+            UIView.animate(
+                withDuration: 0.30,
+                delay: 0,
+                usingSpringWithDamping: 0.80,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction],
+                animations: { self.cardFlipHost.layer.transform = CATransform3DIdentity }
+            )
+            if (tx < -64 || vx < -420) && focusedIndex < videos.count - 1 {
+                MarcoHaptics.selection()
+                selectMovie(at: focusedIndex + 1, animated: true)
+            } else if (tx > 64 || vx > 420) && focusedIndex > 0 {
+                MarcoHaptics.selection()
+                selectMovie(at: focusedIndex - 1, animated: true)
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func handleFrontCardTap() {
+        guard focusedIndex < videos.count else { return }
+        MarcoHaptics.selection()
+        onSelectVideo?(videos[focusedIndex], frontPosterView)
+    }
+
+    @objc private func handleBackDetailTapped() {
+        guard focusedIndex < videos.count else { return }
+        MarcoHaptics.selection()
+        onSelectVideo?(videos[focusedIndex], cardFlipHost)
+    }
+
+    // MARK: - 2-Column Critic Wall DataSource & Delegate
+
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+        videos.count
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+        let cell = collectionView.dequeueReusableCell(
+            withReuseIdentifier: CriticWallCell.reuseId,
+            for: indexPath
+        ) as! CriticWallCell
+        cell.configure(video: videos[indexPath.item])
+        return cell
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        guard indexPath.item < videos.count else { return }
+        MarcoHaptics.selection()
+        let cell = collectionView.cellForItem(at: indexPath) as? CriticWallCell
+        onSelectVideo?(videos[indexPath.item], cell?.posterImageView)
+    }
+}
+
+// MARK: - Stage 5: cn_variety (热门综艺) — CuratedVarietyTurntableStageView (聚光灯舞台转盘 + 氛围分区)
+
+private final class CuratedVarietyTurntableStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate {
+    private enum GenreZone: Int, CaseIterable {
+        case all = 0
+        case reality = 1
+        case talkShow = 2
+        case music = 3
+        case mystery = 4
+
+        var title: String {
+            switch self {
+            case .all: return "全部"
+            case .reality: return "真人秀"
+            case .talkShow: return "脱口秀"
+            case .music: return "音综"
+            case .mystery: return "推理"
+            }
+        }
+
+        var auraColor: UIColor {
+            switch self {
+            case .all: return UIColor(red: 0.75, green: 0.35, blue: 0.96, alpha: 1.0)
+            case .reality: return UIColor(red: 0.22, green: 0.78, blue: 0.98, alpha: 1.0)
+            case .talkShow: return UIColor(red: 1.00, green: 0.50, blue: 0.26, alpha: 1.0)
+            case .music: return UIColor(red: 0.92, green: 0.28, blue: 0.78, alpha: 1.0)
+            case .mystery: return UIColor(red: 0.16, green: 0.86, blue: 0.62, alpha: 1.0)
+            }
+        }
+
+        static func classify(_ video: CmsVideo) -> GenreZone {
+            let haystack = "\(video.title) \(video.remarks) \(video.tag) \(video.description)"
+            if ["音乐", "歌手", "舞台", "声生", "乐队", "说唱", "唱"].contains(where: { haystack.contains($0) }) {
+                return .music
+            }
+            if ["推理", "悬疑", "侦探", "密室", "竞技", "奔跑", "探案"].contains(where: { haystack.contains($0) }) {
+                return .mystery
+            }
+            if ["喜剧", "脱口秀", "喜人", "星期六", "毛雪汪", "访谈", "搞笑", "笑"].contains(where: { haystack.contains($0) }) {
+                return .talkShow
+            }
+            if ["真人秀", "旅行", "出发", "花儿", "种地", "慢综", "生活", "向往"].contains(where: { haystack.contains($0) }) {
+                return .reality
+            }
+            let bucket = abs(video.id.hashValue) % 4
+            return GenreZone(rawValue: bucket + 1) ?? .reality
+        }
+    }
+
+    private final class TurntableCardView: UIView {
+        let posterImageView = UIImageView()
+        private let genreBadge = UILabel()
+        private let spotlightHalo = CALayer()
+        var loadToken: PosterImageLoadToken?
+        var loadedImage: UIImage?
+        var loadedImageIsReal: Bool = false
+        var videoId: String = ""
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.55
+            layer.shadowRadius = 18
+            layer.shadowOffset = CGSize(width: 0, height: 10)
+
+            posterImageView.contentMode = .scaleAspectFill
+            posterImageView.clipsToBounds = true
+            posterImageView.layer.cornerRadius = 18
+            posterImageView.layer.cornerCurve = .continuous
+            posterImageView.layer.borderWidth = 1.0
+            posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.26).cgColor
+            addSubview(posterImageView)
+
+            spotlightHalo.cornerRadius = 18
+            spotlightHalo.cornerCurve = .continuous
+            spotlightHalo.borderWidth = 1.6
+            spotlightHalo.opacity = 0.0
+            posterImageView.layer.addSublayer(spotlightHalo)
+
+            genreBadge.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
+            genreBadge.textColor = .white
+            genreBadge.textAlignment = .center
+            genreBadge.layer.cornerRadius = 8
+            genreBadge.layer.cornerCurve = .continuous
+            genreBadge.clipsToBounds = true
+            posterImageView.addSubview(genreBadge)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        deinit {
+            loadToken?.cancel()
+        }
+
+        func configure(video: CmsVideo, zone: GenreZone, onReady: @escaping (UIImage, Bool) -> Void) {
+            loadToken?.cancel()
+            videoId = video.id
+            loadedImageIsReal = false
+            genreBadge.text = "  \(zone.title)  "
+            genreBadge.backgroundColor = zone.auraColor.withAlphaComponent(0.88)
+            spotlightHalo.borderColor = zone.auraColor.withAlphaComponent(0.82).cgColor
+
+            loadToken = CuratedStageCopyHelper.loadPoster(
+                for: video,
+                into: posterImageView,
+                maxDimension: 960
+            ) { [weak self] img, isReal in
+                guard let self = self, self.videoId == video.id else { return }
+                self.loadedImage = img
+                self.loadedImageIsReal = isReal
+                onReady(img, isReal)
+            }
+        }
+
+        func applyLayout(size: CGSize, focusWeight: CGFloat) {
+            bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+            posterImageView.frame = bounds
+            spotlightHalo.frame = bounds
+            spotlightHalo.opacity = Float(max(0.0, (focusWeight - 0.55) / 0.45))
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 18).cgPath
+            let badgeW = min(max(genreBadge.sizeThatFits(CGSize(width: 90, height: 20)).width + 6, 46), size.width - 20)
+            genreBadge.frame = CGRect(x: 10, y: 10, width: badgeW, height: 20)
+        }
+    }
+
+    var stageIdentifier: String { "variety_turntable" }
+    var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
+    var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+
+    var interactiveStateSummary: String {
+        let zone = GenreZone.allCases[min(max(selectedGenreIndex, 0), GenreZone.allCases.count - 1)]
+        return String(format: "cn_variety|genre=%@|zoom=%.2f|idx=%d", zone.title, spotlightZoom, focusedIndex)
+    }
+
+    private var allVideos: [CmsVideo] = []
+    private var filteredVideos: [CmsVideo] = []
+    private var selectedGenreIndex: Int = 0
+
+    private var cardViews: [TurntableCardView] = []
+    private var hitRects: [CGRect] = []
+    private var dialOffset: CGFloat = 0.0
+    private var dialVelocity: CGFloat = 0.0
+    private var targetSnapOffset: CGFloat?
+    private var focusedIndex: Int = 0
+    private var isPanning: Bool = false
+
+    private var spotlightZoom: CGFloat = 1.0
+    private var pinchStartZoom: CGFloat = 1.0
+
+    private let genreStrip = SpatialCapsuleStripView()
+    private let turntableStage = UIView()
+    private let spotlightConeLayer = CAGradientLayer()
+    private let spotlightConeMask = CAShapeLayer()
+    private let turntableArcGuideLayer = CAShapeLayer()
+
+    private let captionStack = UIStackView()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let castLabel = UILabel()
+
+    private var panGesture: UIPanGestureRecognizer!
+    private var tapGesture: UITapGestureRecognizer!
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        clipsToBounds = false
+        accessibilityIdentifier = "marco.curated.stage.variety_turntable"
+
+        let zones = GenreZone.allCases
+        genreStrip.configure(
+            titles: zones.map(\.title),
+            accents: zones.map(\.auraColor),
+            selectedIndex: 0
+        )
+        genreStrip.onSelectIndex = { [weak self] idx in
+            self?.selectGenre(index: idx, animated: true)
+        }
+        addSubview(genreStrip)
+
+        turntableStage.backgroundColor = .clear
+        turntableStage.clipsToBounds = true
+        addSubview(turntableStage)
+
+        // Overhead theatrical spotlight cone illuminating the 12 o'clock upright variety show card
+        spotlightConeLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        spotlightConeLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        spotlightConeLayer.locations = [0.0, 0.48, 1.0]
+        spotlightConeLayer.mask = spotlightConeMask
+        turntableStage.layer.addSublayer(spotlightConeLayer)
+
+        // Subtle curved stage turntable guide arc & center 12 o'clock notch
+        turntableArcGuideLayer.fillColor = UIColor.clear.cgColor
+        turntableArcGuideLayer.strokeColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        turntableArcGuideLayer.lineWidth = 1.0
+        turntableStage.layer.addSublayer(turntableArcGuideLayer)
+
+        captionStack.axis = .vertical
+        captionStack.alignment = .center
+        captionStack.spacing = 4
+        captionStack.isUserInteractionEnabled = false
+        addSubview(captionStack)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textColor = .white
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold, textStyle: .footnote)
+        metaLabel.textColor = MarcoColors.ratingGold
+        metaLabel.textAlignment = .center
+
+        castLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        castLabel.textColor = UIColor.white.withAlphaComponent(0.70)
+        castLabel.textAlignment = .center
+        castLabel.numberOfLines = 1
+        castLabel.lineBreakMode = .byTruncatingTail
+
+        captionStack.addArrangedSubview(titleLabel)
+        captionStack.addArrangedSubview(metaLabel)
+        captionStack.addArrangedSubview(castLabel)
+
+        panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        panGesture.maximumNumberOfTouches = 1
+        panGesture.delegate = self
+        turntableStage.addGestureRecognizer(panGesture)
+
+        tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tapGesture.delegate = self
+        turntableStage.addGestureRecognizer(tapGesture)
+
+        updateSpotlightTint()
+    }
+
+    func updateVideos(_ videos: [CmsVideo]) {
+        allVideos = videos
+        applyGenreFilter(animated: false)
+    }
+
+    private func selectGenre(index: Int, animated: Bool) {
+        selectedGenreIndex = min(max(index, 0), GenreZone.allCases.count - 1)
+        genreStrip.select(index: selectedGenreIndex)
+        updateSpotlightTint()
+        applyGenreFilter(animated: animated)
+    }
+
+    private func updateSpotlightTint() {
+        let zone = GenreZone.allCases[min(max(selectedGenreIndex, 0), GenreZone.allCases.count - 1)]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spotlightConeLayer.colors = [
+            zone.auraColor.withAlphaComponent(0.32).cgColor,
+            zone.auraColor.withAlphaComponent(0.12).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        CATransaction.commit()
+    }
+
+    private func applyGenreFilter(animated: Bool) {
+        let zone = GenreZone.allCases[selectedGenreIndex]
+        if zone == .all {
+            filteredVideos = allVideos
+        } else {
+            let hits = allVideos.filter { GenreZone.classify($0) == zone }
+            filteredVideos = hits.isEmpty ? allVideos : hits
+        }
+
+        for card in cardViews {
+            card.removeFromSuperview()
+        }
+        cardViews.removeAll()
+        hitRects = Array(repeating: .zero, count: filteredVideos.count)
+
+        for (idx, video) in filteredVideos.enumerated() {
+            let card = TurntableCardView()
+            let cardZone = GenreZone.classify(video)
+            card.configure(video: video, zone: cardZone) { [weak self] img, isReal in
+                guard let self = self, idx == self.focusedIndex, idx < self.filteredVideos.count else { return }
+                self.onFocusedVideoChanged?(self.filteredVideos[idx], img, isReal)
+            }
+            turntableStage.addSubview(card)
+            cardViews.append(card)
+        }
+
+        focusedIndex = 0
+        dialOffset = 0
+        dialVelocity = 0
+        targetSnapOffset = nil
+        updateCaption()
+        notifyFocusedVideo()
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            turntableStage.alpha = 0.0
+            layoutTurntable()
+            UIView.animate(withDuration: 0.26, options: [.curveEaseOut]) {
+                self.turntableStage.alpha = 1.0
+            }
+        } else {
+            layoutTurntable()
+        }
+    }
+
+    func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchStartZoom = spotlightZoom
+        case .changed:
+            let next = min(max(pinchStartZoom * gesture.scale, 0.85), 1.18)
+            spotlightZoom = next
+            layoutTurntable()
+        default:
+            break
+        }
+    }
+
+    func applyPinchForTesting(scale: CGFloat) {
+        let next = min(max(spotlightZoom * scale, 0.85), 1.18)
+        spotlightZoom = abs(next - spotlightZoom) < 0.01 ? (spotlightZoom > 1.0 ? 0.90 : 1.15) : next
+        layoutTurntable()
+    }
+
+    func triggerCreativeGestureForTesting() {
+        let next = (selectedGenreIndex + 1) % GenreZone.allCases.count
+        MarcoHaptics.selection()
+        selectGenre(index: next, animated: false)
+    }
+
+    func pauseAnimations() {
+        displayLink?.isPaused = true
+        lastTimestamp = 0
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+
+        let stripH: CGFloat = 34
+        genreStrip.frame = CGRect(x: 0, y: 2, width: b.width, height: stripH)
+
+        let isCompactV = b.height < 360
+        let captionH: CGFloat = isCompactV ? 56 : 78
+        let stageTop = genreStrip.frame.maxY + 4
+        let stageH = max(b.height - stageTop - captionH - 4, 130)
+        turntableStage.frame = CGRect(x: 0, y: stageTop, width: b.width, height: stageH)
+
+        captionStack.frame = CGRect(
+            x: 20,
+            y: turntableStage.frame.maxY + 2,
+            width: max(b.width - 40, 120),
+            height: captionH
+        )
+        castLabel.isHidden = isCompactV
+        layoutTurntable()
+    }
+
+    private func layoutTurntable() {
+        let sb = turntableStage.bounds
+        guard sb.width > 1, sb.height > 1 else { return }
+
+        let isCompactV = sb.height < 210
+        let maxCardH = max(sb.height * (isCompactV ? 0.78 : 0.70), 104)
+        let idealW = min(sb.width * 0.44 * spotlightZoom, 214)
+        let unclampedH = round(idealW * 1.38)
+        let cardH = min(unclampedH, maxCardH)
+        let cardW = (cardH < unclampedH) ? round(cardH / 1.38) : idealW
+        let cardSize = CGSize(width: max(cardW, 82), height: max(cardH, 104))
+
+        // Lower-semicircle turntable arc geometry: 12 o'clock apex holds focused show 100% upright
+        let arcRadius = max(sb.width * 0.84, 290.0)
+        let apexY = sb.midY - (isCompactV ? 2.0 : 8.0)
+        let pivotCenter = CGPoint(x: sb.midX, y: apexY + arcRadius)
+        let angleStep: CGFloat = min(max((cardSize.width * 0.96) / arcRadius, 0.24), 0.46)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        // Overhead spotlight cone descending onto the 12 o'clock position
+        spotlightConeLayer.frame = sb
+        let conePath = UIBezierPath()
+        conePath.move(to: CGPoint(x: sb.midX - 28, y: 0))
+        conePath.addLine(to: CGPoint(x: sb.midX + 28, y: 0))
+        conePath.addLine(to: CGPoint(x: sb.midX + cardSize.width * 0.98, y: sb.height))
+        conePath.addLine(to: CGPoint(x: sb.midX - cardSize.width * 0.98, y: sb.height))
+        conePath.close()
+        spotlightConeMask.frame = sb
+        spotlightConeMask.path = conePath.cgPath
+
+        // Subtle curved stage rail guide below cards
+        let guideRadius = arcRadius - cardSize.height * 0.56
+        let guidePath = UIBezierPath(
+            arcCenter: pivotCenter,
+            radius: max(guideRadius, 40),
+            startAngle: -.pi * 0.5 - 0.56,
+            endAngle: -.pi * 0.5 + 0.56,
+            clockwise: true
+        )
+        turntableArcGuideLayer.frame = sb
+        turntableArcGuideLayer.path = guidePath.cgPath
+
+        guard !cardViews.isEmpty else {
+            CATransaction.commit()
+            return
+        }
+        if hitRects.count != cardViews.count {
+            hitRects = Array(repeating: .zero, count: cardViews.count)
+        }
+
+        for (idx, card) in cardViews.enumerated() {
+            let rel = CGFloat(idx) - dialOffset
+            let absRel = abs(rel)
+            if absRel > 3.2 {
+                card.isHidden = true
+                hitRects[idx] = .zero
+                continue
+            }
+            card.isHidden = false
+
+            let focusWeight = exp(-(rel * rel) / 0.30)
+            let theta = rel * angleStep
+            let x = pivotCenter.x + sin(theta) * arcRadius
+            let y = pivotCenter.y - cos(theta) * arcRadius
+            let scale = max(0.56, (1.0 - absRel * 0.14) * (1.0 + focusWeight * 0.06))
+            // Strict 0 deg upright at 12 o'clock (rel == 0), gentle symmetrical tangent tilt on turntable flanks
+            let tangentAngle = theta * 0.58 * (1.0 - focusWeight)
+
+            card.transform = .identity
+            card.applyLayout(size: cardSize, focusWeight: focusWeight)
+            card.center = CGPoint(x: x, y: y)
+            card.transform = CGAffineTransform(rotationAngle: tangentAngle).scaledBy(x: scale, y: scale)
+            card.layer.zPosition = focusWeight * 100.0 - absRel * 18.0
+            card.alpha = max(0.22, 0.36 + focusWeight * 0.64)
+
+            let hitW = cardSize.width * scale
+            let hitH = cardSize.height * scale
+            hitRects[idx] = CGRect(x: x - hitW * 0.5, y: y - hitH * 0.5, width: hitW, height: hitH)
+        }
+
+        CATransaction.commit()
+    }
+
+    private func updateCaption() {
+        guard !filteredVideos.isEmpty else {
+            titleLabel.text = "热门综艺"
+            metaLabel.text = "正在点亮舞台聚光灯…"
+            castLabel.text = ""
+            return
+        }
+        let idx = min(max(focusedIndex, 0), filteredVideos.count - 1)
+        let video = filteredVideos[idx]
+        titleLabel.text = video.title
+        let zone = GenreZone.classify(video)
+        let score = CuratedStageCopyHelper.ratingText(for: video) ?? "热播"
+        metaLabel.text = "\(zone.title) · \(score) · \(idx + 1)/\(filteredVideos.count)"
+        castLabel.text = video.actor.isEmpty ? CuratedStageCopyHelper.conciseMeta(for: video) : "嘉宾：\(video.actor)"
+    }
+
+    private func notifyFocusedVideo() {
+        guard focusedIndex >= 0 && focusedIndex < filteredVideos.count else { return }
+        let video = filteredVideos[focusedIndex]
+        let card = focusedIndex < cardViews.count ? cardViews[focusedIndex] : nil
+        onFocusedVideoChanged?(video, card?.loadedImage, card?.loadedImageIsReal ?? false)
+    }
+
+    // MARK: - Gestures & 120Hz Turntable Physics
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGesture {
+            let startX = gestureRecognizer.location(in: self).x
+            if startX < 28.0 { return false }
+            let vel = panGesture.velocity(in: self)
+            return abs(vel.x) >= abs(vel.y) * 0.6
+        }
+        return true
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard !filteredVideos.isEmpty else { return }
+        let maxIdx = CGFloat(max(0, filteredVideos.count - 1))
+        let dragSpan = max(turntableStage.bounds.width * 0.42, 130.0)
+
+        switch gesture.state {
+        case .began:
+            isPanning = true
+            dialVelocity = 0
+            targetSnapOffset = nil
+            pauseAnimations()
+        case .changed:
+            let tx = gesture.translation(in: turntableStage).x
+            gesture.setTranslation(.zero, in: turntableStage)
+            var next = dialOffset - tx / dragSpan
+            if next < 0 {
+                next *= 0.34
+            } else if next > maxIdx {
+                next = maxIdx + (next - maxIdx) * 0.34
+            }
+            dialOffset = next
+            syncFocusedIndex(haptic: true)
+            layoutTurntable()
+        case .ended, .cancelled, .failed:
+            isPanning = false
+            let vx = gesture.velocity(in: turntableStage).x
+            dialVelocity = min(max(-vx / dragSpan, -10.0), 10.0)
+            if abs(dialVelocity) < 0.45 {
+                dialVelocity = 0
+                targetSnapOffset = min(max(round(dialOffset), 0), maxIdx)
+            }
+            ensureDisplayLink()
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        guard !filteredVideos.isEmpty else { return }
+        let pt = gesture.location(in: turntableStage)
+
+        var bestIdx: Int?
+        var highestZ: CGFloat = -CGFloat.greatestFiniteMagnitude
+        for idx in 0..<min(hitRects.count, cardViews.count) {
+            guard !cardViews[idx].isHidden else { continue }
+            if hitRects[idx].contains(pt) {
+                let z = cardViews[idx].layer.zPosition
+                if z > highestZ {
+                    highestZ = z
+                    bestIdx = idx
+                }
+            }
+        }
+        guard let hitIdx = bestIdx else { return }
+        MarcoHaptics.selection()
+        if hitIdx == focusedIndex {
+            onSelectVideo?(filteredVideos[hitIdx], cardViews[hitIdx].posterImageView)
+        } else {
+            dialVelocity = 0
+            targetSnapOffset = CGFloat(hitIdx)
+            ensureDisplayLink()
+        }
+    }
+
+    private func syncFocusedIndex(haptic: Bool) {
+        guard !filteredVideos.isEmpty else { return }
+        let nearest = min(max(Int(round(dialOffset)), 0), filteredVideos.count - 1)
+        guard nearest != focusedIndex else { return }
+        focusedIndex = nearest
+        if haptic { MarcoHaptics.selection() }
+        updateCaption()
+        notifyFocusedVideo()
+    }
+
+    private func ensureDisplayLink() {
+        if displayLink == nil {
+            let proxy = SpatialStageDisplayLinkProxy { [weak self] link in
+                self?.stepDisplayLink(link)
+            }
+            let link = CADisplayLink(target: proxy, selector: #selector(SpatialStageDisplayLinkProxy.tick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        lastTimestamp = 0
+        displayLink?.isPaused = false
+    }
+
+    private func stepDisplayLink(_ link: CADisplayLink) {
+        guard !filteredVideos.isEmpty else {
+            pauseAnimations()
+            return
+        }
+        let dt: CGFloat = lastTimestamp > 0
+            ? CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
+            : (1.0 / 120.0)
+        lastTimestamp = link.timestamp
+        let maxIdx = CGFloat(max(0, filteredVideos.count - 1))
+
+        if !isPanning {
+            if let snap = targetSnapOffset {
+                let diff = snap - dialOffset
+                if abs(diff) < 0.002 {
+                    dialOffset = snap
+                    targetSnapOffset = nil
+                    dialVelocity = 0
+                } else {
+                    dialOffset += diff * (1.0 - exp(-13.0 * dt))
+                }
+            } else {
+                dialOffset += dialVelocity * dt
+                dialVelocity *= pow(0.05, dt)
+                if dialOffset < 0 {
+                    dialOffset += (0 - dialOffset) * (1.0 - exp(-16.0 * dt))
+                    dialVelocity *= 0.6
+                } else if dialOffset > maxIdx {
+                    dialOffset += (maxIdx - dialOffset) * (1.0 - exp(-16.0 * dt))
+                    dialVelocity *= 0.6
+                }
+                if abs(dialVelocity) < 0.35 {
+                    dialVelocity = 0
+                    targetSnapOffset = min(max(round(dialOffset), 0), maxIdx)
+                }
+            }
+        }
+
+        syncFocusedIndex(haptic: true)
+        layoutTurntable()
+
+        if !isPanning && targetSnapOffset == nil && abs(dialVelocity) < 0.005 {
+            pauseAnimations()
+        }
+    }
+}
+
+// MARK: - CuratedPosterWallViewController (V6 Spatial Discovery Host)
+
+/// Immersive dark-cinema spatial discovery showcase hosting all 5 curated topics with zero plain grid fallback:
+/// - Transparent floating top chrome (`40×40` frosted glass `<` back button + frosted glass topic switcher `UIMenu`)
+/// - Dynamic full-bleed center-card ambient glow driven by the focused poster's dominant color
+/// - 5 orderly, tactile 120Hz spatial stage views (`imax_arc`, `hardcover_deck`, `gold_chronicle`, `rotten_lightbox`, `variety_turntable`)
+public final class CuratedPosterWallViewController: UIViewController, UIGestureRecognizerDelegate {
+    private static let cinemaCanvasColor = UIColor(red: 0.035, green: 0.040, blue: 0.058, alpha: 1.0)
 
     private let store: AppStateStore
-    private let initialPresetId: String?
+    private let initialPresetId: String
     private let customTitle: String?
     private let customSubtitle: String?
     private let injectedVideos: [CmsVideo]?
@@ -2537,211 +4233,96 @@ public final class CuratedPosterWallViewController: UIViewController,
     public var onRequestSearch: ((String) -> Void)?
     public private(set) var activePresetId: String
 
-    // MARK: - Interactive Multi-Touch State per Topic
-
-    // 1) weekly_trending: 0 = 1-col magazine, 1 = 2-col Bento, 2 = 4-col panoramic wall
-    private var trendingLayoutTier: Int = 1
-    private var spotlightXRayEnabled: Bool = false
-
-    // 2) cn_hot: continuous fan spread 0.0...1.0 + Heat vs Rating sort
-    private var fanSpreadProgress: CGFloat = 0.45
-    private var cnHotSortByRating: Bool = false
-
-    // 3) douban_top: timeline density 0/1/2 + active decade era index
-    private var chronicleDensityMode: Int = 1
-    private var activeChronicleEras: [String] = ["2020s", "2010s", "2000s", "1990s"]
-    private var activeChronicleEraIndex: Int = 0
-
-    // 4) rotten_tomatoes: threshold 70/85/95 + 3D flip state
-    private var rottenThresholdTier: Int = 70
-    private var rottenFlipped: Bool = false
-
-    // 5) cn_variety: 1/2/3 columns + genre cluster filter
-    private var varietyColumns: Int = 2
-    private var varietyClusterIndex: Int = 0
-
-    // Fallback (__all_curated__): grid density
-    private var allCuratedGridCols: Int = 3
-
-    // Pinch gesture session tracking
-    private var pinchStartFanSpread: CGFloat = 0.45
-    private var pinchStepCommitted: Bool = false
-
-    // MARK: - UI & Gestures
+    // MARK: - Chrome, Glow & Stage Host
 
     private let ambientGlowView = AmbientGlowView()
+    private let topFeatherView = UIView()
+    private let topFeatherLayer = CAGradientLayer()
+
+    private let stageHostContainer = UIView()
+    private var stageTopConstraint: NSLayoutConstraint?
+    private var stageBottomConstraint: NSLayoutConstraint?
+
+    private let topChromeContainer = CuratedChromePassthroughView()
     private let backGlassButton = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let backIconView = UIImageView()
-    private let searchGlassButton = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let searchIconView = UIImageView()
 
-    private let topicGestureBadgePill = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
-    private let modeBadgeStack = UIStackView()
-    private let modeBadgeIcon = UIImageView()
-    private let modeBadgeLabel = UILabel()
+    private let topicMenuButton = UIButton(type: .custom)
+    private let topicMenuGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    private let topicMenuStack = UIStackView()
+    private let topicMenuTitleLabel = UILabel()
+    private let topicMenuChevron = UIImageView()
 
-    private let creativeFlashPill = MarcoGlassSurfaceView(style: .capsule, isInteractive: false)
-    private let creativeFlashLabel = UILabel()
-    private var flashHideWorkItem: DispatchWorkItem?
+    private let captionStack = UIStackView()
+    private let headerTitleLabel = UILabel()
+    private let headerSubtitleLabel = UILabel()
+    private var captionRegularConstraints: [NSLayoutConstraint] = []
+    private var captionCompactLandscapeConstraints: [NSLayoutConstraint] = []
+    private var lastLayoutWasCompactVertical: Bool?
+    private var lastLayoutWasRegularHorizontal: Bool?
 
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<SectionKind, WallItem>!
-    private let refreshControl = UIRefreshControl()
+    // MARK: - Spatial Stage Cache & Multi-Touch Gestures
 
-    private var topicPinchGesture: UIPinchGestureRecognizer!
-    private var topicThreeFingerTapGesture: UITapGestureRecognizer!
-    private var topicThreeFingerSwipeLeft: UISwipeGestureRecognizer!
-    private var topicThreeFingerSwipeRight: UISwipeGestureRecognizer!
+    private var stageByTopicId: [String: CuratedSpatialStageView] = [:]
+    private var activeStageView: CuratedSpatialStageView?
+
+    private var stagePinchGesture: UIPinchGestureRecognizer!
+    private var stageThreeFingerTapGesture: UITapGestureRecognizer!
+    private var stageThreeFingerSwipeLeft: UISwipeGestureRecognizer!
+    private var stageThreeFingerSwipeRight: UISwipeGestureRecognizer!
 
     private var videosByPreset: [String: [CmsVideo]] = [:]
-    private var hasAppliedInitialTopOffset = false
+    private var dominantColorByVideoId: [String: UIColor] = [:]
+    private var activeFocusedVideoId: String?
     private var loadTask: Task<Void, Never>?
 
-    // MARK: - Testing Hooks (Requirement 6)
+    // MARK: - Testing & QA Compatibility Hooks (V5 + V6)
 
     public var has3DHelixEntryForTesting: Bool { false }
 
+    public var hasPlainGridFallbackForTesting: Bool { false }
+
+    public var activeSpatialStageIdentifierForTesting: String {
+        activeStageView?.stageIdentifier ?? CuratedTopicDescriptor.descriptor(for: activePresetId).stageIdentifier
+    }
+
+    public var topicMenuButtonForTesting: UIButton {
+        topicMenuButton
+    }
+
     public var registeredMultiTouchGesturesForTesting: [UIGestureRecognizer] {
         var list: [UIGestureRecognizer] = []
-        if let g = topicPinchGesture { list.append(g) }
-        if let g = topicThreeFingerTapGesture { list.append(g) }
-        if let g = topicThreeFingerSwipeLeft { list.append(g) }
-        if let g = topicThreeFingerSwipeRight { list.append(g) }
+        if let g = stagePinchGesture { list.append(g) }
+        if let g = stageThreeFingerTapGesture { list.append(g) }
+        if let g = stageThreeFingerSwipeLeft { list.append(g) }
+        if let g = stageThreeFingerSwipeRight { list.append(g) }
         return list
     }
 
     public var activeTopicInteractiveStateForTesting: String {
-        switch activePresetId {
-        case "weekly_trending":
-            return "weekly_trending|tier=\(trendingLayoutTier)|xray=\(spotlightXRayEnabled)"
-        case "cn_hot":
-            let sortTag = cnHotSortByRating ? "rating" : "heat"
-            return String(format: "cn_hot|spread=%.2f|sort=%@", fanSpreadProgress, sortTag)
-        case "douban_top":
-            return "douban_top|density=\(chronicleDensityMode)|era=\(activeChronicleEraLabel)"
-        case "rotten_tomatoes":
-            return "rotten_tomatoes|threshold=\(rottenThresholdTier)|flipped=\(rottenFlipped)"
-        case "cn_variety":
-            let radius = Int(varietyCornerRadius)
-            return "cn_variety|cols=\(varietyColumns)|radius=\(radius)|cluster=\(activeVarietyCluster.displayTitle)"
-        default:
-            return "\(activePresetId)|cols=\(allCuratedGridCols)"
+        activeStageView?.interactiveStateSummary ?? "\(activePresetId)|stage=\(activeSpatialStageIdentifierForTesting)"
+    }
+
+    public func switchPresetForTesting(_ presetId: String) {
+        let normalized = CuratedTopicDescriptor.normalize(presetId)
+        activePresetId = normalized
+        if isViewLoaded {
+            mountStage(for: normalized, animated: false)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
         }
     }
 
     public func applyTwoFingerPinchForTesting(scale: CGFloat) {
-        let safeScale = max(scale, 0.20)
-        switch activePresetId {
-        case "weekly_trending":
-            let nextTier: Int
-            if safeScale > 1.15 {
-                nextTier = max(0, trendingLayoutTier - 1)
-            } else if safeScale < 0.85 {
-                nextTier = min(2, trendingLayoutTier + 1)
-            } else {
-                nextTier = trendingLayoutTier
-            }
-            trendingLayoutTier = nextTier
-            updateModeBadgePill()
-            if isViewLoaded {
-                applySnapshot(rebuildLayout: true, animated: false)
-            }
-
-        case "cn_hot":
-            let delta = CGFloat(log2(Double(safeScale))) * 0.65
-            fanSpreadProgress = min(max(fanSpreadProgress + delta, 0.0), 1.0)
-            updateModeBadgePill()
-            if isViewLoaded {
-                syncVisibleFanCells()
-                collectionView.collectionViewLayout.invalidateLayout()
-            }
-
-        case "douban_top":
-            if safeScale > 1.15 {
-                chronicleDensityMode = min(2, chronicleDensityMode + 1)
-            } else if safeScale < 0.85 {
-                chronicleDensityMode = max(0, chronicleDensityMode - 1)
-            }
-            updateModeBadgePill()
-            if isViewLoaded {
-                syncVisibleChronicleCells()
-                collectionView.setCollectionViewLayout(makeLayout(), animated: false)
-            }
-
-        case "rotten_tomatoes":
-            let currentIdx = Self.rottenThresholdSteps.firstIndex(of: rottenThresholdTier) ?? 0
-            let nextIdx: Int
-            if safeScale > 1.15 {
-                nextIdx = min(Self.rottenThresholdSteps.count - 1, currentIdx + 1)
-            } else if safeScale < 0.85 {
-                nextIdx = max(0, currentIdx - 1)
-            } else {
-                nextIdx = currentIdx
-            }
-            rottenThresholdTier = Self.rottenThresholdSteps[nextIdx]
-            updateModeBadgePill()
-            if isViewLoaded {
-                applySnapshot(rebuildLayout: true, animated: false)
-            }
-
-        case "cn_variety":
-            if safeScale > 1.15 {
-                varietyColumns = max(1, varietyColumns - 1)
-            } else if safeScale < 0.85 {
-                varietyColumns = min(3, varietyColumns + 1)
-            }
-            updateModeBadgePill()
-            if isViewLoaded {
-                syncVisibleVarietyCells()
-                collectionView.setCollectionViewLayout(makeLayout(), animated: false)
-            }
-
-        default:
-            if safeScale > 1.15 {
-                allCuratedGridCols = max(2, allCuratedGridCols - 1)
-            } else if safeScale < 0.85 {
-                allCuratedGridCols = min(4, allCuratedGridCols + 1)
-            }
-            updateModeBadgePill()
-            if isViewLoaded {
-                collectionView.setCollectionViewLayout(makeLayout(), animated: false)
-            }
-        }
+        activeStageView?.applyPinchForTesting(scale: scale)
     }
 
     public func triggerThreeFingerCreativeGestureForTesting() {
-        performThreeFingerCreativeGesture(direction: .left, animated: false)
+        activeStageView?.triggerCreativeGestureForTesting()
     }
 
-    public func switchPresetForTesting(_ presetId: String) {
-        let normalized = Self.excludedStudioIds.contains(presetId) ? "weekly_trending" : presetId
-        activePresetId = normalized
-        updateModeBadgePill()
-        if isViewLoaded {
-            applySnapshot(rebuildLayout: true, animated: false)
-        }
-    }
-
-    // MARK: - Derived Helpers
-
-    private var activeChronicleEraLabel: String {
-        guard !activeChronicleEras.isEmpty else { return "2020s" }
-        let idx = min(max(activeChronicleEraIndex, 0), activeChronicleEras.count - 1)
-        return activeChronicleEras[idx]
-    }
-
-    private var activeVarietyCluster: VarietyGenreCluster {
-        let all = VarietyGenreCluster.allCases
-        let idx = min(max(varietyClusterIndex, 0), all.count - 1)
-        return all[idx]
-    }
-
-    private var varietyCornerRadius: CGFloat {
-        switch varietyColumns {
-        case 1: return 22.0
-        case 3: return 12.0
-        default: return 16.0
-        }
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
     }
 
     // MARK: - Initializers
@@ -2754,22 +4335,12 @@ public final class CuratedPosterWallViewController: UIViewController,
         initialVideos: [CmsVideo]? = nil
     ) {
         self.store = store
-        let requested = initialPresetId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedInitial: String
-        if let req = requested, !req.isEmpty {
-            if Self.excludedStudioIds.contains(req) && (initialVideos == nil || initialVideos?.isEmpty == true) {
-                resolvedInitial = "weekly_trending"
-            } else {
-                resolvedInitial = req
-            }
-        } else {
-            resolvedInitial = "weekly_trending"
-        }
-        self.initialPresetId = resolvedInitial
+        let normalized = CuratedTopicDescriptor.normalize(initialPresetId)
+        self.initialPresetId = normalized
+        self.activePresetId = normalized
         self.customTitle = customTitle
         self.customSubtitle = customSubtitle
         self.injectedVideos = initialVideos
-        self.activePresetId = resolvedInitial
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -2779,8 +4350,8 @@ public final class CuratedPosterWallViewController: UIViewController,
     }
 
     deinit {
-        flashHideWorkItem?.cancel()
         loadTask?.cancel()
+        activeStageView?.pauseAnimations()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -2788,12 +4359,13 @@ public final class CuratedPosterWallViewController: UIViewController,
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = MarcoColors.canvasBackground
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = Self.cinemaCanvasColor
+
         setupHierarchy()
         setupMultiTouchGestures()
-        configureDataSource()
         hydrateImmediateData()
-        applySnapshot(rebuildLayout: false, animated: false)
+        mountStage(for: activePresetId, animated: false)
         refreshLiveIfNeeded(force: false)
 
         NotificationCenter.default.addObserver(
@@ -2812,6 +4384,7 @@ public final class CuratedPosterWallViewController: UIViewController,
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        activeStageView?.pauseAnimations()
         if isMovingFromParent {
             marcoRootCoordinator?.setDockOwner(.home, animated: animated)
         }
@@ -2819,157 +4392,187 @@ public final class CuratedPosterWallViewController: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let topInset = view.safeAreaInsets.top + 8
-        let isCompact = traitCollection.horizontalSizeClass == .compact
-        let bottomInset: CGFloat = (isCompact ? 76 : 36) + view.safeAreaInsets.bottom
-        if abs(collectionView.contentInset.top - topInset) > 0.5
-            || abs(collectionView.contentInset.bottom - bottomInset) > 0.5
-        {
-            collectionView.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-            collectionView.scrollIndicatorInsets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
-        }
-        if !hasAppliedInitialTopOffset && collectionView.bounds.height > 0 && topInset > 0 {
-            hasAppliedInitialTopOffset = true
-            collectionView.contentOffset = CGPoint(x: 0, y: -topInset)
-        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topFeatherLayer.frame = topFeatherView.bounds
+        CATransaction.commit()
+        updateLayoutMetricsForTraits()
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
-            applySnapshot(rebuildLayout: true, animated: false)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass
+            || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
+        {
+            updateLayoutMetricsForTraits()
         }
     }
 
-    // MARK: - Hierarchy (Independent Floating Glass Controls + Mode Pill, Zero Fixed Bar)
+    // MARK: - Hierarchy Setup (Transparent Immersive Top Chrome + Full-Bleed Dynamic Glow)
 
     private func setupHierarchy() {
+        // Layer 0: Full-bleed dynamic center-card ambient glow
         ambientGlowView.translatesAutoresizingMaskIntoConstraints = false
+        ambientGlowView.layer.zPosition = -900
+        ambientGlowView.configureStudioRadialBackdrop(animated: false)
         view.addSubview(ambientGlowView)
 
-        collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
-        collectionView.backgroundColor = .clear
-        collectionView.contentInsetAdjustmentBehavior = .never
-        collectionView.alwaysBounceVertical = true
-        collectionView.delegate = self
-        collectionView.prefetchDataSource = self
+        // Layer 1: Spatial stage container (mounts 1 of 5 bespoke orderly stage views)
+        stageHostContainer.translatesAutoresizingMaskIntoConstraints = false
+        stageHostContainer.backgroundColor = .clear
+        stageHostContainer.clipsToBounds = false
+        stageHostContainer.accessibilityIdentifier = "marco.curated.stage_host"
+        view.addSubview(stageHostContainer)
 
-        refreshControl.addTarget(self, action: #selector(handlePullRefresh), for: .valueChanged)
-        collectionView.refreshControl = refreshControl
+        // Layer 2: Soft borderless top-edge feather (zero box, zero blur bar)
+        topFeatherView.translatesAutoresizingMaskIntoConstraints = false
+        topFeatherView.backgroundColor = .clear
+        topFeatherView.isUserInteractionEnabled = false
+        topFeatherView.layer.zPosition = 200
+        topFeatherLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        topFeatherLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        topFeatherLayer.locations = [0.0, 0.60, 1.0]
+        topFeatherLayer.colors = [
+            Self.cinemaCanvasColor.withAlphaComponent(0.78).cgColor,
+            Self.cinemaCanvasColor.withAlphaComponent(0.28).cgColor,
+            Self.cinemaCanvasColor.withAlphaComponent(0.0).cgColor,
+        ]
+        topFeatherView.layer.addSublayer(topFeatherLayer)
+        view.addSubview(topFeatherView)
 
-        collectionView.register(CuratedScrollableHeaderCell.self, forCellWithReuseIdentifier: CuratedScrollableHeaderCell.reuseIdentifier)
-        collectionView.register(CuratedPresetChipCell.self, forCellWithReuseIdentifier: CuratedPresetChipCell.reuseIdentifier)
-        collectionView.register(CuratedSpotlightHeroCell.self, forCellWithReuseIdentifier: CuratedSpotlightHeroCell.reuseIdentifier)
-        collectionView.register(CuratedTrendingBentoCell.self, forCellWithReuseIdentifier: CuratedTrendingBentoCell.reuseIdentifier)
-        collectionView.register(CuratedFanParallaxCell.self, forCellWithReuseIdentifier: CuratedFanParallaxCell.reuseIdentifier)
-        collectionView.register(CuratedChronicleCell.self, forCellWithReuseIdentifier: CuratedChronicleCell.reuseIdentifier)
-        collectionView.register(CuratedCriticCardCell.self, forCellWithReuseIdentifier: CuratedCriticCardCell.reuseIdentifier)
-        collectionView.register(CuratedVarietyStageCell.self, forCellWithReuseIdentifier: CuratedVarietyStageCell.reuseIdentifier)
-        collectionView.register(PosterCardCell.self, forCellWithReuseIdentifier: PosterCardCell.reuseIdentifier)
-        collectionView.register(
-            ShelfHeaderReusableView.self,
-            forSupplementaryViewOfKind: ShelfHeaderReusableView.elementKind,
-            withReuseIdentifier: ShelfHeaderReusableView.reuseIdentifier
-        )
-        collectionView.register(
-            CuratedChronicleEraHeaderView.self,
-            forSupplementaryViewOfKind: CuratedChronicleEraHeaderView.elementKind,
-            withReuseIdentifier: CuratedChronicleEraHeaderView.reuseIdentifier
-        )
-        view.addSubview(collectionView)
+        // Layer 3: Transparent Floating Top Chrome
+        topChromeContainer.translatesAutoresizingMaskIntoConstraints = false
+        topChromeContainer.backgroundColor = .clear
+        topChromeContainer.layer.zPosition = 260
+        view.addSubview(topChromeContainer)
 
-        // Independent Left Circular Floating Liquid Glass Back Button (40x40)
+        // Top-Left: Floating 40x40 frosted glass `<` back button (chevron.backward)
         backGlassButton.translatesAutoresizingMaskIntoConstraints = false
+        backGlassButton.overrideUserInterfaceStyle = .dark
         backGlassButton.isAccessibilityElement = true
         backGlassButton.accessibilityTraits = .button
         backGlassButton.accessibilityLabel = "返回"
         backGlassButton.accessibilityIdentifier = "marco.curated.back"
         let backTap = UITapGestureRecognizer(target: self, action: #selector(handleBackTapped))
         backGlassButton.addGestureRecognizer(backTap)
-        view.addSubview(backGlassButton)
+        topChromeContainer.addSubview(backGlassButton)
 
         backIconView.translatesAutoresizingMaskIntoConstraints = false
-        backIconView.image = MarcoSymbols.image("chevron.left", pointSize: 16, weight: .semibold)?
+        backIconView.image = MarcoSymbols.image("chevron.backward", pointSize: 16, weight: .semibold)?
             .withRenderingMode(.alwaysTemplate)
-        backIconView.tintColor = MarcoColors.primaryText
+        backIconView.tintColor = .white
         backIconView.contentMode = .scaleAspectFit
         backIconView.isUserInteractionEnabled = false
         backGlassButton.contentView.addSubview(backIconView)
 
-        // Compact Floating Top-Center Interactive Mode Pill (Tap Fallback + Live Gesture Mode Indicator)
-        topicGestureBadgePill.translatesAutoresizingMaskIntoConstraints = false
-        topicGestureBadgePill.isAccessibilityElement = true
-        topicGestureBadgePill.accessibilityTraits = .button
-        topicGestureBadgePill.accessibilityIdentifier = "marco.curated.mode_pill"
-        let modePillTap = UITapGestureRecognizer(target: self, action: #selector(handleModePillTapped))
-        topicGestureBadgePill.addGestureRecognizer(modePillTap)
-        view.addSubview(topicGestureBadgePill)
+        // Top-Right: Sleek frosted glass topic switcher capsule UIButton with native UIMenu
+        topicMenuButton.translatesAutoresizingMaskIntoConstraints = false
+        topicMenuButton.backgroundColor = .clear
+        topicMenuButton.showsMenuAsPrimaryAction = true
+        topicMenuButton.accessibilityIdentifier = "marco.curated.topic_menu"
+        topicMenuButton.accessibilityLabel = "切换精选专题"
+        topChromeContainer.addSubview(topicMenuButton)
 
-        modeBadgeStack.translatesAutoresizingMaskIntoConstraints = false
-        modeBadgeStack.axis = .horizontal
-        modeBadgeStack.alignment = .center
-        modeBadgeStack.spacing = 5
-        modeBadgeStack.isUserInteractionEnabled = false
-        topicGestureBadgePill.contentView.addSubview(modeBadgeStack)
+        topicMenuGlass.translatesAutoresizingMaskIntoConstraints = false
+        topicMenuGlass.overrideUserInterfaceStyle = .dark
+        topicMenuGlass.isUserInteractionEnabled = false
+        topicMenuButton.addSubview(topicMenuGlass)
 
-        modeBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
-        modeBadgeIcon.image = MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?
+        topicMenuStack.translatesAutoresizingMaskIntoConstraints = false
+        topicMenuStack.axis = .horizontal
+        topicMenuStack.alignment = .center
+        topicMenuStack.spacing = 6
+        topicMenuStack.isUserInteractionEnabled = false
+        topicMenuGlass.contentView.addSubview(topicMenuStack)
+
+        topicMenuTitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        topicMenuTitleLabel.textColor = .white
+        topicMenuTitleLabel.numberOfLines = 1
+        topicMenuTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        topicMenuChevron.translatesAutoresizingMaskIntoConstraints = false
+        topicMenuChevron.image = MarcoSymbols.image("chevron.up.chevron.down", pointSize: 11, weight: .bold)?
             .withRenderingMode(.alwaysTemplate)
-        modeBadgeIcon.tintColor = MarcoColors.accentTint
-        modeBadgeIcon.contentMode = .scaleAspectFit
+        topicMenuChevron.tintColor = UIColor.white.withAlphaComponent(0.76)
+        topicMenuChevron.contentMode = .scaleAspectFit
 
-        modeBadgeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold, textStyle: .caption1)
-        modeBadgeLabel.textColor = MarcoColors.primaryText
-        modeBadgeLabel.numberOfLines = 1
-        modeBadgeLabel.lineBreakMode = .byTruncatingTail
+        topicMenuStack.addArrangedSubview(topicMenuTitleLabel)
+        topicMenuStack.addArrangedSubview(topicMenuChevron)
 
-        modeBadgeStack.addArrangedSubview(modeBadgeIcon)
-        modeBadgeStack.addArrangedSubview(modeBadgeLabel)
+        // Subtle floating title + subtitle caption (zero background box)
+        captionStack.translatesAutoresizingMaskIntoConstraints = false
+        captionStack.axis = .vertical
+        captionStack.alignment = .center
+        captionStack.spacing = 2
+        captionStack.isUserInteractionEnabled = false
+        topChromeContainer.addSubview(captionStack)
 
-        // Independent Right Circular Floating Liquid Glass Search Button (40x40)
-        searchGlassButton.translatesAutoresizingMaskIntoConstraints = false
-        searchGlassButton.isAccessibilityElement = true
-        searchGlassButton.accessibilityTraits = .button
-        searchGlassButton.accessibilityLabel = "搜索精选片单"
-        searchGlassButton.accessibilityIdentifier = "marco.curated.search"
-        let searchTap = UITapGestureRecognizer(target: self, action: #selector(handleSearchTapped))
-        searchGlassButton.addGestureRecognizer(searchTap)
-        view.addSubview(searchGlassButton)
+        headerTitleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
+        headerTitleLabel.textColor = .white
+        headerTitleLabel.textAlignment = .center
+        headerTitleLabel.numberOfLines = 1
+        headerTitleLabel.lineBreakMode = .byTruncatingTail
+        headerTitleLabel.layer.shadowColor = UIColor.black.cgColor
+        headerTitleLabel.layer.shadowOpacity = 0.65
+        headerTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 2)
+        headerTitleLabel.layer.shadowRadius = 8
 
-        searchIconView.translatesAutoresizingMaskIntoConstraints = false
-        searchIconView.image = MarcoSymbols.image("magnifyingglass", pointSize: 15, weight: .semibold)?
-            .withRenderingMode(.alwaysTemplate)
-        searchIconView.tintColor = MarcoColors.primaryText
-        searchIconView.contentMode = .scaleAspectFit
-        searchIconView.isUserInteractionEnabled = false
-        searchGlassButton.contentView.addSubview(searchIconView)
+        headerSubtitleLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
+        headerSubtitleLabel.textColor = UIColor.white.withAlphaComponent(0.64)
+        headerSubtitleLabel.textAlignment = .center
+        headerSubtitleLabel.numberOfLines = 1
+        headerSubtitleLabel.lineBreakMode = .byTruncatingTail
 
-        // Transient Era / Creative Gesture Confirmation Banner (Non-Blocking)
-        creativeFlashPill.translatesAutoresizingMaskIntoConstraints = false
-        creativeFlashPill.isUserInteractionEnabled = false
-        creativeFlashPill.alpha = 0.0
-        view.addSubview(creativeFlashPill)
+        captionStack.addArrangedSubview(headerTitleLabel)
+        captionStack.addArrangedSubview(headerSubtitleLabel)
 
-        creativeFlashLabel.translatesAutoresizingMaskIntoConstraints = false
-        creativeFlashLabel.font = UIFont.systemFont(ofSize: 13, weight: .bold)
-        creativeFlashLabel.textColor = MarcoColors.ratingGold
-        creativeFlashLabel.textAlignment = .center
-        creativeFlashPill.contentView.addSubview(creativeFlashLabel)
+        let topConstraint = stageHostContainer.topAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.topAnchor,
+            constant: 102
+        )
+        let bottomConstraint = stageHostContainer.bottomAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+            constant: -72
+        )
+        stageTopConstraint = topConstraint
+        stageBottomConstraint = bottomConstraint
+
+        captionRegularConstraints = [
+            captionStack.topAnchor.constraint(equalTo: backGlassButton.bottomAnchor, constant: 6),
+            captionStack.centerXAnchor.constraint(equalTo: topChromeContainer.centerXAnchor),
+            captionStack.leadingAnchor.constraint(greaterThanOrEqualTo: topChromeContainer.leadingAnchor, constant: 20),
+            captionStack.trailingAnchor.constraint(lessThanOrEqualTo: topChromeContainer.trailingAnchor, constant: -20),
+        ]
+        captionCompactLandscapeConstraints = [
+            captionStack.centerYAnchor.constraint(equalTo: backGlassButton.centerYAnchor),
+            captionStack.centerXAnchor.constraint(equalTo: topChromeContainer.centerXAnchor),
+            captionStack.leadingAnchor.constraint(greaterThanOrEqualTo: backGlassButton.trailingAnchor, constant: 10),
+            captionStack.trailingAnchor.constraint(lessThanOrEqualTo: topicMenuButton.leadingAnchor, constant: -10),
+        ]
 
         NSLayoutConstraint.activate([
             ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             ambientGlowView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            ambientGlowView.heightAnchor.constraint(equalToConstant: 420),
+            ambientGlowView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            topFeatherView.topAnchor.constraint(equalTo: view.topAnchor),
+            topFeatherView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            topFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            topFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 108),
 
-            backGlassButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            backGlassButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            topConstraint,
+            stageHostContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            stageHostContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            bottomConstraint,
+
+            topChromeContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            topChromeContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            topChromeContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            topChromeContainer.heightAnchor.constraint(equalToConstant: 104),
+
+            backGlassButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
+            backGlassButton.leadingAnchor.constraint(equalTo: topChromeContainer.leadingAnchor, constant: 14),
             backGlassButton.widthAnchor.constraint(equalToConstant: 40),
             backGlassButton.heightAnchor.constraint(equalToConstant: 40),
 
@@ -2978,84 +4581,114 @@ public final class CuratedPosterWallViewController: UIViewController,
             backIconView.widthAnchor.constraint(equalToConstant: 18),
             backIconView.heightAnchor.constraint(equalToConstant: 18),
 
-            topicGestureBadgePill.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            topicGestureBadgePill.centerYAnchor.constraint(equalTo: backGlassButton.centerYAnchor),
-            topicGestureBadgePill.leadingAnchor.constraint(greaterThanOrEqualTo: backGlassButton.trailingAnchor, constant: 10),
-            topicGestureBadgePill.trailingAnchor.constraint(lessThanOrEqualTo: searchGlassButton.leadingAnchor, constant: -10),
-            topicGestureBadgePill.heightAnchor.constraint(equalToConstant: 32),
+            topicMenuButton.topAnchor.constraint(equalTo: topChromeContainer.topAnchor, constant: 8),
+            topicMenuButton.trailingAnchor.constraint(equalTo: topChromeContainer.trailingAnchor, constant: -14),
+            topicMenuButton.heightAnchor.constraint(equalToConstant: 40),
 
-            modeBadgeIcon.widthAnchor.constraint(equalToConstant: 12),
-            modeBadgeIcon.heightAnchor.constraint(equalToConstant: 12),
+            topicMenuGlass.topAnchor.constraint(equalTo: topicMenuButton.topAnchor),
+            topicMenuGlass.leadingAnchor.constraint(equalTo: topicMenuButton.leadingAnchor),
+            topicMenuGlass.trailingAnchor.constraint(equalTo: topicMenuButton.trailingAnchor),
+            topicMenuGlass.bottomAnchor.constraint(equalTo: topicMenuButton.bottomAnchor),
 
-            modeBadgeStack.topAnchor.constraint(equalTo: topicGestureBadgePill.contentView.topAnchor, constant: 5),
-            modeBadgeStack.bottomAnchor.constraint(equalTo: topicGestureBadgePill.contentView.bottomAnchor, constant: -5),
-            modeBadgeStack.leadingAnchor.constraint(equalTo: topicGestureBadgePill.contentView.leadingAnchor, constant: 11),
-            modeBadgeStack.trailingAnchor.constraint(equalTo: topicGestureBadgePill.contentView.trailingAnchor, constant: -12),
+            topicMenuStack.topAnchor.constraint(equalTo: topicMenuGlass.contentView.topAnchor, constant: 6),
+            topicMenuStack.bottomAnchor.constraint(equalTo: topicMenuGlass.contentView.bottomAnchor, constant: -6),
+            topicMenuStack.leadingAnchor.constraint(equalTo: topicMenuGlass.contentView.leadingAnchor, constant: 14),
+            topicMenuStack.trailingAnchor.constraint(equalTo: topicMenuGlass.contentView.trailingAnchor, constant: -12),
 
-            searchGlassButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            searchGlassButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            searchGlassButton.widthAnchor.constraint(equalToConstant: 40),
-            searchGlassButton.heightAnchor.constraint(equalToConstant: 40),
-
-            searchIconView.centerXAnchor.constraint(equalTo: searchGlassButton.contentView.centerXAnchor),
-            searchIconView.centerYAnchor.constraint(equalTo: searchGlassButton.contentView.centerYAnchor),
-            searchIconView.widthAnchor.constraint(equalToConstant: 18),
-            searchIconView.heightAnchor.constraint(equalToConstant: 18),
-
-            creativeFlashPill.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
-            creativeFlashPill.topAnchor.constraint(equalTo: topicGestureBadgePill.bottomAnchor, constant: 12),
-            creativeFlashPill.heightAnchor.constraint(equalToConstant: 34),
-
-            creativeFlashLabel.leadingAnchor.constraint(equalTo: creativeFlashPill.contentView.leadingAnchor, constant: 14),
-            creativeFlashLabel.trailingAnchor.constraint(equalTo: creativeFlashPill.contentView.trailingAnchor, constant: -14),
-            creativeFlashLabel.centerYAnchor.constraint(equalTo: creativeFlashPill.contentView.centerYAnchor),
+            topicMenuChevron.widthAnchor.constraint(equalToConstant: 12),
+            topicMenuChevron.heightAnchor.constraint(equalToConstant: 14),
         ])
 
-        updateModeBadgePill()
+        updateLayoutMetricsForTraits()
+        refreshTopicMenuChrome()
     }
 
-    // MARK: - Multi-Touch Creative Gestures (2-Finger Pinch + 3-Finger Tap & Swipes)
+    private func updateLayoutMetricsForTraits() {
+        let isCompactV = traitCollection.verticalSizeClass == .compact
+        let isRegularH = traitCollection.horizontalSizeClass == .regular
+        if lastLayoutWasCompactVertical == isCompactV && lastLayoutWasRegularHorizontal == isRegularH {
+            return
+        }
+        lastLayoutWasCompactVertical = isCompactV
+        lastLayoutWasRegularHorizontal = isRegularH
+
+        if isCompactV {
+            NSLayoutConstraint.deactivate(captionRegularConstraints)
+            NSLayoutConstraint.activate(captionCompactLandscapeConstraints)
+            headerSubtitleLabel.isHidden = true
+            headerTitleLabel.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+            stageTopConstraint?.constant = 52
+            stageBottomConstraint?.constant = isRegularH ? -12 : -50
+        } else {
+            NSLayoutConstraint.deactivate(captionCompactLandscapeConstraints)
+            NSLayoutConstraint.activate(captionRegularConstraints)
+            headerSubtitleLabel.isHidden = false
+            headerTitleLabel.font = UIFont.systemFont(ofSize: isRegularH ? 22 : 19.5, weight: .bold)
+            stageTopConstraint?.constant = 98
+            stageBottomConstraint?.constant = isRegularH ? -16 : -72
+        }
+    }
+
+    private func refreshTopicMenuChrome() {
+        let descriptor = CuratedTopicDescriptor.descriptor(for: activePresetId)
+        topicMenuTitleLabel.text = descriptor.menuTitle
+
+        let actions = CuratedTopicDescriptor.allTopics.map { topic in
+            UIAction(
+                title: topic.menuTitle,
+                image: MarcoSymbols.image(topic.symbolName, pointSize: 14, weight: .semibold),
+                state: topic.id == activePresetId ? .on : .off
+            ) { [weak self] _ in
+                self?.switchToTopic(topic.id, animated: true)
+            }
+        }
+        topicMenuButton.menu = UIMenu(title: "切换专题舞台", children: actions)
+
+        if activePresetId == initialPresetId, let customTitle = customTitle, !customTitle.isEmpty {
+            headerTitleLabel.text = customTitle
+            headerSubtitleLabel.text = (customSubtitle?.isEmpty == false ? customSubtitle : nil) ?? descriptor.subtitle
+        } else {
+            headerTitleLabel.text = descriptor.menuTitle
+            headerSubtitleLabel.text = descriptor.subtitle
+        }
+        accessibilityLabel = headerTitleLabel.text ?? descriptor.menuTitle
+    }
+
+    // MARK: - Multi-Touch Gestures (2-Finger Pinch + 3-Finger Creative Actions)
 
     private func setupMultiTouchGestures() {
-        topicPinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handleTopicPinch(_:)))
-        topicPinchGesture.delegate = self
-        collectionView.addGestureRecognizer(topicPinchGesture)
+        stagePinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handleStagePinch(_:)))
+        stagePinchGesture.delegate = self
+        stageHostContainer.addGestureRecognizer(stagePinchGesture)
 
-        topicThreeFingerSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-        topicThreeFingerSwipeLeft.numberOfTouchesRequired = 3
-        topicThreeFingerSwipeLeft.direction = .left
-        topicThreeFingerSwipeLeft.cancelsTouchesInView = false
-        topicThreeFingerSwipeLeft.delegate = self
-        collectionView.addGestureRecognizer(topicThreeFingerSwipeLeft)
+        stageThreeFingerSwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerCreative))
+        stageThreeFingerSwipeLeft.numberOfTouchesRequired = 3
+        stageThreeFingerSwipeLeft.direction = .left
+        stageThreeFingerSwipeLeft.cancelsTouchesInView = false
+        stageThreeFingerSwipeLeft.delegate = self
+        stageHostContainer.addGestureRecognizer(stageThreeFingerSwipeLeft)
 
-        topicThreeFingerSwipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerSwipe(_:)))
-        topicThreeFingerSwipeRight.numberOfTouchesRequired = 3
-        topicThreeFingerSwipeRight.direction = .right
-        topicThreeFingerSwipeRight.cancelsTouchesInView = false
-        topicThreeFingerSwipeRight.delegate = self
-        collectionView.addGestureRecognizer(topicThreeFingerSwipeRight)
+        stageThreeFingerSwipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleThreeFingerCreative))
+        stageThreeFingerSwipeRight.numberOfTouchesRequired = 3
+        stageThreeFingerSwipeRight.direction = .right
+        stageThreeFingerSwipeRight.cancelsTouchesInView = false
+        stageThreeFingerSwipeRight.delegate = self
+        stageHostContainer.addGestureRecognizer(stageThreeFingerSwipeRight)
 
-        topicThreeFingerTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
-        topicThreeFingerTapGesture.numberOfTouchesRequired = 3
-        topicThreeFingerTapGesture.numberOfTapsRequired = 1
-        topicThreeFingerTapGesture.cancelsTouchesInView = false
-        topicThreeFingerTapGesture.delegate = self
-        topicThreeFingerTapGesture.require(toFail: topicThreeFingerSwipeLeft)
-        topicThreeFingerTapGesture.require(toFail: topicThreeFingerSwipeRight)
-        collectionView.addGestureRecognizer(topicThreeFingerTapGesture)
+        stageThreeFingerTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerCreative))
+        stageThreeFingerTapGesture.numberOfTouchesRequired = 3
+        stageThreeFingerTapGesture.numberOfTapsRequired = 1
+        stageThreeFingerTapGesture.cancelsTouchesInView = false
+        stageThreeFingerTapGesture.delegate = self
+        stageThreeFingerTapGesture.require(toFail: stageThreeFingerSwipeLeft)
+        stageThreeFingerTapGesture.require(toFail: stageThreeFingerSwipeRight)
+        stageHostContainer.addGestureRecognizer(stageThreeFingerTapGesture)
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        let isTopicGesture = (gestureRecognizer === topicPinchGesture)
-            || (gestureRecognizer === topicThreeFingerTapGesture)
-            || (gestureRecognizer === topicThreeFingerSwipeLeft)
-            || (gestureRecognizer === topicThreeFingerSwipeRight)
-        guard isTopicGesture else { return true }
-
-        let ptInView = gestureRecognizer.location(in: view)
-        if backGlassButton.frame.insetBy(dx: -8, dy: -8).contains(ptInView)
-            || searchGlassButton.frame.insetBy(dx: -8, dy: -8).contains(ptInView)
-            || topicGestureBadgePill.frame.insetBy(dx: -8, dy: -8).contains(ptInView)
+        let pt = gestureRecognizer.location(in: topChromeContainer)
+        if backGlassButton.frame.insetBy(dx: -8, dy: -8).contains(pt)
+            || topicMenuButton.frame.insetBy(dx: -8, dy: -8).contains(pt)
         {
             return false
         }
@@ -3066,861 +4699,154 @@ public final class CuratedPosterWallViewController: UIViewController,
         _ gestureRecognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        // Safely allow 2/3-finger topic gestures to coexist with collectionView pan without ever blocking 1-finger scroll or edge pop
-        if otherGestureRecognizer === collectionView.panGestureRecognizer {
-            return gestureRecognizer === topicThreeFingerSwipeLeft
-                || gestureRecognizer === topicThreeFingerSwipeRight
-                || gestureRecognizer === topicThreeFingerTapGesture
+        if gestureRecognizer === stageThreeFingerTapGesture
+            || gestureRecognizer === stageThreeFingerSwipeLeft
+            || gestureRecognizer === stageThreeFingerSwipeRight
+            || gestureRecognizer === stagePinchGesture
+        {
+            return !(otherGestureRecognizer is UIScreenEdgePanGestureRecognizer)
         }
         return false
     }
 
-    @objc private func handleTopicPinch(_ gesture: UIPinchGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            pinchStartFanSpread = fanSpreadProgress
-            pinchStepCommitted = false
-
-        case .changed:
-            let safeScale = max(gesture.scale, 0.20)
-            if activePresetId == "cn_hot" {
-                let delta = CGFloat(log2(Double(safeScale))) * 0.65
-                let nextSpread = min(max(pinchStartFanSpread + delta, 0.0), 1.0)
-                let crossedEnd = (nextSpread <= 0.01 && fanSpreadProgress > 0.01)
-                    || (nextSpread >= 0.99 && fanSpreadProgress < 0.99)
-                fanSpreadProgress = nextSpread
-                if crossedEnd {
-                    MarcoHaptics.light()
-                }
-                syncVisibleFanCells()
-                collectionView.collectionViewLayout.invalidateLayout()
-                updateModeBadgePill()
-                return
-            }
-
-            guard !pinchStepCommitted else { return }
-            if safeScale >= 1.24 || safeScale <= 0.78 {
-                pinchStepCommitted = true
-                applyDiscretePinchStep(expanding: safeScale >= 1.24)
-            }
-
-        case .ended, .cancelled, .failed:
-            pinchStepCommitted = false
-            if activePresetId == "cn_hot" {
-                collectionView.setCollectionViewLayout(makeLayout(), animated: true)
-            }
-
-        default:
-            break
-        }
+    @objc private func handleStagePinch(_ gesture: UIPinchGestureRecognizer) {
+        activeStageView?.applyPinchGesture(gesture)
     }
 
-    private func applyDiscretePinchStep(expanding: Bool) {
-        switch activePresetId {
+    @objc private func handleThreeFingerCreative() {
+        activeStageView?.triggerCreativeGestureForTesting()
+    }
+
+    // MARK: - Stage Mounting & Dynamic Center-Card Ambient Glow
+
+    private func stageView(for topicId: String) -> CuratedSpatialStageView {
+        if let existing = stageByTopicId[topicId] {
+            return existing
+        }
+        let created: CuratedSpatialStageView
+        switch topicId {
         case "weekly_trending":
-            let next = expanding ? max(0, trendingLayoutTier - 1) : min(2, trendingLayoutTier + 1)
-            guard next != trendingLayoutTier else { return }
-            trendingLayoutTier = next
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            applySnapshot(rebuildLayout: true, animated: true)
-            let tierName = (next == 0) ? "单卡巨幕杂志态" : ((next == 1) ? "双列光影画报态" : "四列全景海报墙")
-            showCreativeFlashBanner(tierName)
-
+            created = CuratedImaxArcStageView()
+        case "cn_hot":
+            created = CuratedHardcoverDeckStageView()
         case "douban_top":
-            let next = expanding ? min(2, chronicleDensityMode + 1) : max(0, chronicleDensityMode - 1)
-            guard next != chronicleDensityMode else { return }
-            chronicleDensityMode = next
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            syncVisibleChronicleCells()
-            collectionView.setCollectionViewLayout(makeLayout(), animated: true)
-            let densityName = (next == 0) ? "纪年紧凑里程碑" : ((next == 1) ? "标准鎏金编年史" : "典藏详评展开态")
-            showCreativeFlashBanner(densityName)
-
+            created = CuratedGoldChronicleStageView()
         case "rotten_tomatoes":
-            let currentIdx = Self.rottenThresholdSteps.firstIndex(of: rottenThresholdTier) ?? 0
-            let nextIdx = expanding
-                ? min(Self.rottenThresholdSteps.count - 1, currentIdx + 1)
-                : max(0, currentIdx - 1)
-            guard nextIdx != currentIdx else { return }
-            rottenThresholdTier = Self.rottenThresholdSteps[nextIdx]
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            applySnapshot(rebuildLayout: true, animated: true)
-            let label = rottenThresholdTier >= 95 ? "新鲜度 ≥95% 殿堂神作" : "新鲜度 ≥\(rottenThresholdTier)%"
-            showCreativeFlashBanner(label)
-
+            created = CuratedRottenLightboxStageView()
         case "cn_variety":
-            let nextCols = expanding ? max(1, varietyColumns - 1) : min(3, varietyColumns + 1)
-            guard nextCols != varietyColumns else { return }
-            varietyColumns = nextCols
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            syncVisibleVarietyCells()
-            collectionView.setCollectionViewLayout(makeLayout(), animated: true)
-            showCreativeFlashBanner("舞台灯箱 · \(nextCols)列")
-
+            created = CuratedVarietyTurntableStageView()
         default:
-            let nextCols = expanding ? max(2, allCuratedGridCols - 1) : min(4, allCuratedGridCols + 1)
-            guard nextCols != allCuratedGridCols else { return }
-            allCuratedGridCols = nextCols
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            collectionView.setCollectionViewLayout(makeLayout(), animated: true)
+            created = CuratedImaxArcStageView()
         }
+
+        created.translatesAutoresizingMaskIntoConstraints = false
+        created.onSelectVideo = { [weak self] video, sourceView in
+            self?.openVideoDetail(video, sourceView: sourceView)
+        }
+        created.onFocusedVideoChanged = { [weak self] video, image, isRealImage in
+            self?.updateAmbientGlowForFocusedVideo(video, image: image, isRealImage: isRealImage)
+        }
+        stageByTopicId[topicId] = created
+        return created
     }
 
-    @objc private func handleThreeFingerTap(_ gesture: UITapGestureRecognizer) {
-        performThreeFingerCreativeGesture(direction: .left, animated: true)
-    }
-
-    @objc private func handleThreeFingerSwipe(_ gesture: UISwipeGestureRecognizer) {
-        performThreeFingerCreativeGesture(direction: gesture.direction, animated: true)
-    }
-
-    @objc private func handleModePillTapped() {
+    private func switchToTopic(_ topicId: String, animated: Bool) {
+        let normalized = CuratedTopicDescriptor.normalize(topicId)
+        guard normalized != activePresetId else { return }
         MarcoHaptics.selection()
-        performThreeFingerCreativeGesture(direction: .left, animated: true)
+        activePresetId = normalized
+        mountStage(for: normalized, animated: animated)
     }
 
-    private func performThreeFingerCreativeGesture(direction: UISwipeGestureRecognizer.Direction, animated: Bool) {
-        switch activePresetId {
-        case "weekly_trending":
-            spotlightXRayEnabled.toggle()
-            MarcoHaptics.medium()
-            updateModeBadgePill()
-            syncVisibleTrendingSpotlight(animated: animated)
-            showCreativeFlashBanner(spotlightXRayEnabled ? "聚光灯 X-Ray 已开启" : "聚光灯 X-Ray 已关闭")
+    private func mountStage(for topicId: String, animated: Bool) {
+        let normalized = CuratedTopicDescriptor.normalize(topicId)
+        activePresetId = normalized
+        refreshTopicMenuChrome()
 
-        case "cn_hot":
-            cnHotSortByRating.toggle()
-            MarcoHaptics.medium()
-            updateModeBadgePill()
-            if animated && isViewLoaded {
-                let fanCells = collectionView.visibleCells.compactMap { $0 as? CuratedFanParallaxCell }
-                for (idx, cell) in fanCells.enumerated() {
-                    cell.playShufflePulse(orderIndex: idx)
-                }
-            }
-            if isViewLoaded {
-                applySnapshot(rebuildLayout: false, animated: animated)
-            }
-            showCreativeFlashBanner(cnHotSortByRating ? "切牌至 · 口碑榜" : "切牌至 · 热度榜")
+        let previousStage = activeStageView
+        previousStage?.pauseAnimations()
 
-        case "douban_top":
-            guard !activeChronicleEras.isEmpty else { return }
-            let count = activeChronicleEras.count
-            if direction == .right {
-                activeChronicleEraIndex = (activeChronicleEraIndex - 1 + count) % count
-            } else {
-                activeChronicleEraIndex = (activeChronicleEraIndex + 1) % count
-            }
-            MarcoHaptics.selection()
-            let targetEra = activeChronicleEraLabel
-            updateModeBadgePill()
-            showCreativeFlashBanner("时光跃迁 · \(targetEra)")
-            scrollToChronicleEra(targetEra, animated: animated)
-
-        case "rotten_tomatoes":
-            rottenFlipped.toggle()
-            MarcoHaptics.medium()
-            updateModeBadgePill()
-            if isViewLoaded {
-                let criticCells = collectionView.visibleCells
-                    .compactMap { $0 as? CuratedCriticCardCell }
-                    .sorted { $0.frame.minY < $1.frame.minY || ($0.frame.minY == $1.frame.minY && $0.frame.minX < $1.frame.minX) }
-                for (idx, cell) in criticCells.enumerated() {
-                    cell.setFlipped(rottenFlipped, animated: animated, delay: animated ? Double(idx) * 0.045 : 0)
-                }
-            }
-            showCreativeFlashBanner(rottenFlipped ? "影评档案背面" : "海报口碑正面")
-
-        case "cn_variety":
-            let allClusters = VarietyGenreCluster.allCases
-            if direction == .right {
-                varietyClusterIndex = (varietyClusterIndex - 1 + allClusters.count) % allClusters.count
-            } else {
-                varietyClusterIndex = (varietyClusterIndex + 1) % allClusters.count
-            }
-            MarcoHaptics.medium()
-            updateModeBadgePill()
-            if isViewLoaded {
-                applySnapshot(rebuildLayout: false, animated: animated)
-                if animated && !UIAccessibility.isReduceMotionEnabled {
-                    UIView.animate(
-                        withDuration: 0.36,
-                        delay: 0,
-                        usingSpringWithDamping: 0.78,
-                        initialSpringVelocity: 0.5,
-                        options: [.allowUserInteraction],
-                        animations: {
-                            for cell in self.collectionView.visibleCells {
-                                cell.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-                            }
-                        },
-                        completion: { _ in
-                            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut]) {
-                                for cell in self.collectionView.visibleCells {
-                                    cell.transform = .identity
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-            showCreativeFlashBanner("综艺聚合 · \(activeVarietyCluster.displayTitle)")
-
-        default:
-            allCuratedGridCols = (allCuratedGridCols >= 4) ? 2 : (allCuratedGridCols + 1)
-            MarcoHaptics.selection()
-            updateModeBadgePill()
-            if isViewLoaded {
-                collectionView.setCollectionViewLayout(makeLayout(), animated: animated)
-            }
+        let nextStage = stageView(for: normalized)
+        if nextStage.superview !== stageHostContainer {
+            stageHostContainer.addSubview(nextStage)
+            NSLayoutConstraint.activate([
+                nextStage.topAnchor.constraint(equalTo: stageHostContainer.topAnchor),
+                nextStage.leadingAnchor.constraint(equalTo: stageHostContainer.leadingAnchor),
+                nextStage.trailingAnchor.constraint(equalTo: stageHostContainer.trailingAnchor),
+                nextStage.bottomAnchor.constraint(equalTo: stageHostContainer.bottomAnchor),
+            ])
         }
-    }
 
-    private func scrollToChronicleEra(_ era: String, animated: Bool) {
-        guard isViewLoaded, let snapshot = dataSource?.snapshot() else { return }
-        let sections = snapshot.sectionIdentifiers
-        guard let targetSecIdx = sections.firstIndex(of: .chronicleEra(era)) else { return }
-        let itemCount = collectionView.numberOfItems(inSection: targetSecIdx)
-        guard itemCount > 0 else { return }
-        collectionView.scrollToItem(
-            at: IndexPath(item: 0, section: targetSecIdx),
-            at: .top,
-            animated: animated && !UIAccessibility.isReduceMotionEnabled
-        )
-    }
+        let videos = videosForTopic(normalized)
+        activeStageView = nextStage
+        nextStage.isHidden = false
+        nextStage.updateVideos(videos)
 
-    private func showCreativeFlashBanner(_ text: String) {
-        guard isViewLoaded else { return }
-        flashHideWorkItem?.cancel()
-        creativeFlashLabel.text = text
-
-        if UIAccessibility.isReduceMotionEnabled {
-            creativeFlashPill.alpha = 1.0
+        let fallbackAccent = CuratedTopicDescriptor.descriptor(for: normalized).accentColor
+        if let first = videos.first {
+            activeFocusedVideoId = first.id
+            if let cachedColor = dominantColorByVideoId[first.id] {
+                ambientGlowView.setDominantColor(cachedColor, animated: animated)
+            } else {
+                ambientGlowView.setDominantColor(fallbackAccent, animated: animated)
+            }
         } else {
-            creativeFlashPill.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
-            UIView.animate(
-                withDuration: 0.24,
-                delay: 0,
-                usingSpringWithDamping: 0.78,
-                initialSpringVelocity: 0.5,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: {
-                    self.creativeFlashPill.alpha = 1.0
-                    self.creativeFlashPill.transform = .identity
-                }
-            )
+            ambientGlowView.setDominantColor(fallbackAccent, animated: animated)
         }
 
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut]) {
-                self.creativeFlashPill.alpha = 0.0
+        if previousStage !== nextStage {
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                nextStage.alpha = 0.0
+                UIView.animate(
+                    withDuration: 0.26,
+                    delay: 0,
+                    options: [.curveEaseOut, .allowUserInteraction],
+                    animations: {
+                        nextStage.alpha = 1.0
+                        previousStage?.alpha = 0.0
+                    },
+                    completion: { _ in
+                        previousStage?.isHidden = true
+                    }
+                )
+            } else {
+                previousStage?.alpha = 0.0
+                previousStage?.isHidden = true
+                nextStage.alpha = 1.0
             }
-        }
-        flashHideWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35, execute: work)
-    }
-
-    private func updateModeBadgePill() {
-        let iconName: String
-        let badgeText: String
-        let accent: UIColor
-
-        switch activePresetId {
-        case "weekly_trending":
-            iconName = spotlightXRayEnabled ? "eye.fill" : "square.grid.2x2.fill"
-            let tierStr = (trendingLayoutTier == 0) ? "巨幕 1列" : ((trendingLayoutTier == 1) ? "画报 2列" : "全景 4列")
-            let xrayStr = spotlightXRayEnabled ? "聚光灯开" : "三指聚光灯"
-            badgeText = "\(tierStr) · \(xrayStr)"
-            accent = UIColor(red: 1.0, green: 0.62, blue: 0.04, alpha: 1.0)
-
-        case "cn_hot":
-            iconName = cnHotSortByRating ? "crown.fill" : "flame.fill"
-            let pct = Int(round(fanSpreadProgress * 100.0))
-            let sortStr = cnHotSortByRating ? "口碑榜" : "热度榜"
-            badgeText = "折扇展开 \(pct)% · \(sortStr)"
-            accent = UIColor(red: 1.0, green: 0.37, blue: 0.23, alpha: 1.0)
-
-        case "douban_top":
-            iconName = "clock.fill"
-            let densStr = (chronicleDensityMode == 0) ? "纪年紧凑" : ((chronicleDensityMode == 1) ? "编年史" : "编年详评")
-            badgeText = "\(densStr) · \(activeChronicleEraLabel)"
-            accent = MarcoColors.ratingGold
-
-        case "rotten_tomatoes":
-            iconName = "arrow.2.squarepath"
-            let flipStr = rottenFlipped ? "影评背面" : "三指翻转"
-            badgeText = "新鲜度 ≥\(rottenThresholdTier)% · \(flipStr)"
-            accent = UIColor(red: 0.98, green: 0.20, blue: 0.04, alpha: 1.0)
-
-        case "cn_variety":
-            iconName = "sparkles"
-            badgeText = "灯箱 \(varietyColumns)列 · \(activeVarietyCluster.displayTitle)"
-            accent = activeVarietyCluster.neonAccentColor
-
-        default:
-            iconName = "square.grid.2x2.fill"
-            badgeText = "精选合集 · \(allCuratedGridCols)列"
-            accent = MarcoColors.accentTint
-        }
-
-        modeBadgeIcon.image = MarcoSymbols.image(iconName, pointSize: 11, weight: .semibold)?
-            .withRenderingMode(.alwaysTemplate)
-        modeBadgeIcon.tintColor = accent
-        modeBadgeLabel.text = badgeText
-        topicGestureBadgePill.accessibilityLabel = badgeText
-    }
-
-    private func gestureHintForActivePreset() -> String {
-        switch activePresetId {
-        case "weekly_trending":
-            return "双指捏合切换 1/2/4 列画报 · 三指手势开启高分聚光灯 X-Ray"
-        case "cn_hot":
-            return "双指捏合展开/收拢折扇视差 · 三指滑动切牌切换热度/口碑榜"
-        case "douban_top":
-            return "双指捏合折叠/展开鎏金编年史 · 三指左右滑动跃迁年代纪元"
-        case "rotten_tomatoes":
-            return "双指捏合调节新鲜度标尺 (70/85/95%) · 三指轻点翻转影评背面"
-        case "cn_variety":
-            return "双指捏合缩放舞台灯箱列数 (1/2/3列) · 三指手势按类型聚合综艺"
-        default:
-            return "双指捏合缩放海报墙列数 · 精选多维片单"
+        } else {
+            nextStage.alpha = 1.0
         }
     }
 
-    // MARK: - Live Visible-Cell Synchronizers (iOS 14-Safe Smooth In-Place Updates)
+    private func updateAmbientGlowForFocusedVideo(_ video: CmsVideo, image: UIImage?, isRealImage: Bool) {
+        activeFocusedVideoId = video.id
+        let fallbackAccent = CuratedTopicDescriptor.descriptor(for: activePresetId).accentColor
 
-    private func syncVisibleTrendingSpotlight(animated: Bool) {
-        guard isViewLoaded else { return }
-        for indexPath in collectionView.indexPathsForVisibleItems {
-            guard let item = dataSource.itemIdentifier(for: indexPath) else { continue }
-            switch item {
-            case .trendingHero(_, let video, let rank):
-                if let cell = collectionView.cellForItem(at: indexPath) as? CuratedSpotlightHeroCell {
-                    cell.applySpotlightXRay(enabled: spotlightXRayEnabled, video: video, rank: rank, animated: animated)
-                }
-            case .trendingBento(_, let video, let rank):
-                if let cell = collectionView.cellForItem(at: indexPath) as? CuratedTrendingBentoCell {
-                    cell.applyTierDensity(trendingLayoutTier)
-                    cell.applySpotlightXRay(enabled: spotlightXRayEnabled, video: video, rank: rank, animated: animated)
-                }
-            default:
-                break
-            }
-        }
-    }
-
-    private func syncVisibleFanCells() {
-        guard isViewLoaded else { return }
-        for indexPath in collectionView.indexPathsForVisibleItems {
-            guard let item = dataSource.itemIdentifier(for: indexPath),
-                  case .fanCard(_, _, let rank) = item,
-                  let cell = collectionView.cellForItem(at: indexPath) as? CuratedFanParallaxCell
-            else { continue }
-            cell.updateSortBadge(rank: rank, sortByRating: cnHotSortByRating)
-            cell.applyFanSpread(fanSpreadProgress, cardIndex: rank - 1)
-        }
-    }
-
-    private func syncVisibleChronicleCells() {
-        guard isViewLoaded else { return }
-        for cell in collectionView.visibleCells {
-            if let chronicle = cell as? CuratedChronicleCell {
-                chronicle.applyDensityMode(chronicleDensityMode)
-            }
-        }
-    }
-
-    private func syncVisibleVarietyCells() {
-        guard isViewLoaded else { return }
-        let radius = varietyCornerRadius
-        for cell in collectionView.visibleCells {
-            if let stage = cell as? CuratedVarietyStageCell {
-                stage.applyLightboxColumns(varietyColumns, cornerRadius: radius)
-            }
-        }
-    }
-
-    // MARK: - Differentiated Compositional Layout (5 Bespoke Visual Layouts)
-
-    private func makeLayout() -> UICollectionViewCompositionalLayout {
-        UICollectionViewCompositionalLayout { [weak self] sectionIndex, env in
-            guard let self = self else { return nil }
-            let sections = self.dataSource?.snapshot().sectionIdentifiers ?? []
-            guard sectionIndex < sections.count else { return nil }
-            let isRegular = env.traitCollection.horizontalSizeClass == .regular
-            let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
-            let containerWidth = max(env.container.effectiveContentSize.width - margin * 2, 280)
-
-            let sectionHeaderItem = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(42)),
-                elementKind: ShelfHeaderReusableView.elementKind,
-                alignment: .top
-            )
-
-            switch sections[sectionIndex] {
-            case .header:
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(168))
-                )
-                let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(168)),
-                    subitems: [item]
-                )
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: margin, bottom: 10, trailing: margin)
-                return sec
-
-            case .presets:
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .estimated(100), heightDimension: .absolute(34))
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .estimated(100), heightDimension: .absolute(34)),
-                    subitems: [item]
-                )
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.orthogonalScrollingBehavior = .continuous
-                sec.interGroupSpacing = 8
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: margin, bottom: 16, trailing: margin)
-                return sec
-
-            case .trendingHero:
-                let heroHeight: CGFloat = isRegular
-                    ? min(round(containerWidth * 9.0 / 16.0), 380)
-                    : max(round(containerWidth * 9.0 / 16.0), 214)
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(heroHeight))
-                )
-                let group = NSCollectionLayoutGroup.vertical(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(heroHeight)),
-                    subitems: [item]
-                )
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: margin, bottom: 16, trailing: margin)
-                return sec
-
-            case .trendingBento:
-                let cols: Int
-                let spacing: CGFloat
-                let aspectRatio: CGFloat
-                switch self.trendingLayoutTier {
-                case 0:
-                    // Giant 1-col magazine spread
-                    cols = isRegular ? 2 : 1
-                    spacing = 16
-                    aspectRatio = 0.66
-                case 2:
-                    // 4-col panoramic poster wall
-                    cols = isRegular ? 5 : 4
-                    spacing = isRegular ? 12 : 8
-                    aspectRatio = 1.48
-                default:
-                    // 2-col Bento editorial flow
-                    cols = isRegular ? 3 : 2
-                    spacing = isRegular ? 16 : 12
-                    aspectRatio = 1.24
-                }
-                let itemWidth = floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-                let rawHeight = round(itemWidth * aspectRatio)
-                let itemHeight = max(rawHeight, self.trendingLayoutTier == 2 ? 116 : 196)
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(
-                        widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                        heightDimension: .absolute(itemHeight)
-                    )
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
-                    subitem: item,
-                    count: cols
-                )
-                group.interItemSpacing = .fixed(spacing)
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = spacing
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 26, trailing: margin)
-                if sections.contains(.trendingHero) {
-                    sec.boundarySupplementaryItems = [sectionHeaderItem]
-                }
-                return sec
-
-            case .fanDeck:
-                // Continuous fan-deck interpolation between tightly overlapped deck (0.0) & fully expanded cards (1.0)
-                let spread = min(max(self.fanSpreadProgress, 0.0), 1.0)
-                let cols = (isRegular && containerWidth >= 820) ? 2 : 1
-                let cardHeight: CGFloat = round(118.0 + spread * 102.0)
-                let verticalSpacing: CGFloat = round(-16.0 + spread * 30.0)
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(
-                        widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                        heightDimension: .absolute(cardHeight)
-                    )
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(cardHeight)),
-                    subitem: item,
-                    count: cols
-                )
-                group.interItemSpacing = .fixed(16)
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = verticalSpacing
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 32, trailing: margin)
-                return sec
-
-            case .chronicleEra:
-                let cols = (isRegular && containerWidth >= 860) ? 2 : 1
-                let rowHeight: CGFloat
-                switch self.chronicleDensityMode {
-                case 0: rowHeight = 88
-                case 2: rowHeight = 186
-                default: rowHeight = 136
-                }
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(
-                        widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                        heightDimension: .absolute(rowHeight)
-                    )
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowHeight)),
-                    subitem: item,
-                    count: cols
-                )
-                group.interItemSpacing = .fixed(14)
-                let eraHeader = NSCollectionLayoutBoundarySupplementaryItem(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .estimated(44)),
-                    elementKind: CuratedChronicleEraHeaderView.elementKind,
-                    alignment: .top
-                )
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = 4
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 18, trailing: margin)
-                sec.boundarySupplementaryItems = [eraHeader]
-                return sec
-
-            case .criticGrid:
-                // Scale cards slightly larger at 95%+ Hall-of-Fame threshold tier
-                let baseCols: Int
-                if self.rottenThresholdTier >= 95 {
-                    baseCols = isRegular ? 2 : 2
-                } else {
-                    baseCols = (isRegular && containerWidth >= 820) ? 3 : 2
-                }
-                let spacing: CGFloat = isRegular ? 16 : 12
-                let itemWidth = floor((containerWidth - spacing * CGFloat(baseCols - 1)) / CGFloat(baseCols))
-                let posterW = max(itemWidth - 16, 80)
-                let extraHeight: CGFloat = (self.rottenThresholdTier >= 95) ? 142 : 132
-                let itemHeight = round(posterW * 1.24) + extraHeight
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(
-                        widthDimension: .fractionalWidth(1.0 / CGFloat(baseCols)),
-                        heightDimension: .absolute(itemHeight)
-                    )
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
-                    subitem: item,
-                    count: baseCols
-                )
-                group.interItemSpacing = .fixed(spacing)
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = isRegular ? 18 : 14
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 26, trailing: margin)
-                return sec
-
-            case .varietyStage:
-                let cols = self.varietyColumns
-                if cols == 2 {
-                    // Alternating staggered stage-lightbox mosaic pairs (56%/44% then 44%/56%)
-                    let spacing: CGFloat = 12
-                    let usableW = max(containerWidth - spacing, 200)
-                    let wideW = floor(usableW * 0.56)
-                    let narrowW = floor(usableW - wideW)
-                    let rowHeight = round(wideW * (9.0 / 16.0)) + 68
-
-                    let wideItem = NSCollectionLayoutItem(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(wideW), heightDimension: .fractionalHeight(1.0))
-                    )
-                    let narrowItem = NSCollectionLayoutItem(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(narrowW), heightDimension: .fractionalHeight(1.0))
-                    )
-                    let rowA = NSCollectionLayoutGroup.horizontal(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowHeight)),
-                        subitems: [wideItem, narrowItem]
-                    )
-                    rowA.interItemSpacing = .fixed(spacing)
-
-                    let rowB = NSCollectionLayoutGroup.horizontal(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowHeight)),
-                        subitems: [narrowItem, wideItem]
-                    )
-                    rowB.interItemSpacing = .fixed(spacing)
-
-                    let pairHeight = rowHeight * 2.0 + spacing
-                    let mosaicPair = NSCollectionLayoutGroup.vertical(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(pairHeight)),
-                        subitems: [rowA, rowB]
-                    )
-                    mosaicPair.interItemSpacing = .fixed(spacing)
-
-                    let sec = NSCollectionLayoutSection(group: mosaicPair)
-                    sec.interGroupSpacing = spacing
-                    sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 26, trailing: margin)
-                    return sec
-                } else {
-                    let spacing: CGFloat = (cols == 1) ? 18 : 9
-                    let itemWidth = floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-                    let textExtra: CGFloat = (cols == 1) ? 88 : 42
-                    let itemHeight = round(itemWidth * (9.0 / 16.0)) + textExtra
-                    let item = NSCollectionLayoutItem(
-                        layoutSize: NSCollectionLayoutSize(
-                            widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                            heightDimension: .absolute(itemHeight)
-                        )
-                    )
-                    let group = NSCollectionLayoutGroup.horizontal(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
-                        subitem: item,
-                        count: cols
-                    )
-                    group.interItemSpacing = .fixed(spacing)
-                    let sec = NSCollectionLayoutSection(group: group)
-                    sec.interGroupSpacing = spacing
-                    sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 26, trailing: margin)
-                    return sec
-                }
-
-            case .posterWall:
-                let cols: Int
-                if isRegular {
-                    cols = max(self.allCuratedGridCols + 1, 4)
-                } else {
-                    cols = self.allCuratedGridCols
-                }
-                let spacing: CGFloat = isRegular ? 16 : 11
-                let itemWidth = floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols))
-                let itemHeight = itemWidth * 1.5 + 68
-                let item = NSCollectionLayoutItem(
-                    layoutSize: NSCollectionLayoutSize(
-                        widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
-                        heightDimension: .absolute(itemHeight)
-                    )
-                )
-                let group = NSCollectionLayoutGroup.horizontal(
-                    layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(itemHeight)),
-                    subitem: item,
-                    count: cols
-                )
-                group.interItemSpacing = .fixed(spacing)
-                let sec = NSCollectionLayoutSection(group: group)
-                sec.interGroupSpacing = isRegular ? 20 : 16
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 24, trailing: margin)
-                if sections.contains(.trendingHero) {
-                    sec.boundarySupplementaryItems = [sectionHeaderItem]
-                }
-                return sec
-            }
-        }
-    }
-
-    // MARK: - Diffable Data Source
-
-    private func configureDataSource() {
-        dataSource = UICollectionViewDiffableDataSource<SectionKind, WallItem>(
-            collectionView: collectionView
-        ) { [weak self] collectionView, indexPath, item in
-            guard let self = self else { return nil }
-            switch item {
-            case .header(_, let badge, let title, let subtitle, let gestureHint, let accentHex, let itemCount):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedScrollableHeaderCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedScrollableHeaderCell
-                cell.configure(
-                    badge: badge,
-                    title: title,
-                    subtitle: subtitle,
-                    gestureHint: gestureHint,
-                    accentColor: Self.color(fromHex: accentHex),
-                    itemCount: itemCount
-                )
-                return cell
-
-            case .preset(_, let title, let accentHex, let selected):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedPresetChipCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedPresetChipCell
-                cell.configure(
-                    title: title,
-                    accentColor: Self.color(fromHex: accentHex),
-                    selected: selected
-                )
-                return cell
-
-            case .trendingHero(_, let video, let rank):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedSpotlightHeroCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedSpotlightHeroCell
-                cell.configure(video: video, rank: rank, spotlightXRay: self.spotlightXRayEnabled)
-                return cell
-
-            case .trendingBento(_, let video, let rank):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedTrendingBentoCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedTrendingBentoCell
-                cell.configure(
-                    video: video,
-                    rank: rank,
-                    tier: self.trendingLayoutTier,
-                    spotlightXRay: self.spotlightXRayEnabled,
-                    caption: Self.editorialHighlight(for: video)
-                )
-                return cell
-
-            case .fanCard(_, let video, let rank):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedFanParallaxCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedFanParallaxCell
-                cell.configure(
-                    video: video,
-                    rank: rank,
-                    sortByRating: self.cnHotSortByRating,
-                    fanSpread: self.fanSpreadProgress,
-                    commentary: Self.editorialHighlight(for: video)
-                )
-                return cell
-
-            case .chronicleRow(_, _, let video, let rank):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedChronicleCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedChronicleCell
-                cell.configure(
-                    video: video,
-                    rank: rank,
-                    densityMode: self.chronicleDensityMode,
-                    review: Self.editorialHighlight(for: video)
-                )
-                return cell
-
-            case .criticCard(_, let video, let freshPercent):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedCriticCardCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedCriticCardCell
-                cell.configure(
-                    video: video,
-                    freshPercent: freshPercent,
-                    highlight: Self.criticHighlight(for: video),
-                    flipped: self.rottenFlipped
-                )
-                return cell
-
-            case .varietyStage(_, let video):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: CuratedVarietyStageCell.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedVarietyStageCell
-                cell.configure(
-                    video: video,
-                    columns: self.varietyColumns,
-                    cornerRadius: self.varietyCornerRadius
-                )
-                return cell
-
-            case .posterWallVideo(let presetId, let video):
-                let cell = collectionView.dequeueReusableCell(
-                    withReuseIdentifier: PosterCardCell.reuseIdentifier,
-                    for: indexPath
-                ) as! PosterCardCell
-                let rating = video.doubanScore.flatMap { $0 > 0 ? String(format: "%.1f", $0) : nil }
-                let sub = [video.year, video.area].filter { !$0.isEmpty }.joined(separator: " · ")
-                cell.configure(with: PosterCardModel(
-                    id: "\(presetId)|\(video.id)",
-                    title: video.title,
-                    subtitle: sub.isEmpty ? (video.tag.isEmpty ? nil : video.tag) : sub,
-                    badge: video.remarks.isEmpty ? nil : video.remarks,
-                    rating: rating,
-                    posterURL: video.poster,
-                    isPrivate: false,
-                    year: video.year
-                ))
-                return cell
-            }
+        if let cached = dominantColorByVideoId[video.id] {
+            ambientGlowView.setDominantColor(cached, animated: true)
+            return
         }
 
-        dataSource.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
-            guard let self = self else { return nil }
-            let sections = self.dataSource.snapshot().sectionIdentifiers
-            guard indexPath.section < sections.count else { return nil }
-            let section = sections[indexPath.section]
-
-            if kind == CuratedChronicleEraHeaderView.elementKind, case .chronicleEra(let era) = section {
-                let header = collectionView.dequeueReusableSupplementaryView(
-                    ofKind: kind,
-                    withReuseIdentifier: CuratedChronicleEraHeaderView.reuseIdentifier,
-                    for: indexPath
-                ) as! CuratedChronicleEraHeaderView
-                let count = self.dataSource.snapshot().numberOfItems(inSection: section)
-                header.configure(era: era, subtitle: Self.eraSubtitle(for: era), count: count)
-                return header
-            }
-
-            guard kind == ShelfHeaderReusableView.elementKind else { return nil }
-            let header = collectionView.dequeueReusableSupplementaryView(
-                ofKind: kind,
-                withReuseIdentifier: ShelfHeaderReusableView.reuseIdentifier,
-                for: indexPath
-            ) as! ShelfHeaderReusableView
-            switch section {
-            case .trendingBento:
-                header.configure(title: "光影画报 Bento 流", subtitle: "双指捏合切换 1/2/4 列 · 三指聚光灯")
-            case .posterWall:
-                header.configure(title: "全部精选片单", subtitle: nil)
-            default:
-                header.configure(title: "", subtitle: nil)
-            }
-            return header
-        }
-    }
-
-    // MARK: - UICollectionViewDataSourcePrefetching
-
-    public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-        for indexPath in indexPaths {
-            guard let item = dataSource.itemIdentifier(for: indexPath),
-                  let pair = item.videoAndLandscapeFlag
-            else { continue }
-            let url = pair.useBackdrop ? CuratedDiscoveryService.backdropFor(pair.video) : pair.video.poster
-            PosterImageLoader.shared.prefetch(
-                urlString: url,
-                isPrivate: false,
-                title: pair.video.title,
-                year: pair.video.year,
-                maxPixelDimension: pair.useBackdrop ? 1080 : 720
-            )
-        }
-    }
-
-    public func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
-        for indexPath in indexPaths {
-            guard let item = dataSource.itemIdentifier(for: indexPath),
-                  let pair = item.videoAndLandscapeFlag
-            else { continue }
-            let url = pair.useBackdrop ? CuratedDiscoveryService.backdropFor(pair.video) : pair.video.poster
-            PosterImageLoader.shared.cancelPrefetch(
-                urlString: url,
+        if let img = image {
+            let expectedVideoId = video.id
+            PosterImageLoader.shared.cinemaBackdropColor(
+                for: img,
+                urlString: isRealImage ? video.poster : nil,
                 isPrivate: false
-            )
+            ) { [weak self] extracted in
+                guard let self = self else { return }
+                let resolved = extracted ?? fallbackAccent
+                if isRealImage {
+                    self.dominantColorByVideoId[expectedVideoId] = resolved
+                } else if self.dominantColorByVideoId[expectedVideoId] != nil {
+                    return
+                }
+                guard self.activeFocusedVideoId == expectedVideoId else { return }
+                self.ambientGlowView.setDominantColor(resolved, animated: true)
+            }
+        } else {
+            ambientGlowView.setDominantColor(fallbackAccent, animated: true)
         }
     }
 
@@ -3931,40 +4857,44 @@ public final class CuratedPosterWallViewController: UIViewController,
         if store.isSimulatorDemoMode {
             let demo = SimulatorDemoFixtures.videos
             let chronicleDemoYears = ["2025", "2014", "2003", "1994", "2024", "2018", "2008", "1999", "2023", "2011"]
-            for (idx, spec) in CuratedDiscoveryService.modules.enumerated() where Self.ordinaryTopicSet.contains(spec.id) {
+            let varietyDemoTags = ["真人秀", "脱口秀", "音乐 舞台", "推理 悬疑", "旅行 真人秀", "喜剧 访谈", "歌手 音综", "密室 探案"]
+            for (idx, topicId) in CuratedTopicDescriptor.orderedIds.enumerated() {
                 let shift = idx % max(demo.count, 1)
                 var rotated = Array(demo.dropFirst(shift) + demo.prefix(shift))
-                if spec.id == "douban_top" {
+                if topicId == "douban_top" {
                     rotated = rotated.enumerated().map { itemIdx, video in
                         var copy = video
                         copy.year = chronicleDemoYears[itemIdx % chronicleDemoYears.count]
                         return copy
                     }
+                } else if topicId == "cn_variety" {
+                    rotated = rotated.enumerated().map { itemIdx, video in
+                        var copy = video
+                        copy.tag = varietyDemoTags[itemIdx % varietyDemoTags.count]
+                        return copy
+                    }
                 }
-                videosByPreset[spec.id] = rotated
+                videosByPreset[topicId] = rotated
             }
-            if let initId = initialPresetId, let injected = injectedVideos, !injected.isEmpty {
-                videosByPreset[initId] = injected
+            if let injected = injectedVideos, !injected.isEmpty {
+                videosByPreset[initialPresetId] = injected
             }
             return
         }
         #endif
 
         _ = CuratedDiscoveryService.warmFromDisk()
-        for spec in CuratedDiscoveryService.modules where Self.ordinaryTopicSet.contains(spec.id) {
+        for spec in CuratedDiscoveryService.modules where CuratedTopicDescriptor.validIdSet.contains(spec.id) {
             videosByPreset[spec.id] = CuratedDiscoveryService.peekModule(spec)
         }
-        if let initId = initialPresetId, let injected = injectedVideos, !injected.isEmpty {
-            videosByPreset[initId] = injected
+        if let injected = injectedVideos, !injected.isEmpty {
+            videosByPreset[initialPresetId] = injected
         }
     }
 
     private func refreshLiveIfNeeded(force: Bool) {
         #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode {
-            refreshControl.endRefreshing()
-            return
-        }
+        if store.isSimulatorDemoMode { return }
         #endif
 
         loadTask?.cancel()
@@ -3974,252 +4904,46 @@ public final class CuratedPosterWallViewController: UIViewController,
                 onWaveCompleted: { [weak self] _, waveModules in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
-                        var changed = false
-                        for mod in waveModules where !mod.items.isEmpty && Self.ordinaryTopicSet.contains(mod.id) {
+                        var activeUpdated = false
+                        for mod in waveModules where !mod.items.isEmpty && CuratedTopicDescriptor.validIdSet.contains(mod.id) {
                             self.videosByPreset[mod.id] = mod.items
-                            changed = true
+                            if mod.id == self.activePresetId { activeUpdated = true }
                         }
-                        if changed {
-                            self.applySnapshot(rebuildLayout: false, animated: false)
+                        if activeUpdated {
+                            self.activeStageView?.updateVideos(self.videosForTopic(self.activePresetId))
                         }
                     }
                 }
             )
             await MainActor.run { [weak self] in
                 guard let self = self, !Task.isCancelled else { return }
-                for mod in fetched where !mod.items.isEmpty && Self.ordinaryTopicSet.contains(mod.id) {
+                for mod in fetched where !mod.items.isEmpty && CuratedTopicDescriptor.validIdSet.contains(mod.id) {
                     self.videosByPreset[mod.id] = mod.items
                 }
-                self.refreshControl.endRefreshing()
-                self.applySnapshot(rebuildLayout: false, animated: false)
+                self.activeStageView?.updateVideos(self.videosForTopic(self.activePresetId))
             }
         }
     }
 
-    private func currentVideosForActivePreset() -> [CmsVideo] {
+    private func videosForTopic(_ topicId: String) -> [CmsVideo] {
+        let normalized = CuratedTopicDescriptor.normalize(topicId)
         let raw: [CmsVideo]
-        if activePresetId == Self.allPresetsId {
-            var seenTitles = Set<String>()
-            var seenIds = Set<String>()
-            var combined: [CmsVideo] = []
-            for spec in CuratedDiscoveryService.modules where Self.ordinaryTopicSet.contains(spec.id) {
-                for v in (videosByPreset[spec.id] ?? spec.seedItems) {
-                    if seenIds.insert(v.id).inserted && seenTitles.insert(v.title).inserted {
-                        combined.append(v)
-                    }
-                }
-            }
-            return combined
-        } else if let hit = videosByPreset[activePresetId], !hit.isEmpty {
+        if let hit = videosByPreset[normalized], !hit.isEmpty {
             raw = hit
+        } else if let spec = CuratedDiscoveryService.modules.first(where: { $0.id == normalized }), !spec.seedItems.isEmpty {
+            raw = spec.seedItems
         } else {
-            raw = CuratedDiscoveryService.modules.first(where: { $0.id == activePresetId })?.seedItems ?? []
+            #if DEBUG || targetEnvironment(simulator)
+            raw = SimulatorDemoFixtures.videos
+            #else
+            raw = CuratedDiscoveryService.modules.first?.seedItems ?? []
+            #endif
         }
-
-        var seenIds = Set<String>()
-        return raw.filter { seenIds.insert($0.id).inserted }
+        var seen = Set<String>()
+        return raw.filter { seen.insert($0.id).inserted }
     }
 
-    private func applySnapshot(rebuildLayout: Bool, animated: Bool) {
-        let prefs = store.storage.preferences()
-        ambientGlowView.isHidden = !prefs.ambientGlowEnabled
-
-        let matchedSpec = CuratedDiscoveryService.modules.first(where: { $0.id == activePresetId })
-        let headerTitle: String
-        let headerSubtitle: String
-        let headerBadge: String
-        let accentHex: UInt32
-        if activePresetId == initialPresetId, let ct = customTitle, !ct.isEmpty {
-            headerTitle = ct
-            headerSubtitle = customSubtitle ?? matchedSpec?.subtitle ?? "精选发现片单"
-            headerBadge = matchedSpec?.badgeText ?? "精选发现"
-            accentHex = matchedSpec?.accentHex ?? 0x0A84FF
-        } else if let spec = matchedSpec {
-            headerTitle = spec.title
-            headerSubtitle = spec.subtitle
-            headerBadge = spec.badgeText
-            accentHex = spec.accentHex
-        } else {
-            headerTitle = "精选发现"
-            headerSubtitle = "多维精选片单 · 自动匹配自有片源"
-            headerBadge = "精选专题"
-            accentHex = 0x0A84FF
-        }
-
-        if let spec = matchedSpec {
-            ambientGlowView.setDominantColor(Self.color(fromHex: spec.accentHex), animated: true)
-        } else {
-            ambientGlowView.resetToDefault(animated: true)
-        }
-
-        let videos = currentVideosForActivePreset()
-        var displayedCount = videos.count
-
-        var snapshot = NSDiffableDataSourceSnapshot<SectionKind, WallItem>()
-        snapshot.appendSections([.header, .presets])
-
-        // Only expose ordinary curated topic chips (studio 3D galleries are entered exclusively from Home)
-        var presetItems: [WallItem] = [
-            .preset(
-                id: Self.allPresetsId,
-                title: "全部精选",
-                accentHex: 0x0A84FF,
-                selected: activePresetId == Self.allPresetsId
-            ),
-        ]
-        for topicId in Self.ordinaryTopicIds {
-            if let spec = CuratedDiscoveryService.modules.first(where: { $0.id == topicId }) {
-                presetItems.append(.preset(
-                    id: spec.id,
-                    title: spec.title,
-                    accentHex: spec.accentHex,
-                    selected: activePresetId == spec.id
-                ))
-            }
-        }
-        snapshot.appendItems(presetItems, toSection: .presets)
-
-        // 5 Distinct Bespoke Visual Layouts
-        switch activePresetId {
-        case "weekly_trending":
-            if trendingLayoutTier == 1 {
-                // Tier 1: Spotlight #1 Hero + 2-Col Bento Editorial Flow
-                if let first = videos.first {
-                    snapshot.appendSections([.trendingHero])
-                    snapshot.appendItems([.trendingHero(presetId: activePresetId, video: first, rank: 1)], toSection: .trendingHero)
-                }
-                if videos.count > 1 {
-                    snapshot.appendSections([.trendingBento])
-                    let rest = videos[1...].enumerated().map { offset, video in
-                        WallItem.trendingBento(presetId: activePresetId, video: video, rank: offset + 2)
-                    }
-                    snapshot.appendItems(rest, toSection: .trendingBento)
-                }
-            } else {
-                // Tier 0 (1-Col Giant Magazine) or Tier 2 (4-Col Panoramic Wall)
-                if !videos.isEmpty {
-                    snapshot.appendSections([.trendingBento])
-                    let items = videos.enumerated().map { idx, video in
-                        WallItem.trendingBento(presetId: activePresetId, video: video, rank: idx + 1)
-                    }
-                    snapshot.appendItems(items, toSection: .trendingBento)
-                }
-            }
-
-        case "cn_hot":
-            let ordered: [CmsVideo]
-            if cnHotSortByRating {
-                ordered = videos.sorted { ($0.doubanScore ?? 0.0) > ($1.doubanScore ?? 0.0) }
-            } else {
-                ordered = videos
-            }
-            if !ordered.isEmpty {
-                snapshot.appendSections([.fanDeck])
-                let cards = ordered.enumerated().map { idx, video in
-                    WallItem.fanCard(presetId: activePresetId, video: video, rank: idx + 1)
-                }
-                snapshot.appendItems(cards, toSection: .fanDeck)
-            }
-
-        case "douban_top":
-            var grouped: [String: [(rank: Int, video: CmsVideo)]] = [:]
-            for (idx, video) in videos.enumerated() {
-                let era = Self.decadeEra(for: video.year)
-                grouped[era, default: []].append((rank: idx + 1, video: video))
-            }
-            let availableEras = Self.chronicleEraOrder.filter { !(grouped[$0] ?? []).isEmpty }
-            activeChronicleEras = availableEras.count > 1 ? availableEras : Self.chronicleEraOrder
-            if activeChronicleEraIndex >= activeChronicleEras.count {
-                activeChronicleEraIndex = 0
-            }
-            for era in availableEras {
-                let rows = grouped[era] ?? []
-                guard !rows.isEmpty else { continue }
-                let section = SectionKind.chronicleEra(era)
-                snapshot.appendSections([section])
-                let items = rows.map { entry in
-                    WallItem.chronicleRow(presetId: activePresetId, era: era, video: entry.video, rank: entry.rank)
-                }
-                snapshot.appendItems(items, toSection: section)
-            }
-
-        case "rotten_tomatoes":
-            let scored = videos.map { (video: $0, fresh: Self.resolvedFreshPercent(for: $0)) }
-            let filtered = scored.filter { $0.fresh >= rottenThresholdTier }
-            let resolved: [(video: CmsVideo, fresh: Int)]
-            if !filtered.isEmpty {
-                resolved = filtered
-            } else {
-                // Keep top highest-freshness gems if demo data falls slightly below 95%
-                resolved = Array(scored.sorted { $0.fresh > $1.fresh }.prefix(min(3, scored.count)))
-            }
-            displayedCount = resolved.count
-            if !resolved.isEmpty {
-                snapshot.appendSections([.criticGrid])
-                let criticItems = resolved.map { pair in
-                    WallItem.criticCard(presetId: activePresetId, video: pair.video, freshPercent: pair.fresh)
-                }
-                snapshot.appendItems(criticItems, toSection: .criticGrid)
-            }
-
-        case "cn_variety":
-            let cluster = activeVarietyCluster
-            let clustered: [CmsVideo]
-            if cluster == .all {
-                clustered = videos
-            } else {
-                let hits = videos.filter { VarietyGenreCluster.classify($0) == cluster }
-                clustered = hits.isEmpty ? videos : hits
-            }
-            displayedCount = clustered.count
-            if !clustered.isEmpty {
-                snapshot.appendSections([.varietyStage])
-                let stageItems = clustered.map { WallItem.varietyStage(presetId: activePresetId, video: $0) }
-                snapshot.appendItems(stageItems, toSection: .varietyStage)
-            }
-
-        default:
-            if let first = videos.first {
-                snapshot.appendSections([.trendingHero])
-                snapshot.appendItems([.trendingHero(presetId: activePresetId, video: first, rank: 1)], toSection: .trendingHero)
-            }
-            if videos.count > 1 {
-                snapshot.appendSections([.posterWall])
-                snapshot.appendItems(videos[1...].map { .posterWallVideo(presetId: activePresetId, video: $0) }, toSection: .posterWall)
-            }
-        }
-
-        snapshot.appendItems([
-            .header(
-                presetId: activePresetId,
-                badge: headerBadge,
-                title: headerTitle,
-                subtitle: headerSubtitle,
-                gestureHint: gestureHintForActivePreset(),
-                accentHex: accentHex,
-                itemCount: displayedCount
-            ),
-        ], toSection: .header)
-
-        updateModeBadgePill()
-
-        let shouldAnimateDiff = animated && !UIAccessibility.isReduceMotionEnabled
-        dataSource.apply(snapshot, animatingDifferences: shouldAnimateDiff)
-        if rebuildLayout {
-            collectionView.setCollectionViewLayout(makeLayout(), animated: shouldAnimateDiff)
-        }
-        if activePresetId == "weekly_trending" {
-            syncVisibleTrendingSpotlight(animated: false)
-        } else if activePresetId == "cn_hot" {
-            syncVisibleFanCells()
-        } else if activePresetId == "douban_top" {
-            syncVisibleChronicleCells()
-        } else if activePresetId == "cn_variety" {
-            syncVisibleVarietyCells()
-        }
-    }
-
-    // MARK: - Actions & Navigation
+    // MARK: - Actions & Stage-1 Video Detail Navigation
 
     @objc private func handleBackTapped() {
         MarcoHaptics.light()
@@ -4232,45 +4956,11 @@ public final class CuratedPosterWallViewController: UIViewController,
         }
     }
 
-    @objc private func handleSearchTapped() {
-        MarcoHaptics.selection()
-        if let onRequestSearch = onRequestSearch {
-            onRequestSearch("")
-        } else {
-            marcoRootCoordinator?.openSearch(withQuery: nil)
-        }
-    }
-
-    @objc private func handlePullRefresh() {
-        refreshLiveIfNeeded(force: true)
-    }
-
     @objc private func handleStateChanged() {
-        applySnapshot(rebuildLayout: false, animated: false)
+        activeStageView?.updateVideos(videosForTopic(activePresetId))
     }
 
-    // MARK: - Selection
-
-    public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
-        switch item {
-        case .header:
-            return
-
-        case .preset(let id, _, _, _):
-            MarcoHaptics.selection()
-            guard id != activePresetId else { return }
-            activePresetId = id
-            applySnapshot(rebuildLayout: true, animated: false)
-
-        default:
-            guard let pair = item.videoAndLandscapeFlag else { return }
-            MarcoHaptics.selection()
-            openVideoDetail(pair.video, at: indexPath)
-        }
-    }
-
-    private func openVideoDetail(_ video: CmsVideo, at indexPath: IndexPath) {
+    private func openVideoDetail(_ video: CmsVideo, sourceView: UIView?) {
         let site: CmsSite
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -4293,94 +4983,10 @@ public final class CuratedPosterWallViewController: UIViewController,
             initialSources: [],
             autoResumeHistory: nil
         )
-        let cell = collectionView.cellForItem(at: indexPath)
-        let sourceView: UIView? = (cell as? PosterCardCell)?.zoomSourceView
-            ?? (cell as? LandscapeCardCell)?.zoomSourceView
-            ?? (cell as? CuratedZoomableCell)?.zoomSourceView
         MarcoZoomTransitionHelper.push(
             detail,
             on: navigationController,
             from: { [weak sourceView] in sourceView }
         )
-    }
-
-    // MARK: - Formatting & Helpers
-
-    private static func decadeEra(for yearText: String) -> String {
-        let digits = yearText.filter { $0.isNumber }
-        if digits.count >= 4, let year = Int(digits.prefix(4)) {
-            if year >= 2020 { return "2020s" }
-            if year >= 2010 { return "2010s" }
-            if year >= 2000 { return "2000s" }
-            return "1990s"
-        }
-        return "2020s"
-    }
-
-    private static func eraSubtitle(for era: String) -> String {
-        switch era {
-        case "2020s": return "新世代口碑高峰"
-        case "2010s": return "黄金十年影史佳作"
-        case "2000s": return "千禧年代经典回响"
-        default: return "胶片年代传世巅峰"
-        }
-    }
-
-    private static func resolvedFreshPercent(for video: CmsVideo) -> Int {
-        if let rt = video.rtScore, rt > 0 {
-            return min(max(rt, 50), 100)
-        }
-        if video.remarks.contains("%") {
-            let digits = video.remarks.filter { $0.isNumber }
-            if let parsed = Int(digits), parsed >= 50, parsed <= 100 {
-                return parsed
-            }
-        }
-        if let db = video.doubanScore, db > 0 {
-            return min(max(Int(round(db * 10.6)), 82), 99)
-        }
-        return 92
-    }
-
-    private static func editorialHighlight(for video: CmsVideo) -> String {
-        let desc = video.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !desc.isEmpty {
-            return desc
-        }
-        var chunks: [String] = []
-        if !video.director.isEmpty {
-            chunks.append("导演：\(video.director)")
-        }
-        if !video.actor.isEmpty {
-            chunks.append("主演：\(video.actor)")
-        }
-        if !video.remarks.isEmpty && !video.remarks.hasPrefix("豆瓣") {
-            chunks.append(video.remarks)
-        }
-        if chunks.isEmpty {
-            return "影迷公认高分口碑佳作，点击自动匹配自有高速片源。"
-        }
-        return chunks.joined(separator: " · ")
-    }
-
-    private static func criticHighlight(for video: CmsVideo) -> String {
-        let desc = video.description.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !desc.isEmpty {
-            return desc
-        }
-        if !video.actor.isEmpty {
-            return "影评认证口碑力荐，表演张力与叙事节奏俱佳 · \(video.actor)"
-        }
-        if !video.remarks.isEmpty {
-            return "海外权威影评一致盛赞 · \(video.remarks)"
-        }
-        return "烂番茄新鲜认证口碑佳作，视听与口碑双丰收。"
-    }
-
-    private static func color(fromHex hex: UInt32) -> UIColor {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        let b = CGFloat(hex & 0xFF) / 255.0
-        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
     }
 }

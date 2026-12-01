@@ -191,6 +191,22 @@ public final class CinemaPlayerViewController: UIViewController,
     private var danmuSettings = DanmuSettings()
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
+    private var isSubtitleVisible = true
+    private var lastSelectedSubtitleTrackId: String?
+    private lazy var aiSubtitleRefiner = AiSubtitleRefinementService(aiService: store.aiService)
+    private var originalExternalSubtitleRaw: String = ""
+    private var originalSubtitleCues: [SubtitleCueItem] = []
+    private var aiRefinedSubtitleCues: [SubtitleCueItem] = []
+    private var activeSubtitleReport: SubtitleCompletenessReport?
+    private var isUsingAiRefinedSubtitle: Bool = false
+    private var isAiSubtitleOverwritingIncomplete: Bool = false
+    private var isRefiningSubtitles: Bool = false
+    private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop
+    private var recentLiveSubtitleLines: [String] = []
+    private var activeLiveCueRawKey: String = ""
+    private var aiSubtitleTask: Task<Void, Never>?
+    private var liveCueRefineTask: Task<Void, Never>?
+    private var activeAiRefinedSrtTempUrl: URL?
     private var posterImageToken: PosterImageLoadToken?
     private var loadedPosterImage: UIImage?
 
@@ -211,7 +227,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isScreenLocked = false
     private var hudAutoHideWorkItem: DispatchWorkItem?
     private var toastHideWorkItem: DispatchWorkItem?
-    private var preferredOrientationMask: UIInterfaceOrientationMask = .allButUpsideDown
+    public private(set) var preferredOrientationMask: UIInterfaceOrientationMask = .landscape
 
     private enum PanGestureAxis {
         case undecided
@@ -408,6 +424,38 @@ public final class CinemaPlayerViewController: UIViewController,
         handleCloseTapped()
     }
 
+    public var isScreenLockedForTesting: Bool {
+        isScreenLocked
+    }
+
+    public var aspectModeForTesting: MarcoVideoAspectMode {
+        aspectMode
+    }
+
+    public var isDanmakuEnabledForTesting: Bool {
+        danmakuView.isDanmakuEnabled
+    }
+
+    public var isSubtitleVisibleForTesting: Bool {
+        isSubtitleVisible
+    }
+
+    public var isPlayingForTesting: Bool {
+        isPlaying
+    }
+
+    public var currentPositionMsForTesting: Int64 {
+        currentPositionMs
+    }
+
+    public var lastGesturePillTextForTesting: String {
+        gestureHudLabel.text ?? ""
+    }
+
+    public func doubleTapZoneMenuForTesting() -> UIMenu {
+        makeDoubleTapZoneMenu()
+    }
+
     // MARK: - Initializer
 
     public init(
@@ -438,11 +486,21 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             self.currentEpisodeIndex = 0
         }
-        self.liveFlatChannels = context.liveFlatChannels
-        self.currentLiveChannelIndex = context.liveFlatChannels.isEmpty
+        let resolvedLiveChannels = context.liveFlatChannels.isEmpty
+            ? (sharedSession?.currentContext.liveFlatChannels ?? [])
+            : context.liveFlatChannels
+        let resolvedLiveChannelIndex = context.liveFlatChannels.isEmpty
+            ? (sharedSession?.currentContext.liveChannelIndex ?? 0)
+            : context.liveChannelIndex
+        let resolvedLiveEpgUrls = context.liveEpgUrls.isEmpty
+            ? (sharedSession?.currentContext.liveEpgUrls ?? [])
+            : context.liveEpgUrls
+
+        self.liveFlatChannels = resolvedLiveChannels
+        self.currentLiveChannelIndex = resolvedLiveChannels.isEmpty
             ? 0
-            : min(max(0, context.liveChannelIndex), context.liveFlatChannels.count - 1)
-        self.liveEpgUrls = context.liveEpgUrls
+            : min(max(0, resolvedLiveChannelIndex), resolvedLiveChannels.count - 1)
+        self.liveEpgUrls = resolvedLiveEpgUrls
         self.currentLiveChannelName = context.liveChannelName
 
         if let existing = sharedSession {
@@ -454,11 +512,11 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         let resolvedMode = initialPresentationMode ?? context.initialPresentationMode
-        self.presentationMode = context.isLive ? .landscapeCinema : resolvedMode
-        if self.presentationMode == .portraitCinema && UIDevice.current.userInterfaceIdiom != .pad {
-            self.preferredOrientationMask = .portrait
+        self.presentationMode = resolvedMode
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            self.preferredOrientationMask = .all
         } else {
-            self.preferredOrientationMask = .allButUpsideDown
+            self.preferredOrientationMask = (resolvedMode == .portraitCinema) ? .portrait : .landscape
         }
 
         super.init(nibName: nil, bundle: nil)
@@ -506,6 +564,14 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
         preferredOrientationMask
+    }
+
+    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        preferredOrientationMask == .portrait ? .portrait : .landscapeRight
+    }
+
+    public override var shouldAutorotate: Bool {
+        true
     }
 
     public override var canBecomeFirstResponder: Bool {
@@ -567,11 +633,8 @@ public final class CinemaPlayerViewController: UIViewController,
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
-        if presentationMode == .landscapeCinema && UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
-            // Keep natural rotation support while ensuring landscape launch on iPhone if explicitly requested.
-            if view.bounds.width < view.bounds.height && receivedExternalSharedSession {
-                requestDeviceOrientation(.landscapeRight)
-            }
+        if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
+            requestDeviceOrientation(preferredOrientationMask)
         }
     }
 
@@ -646,10 +709,10 @@ public final class CinemaPlayerViewController: UIViewController,
         mpvMetalView.delegate = self
     }
 
-    /// Zero-black-screen, zero-reload handoff when expanding directly from `VideoDetailViewController`'s
-    /// active upper-half mini-player.
+    /// Zero-black-screen, zero-reload handoff when expanding directly from Stage 2
+    /// (`SplitMiniPlayerViewController`) or `LiveTvViewController`'s upper-half mini-player.
     private func adoptSharedSessionIfPossible() -> Bool {
-        guard !context.demoPreviewMode, !context.isLive, receivedExternalSharedSession else {
+        guard !context.demoPreviewMode, receivedExternalSharedSession else {
             return false
         }
         let targetEpUrl = currentEpisode()?.url ?? context.directStreamURL ?? ""
@@ -680,6 +743,10 @@ public final class CinemaPlayerViewController: UIViewController,
         isPlaying = playbackSession.isPlaying
         audioTracks = playbackSession.audioTracks
         subtitleTracks = playbackSession.subtitleTracks
+        if let activeSub = subtitleTracks.first(where: { $0.isSelected }) {
+            lastSelectedSubtitleTrackId = activeSub.id
+            isSubtitleVisible = true
+        }
 
         if fallbackEscalator == nil {
             fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
@@ -695,7 +762,7 @@ public final class CinemaPlayerViewController: UIViewController,
         _ = playbackSession.refreshNaturalVideoSize()
         updateStageLayoutForPresentationMode(force: true)
 
-        if danmuSettings.enabled {
+        if !context.isLive && danmuSettings.enabled {
             fetchDanmakuForCurrentEpisode()
         }
         return true
@@ -722,23 +789,19 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     public func setPresentationMode(_ mode: CinemaPresentationMode, animated: Bool) {
-        let effectiveMode: CinemaPresentationMode = context.isLive ? .landscapeCinema : mode
-        let changed = (presentationMode != effectiveMode)
-        presentationMode = effectiveMode
+        presentationMode = mode
 
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            preferredOrientationMask = .allButUpsideDown
+        let idiom = UIDevice.current.userInterfaceIdiom
+        if idiom == .pad {
+            preferredOrientationMask = .all
         } else {
-            preferredOrientationMask = (effectiveMode == .portraitCinema) ? .portrait : .allButUpsideDown
+            preferredOrientationMask = (mode == .portraitCinema) ? .portrait : .landscape
         }
 
         applyPresentationModeAppearance(animated: animated)
 
-        if changed && UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
-            let targetOrientation: UIInterfaceOrientationMask = (effectiveMode == .portraitCinema)
-                ? .portrait
-                : .landscapeRight
-            requestDeviceOrientation(targetOrientation)
+        if idiom == .phone && !context.demoPreviewMode {
+            requestDeviceOrientation(preferredOrientationMask)
         }
     }
 
@@ -746,6 +809,12 @@ public final class CinemaPlayerViewController: UIViewController,
         let isPortrait = (presentationMode == .portraitCinema)
         portraitAmbientGlowView.isHidden = !isPortrait
         portraitToLandscapeButton.isHidden = !isPortrait
+
+        if context.isLive {
+            topDownloadButton.isHidden = true
+            topFavoriteButton.isHidden = true
+            orientationButton.accessibilityLabel = isPortrait ? "切换横屏全屏" : "切换竖屏播放"
+        }
 
         if let fsBtn = vodToolbarButtonsById["fullscreen"] {
             fsBtn.setContent(
@@ -776,14 +845,38 @@ public final class CinemaPlayerViewController: UIViewController,
     private func requestDeviceOrientation(_ targetMask: UIInterfaceOrientationMask) {
         if #available(iOS 16.0, *) {
             setNeedsUpdateOfSupportedInterfaceOrientations()
-            if let windowScene = view.window?.windowScene {
+            presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+
+            let windowScene = view.window?.windowScene
+                ?? presentingViewController?.view.window?.windowScene
+                ?? UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first(where: { $0.activationState == .foregroundActive })
+                ?? UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first
+
+            if let windowScene = windowScene {
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
-                windowScene.requestGeometryUpdate(prefs) { _ in }
+                windowScene.requestGeometryUpdate(prefs) { [weak self] _ in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        self.presentingViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                        self.view.window?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    }
+                }
             }
         } else {
-            let value: Int = (targetMask == .portrait)
-                ? UIInterfaceOrientation.portrait.rawValue
-                : UIInterfaceOrientation.landscapeRight.rawValue
+            let value: Int
+            if targetMask == .portrait {
+                value = UIInterfaceOrientation.portrait.rawValue
+            } else if targetMask == .landscapeLeft {
+                value = UIInterfaceOrientation.landscapeLeft.rawValue
+            } else {
+                value = UIInterfaceOrientation.landscapeRight.rawValue
+            }
             UIDevice.current.setValue(value, forKey: "orientation")
             UIViewController.attemptRotationToDeviceOrientation()
         }
@@ -806,7 +899,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
-        let isPortraitMode = (presentationMode == .portraitCinema) && !context.isLive
+        let isPortraitMode = (presentationMode == .portraitCinema)
         let verticalVideo = isVerticalSourceVideo()
         let usePortraitHorizontalDeck = isPortraitMode && !verticalVideo
 
@@ -1153,11 +1246,13 @@ public final class CinemaPlayerViewController: UIViewController,
         topDownloadButton.accessibilityIdentifier = "marco.player.top.download"
         topDownloadButton.accessibilityLabel = "离线下载"
         topDownloadButton.addTarget(self, action: #selector(handleTopDownloadTapped), for: .touchUpInside)
+        topDownloadButton.isHidden = context.isLive
 
         topFavoriteButton.backgroundColor = .clear
         topFavoriteButton.accessibilityIdentifier = "marco.player.top.favorite"
         topFavoriteButton.accessibilityLabel = "收藏"
         topFavoriteButton.addTarget(self, action: #selector(handleTopFavoriteTapped), for: .touchUpInside)
+        topFavoriteButton.isHidden = context.isLive
 
         topCastButton.backgroundColor = .clear
         topCastButton.accessibilityIdentifier = "marco.player.top.cast"
@@ -1980,21 +2075,46 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
-        guard !isScreenLocked else {
-            flashLockButton()
-            return
-        }
         let location = recognizer.location(in: view)
         let width = max(1, view.bounds.width)
-        if !context.isLive && location.x < width * 0.32 {
+        let ratio = location.x / width
+        let prefs = storage.preferences()
+        let action: DoubleTapZoneAction
+        if ratio < (1.0 / 3.0) {
+            action = prefs.doubleTapLeftAction
+        } else if ratio <= (2.0 / 3.0) {
+            action = prefs.doubleTapCenterAction
+        } else {
+            action = prefs.doubleTapRightAction
+        }
+
+        if isScreenLocked {
+            if action == .toggleScreenLock {
+                performDoubleTapAction(action)
+            } else {
+                flashLockButton()
+            }
+            return
+        }
+
+        performDoubleTapAction(action)
+    }
+
+    public func performDoubleTapAction(_ action: DoubleTapZoneAction) {
+        switch action {
+        case .seekBackward10:
+            guard !context.isLive else { return }
+            seekRelative(deltaMs: -10_000)
+            showTemporaryGesturePill(symbol: "gobackward.10", text: "-10秒", progress: nil)
+            MarcoHaptics.light()
+
+        case .seekBackward15:
+            guard !context.isLive else { return }
             seekRelative(deltaMs: -15_000)
             showTemporaryGesturePill(symbol: "gobackward.15", text: "-15秒", progress: nil)
             MarcoHaptics.light()
-        } else if !context.isLive && location.x > width * 0.68 {
-            seekRelative(deltaMs: 15_000)
-            showTemporaryGesturePill(symbol: "goforward.15", text: "+15秒", progress: nil)
-            MarcoHaptics.light()
-        } else {
+
+        case .togglePlayPause:
             togglePlayPause()
             showTemporaryGesturePill(
                 symbol: isPlaying ? "play.fill" : "pause.fill",
@@ -2002,6 +2122,96 @@ public final class CinemaPlayerViewController: UIViewController,
                 progress: nil
             )
             MarcoHaptics.medium()
+
+        case .seekForward10:
+            guard !context.isLive else { return }
+            seekRelative(deltaMs: 10_000)
+            showTemporaryGesturePill(symbol: "goforward.10", text: "+10秒", progress: nil)
+            MarcoHaptics.light()
+
+        case .seekForward15:
+            guard !context.isLive else { return }
+            seekRelative(deltaMs: 15_000)
+            showTemporaryGesturePill(symbol: "goforward.15", text: "+15秒", progress: nil)
+            MarcoHaptics.light()
+
+        case .cycleAspectRatio:
+            let modes = MarcoVideoAspectMode.allCases
+            let currentIdx = modes.firstIndex(of: aspectMode) ?? 0
+            let nextMode = modes[(currentIdx + 1) % max(1, modes.count)]
+            applyAspectMode(nextMode, showBannerToast: false)
+            showTemporaryGesturePill(symbol: nextMode.symbolName, text: nextMode.displayTitle, progress: nil)
+            MarcoHaptics.selection()
+
+        case .toggleDanmu:
+            guard !context.isLive else { return }
+            let nextEnabled = !danmakuView.isDanmakuEnabled
+            danmakuView.isDanmakuEnabled = nextEnabled
+            danmuSettings.enabled = nextEnabled
+            storage.saveDanmuSettings(danmuSettings)
+            refreshDanmakuButtonAppearance()
+            rebuildMenus()
+            if nextEnabled && !context.demoPreviewMode {
+                fetchDanmakuForCurrentEpisode()
+            }
+            showTemporaryGesturePill(
+                symbol: nextEnabled ? "captions.bubble.fill" : "captions.bubble",
+                text: nextEnabled ? "弹幕已开启" : "弹幕已关闭",
+                progress: nil
+            )
+            MarcoHaptics.selection()
+
+        case .toggleSubtitle:
+            if !subtitleTracks.isEmpty {
+                if let currentSelected = subtitleTracks.first(where: { $0.isSelected }) {
+                    lastSelectedSubtitleTrackId = currentSelected.id
+                    selectSubtitleTrack(nil, showBannerToast: false)
+                } else {
+                    let targetId = lastSelectedSubtitleTrackId.flatMap { savedId in
+                        subtitleTracks.first(where: { $0.id == savedId })?.id
+                    } ?? subtitleTracks.first?.id
+                    selectSubtitleTrack(targetId, showBannerToast: false)
+                }
+            } else {
+                isSubtitleVisible.toggle()
+                if !isSubtitleVisible {
+                    subtitleBackdropView.isHidden = true
+                    subtitleLabel.text = nil
+                }
+            }
+            showTemporaryGesturePill(
+                symbol: isSubtitleVisible ? "captions.bubble.fill" : "captions.bubble",
+                text: isSubtitleVisible ? "字幕已开启" : "字幕已关闭",
+                progress: nil
+            )
+            MarcoHaptics.selection()
+
+        case .nextEpisode:
+            if !context.isLive {
+                advanceToNextEpisode(autoTriggered: false)
+                showTemporaryGesturePill(symbol: "forward.end.fill", text: "下一集", progress: nil)
+                MarcoHaptics.light()
+            } else {
+                handleNextLiveChannelTapped()
+                if liveFlatChannels.count > 1 {
+                    showTemporaryGesturePill(symbol: "forward.end.fill", text: "下一台", progress: nil)
+                }
+            }
+
+        case .toggleScreenLock:
+            isScreenLocked.toggle()
+            let symbol = isScreenLocked ? "lock.fill" : "lock.open"
+            lockToggleButton.setSymbol(symbol, pointSize: 16)
+            setHudVisible(!isScreenLocked, animated: true)
+            showTemporaryGesturePill(
+                symbol: symbol,
+                text: isScreenLocked ? "已锁屏" : "已解锁",
+                progress: nil
+            )
+            MarcoHaptics.medium()
+
+        case .none:
+            break
         }
     }
 
@@ -2157,6 +2367,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private func openCurrentEpisode(startPositionMs: Int64) {
         resolveTask?.cancel()
         danmuTask?.cancel()
+        aiSubtitleTask?.cancel()
+        liveCueRefineTask?.cancel()
         dismissSkipBanner()
         errorOverlaySurface.isHidden = true
         introHandledForEpisode = false
@@ -2171,6 +2383,22 @@ public final class CinemaPlayerViewController: UIViewController,
         currentTrackSpec = MediaTrackSpec()
         audioTracks = []
         subtitleTracks = []
+        lastSelectedSubtitleTrackId = nil
+        isSubtitleVisible = true
+        originalExternalSubtitleRaw = ""
+        originalSubtitleCues = []
+        aiRefinedSubtitleCues = []
+        activeSubtitleReport = nil
+        isUsingAiRefinedSubtitle = false
+        isAiSubtitleOverwritingIncomplete = false
+        isRefiningSubtitles = false
+        recentLiveSubtitleLines = []
+        activeLiveCueRawKey = ""
+        let aiCfg = storage.aiConfig()
+        aiSubtitleDisplayStyle = aiCfg.subtitleDisplayStyle
+        if aiCfg.enabled && aiCfg.subtitleTranslateEnabled && aiCfg.subtitleRefinementMode == .alwaysRefine && !context.isPrivate {
+            isUsingAiRefinedSubtitle = true
+        }
         subtitleBackdropView.isHidden = true
         subtitleLabel.text = nil
         currentPositionMs = max(0, startPositionMs)
@@ -2182,6 +2410,9 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshEpisodeNavigationVisibility()
         refreshLiveChannelControlsAvailability()
         rebuildMenus()
+        if !context.isLive && !context.demoPreviewMode {
+            fetchEpisodeExternalSubtitlesIfNeeded()
+        }
 
         if context.demoPreviewMode {
             startDemoPreviewPlayback(startPositionMs: startPositionMs)
@@ -2514,8 +2745,12 @@ public final class CinemaPlayerViewController: UIViewController,
 
             let mergedHeaders = LiveCatalogParser.mergeHeaders([candidate.headers, sniffed.headers])
             let prefs = storage.preferences()
-            let needsProxy = !mergedHeaders.isEmpty
-                || (prefs.hlsAdStripEnabled && rawMediaURL.path.lowercased().hasSuffix(".m3u8"))
+            let needsProxy = CmsClient.shouldRouteThroughHeaderProxy(
+                url: rawMediaURL,
+                headers: mergedHeaders,
+                stripHlsAds: prefs.hlsAdStripEnabled,
+                isLive: context.isLive
+            )
             if needsProxy && (scheme == "http" || scheme == "https") {
                 if let oldSid = activeHeaderProxySessionId {
                     headerProxy.revokeSession(oldSid)
@@ -2738,6 +2973,8 @@ public final class CinemaPlayerViewController: UIViewController,
         let nextToolbar = PlaybackPreferences.normalizeToolbarItems(prefs.iosPlayerToolbarItems)
         if !context.isLive && nextToolbar != renderedVodToolbarItemIds {
             rebuildCustomizableBottomToolbar()
+        } else {
+            rebuildMenus()
         }
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
@@ -3297,12 +3534,14 @@ public final class CinemaPlayerViewController: UIViewController,
         rebuildMenus()
     }
 
-    private func applyAspectMode(_ mode: MarcoVideoAspectMode) {
+    private func applyAspectMode(_ mode: MarcoVideoAspectMode, showBannerToast: Bool = true) {
         aspectMode = mode
         avLayerView.setAspectMode(mode)
         mpvMetalView.setAspectMode(mode)
         storage.updatePreferences { $0.defaultAspectMode = mode.rawValue }
-        showToast("画面比例：\(mode.displayTitle)")
+        if showBannerToast {
+            showToast("画面比例：\(mode.displayTitle)")
+        }
         rebuildMenus()
     }
 
@@ -3354,6 +3593,7 @@ public final class CinemaPlayerViewController: UIViewController,
             updateScrubberUI()
         }
         danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: isPlaying)
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         evaluateSkipIntroOutroIfNeeded()
         persistWatchHistoryIfAllowed(force: false)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
@@ -3945,19 +4185,75 @@ public final class CinemaPlayerViewController: UIViewController,
         var subActions: [UIMenuElement] = [
             UIAction(
                 title: "关闭字幕",
-                state: subtitleTracks.allSatisfy({ !$0.isSelected }) ? .on : .off
+                state: (!isSubtitleVisible || (subtitleTracks.allSatisfy({ !$0.isSelected }) && originalSubtitleCues.isEmpty && aiRefinedSubtitleCues.isEmpty)) ? .on : .off
             ) { [weak self] _ in
                 self?.selectSubtitleTrack(nil)
             },
         ]
         for track in subtitleTracks {
             subActions.append(
-                UIAction(title: track.displayLabel, state: track.isSelected ? .on : .off) { [weak self] _ in
+                UIAction(title: track.displayLabel, state: (track.isSelected && !isUsingAiRefinedSubtitle) ? .on : .off) { [weak self] _ in
+                    self?.isUsingAiRefinedSubtitle = false
+                    self?.isAiSubtitleOverwritingIncomplete = false
                     self?.selectSubtitleTrack(track.id)
                 }
             )
         }
         return UIMenu(title: "字幕轨", options: .displayInline, children: subActions)
+    }
+
+    private func makeAiSubtitleRefinementMenu() -> UIMenu {
+        let replaceTitle = isRefiningSubtitles && !isAiSubtitleOverwritingIncomplete
+            ? "正在生成 AI 精译版本…"
+            : "替换为 AI 精译版本"
+        let replaceAction = UIAction(
+            title: replaceTitle,
+            image: MarcoSymbols.image("wand.and.stars", pointSize: 14),
+            state: (isUsingAiRefinedSubtitle && !isAiSubtitleOverwritingIncomplete) ? .on : .off
+        ) { [weak self] _ in
+            self?.triggerAiSubtitleRefinement(mode: .replaceMatched)
+        }
+
+        let overwriteSuffix: String = {
+            if let report = activeSubtitleReport, report.isIncomplete {
+                return "（检测到残缺）"
+            }
+            return ""
+        }()
+        let overwriteTitle = isRefiningSubtitles && isAiSubtitleOverwritingIncomplete
+            ? "正在覆盖残缺字幕…"
+            : "AI 精译直接覆盖残缺字幕\(overwriteSuffix)"
+        let overwriteAction = UIAction(
+            title: overwriteTitle,
+            image: MarcoSymbols.image("doc.text.magnifyingglass", pointSize: 14),
+            state: (isUsingAiRefinedSubtitle && isAiSubtitleOverwritingIncomplete) ? .on : .off
+        ) { [weak self] _ in
+            self?.triggerAiSubtitleRefinement(mode: .overwriteIncomplete)
+        }
+
+        let restoreAction = UIAction(
+            title: "恢复原始匹配字幕",
+            image: MarcoSymbols.image("arrow.uturn.backward", pointSize: 14),
+            state: !isUsingAiRefinedSubtitle ? .on : .off
+        ) { [weak self] _ in
+            self?.restoreOriginalMatchedSubtitle()
+        }
+
+        let styleActions = AiSubtitleDisplayStyle.allCases.map { style in
+            UIAction(
+                title: style.title,
+                state: aiSubtitleDisplayStyle == style ? .on : .off
+            ) { [weak self] _ in
+                self?.applyAiSubtitleDisplayStyle(style)
+            }
+        }
+        let styleMenu = UIMenu(title: "精译显示样式", options: .displayInline, children: styleActions)
+
+        return UIMenu(
+            title: "AI 精译字幕",
+            image: MarcoSymbols.image("wand.and.stars", pointSize: 14),
+            children: [replaceAction, overwriteAction, restoreAction, styleMenu]
+        )
     }
 
     private func makeDanmuSubtitleMenu() -> UIMenu {
@@ -3977,7 +4273,11 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         let danmuSection = UIMenu(title: "弹幕", options: .displayInline, children: [toggleAction, settingsAction])
         let subtitleSection = makeSubtitleTrackMenu()
-        return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection])
+        if context.isLive {
+            return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection])
+        }
+        let aiSubSection = makeAiSubtitleRefinementMenu()
+        return UIMenu(title: "弹幕与字幕", children: [danmuSection, subtitleSection, aiSubSection])
     }
 
     private func makeAspectMenu() -> UIMenu {
@@ -4081,6 +4381,77 @@ public final class CinemaPlayerViewController: UIViewController,
         )
     }
 
+    private enum DoubleTapZoneSlot {
+        case left
+        case center
+        case right
+
+        var menuTitle: String {
+            switch self {
+            case .left: return "左区双击 (<33%)"
+            case .center: return "中区双击 (33%–67%)"
+            case .right: return "右区双击 (>67%)"
+            }
+        }
+
+        var symbolName: String {
+            switch self {
+            case .left: return "chevron.left.circle"
+            case .center: return "largecircle.fill.circle"
+            case .right: return "chevron.right.circle"
+            }
+        }
+    }
+
+    private func makeDoubleTapZoneSubmenu(
+        for zone: DoubleTapZoneSlot,
+        activeAction: DoubleTapZoneAction
+    ) -> UIMenu {
+        let actions: [UIAction] = DoubleTapZoneAction.allCases.map { action in
+            UIAction(
+                title: action.title,
+                image: MarcoSymbols.image(action.symbolName, pointSize: 14),
+                state: action == activeAction ? .on : .off
+            ) { [weak self] _ in
+                self?.applyDoubleTapZoneAction(action, for: zone)
+            }
+        }
+        return UIMenu(
+            title: zone.menuTitle,
+            image: MarcoSymbols.image(zone.symbolName, pointSize: 14),
+            children: actions
+        )
+    }
+
+    private func makeDoubleTapZoneMenu() -> UIMenu {
+        let prefs = storage.preferences()
+        let leftMenu = makeDoubleTapZoneSubmenu(for: .left, activeAction: prefs.doubleTapLeftAction)
+        let centerMenu = makeDoubleTapZoneSubmenu(for: .center, activeAction: prefs.doubleTapCenterAction)
+        let rightMenu = makeDoubleTapZoneSubmenu(for: .right, activeAction: prefs.doubleTapRightAction)
+        return UIMenu(
+            title: "双击手势区域自定义",
+            image: MarcoSymbols.image("hand.tap", pointSize: 14),
+            children: [leftMenu, centerMenu, rightMenu]
+        )
+    }
+
+    private func applyDoubleTapZoneAction(_ action: DoubleTapZoneAction, for zone: DoubleTapZoneSlot) {
+        MarcoHaptics.selection()
+        storage.updatePreferences { prefs in
+            switch zone {
+            case .left:
+                prefs.doubleTapLeftAction = action
+            case .center:
+                prefs.doubleTapCenterAction = action
+            case .right:
+                prefs.doubleTapRightAction = action
+            }
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        rebuildMenus()
+        showToast("\(zone.menuTitle)：\(action.title)")
+    }
+
     private func makeMoreMenu() -> UIMenu {
         let customizeAction = UIAction(
             title: "自定义播放器工具栏",
@@ -4113,6 +4484,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         var children: [UIMenuElement] = [
             customizeAction,
+            makeDoubleTapZoneMenu(),
             pipAction,
             makeDecoderTierMenu(),
             makeAudioTrackMenu(),
@@ -4138,13 +4510,286 @@ public final class CinemaPlayerViewController: UIViewController,
         showToast("已切换音轨")
     }
 
-    private func selectSubtitleTrack(_ id: String?) {
+    private func selectSubtitleTrack(_ id: String?, showBannerToast: Bool = true) {
+        if let id = id {
+            lastSelectedSubtitleTrackId = id
+            isSubtitleVisible = true
+        } else {
+            isSubtitleVisible = false
+            subtitleBackdropView.isHidden = true
+            subtitleLabel.text = nil
+        }
+
+        if !subtitleTracks.isEmpty {
+            subtitleTracks = subtitleTracks.map { track in
+                MarcoMediaTrack(
+                    id: track.id,
+                    title: track.title,
+                    language: track.language,
+                    isSelected: (id != nil && track.id == id),
+                    isBitmapSubtitle: track.isBitmapSubtitle,
+                    codec: track.codec
+                )
+            }
+            playbackSession.subtitleTracks = subtitleTracks
+        }
+
         if activeEngineMode == .avplayer {
             avEngine.selectSubtitleTrack(id)
         } else {
             mpvMetalView.selectSubtitleTrack(id: id)
         }
-        showToast(id == nil ? "已关闭字幕" : "已切换字幕")
+        rebuildMenus()
+        if showBannerToast {
+            showToast(id == nil ? "已关闭字幕" : "已切换字幕")
+        }
+    }
+
+    // MARK: - AI Precision Subtitle Refinement & Incomplete-Subtitle Direct Overwrite (AI 精译)
+
+    public var isAiRefinedSubtitleActiveForTesting: Bool {
+        isUsingAiRefinedSubtitle
+    }
+
+    public var isAiSubtitleOverwritingIncompleteForTesting: Bool {
+        isAiSubtitleOverwritingIncomplete
+    }
+
+    public var subtitleMenuTitlesForTesting: [String] {
+        makeDanmuSubtitleMenu().children.map(\.title)
+    }
+
+    public func applyAiRefinedSubtitlesForTesting(
+        rawSrt: String,
+        refinedCues: [SubtitleCueItem],
+        overwriteIncomplete: Bool
+    ) {
+        originalExternalSubtitleRaw = rawSrt
+        originalSubtitleCues = SubtitleDocumentCodec.parse(rawSrt)
+        activeSubtitleReport = AiSubtitleRefinementService.analyzeCompleteness(
+            cues: originalSubtitleCues,
+            videoDurationMs: currentDurationMs
+        )
+        aiRefinedSubtitleCues = refinedCues
+        isUsingAiRefinedSubtitle = true
+        isAiSubtitleOverwritingIncomplete = overwriteIncomplete
+        isSubtitleVisible = true
+        rebuildMenus()
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+    }
+
+    private func fetchEpisodeExternalSubtitlesIfNeeded() {
+        guard !context.isLive, let ep = currentEpisode(), !ep.subtitleUrls.isEmpty else { return }
+        let urls = ep.subtitleUrls
+        let headers = ep.headers
+        let durationHint = currentDurationMs
+        aiSubtitleTask?.cancel()
+        aiSubtitleTask = Task { [weak self] in
+            guard let self = self else { return }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 10
+            cfg.timeoutIntervalForResource = 20
+            cfg.httpShouldSetCookies = false
+            let subSession = URLSession(configuration: cfg)
+            defer { subSession.invalidateAndCancel() }
+
+            for rawUrl in urls {
+                if Task.isCancelled { return }
+                guard let url = URL(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)) else { continue }
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                req.httpMethod = "GET"
+                for (k, v) in headers {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+                guard let (data, resp) = try? await subSession.marcoData(for: req),
+                      let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      !data.isEmpty
+                else { continue }
+
+                let text = String(data: data, encoding: .utf8)
+                    ?? String(decoding: data, as: UTF8.self)
+                let cues = SubtitleDocumentCodec.parse(text)
+                guard !cues.isEmpty else { continue }
+                if Task.isCancelled { return }
+
+                let report = AiSubtitleRefinementService.analyzeCompleteness(
+                    cues: cues,
+                    videoDurationMs: max(durationHint, self.currentDurationMs)
+                )
+                self.originalExternalSubtitleRaw = text
+                self.originalSubtitleCues = cues
+                self.activeSubtitleReport = report
+                self.rebuildMenus()
+                self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+
+                let aiCfg = self.storage.aiConfig()
+                guard aiCfg.enabled && aiCfg.subtitleTranslateEnabled && !self.context.isPrivate else { return }
+                if report.isIncomplete && aiCfg.autoOverwriteIncompleteSubtitles {
+                    self.showToast("检测到残缺字幕，已自动启动 AI 精译覆盖")
+                    self.triggerAiSubtitleRefinement(mode: .overwriteIncomplete, showIntroToast: false)
+                } else if aiCfg.subtitleRefinementMode == .alwaysRefine {
+                    self.triggerAiSubtitleRefinement(mode: .alwaysRefine, showIntroToast: false)
+                }
+                return
+            }
+        }
+    }
+
+    private func triggerAiSubtitleRefinement(mode: AiSubtitleRefinementMode, showIntroToast: Bool = true) {
+        guard !context.isLive else { return }
+        if context.isPrivate {
+            showToast("隐私空间已硬性禁用外部 AI 精译请求")
+            return
+        }
+        let aiCfg = storage.aiConfig()
+        guard aiCfg.enabled && aiCfg.subtitleTranslateEnabled else {
+            showToast("请先在「设置 → 弹幕与字幕 / AI 观影实验室」启用 AI 字幕精译")
+            return
+        }
+
+        let isOverwrite = (mode == .overwriteIncomplete)
+        isSubtitleVisible = true
+        isUsingAiRefinedSubtitle = true
+        isAiSubtitleOverwritingIncomplete = isOverwrite
+        aiSubtitleDisplayStyle = aiCfg.subtitleDisplayStyle
+
+        // If external SRT/VTT/ASS cues are loaded, run full-document batch AI 精译 & direct overwrite
+        if !originalExternalSubtitleRaw.isEmpty && !originalSubtitleCues.isEmpty {
+            isRefiningSubtitles = true
+            rebuildMenus()
+            if showIntroToast {
+                showToast(isOverwrite ? "AI 精译正在覆盖残缺字幕…" : "AI 精译正在生成替换字幕…")
+            }
+            let rawText = originalExternalSubtitleRaw
+            let workTitle = context.video.title
+            let epName = currentEpisode()?.name ?? ""
+            let style = aiSubtitleDisplayStyle
+            let durMs = currentDurationMs
+            let isPriv = context.isPrivate
+            aiSubtitleTask?.cancel()
+            aiSubtitleTask = Task { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let result = try await self.aiSubtitleRefiner.refineSubtitleDocument(
+                        rawSubtitle: rawText,
+                        workTitle: workTitle,
+                        episodeName: epName,
+                        mode: mode,
+                        style: style,
+                        videoDurationMs: durMs,
+                        isPrivateSpace: isPriv,
+                        onBatchProgress: { [weak self] done, total, partialCues in
+                            Task { @MainActor [weak self] in
+                                guard let self = self, self.isUsingAiRefinedSubtitle else { return }
+                                self.aiRefinedSubtitleCues = partialCues
+                                self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+                                if done == 1 && total > 1 {
+                                    self.applyAiRefinedSrtToMpvIfActive(cues: partialCues)
+                                }
+                            }
+                        }
+                    )
+                    if Task.isCancelled { return }
+                    self.aiRefinedSubtitleCues = result.cues
+                    self.activeSubtitleReport = result.report
+                    self.isRefiningSubtitles = false
+                    self.rebuildMenus()
+                    self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+                    self.applyAiRefinedSrtToMpvIfActive(cues: result.cues)
+                    if result.overwroteIncomplete {
+                        self.showToast("AI 精译已直接覆盖 \(result.refinedCount) 条残缺/未译字幕")
+                    } else if result.replacedOriginal {
+                        self.showToast("已替换为 AI 精译版本（共 \(result.refinedCount) 条）")
+                    } else {
+                        self.showToast("原字幕已完整，无需覆盖")
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    self.isRefiningSubtitles = false
+                    self.rebuildMenus()
+                    self.showToast("AI 精译失败：\(error.localizedDescription)")
+                }
+            }
+            return
+        }
+
+        // Embedded / live-streamed subtitle track mode: activate real-time AI 精译 overlay replacement
+        rebuildMenus()
+        if showIntroToast {
+            showToast(isOverwrite ? "已开启 AI 残缺字幕实时覆盖" : "已切换至 AI 实时精译替换模式")
+        }
+    }
+
+    private func restoreOriginalMatchedSubtitle() {
+        aiSubtitleTask?.cancel()
+        liveCueRefineTask?.cancel()
+        isRefiningSubtitles = false
+        isUsingAiRefinedSubtitle = false
+        isAiSubtitleOverwritingIncomplete = false
+        isSubtitleVisible = true
+        if activeEngineMode == .mpv, let savedId = lastSelectedSubtitleTrackId {
+            mpvMetalView.selectSubtitleTrack(id: savedId)
+        }
+        rebuildMenus()
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+        showToast("已恢复原始匹配字幕")
+    }
+
+    private func applyAiSubtitleDisplayStyle(_ style: AiSubtitleDisplayStyle) {
+        aiSubtitleDisplayStyle = style
+        var next = storage.aiConfig()
+        next.subtitleDisplayStyle = style
+        storage.saveAiConfig(next)
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        rebuildMenus()
+        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
+            applyAiRefinedSrtToMpvIfActive(cues: aiRefinedSubtitleCues)
+        }
+        renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
+        showToast("精译样式：\(style.title)")
+    }
+
+    private func applyAiRefinedSrtToMpvIfActive(cues: [SubtitleCueItem]) {
+        guard activeEngineMode == .mpv, !cues.isEmpty else { return }
+        let srtContent = SubtitleDocumentCodec.serializeSrt(cues, style: aiSubtitleDisplayStyle)
+        guard !srtContent.isEmpty else { return }
+        let tempUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_ai_refined_\(UUID().uuidString.prefix(8)).srt")
+        do {
+            try Data(srtContent.utf8).write(to: tempUrl, options: [.atomic])
+            if let old = activeAiRefinedSrtTempUrl {
+                try? FileManager.default.removeItem(at: old)
+            }
+            activeAiRefinedSrtTempUrl = tempUrl
+            let title = isAiSubtitleOverwritingIncomplete ? "AI 精译（残缺覆盖版）" : "AI 精译版"
+            mpvMetalView.addExternalSubtitle(path: tempUrl.path, title: title, select: true)
+        } catch {}
+    }
+
+    private func renderTimeSyncedExternalOrAiSubtitle(at positionMs: Int64) {
+        guard isSubtitleVisible else { return }
+        let activeCues: [SubtitleCueItem]
+        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
+            activeCues = aiRefinedSubtitleCues
+        } else if !originalSubtitleCues.isEmpty {
+            activeCues = originalSubtitleCues
+        } else {
+            return
+        }
+        // When libmpv renders the injected SRT natively, avoid double-rendering on AVPlayer pill
+        if activeEngineMode == .mpv && activeAiRefinedSrtTempUrl != nil && isUsingAiRefinedSubtitle {
+            return
+        }
+        if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
+            let text = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
+            if !text.isEmpty {
+                subtitleLabel.text = text
+                subtitleBackdropView.isHidden = false
+                return
+            }
+        }
+        subtitleBackdropView.isHidden = true
+        subtitleLabel.text = nil
     }
 
     // MARK: - Live TV Channel Switching & EPG Deck
@@ -4328,27 +4973,32 @@ public final class CinemaPlayerViewController: UIViewController,
         persistWatchHistoryIfAllowed(force: true)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
 
-        let canReturnToMiniDetail = !context.isLive && (onReturnToMiniDetail != nil || !context.demoPreviewMode)
+        // Strictly restore portrait orientation on iPhone BEFORE dismissing (for BOTH VOD and Live TV).
+        if !context.demoPreviewMode && UIDevice.current.userInterfaceIdiom == .phone {
+            preferredOrientationMask = .portrait
+            requestDeviceOrientation(.portrait)
+        }
+
+        let canReturnToMiniDetail = (onReturnToMiniDetail != nil) || (!context.isLive && !context.demoPreviewMode)
         if canReturnToMiniDetail {
             shouldPreserveSharedSessionOnDismiss = true
             syncStateToSharedSession()
             cleanupLocalChromeWithoutStoppingSession()
-
-            if !context.demoPreviewMode && UIDevice.current.userInterfaceIdiom == .phone && view.bounds.width > view.bounds.height {
-                preferredOrientationMask = .portrait
-                requestDeviceOrientation(.portrait)
-            }
 
             let presentingVC = self.presentingViewController
             let sessionToReturn = self.playbackSession
             let returnHandler = self.onReturnToMiniDetail
             let fallbackSite = self.context.site
             let fallbackVideo = self.context.video
+            let fallbackLineIdx = self.currentLineIndex
+            let fallbackEpIdx = self.currentEpisodeIndex
+            let fallbackPosMs = self.currentPositionMs
+            let isLiveStream = self.context.isLive
 
             dismiss(animated: !context.demoPreviewMode) {
                 if let returnHandler = returnHandler {
                     returnHandler(sessionToReturn)
-                } else if let presenter = presentingVC, let site = fallbackSite {
+                } else if !isLiveStream, let presenter = presentingVC, let site = fallbackSite {
                     let nav: UINavigationController? = {
                         if let coord = presenter as? RootNavigationCoordinator {
                             return coord.currentActiveNavigationController()
@@ -4365,13 +5015,16 @@ public final class CinemaPlayerViewController: UIViewController,
                         return presenter.navigationController
                     }()
                     if let nav = nav {
-                        let detailVC = VideoDetailViewController(
+                        let splitStage2VC = SplitMiniPlayerViewController(
                             store: AppStateStore.shared,
                             site: site,
                             video: fallbackVideo,
+                            selectedLineIndex: fallbackLineIdx,
+                            selectedEpisodeIndex: fallbackEpIdx,
+                            startPositionMs: fallbackPosMs,
                             existingSharedSession: sessionToReturn
                         )
-                        nav.pushViewController(detailVC, animated: true)
+                        nav.pushViewController(splitStage2VC, animated: true)
                     } else {
                         sessionToReturn.teardown()
                     }
@@ -4384,7 +5037,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         shouldPreserveSharedSessionOnDismiss = false
         teardownAllResources()
-        dismiss(animated: true)
+        dismiss(animated: !context.demoPreviewMode)
     }
 
     private func currentFavoriteSiteKey() -> String {
@@ -4392,6 +5045,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func refreshFavoriteButtonAppearance() {
+        guard !context.isLive else {
+            topFavoriteButton.isHidden = true
+            return
+        }
         let isFav = storage.isFavorite(site: currentFavoriteSiteKey(), id: context.video.id)
         topFavoriteButton.setSymbol(isFav ? "heart.fill" : "heart", pointSize: 15)
         topFavoriteButton.tintColor = isFav ? UIColor(red: 1.0, green: 0.32, blue: 0.44, alpha: 1.0) : .white
@@ -4399,11 +5056,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleTopDownloadTapped() {
+        guard !context.isLive else { return }
         MarcoHaptics.selection()
-        if context.isLive {
-            showToast("直播频道暂不支持离线缓存")
-            return
-        }
         if context.isPrivate || context.site?.isEffectivelyPrivate == true {
             showToast(DownloadManager.privacyBlockedMessage)
             return
@@ -4449,6 +5103,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleTopFavoriteTapped() {
+        guard !context.isLive else { return }
         MarcoHaptics.light()
         if let iv = topFavoriteButton.imageView {
             MarcoSymbols.bounce(iv)
@@ -4662,14 +5317,10 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleOrientationToggleTapped() {
         MarcoHaptics.light()
-        if !context.isLive {
-            handleTogglePresentationModeTapped()
-            return
-        }
-        let isCurrentlyLandscape = view.bounds.width > view.bounds.height
-        let targetMask: UIInterfaceOrientationMask = isCurrentlyLandscape ? .portrait : .landscapeRight
-        preferredOrientationMask = targetMask
-        requestDeviceOrientation(targetMask)
+        let nextMode: CinemaPresentationMode = (presentationMode == .portraitCinema)
+            ? .landscapeCinema
+            : .portraitCinema
+        setPresentationMode(nextMode, animated: true)
     }
 
     @objc private func handleToggleRemainingTimeDisplay() {
@@ -5244,6 +5895,10 @@ public final class CinemaPlayerViewController: UIViewController,
         guard activeEngineMode == .avplayer else { return }
         self.audioTracks = audioTracks
         self.subtitleTracks = subtitleTracks
+        if let activeSub = subtitleTracks.first(where: { $0.isSelected }) {
+            lastSelectedSubtitleTrackId = activeSub.id
+            isSubtitleVisible = true
+        }
         playbackSession.audioTracks = audioTracks
         playbackSession.subtitleTracks = subtitleTracks
         rebuildMenus()
@@ -5251,12 +5906,65 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onSubtitleCue lines: [String], hasNativeSamples: Bool) {
         guard activeEngineMode == .avplayer else { return }
-        if lines.isEmpty {
+        // If full external AI-refined SRT cues are driving the overlay, let time-synced cues take priority
+        if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
+            return
+        }
+        if lines.isEmpty || !isSubtitleVisible {
+            activeLiveCueRawKey = ""
             subtitleBackdropView.isHidden = true
             subtitleLabel.text = nil
+            return
+        }
+
+        avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+        let rawJoined = lines.joined(separator: "\n")
+        activeLiveCueRawKey = rawJoined
+        let aiCfg = storage.aiConfig()
+        let isCueIncomplete = AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined)
+            || !AiSubtitleRefinementService.containsCjkCharacters(rawJoined)
+        let shouldAutoOverwriteLive = !context.isLive && !context.isPrivate
+            && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
+            && aiCfg.autoOverwriteIncompleteSubtitles && isCueIncomplete
+        let shouldRefineLive = !context.isLive && !context.isPrivate
+            && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
+            && (isUsingAiRefinedSubtitle || shouldAutoOverwriteLive)
+
+        if shouldRefineLive {
+            if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
+                subtitleLabel.text = cached.joined(separator: "\n")
+                subtitleBackdropView.isHidden = false
+                return
+            }
+            // Show original immediately (unless corrupted/garbled) while async live AI 精译 overwrites in place
+            if !AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined) {
+                subtitleLabel.text = rawJoined
+                subtitleBackdropView.isHidden = false
+            }
+            let workTitle = context.video.title
+            let style = aiSubtitleDisplayStyle
+            let historySnap = recentLiveSubtitleLines
+            let isPriv = context.isPrivate
+            liveCueRefineTask?.cancel()
+            liveCueRefineTask = Task { [weak self] in
+                guard let self = self else { return }
+                if let refined = try? await self.aiSubtitleRefiner.refineLiveCueLines(
+                    lines,
+                    workTitle: workTitle,
+                    contextHistory: historySnap,
+                    style: style,
+                    isPrivateSpace: isPriv
+                ), !Task.isCancelled, self.activeLiveCueRawKey == rawJoined, self.isSubtitleVisible {
+                    self.subtitleLabel.text = refined.joined(separator: "\n")
+                    self.subtitleBackdropView.isHidden = false
+                    self.recentLiveSubtitleLines.append(rawJoined)
+                    if self.recentLiveSubtitleLines.count > 6 {
+                        self.recentLiveSubtitleLines.removeFirst(self.recentLiveSubtitleLines.count - 6)
+                    }
+                }
+            }
         } else {
-            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
-            subtitleLabel.text = lines.joined(separator: "\n")
+            subtitleLabel.text = rawJoined
             subtitleBackdropView.isHidden = false
         }
     }
@@ -5360,6 +6068,10 @@ public final class CinemaPlayerViewController: UIViewController,
         guard activeEngineMode == .mpv else { return }
         audioTracks = snapshot.audioTracks
         subtitleTracks = snapshot.subtitleTracks
+        if let activeSub = snapshot.subtitleTracks.first(where: { $0.isSelected }) {
+            lastSelectedSubtitleTrackId = activeSub.id
+            isSubtitleVisible = true
+        }
         playbackSession.audioTracks = snapshot.audioTracks
         playbackSession.subtitleTracks = snapshot.subtitleTracks
         rebuildMenus()
@@ -5462,6 +6174,12 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func teardownAllResources() {
+        aiSubtitleTask?.cancel()
+        liveCueRefineTask?.cancel()
+        if let tempUrl = activeAiRefinedSrtTempUrl {
+            try? FileManager.default.removeItem(at: tempUrl)
+            activeAiRefinedSrtTempUrl = nil
+        }
         cleanupLocalChromeWithoutStoppingSession()
         playbackSession.teardown()
     }

@@ -21,7 +21,7 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
         case .discover: return "精选"
         case .search: return "搜索"
         case .live: return "直播"
-        case .library: return "片库"
+        case .library: return "我的"
         case .settings: return "设置"
         }
     }
@@ -32,7 +32,7 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
         case .discover: return "精选发现"
         case .search: return "搜索"
         case .live: return "电视直播"
-        case .library: return "我的片库"
+        case .library: return "我的"
         case .settings: return "设置"
         }
     }
@@ -43,7 +43,7 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
         case .discover: return "sparkles"
         case .search: return "magnifyingglass"
         case .live: return "play.tv"
-        case .library: return "rectangle.stack"
+        case .library: return "person.crop.circle"
         case .settings: return "gearshape"
         }
     }
@@ -54,16 +54,16 @@ public enum AppSection: Int, CaseIterable, Hashable, Sendable {
         case .discover: return "sparkles"
         case .search: return "magnifyingglass"
         case .live: return "play.tv.fill"
-        case .library: return "rectangle.stack.fill"
+        case .library: return "person.crop.circle.fill"
         case .settings: return "gearshape.fill"
         }
     }
 
-    /// Strictly 4 primary compact-width iPhone tabs (`主页 / 直播 / 片库 / 设置`).
+    /// Strictly 4 primary compact-width iPhone tabs (`主页 / 直播 / 我的 / 设置`).
     /// Search lives in the detached right circular glass button; `.discover` is a pushed route alias ONLY.
     public static let compactTabs: [AppSection] = [.home, .live, .library, .settings]
 
-    /// Strictly 5 primary iPad sidebar navigation items (`主页 / 搜索 / 电视直播 / 我的片库 / 设置`).
+    /// Strictly 5 primary iPad sidebar navigation items (`主页 / 搜索 / 电视直播 / 我的 / 设置`).
     public static let regularSidebarItems: [AppSection] = [.home, .search, .live, .library, .settings]
 }
 
@@ -499,6 +499,20 @@ public final class RootNavigationCoordinator: UIViewController,
         })
     }
 
+    // MARK: - Orientation Policy
+
+    public override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
+    }
+
+    public override var shouldAutorotate: Bool {
+        true
+    }
+
+    public override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        .portrait
+    }
+
     // MARK: - Magic Keyboard Shortcuts
 
     public override var canBecomeFirstResponder: Bool { true }
@@ -509,7 +523,7 @@ public final class RootNavigationCoordinator: UIViewController,
             UIKeyCommand(title: "打开设置", action: #selector(shortcutSettings), input: ",", modifierFlags: .command),
             UIKeyCommand(title: "主页", action: #selector(shortcutTab1), input: "1", modifierFlags: .command),
             UIKeyCommand(title: "电视直播", action: #selector(shortcutTab2), input: "2", modifierFlags: .command),
-            UIKeyCommand(title: "我的片库", action: #selector(shortcutTab3), input: "3", modifierFlags: .command),
+            UIKeyCommand(title: "我的", action: #selector(shortcutTab3), input: "3", modifierFlags: .command),
             UIKeyCommand(title: "设置", action: #selector(shortcutTab4), input: "4", modifierFlags: .command),
             UIKeyCommand(title: "关闭弹窗或锁定隐私", action: #selector(shortcutEscape), input: UIKeyCommand.inputEscape, modifierFlags: []),
         ]
@@ -810,6 +824,30 @@ public final class RootNavigationCoordinator: UIViewController,
             } else {
                 MarcoModalPresenter.present(
                     detail,
+                    from: self,
+                    options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true),
+                    animated: false
+                )
+            }
+            #endif
+        case "split_detail", "stage2":
+            selectSection(.home)
+            homeNavigationController()?.popToRootViewController(animated: false)
+            #if DEBUG || targetEnvironment(simulator)
+            let stage2Site = SimulatorDemoFixtures.sites.first ?? SimulatorDemoFixtures.demoSite
+            let stage2 = SplitMiniPlayerViewController(
+                store: AppStateStore.shared,
+                site: stage2Site,
+                video: SimulatorDemoFixtures.featuredVideo,
+                onActorSearch: { [weak self] keyword in
+                    self?.openSearch(withQuery: keyword)
+                }
+            )
+            if let nav = currentActiveNavigationController() {
+                nav.pushViewController(stage2, animated: false)
+            } else {
+                MarcoModalPresenter.present(
+                    stage2,
                     from: self,
                     options: MarcoModalOptions(detents: [.large], wrapInNavigationController: true),
                     animated: false
@@ -1188,6 +1226,9 @@ public final class RootNavigationCoordinator: UIViewController,
         if nav.topViewController is CuratedPosterWallViewController {
             dockOwner = .curated
         } else if nav.topViewController is StudioRibbonHelixViewController
+            || nav.topViewController is VideoDetailViewController
+            || nav.topViewController is SplitMiniPlayerViewController
+            || nav.topViewController is DynamicIslandSplitStageTransitionable
             || nav.viewControllers.count > 1
             || nav.topViewController is SearchViewController
         {
@@ -1433,17 +1474,17 @@ public final class RootNavigationCoordinator: UIViewController,
         to toVC: UIViewController
     ) -> UIViewControllerAnimatedTransitioning? {
         if #available(iOS 18.0, *) {
-            if toVC is VideoDetailViewController {
+            if toVC is DynamicIslandSplitStageTransitionable {
                 toVC.preferredTransition = nil
             }
-            if fromVC is VideoDetailViewController {
+            if fromVC is DynamicIslandSplitStageTransitionable {
                 fromVC.preferredTransition = nil
             }
         }
-        if operation == .push, toVC is VideoDetailViewController {
+        if operation == .push, toVC is DynamicIslandSplitStageTransitionable {
             return DynamicIslandSplitDetailTransitionAnimator(operation: .push)
         }
-        if operation == .pop, fromVC is VideoDetailViewController {
+        if operation == .pop, fromVC is DynamicIslandSplitStageTransitionable {
             let popState = navigationController.interactivePopGestureRecognizer?.state
             if popState != .began && popState != .changed {
                 return DynamicIslandSplitDetailTransitionAnimator(operation: .pop)
@@ -1462,7 +1503,7 @@ public final class RootNavigationCoordinator: UIViewController,
         willShow viewController: UIViewController,
         animated: Bool
     ) {
-        if #available(iOS 18.0, *), viewController is VideoDetailViewController {
+        if #available(iOS 18.0, *), viewController is DynamicIslandSplitStageTransitionable {
             viewController.preferredTransition = nil
         }
         // Localize system back button across all pushed screens (never show English "< Back").
@@ -1481,6 +1522,8 @@ public final class RootNavigationCoordinator: UIViewController,
             || (viewController is CuratedPosterWallViewController)
             || (viewController is StudioRibbonHelixViewController)
             || (viewController is VideoDetailViewController)
+            || (viewController is SplitMiniPlayerViewController)
+            || (viewController is DynamicIslandSplitStageTransitionable)
             || isCompactRootTabPage
         navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated)
         if !shouldHideNavBar {
@@ -1491,6 +1534,9 @@ public final class RootNavigationCoordinator: UIViewController,
             if viewController is CuratedPosterWallViewController {
                 dockOwner = .curated
             } else if viewController is StudioRibbonHelixViewController
+                || viewController is VideoDetailViewController
+                || viewController is SplitMiniPlayerViewController
+                || viewController is DynamicIslandSplitStageTransitionable
                 || navigationController.viewControllers.count > 1
                 || viewController is SearchViewController
             {

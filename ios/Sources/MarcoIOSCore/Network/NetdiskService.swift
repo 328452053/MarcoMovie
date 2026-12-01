@@ -590,15 +590,201 @@ public enum NetdiskSessionValidator {
     }
 }
 
-private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    func urlSession(
+private final class NetdiskTaskCancellationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var taskId: Int = -1
+    private var cancelled = false
+
+    func attachAndResume(_ dataTask: URLSessionDataTask) {
+        lock.lock()
+        let shouldCancel = cancelled
+        task = dataTask
+        taskId = dataTask.taskIdentifier
+        lock.unlock()
+        if shouldCancel {
+            dataTask.cancel()
+        } else {
+            dataTask.resume()
+        }
+    }
+
+    func currentTaskIdentifier() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return taskId
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let active = task
+        lock.unlock()
+        active?.cancel()
+    }
+
+    func wasCancelled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
+/// Captures `Set-Cookie` headers across every HTTP 301/302/303/307/308 redirect hop while
+/// following up to `maxRedirectHops` safe redirects and refusing unsafe `https -> http` downgrades.
+public final class RedirectCookieCapturingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let defaultMaxRedirectHops = 8
+
+    public let maxRedirectHops: Int
+    private let lock = NSLock()
+    private var accumulatedCookiesByTask: [Int: [String: String]] = [:]
+    private var hopCountByTask: [Int: Int] = [:]
+
+    public init(maxRedirectHops: Int = RedirectCookieCapturingDelegate.defaultMaxRedirectHops) {
+        self.maxRedirectHops = max(0, maxRedirectHops)
+        super.init()
+    }
+
+    public func takeAccumulatedCookies(for taskIdentifier: Int) -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        hopCountByTask.removeValue(forKey: taskIdentifier)
+        return accumulatedCookiesByTask.removeValue(forKey: taskIdentifier) ?? [:]
+    }
+
+    public func peekAccumulatedCookies(for taskIdentifier: Int) -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return accumulatedCookiesByTask[taskIdentifier] ?? [:]
+    }
+
+    public func clearTaskState(for taskIdentifier: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        accumulatedCookiesByTask.removeValue(forKey: taskIdentifier)
+        hopCountByTask.removeValue(forKey: taskIdentifier)
+    }
+
+    public func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(nil)
+        let taskId = task.taskIdentifier
+        let sourceUrl = response.url ?? task.currentRequest?.url ?? task.originalRequest?.url
+        let cookieFallbackUrl = sourceUrl ?? request.url
+        let hopCookies: [String: String] = {
+            guard let fallback = cookieFallbackUrl else { return [:] }
+            return NetdiskService.extractSetCookies(from: response, for: fallback)
+        }()
+
+        // Capture Set-Cookie headers from EVERY 301/302/303/307/308 hop before evaluating policy.
+        let (mergedAccumulated, currentHop): ([String: String], Int) = {
+            lock.lock()
+            defer { lock.unlock() }
+            var bag = accumulatedCookiesByTask[taskId] ?? [:]
+            for (k, v) in hopCookies where !k.isEmpty && !v.isEmpty && !k.hasPrefix("__marco_") {
+                bag[k] = v
+            }
+            accumulatedCookiesByTask[taskId] = bag
+            let nextHop = (hopCountByTask[taskId] ?? 0) + 1
+            hopCountByTask[taskId] = nextHop
+            return (bag, nextHop)
+        }()
+
+        let statusCode = response.statusCode
+        let isRedirectStatus = statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308
+        guard isRedirectStatus,
+              currentHop <= maxRedirectHops,
+              let destUrl = request.url,
+              let destScheme = destUrl.scheme?.lowercased(),
+              destScheme == "https" || destScheme == "http"
+        else {
+            completionHandler(nil)
+            return
+        }
+
+        let sourceScheme = sourceUrl?.scheme?.lowercased() ?? ""
+        // Strictly refuse unsafe https -> http downgrade.
+        if sourceScheme == "https" && destScheme == "http" {
+            completionHandler(nil)
+            return
+        }
+
+        let sourceHost = sourceUrl?.host?.lowercased() ?? ""
+        let destHost = destUrl.host?.lowercased() ?? ""
+        let sameProvider = Self.isSameProviderOrHost(sourceHost: sourceHost, destHost: destHost)
+
+        // Preserve https scheme or same-provider domain (allowing loopback HTTP tests).
+        guard destScheme == "https" || sameProvider else {
+            completionHandler(nil)
+            return
+        }
+
+        var redirectRequest = request
+        redirectRequest.httpShouldHandleCookies = false
+
+        if sameProvider || (destScheme == "https" && Self.isTrustedNetdiskDomain(destHost)) {
+            var cookieBag: [String: String] = [:]
+            if let origCookie = task.originalRequest?.value(forHTTPHeaderField: "Cookie") {
+                for (k, v) in NetdiskSessionValidator.parseCookiePairs(origCookie) where !k.hasPrefix("__marco_") {
+                    cookieBag[k] = v
+                }
+            }
+            if let curCookie = task.currentRequest?.value(forHTTPHeaderField: "Cookie") {
+                for (k, v) in NetdiskSessionValidator.parseCookiePairs(curCookie) where !k.hasPrefix("__marco_") {
+                    cookieBag[k] = v
+                }
+            }
+            if let reqCookie = redirectRequest.value(forHTTPHeaderField: "Cookie") {
+                for (k, v) in NetdiskSessionValidator.parseCookiePairs(reqCookie) where !k.hasPrefix("__marco_") {
+                    cookieBag[k] = v
+                }
+            }
+            for (k, v) in mergedAccumulated where !k.hasPrefix("__marco_") && !v.isEmpty {
+                cookieBag[k] = v
+            }
+            let mergedCookieHeader = NetdiskService.formatCookieHeader(cookieBag)
+            if !mergedCookieHeader.isEmpty {
+                redirectRequest.setValue(mergedCookieHeader, forHTTPHeaderField: "Cookie")
+            }
+        } else {
+            redirectRequest.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+
+        completionHandler(redirectRequest)
+    }
+
+    public static func isSameProviderOrHost(sourceHost: String, destHost: String) -> Bool {
+        let src = sourceHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let dst = destHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !src.isEmpty, !dst.isEmpty else { return false }
+        if src == dst { return true }
+
+        for drive in NetdiskDriveInfo.allDrives {
+            let srcMatches = drive.trustedDomains.contains { src == $0 || src.hasSuffix(".\($0)") }
+            let dstMatches = drive.trustedDomains.contains { dst == $0 || dst.hasSuffix(".\($0)") }
+            if srcMatches && dstMatches { return true }
+        }
+
+        let srcParts = src.split(separator: ".")
+        let dstParts = dst.split(separator: ".")
+        if srcParts.count >= 2 && dstParts.count >= 2 {
+            let srcRoot = srcParts.suffix(2).joined(separator: ".")
+            let dstRoot = dstParts.suffix(2).joined(separator: ".")
+            if srcRoot == dstRoot { return true }
+        }
+        return false
+    }
+
+    private static func isTrustedNetdiskDomain(_ host: String) -> Bool {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty else { return false }
+        return NetdiskDriveInfo.allDrives.contains { drive in
+            drive.trustedDomains.contains { h == $0 || h.hasSuffix(".\($0)") }
+        }
     }
 }
 
@@ -608,14 +794,23 @@ public final class NetdiskService: @unchecked Sendable {
     public static let desktopChromeUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    public static let aliPassportHosts: [String] = ["passport.alipan.com", "passport.aliyundrive.com"]
+    private static let aliHostCookieKey = "__marco_ali_host"
+
     private let session: URLSession
-    private let redirectDelegate = NoRedirectSessionDelegate()
+    private let redirectDelegate: RedirectCookieCapturingDelegate
+    private let usesInternalRedirectDelegate: Bool
 
     public init(session: URLSession) {
         self.session = session
+        self.redirectDelegate = (session.delegate as? RedirectCookieCapturingDelegate) ?? RedirectCookieCapturingDelegate()
+        self.usesInternalRedirectDelegate = (session.delegate is RedirectCookieCapturingDelegate)
     }
 
     public init(configuration: URLSessionConfiguration? = nil) {
+        let delegate = RedirectCookieCapturingDelegate()
+        self.redirectDelegate = delegate
+        self.usesInternalRedirectDelegate = true
         let cfg = configuration ?? {
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 15
@@ -624,7 +819,30 @@ public final class NetdiskService: @unchecked Sendable {
             c.httpCookieAcceptPolicy = .never
             return c
         }()
-        self.session = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
+        self.session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
+    public static func canonicalDriveKey(_ driveKey: String) -> String {
+        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch rawKey {
+        case "drive115", "115", "pan115", "115pan":
+            return "115"
+        case "ali", "alipan", "aliyundrive", "aliyun":
+            return "ali"
+        case "xunlei", "thunder", "xl", "xunleipan":
+            return "xunlei"
+        default:
+            return NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        }
+    }
+
+    public static func supportsNativeAppLaunch(driveKey: String) -> Bool {
+        switch canonicalDriveKey(driveKey) {
+        case "quark", "uc", "ali", "baidu", "115", "xunlei":
+            return true
+        default:
+            return false
+        }
     }
 
     public static func buildNativeAppDeepLinks(
@@ -634,8 +852,7 @@ public final class NetdiskService: @unchecked Sendable {
     ) -> [String] {
         let trimmed = qrContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let key = canonicalDriveKey(driveKey)
         let parsed = URLComponents(string: trimmed)
         let token = parsed?.queryItems?.first(where: { $0.name == "token" })?.value ?? ""
 
@@ -649,20 +866,51 @@ public final class NetdiskService: @unchecked Sendable {
         }
 
         let encoded = Self.staticComponentEncode(targetUrl)
+        let rawEncoded = Self.staticComponentEncode(trimmed)
         switch key {
         case "quark":
             let phoneLink = "qklink://www.uc.cn/656bdcddd4758b39206a8181c91a7d14?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
             let padLink = "qklink://www.uc.cn/e7d506280d7f0140e2ee4ba5b030d82d?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
             let cloudLink = "qkcloudlink://www.uc.cn/ca7b1fad21e741b3a4aa4284ce58d686?src_ch=default&action=open_url&url=\(encoded)"
-            return isTablet ? [padLink, phoneLink, cloudLink] : [phoneLink, padLink, cloudLink]
+            let directLink = "quark://open?url=\(encoded)"
+            return isTablet
+                ? [padLink, phoneLink, cloudLink, directLink, "quark://"]
+                : [phoneLink, padLink, cloudLink, directLink, "quark://"]
         case "uc":
             let phoneLink = "uclink://www.uc.cn/f11f7cb5d16fa0969d670c1eccc6053d?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
             let padLink = "uclink://www.uc.cn/3898f2889dfc4651a3726ffbc5d1e198?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
             let liteLink = "ucliteioslink://www.uc.cn/8c09be3332aa631fcbad0c5834ef68fd?src_pkg=kuake&src_ch=default&action=open_url&url=\(encoded)"
-            return isTablet ? [padLink, phoneLink, liteLink] : [phoneLink, padLink, liteLink]
-        case "baidu":
+            let browserLink = "ucbrowser://open?url=\(encoded)"
+            return isTablet
+                ? [padLink, phoneLink, liteLink, browserLink, "ucbrowser://"]
+                : [phoneLink, padLink, liteLink, browserLink, "ucbrowser://"]
+        case "ali":
             return [
-                "baiduboxapp://easybrowse?openurl=\(Self.staticComponentEncode(trimmed))&opentype=0&isla=0&append=0&minver=5.3.0.0",
+                "smartdrive://authorize?url=\(rawEncoded)",
+                "alipan://authorize?url=\(rawEncoded)",
+                "aliyundrive://authorize?url=\(rawEncoded)",
+                "smartdrive://",
+                "alipan://",
+            ]
+        case "baidu":
+            let netdiskLink = "bdnetdisk://n/action.BROWSER?url=\(rawEncoded)"
+            let padLink = "baiduyunipad://open?url=\(rawEncoded)"
+            let phoneLink = "baiduyun://open?url=\(rawEncoded)"
+            let boxLink = "baiduboxapp://easybrowse?openurl=\(rawEncoded)&opentype=0&isla=0&append=0&minver=5.3.0.0"
+            return isTablet
+                ? [padLink, netdiskLink, phoneLink, boxLink]
+                : [netdiskLink, phoneLink, padLink, boxLink]
+        case "115":
+            return [
+                "oof://scan?url=\(rawEncoded)",
+                "115://scan?url=\(rawEncoded)",
+                "oof://",
+                "115://",
+            ]
+        case "xunlei":
+            return [
+                "thunder://open?url=\(rawEncoded)",
+                "thunder://",
             ]
         default:
             return []
@@ -678,8 +926,7 @@ public final class NetdiskService: @unchecked Sendable {
     }
 
     public static func buildNativeWebAuthUrl(driveKey: String, qrContent: String = "") -> String {
-        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let key = canonicalDriveKey(driveKey)
         switch key {
         case "baidu":
             return "https://wappass.baidu.com/passport/?login&tpl=netdisk&authsite=1&overseas=1&smsLoginLink=1&display=mobile&realName=1&force=true&u=https%3A%2F%2Fwww.baidu.com"
@@ -708,6 +955,108 @@ public final class NetdiskService: @unchecked Sendable {
         }
     }
 
+    public static func buildAliPassportOrigin(host: String) -> String {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        return comps.string ?? ""
+    }
+
+    public static func buildAliPassportReferer(host: String) -> String {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "/"
+        return comps.string ?? ""
+    }
+
+    public static func buildAliQrGenerateUrl(host: String, timestampMs: Int64) -> String? {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "/newlogin/qrcode/generate.do"
+        comps.queryItems = [
+            URLQueryItem(name: "appName", value: "aliyun_drive"),
+            URLQueryItem(name: "fromSite", value: "52"),
+            URLQueryItem(name: "appEntrance", value: "web"),
+            URLQueryItem(name: "_csrf_token", value: ""),
+            URLQueryItem(name: "isMobile", value: "false"),
+            URLQueryItem(name: "lang", value: "zh_CN"),
+            URLQueryItem(name: "returnUrl", value: ""),
+            URLQueryItem(name: "hsbegin", value: String(timestampMs)),
+        ]
+        return comps.string
+    }
+
+    public static func buildAliQrQueryUrl(host: String) -> String? {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "/newlogin/qrcode/query.do"
+        comps.queryItems = [
+            URLQueryItem(name: "appName", value: "aliyun_drive"),
+            URLQueryItem(name: "fromSite", value: "52"),
+            URLQueryItem(name: "_bx-v", value: "2.2.3"),
+        ]
+        return comps.string
+    }
+
+    /// Executes a request while accumulating `Set-Cookie` headers across every redirect hop
+    /// handled by `RedirectCookieCapturingDelegate` plus the final `HTTPURLResponse`.
+    public func performRequestWithCapturedCookies(
+        _ request: URLRequest
+    ) async throws -> (data: Data, response: HTTPURLResponse?, capturedCookies: [String: String]) {
+        try Task.checkCancellation()
+        if !usesInternalRedirectDelegate && !(session.delegate is RedirectCookieCapturingDelegate) {
+            let (data, resp) = try await session.marcoData(for: request)
+            let http = resp as? HTTPURLResponse
+            let captured: [String: String] = {
+                guard let http = http, let fallbackUrl = http.url ?? request.url else { return [:] }
+                return Self.extractSetCookies(from: http, for: fallbackUrl)
+            }()
+            return (data, http, captured)
+        }
+
+        let activeDelegate = (session.delegate as? RedirectCookieCapturingDelegate) ?? redirectDelegate
+        let box = NetdiskTaskCancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let dataTask = self.session.dataTask(with: request) { data, response, error in
+                    let taskId = box.currentTaskIdentifier()
+                    let hopCookies = taskId >= 0
+                        ? activeDelegate.takeAccumulatedCookies(for: taskId)
+                        : [:]
+                    if let error = error {
+                        let nsError = error as NSError
+                        if box.wasCancelled()
+                            || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+                        {
+                            continuation.resume(throwing: CancellationError())
+                        } else {
+                            continuation.resume(throwing: error)
+                        }
+                        return
+                    }
+                    guard let response = response else {
+                        continuation.resume(throwing: URLError(.badServerResponse))
+                        return
+                    }
+                    let http = response as? HTTPURLResponse
+                    var merged = hopCookies
+                    if let http = http, let fallbackUrl = http.url ?? request.url {
+                        for (k, v) in Self.extractSetCookies(from: http, for: fallbackUrl) where !k.hasPrefix("__marco_") && !v.isEmpty {
+                            merged[k] = v
+                        }
+                    }
+                    continuation.resume(returning: (data ?? Data(), http, merged))
+                }
+                box.attachAndResume(dataTask)
+            }
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
     /// Validates a Quark session cookie against `/1/clouddrive/member` and absorbs rotated `__puus`.
     public func validateQuarkSessionCookie(_ rawCookie: String) async throws -> String {
         let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: rawCookie)
@@ -715,7 +1064,7 @@ public final class NetdiskService: @unchecked Sendable {
             throw MarcoError.unsupportedSite("夸克 Cookie 格式无效，请重新扫码登录")
         }
         let memberUrl = "https://drive-pc.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true"
-        let (memberData, memberResp) = try await sendRequest(
+        let (memberData, memberResp, capturedCookies) = try await sendRequestWithCookies(
             urlString: memberUrl,
             headers: [
                 "User-Agent": "Mozilla/5.0",
@@ -737,7 +1086,7 @@ public final class NetdiskService: @unchecked Sendable {
         }
         var merged = NetdiskSessionValidator.parseCookiePairs(clean)
         let originalPus = merged["__pus"]
-        for (k, v) in extractSetCookies(from: memberResp, for: URL(string: "https://drive-pc.quark.cn")!) {
+        for (k, v) in capturedCookies {
             if k == "__pus", let orig = originalPus, !orig.isEmpty, orig != v { continue }
             if !v.isEmpty { merged[k] = v }
         }
@@ -745,8 +1094,7 @@ public final class NetdiskService: @unchecked Sendable {
     }
 
     public func startQrSession(driveKey: String) async throws -> NetdiskQrSession {
-        let rawKey = driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let key = Self.canonicalDriveKey(driveKey)
         switch key {
         case "quark": return try await startQuarkQrSession()
         case "uc": return try await startUcQrSession()
@@ -760,8 +1108,7 @@ public final class NetdiskService: @unchecked Sendable {
     }
 
     public func pollQrSession(_ qrSession: NetdiskQrSession) async -> NetdiskPollResult {
-        let rawKey = qrSession.driveKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let key = NetdiskProvider.fromKey(rawKey)?.rawValue ?? rawKey
+        let key = Self.canonicalDriveKey(qrSession.driveKey)
         switch key {
         case "quark": return await pollQuarkQrSession(qrSession)
         case "uc": return await pollUcQrSession(qrSession)
@@ -779,7 +1126,7 @@ public final class NetdiskService: @unchecked Sendable {
     private func startQuarkQrSession() async throws -> NetdiskQrSession {
         let ts = nowMs()
         let urlStr = "https://uop.quark.cn/cas/ajax/getTokenForQrcodeLogin?client_id=532&v=1.2&request_id=\(ts)"
-        let (data, resp) = try await sendRequest(
+        let (data, _, cookies) = try await sendRequestWithCookies(
             urlString: urlStr,
             headers: [
                 "Accept": "application/json, text/plain, */*",
@@ -798,7 +1145,6 @@ public final class NetdiskService: @unchecked Sendable {
         }
         let encodedToken = queryEncode(token)
         let qrUrl = "https://su.quark.cn/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=\(encodedToken)&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400"
-        let cookies = extractSetCookies(from: resp, for: URL(string: "https://pan.quark.cn")!)
         return NetdiskQrSession(driveKey: "quark", token: token, qrUrl: qrUrl, sessionCookies: cookies)
     }
 
@@ -812,8 +1158,9 @@ public final class NetdiskService: @unchecked Sendable {
                 "Origin": "https://pan.quark.cn",
                 "Referer": "https://pan.quark.cn/",
             ]
-            if !qrSession.sessionCookies.isEmpty { pollHeaders["Cookie"] = formatCookieHeader(qrSession.sessionCookies) }
-            let (data, pollResp) = try await sendRequest(urlString: pollUrl, headers: pollHeaders)
+            let forwardedCookie = formatCookieHeader(qrSession.sessionCookies)
+            if !forwardedCookie.isEmpty { pollHeaders["Cookie"] = forwardedCookie }
+            let (data, _, pollCookies) = try await sendRequestWithCookies(urlString: pollUrl, headers: pollHeaders)
             let root = try parseJsonObject(data)
             let status = intValue(root["status"])
 
@@ -831,14 +1178,15 @@ public final class NetdiskService: @unchecked Sendable {
             guard !serviceTicket.isEmpty else { return NetdiskPollResult(state: .error, message: "夸克服务票据为空") }
 
             var mergedCookies = qrSession.sessionCookies
-            for (k, v) in extractSetCookies(from: pollResp, for: URL(string: "https://uop.quark.cn")!) { mergedCookies[k] = v }
+            for (k, v) in pollCookies { mergedCookies[k] = v }
 
             let encodedSt = queryEncode(serviceTicket)
             let exchangeUrl = "https://pan.quark.cn/account/info?st=\(encodedSt)&lw=scan"
             var exchangeHeaders = ["Accept": "application/json, text/plain, */*", "Referer": "https://pan.quark.cn/"]
-            if !mergedCookies.isEmpty { exchangeHeaders["Cookie"] = formatCookieHeader(mergedCookies) }
-            let (infoData, infoResp) = try await sendRequest(urlString: exchangeUrl, headers: exchangeHeaders)
-            for (k, v) in extractSetCookies(from: infoResp, for: URL(string: "https://pan.quark.cn")!) { mergedCookies[k] = v }
+            let exchangeCookie = formatCookieHeader(mergedCookies)
+            if !exchangeCookie.isEmpty { exchangeHeaders["Cookie"] = exchangeCookie }
+            let (infoData, _, infoCookies) = try await sendRequestWithCookies(urlString: exchangeUrl, headers: exchangeHeaders)
+            for (k, v) in infoCookies { mergedCookies[k] = v }
             if let infoJson = try? parseJsonObject(infoData), let infoBody = infoJson["data"] as? [String: Any] {
                 let pus = stringValue(infoBody["__pus"])
                 let puus = stringValue(infoBody["__puus"])
@@ -864,7 +1212,7 @@ public final class NetdiskService: @unchecked Sendable {
     private func startUcQrSession() async throws -> NetdiskQrSession {
         let ts = nowMs()
         let urlStr = "https://api.open.uc.cn/cas/ajax/getTokenForQrcodeLogin?client_id=381&v=1.2&request_id=\(ts)"
-        let (data, resp) = try await sendRequest(
+        let (data, _, cookies) = try await sendRequestWithCookies(
             urlString: urlStr,
             headers: [
                 "Accept": "application/json, text/plain, */*",
@@ -883,7 +1231,6 @@ public final class NetdiskService: @unchecked Sendable {
         }
         let encodedToken = queryEncode(token)
         let qrUrl = "https://su.uc.cn/1_n0ZCv?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=\(encodedToken)&client_id=381&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix"
-        let cookies = extractSetCookies(from: resp, for: URL(string: "https://drive.uc.cn")!)
         return NetdiskQrSession(driveKey: "uc", token: token, qrUrl: qrUrl, sessionCookies: cookies)
     }
 
@@ -892,13 +1239,16 @@ public final class NetdiskService: @unchecked Sendable {
             let ts = nowMs()
             let encodedToken = queryEncode(qrSession.token)
             let pollUrl = "https://api.open.uc.cn/cas/ajax/getServiceTicketByQrcodeToken?client_id=381&v=1.2&token=\(encodedToken)&request_id=\(ts)"
-            let (data, pollResp) = try await sendRequest(
+            var pollHeaders = [
+                "Accept": "application/json, text/plain, */*",
+                "Origin": "https://drive.uc.cn",
+                "Referer": "https://drive.uc.cn/",
+            ]
+            let forwardedCookie = formatCookieHeader(qrSession.sessionCookies)
+            if !forwardedCookie.isEmpty { pollHeaders["Cookie"] = forwardedCookie }
+            let (data, _, pollCookies) = try await sendRequestWithCookies(
                 urlString: pollUrl,
-                headers: [
-                    "Accept": "application/json, text/plain, */*",
-                    "Origin": "https://drive.uc.cn",
-                    "Referer": "https://drive.uc.cn/",
-                ]
+                headers: pollHeaders
             )
             let root = try parseJsonObject(data)
             let status = intValue(root["status"])
@@ -914,14 +1264,15 @@ public final class NetdiskService: @unchecked Sendable {
             guard !serviceTicket.isEmpty else { return NetdiskPollResult(state: .error, message: "UC 服务票据为空") }
 
             var mergedCookies = qrSession.sessionCookies
-            for (k, v) in extractSetCookies(from: pollResp, for: URL(string: "https://api.open.uc.cn")!) { mergedCookies[k] = v }
+            for (k, v) in pollCookies { mergedCookies[k] = v }
 
             let encodedSt = queryEncode(serviceTicket)
             let exchangeUrl = "https://drive.uc.cn/account/mobileinfo?pr=UCBrowser&fr=h5&st=\(encodedSt)"
             var exchangeHeaders = ["Accept": "application/json, text/plain, */*", "Referer": "https://drive.uc.cn/"]
-            if !mergedCookies.isEmpty { exchangeHeaders["Cookie"] = formatCookieHeader(mergedCookies) }
-            let (exData, exResp) = try await sendRequest(urlString: exchangeUrl, headers: exchangeHeaders)
-            for (k, v) in extractSetCookies(from: exResp, for: URL(string: "https://drive.uc.cn")!) { mergedCookies[k] = v }
+            let exchangeCookie = formatCookieHeader(mergedCookies)
+            if !exchangeCookie.isEmpty { exchangeHeaders["Cookie"] = exchangeCookie }
+            let (exData, _, exCookies) = try await sendRequestWithCookies(urlString: exchangeUrl, headers: exchangeHeaders)
+            for (k, v) in exCookies { mergedCookies[k] = v }
             if let exJson = try? parseJsonObject(exData) {
                 let inner = (exJson["data"] as? [String: Any]) ?? exJson
                 let pus = stringValue(inner["__pus"])
@@ -947,13 +1298,15 @@ public final class NetdiskService: @unchecked Sendable {
         let sec = ts / 1000
         let gid = UUID().uuidString.uppercased()
         let urlStr = "https://passport.baidu.com/v2/api/getqrcode?lp=pc&qrloginfrom=pc&gid=\(gid)&callback=tangram_guid_\(ts)&apiver=v3&tt=\(ts)&tpl=netdisk&_=\(ts)"
-        let (data, resp) = try await sendRequest(urlString: urlStr, headers: ["Referer": "https://pan.baidu.com/"])
+        let (data, _, isolatedCookies) = try await sendRequestWithCookies(
+            urlString: urlStr,
+            headers: ["Referer": "https://pan.baidu.com/"]
+        )
         let root = try parseJsonOrJsonpObject(data)
         let sign = stringValue(root["sign"])
         guard !sign.isEmpty else { throw MarcoError.networkFailure("获取百度网盘二维码标识失败") }
         let encodedSign = queryEncode(sign)
         let qrUrl = "https://wappass.baidu.com/wp/?qrlogin&t=\(sec)&error=0&sign=\(encodedSign)&cmd=login&lp=pc&adapter=3&qrloginfrom=pc"
-        let isolatedCookies = extractSetCookies(from: resp, for: URL(string: "https://passport.baidu.com")!)
         return NetdiskQrSession(driveKey: "baidu", token: sign, qrUrl: qrUrl, gid: gid, sessionCookies: isolatedCookies)
     }
 
@@ -965,8 +1318,9 @@ public final class NetdiskService: @unchecked Sendable {
             let encodedGid = queryEncode(qrSession.gid)
             let pollUrl = "https://passport.baidu.com/channel/unicast?channel_id=\(encodedSign)&gid=\(encodedGid)&tpl=netdisk&_sdkFrom=1&callback=tangram_guid_\(ts)&apiver=v3&tt=\(ts)&_=\(ts)"
             var pollHeaders = ["Referer": "https://pan.baidu.com/"]
-            if !qrSession.sessionCookies.isEmpty { pollHeaders["Cookie"] = formatCookieHeader(qrSession.sessionCookies) }
-            let (data, pollResp) = try await sendRequest(urlString: pollUrl, headers: pollHeaders)
+            let forwardedCookie = formatCookieHeader(qrSession.sessionCookies)
+            if !forwardedCookie.isEmpty { pollHeaders["Cookie"] = forwardedCookie }
+            let (data, _, pollCookies) = try await sendRequestWithCookies(urlString: pollUrl, headers: pollHeaders)
             let root = try parseJsonOrJsonpObject(data)
             let errno = intValue(root["errno"], defaultValue: -1)
             if errno == 1 { return NetdiskPollResult(state: .waiting, message: "等待百度网盘 App 扫码…") }
@@ -993,14 +1347,15 @@ public final class NetdiskService: @unchecked Sendable {
             guard !vTicket.isEmpty else { return NetdiskPollResult(state: .error, message: "百度授权票据为空") }
 
             var isolatedJar = qrSession.sessionCookies
-            for (k, v) in extractSetCookies(from: pollResp, for: URL(string: "https://passport.baidu.com")!) { isolatedJar[k] = v }
+            for (k, v) in pollCookies { isolatedJar[k] = v }
 
             let encodedV = queryEncode(vTicket)
             let loginUrl = "https://passport.baidu.com/v3/login/main/qrbdusslogin?v=\(ts)&bduss=\(encodedV)&u=https%3A%2F%2Fpan.baidu.com%2Fdisk%2Fhome&loginVersion=v4&qrcode=1&tpl=netdisk&apiver=v3&tt=\(ts)&alg=v3&time=\(sec)&callback=bd__cbs__4wi6y6"
             var loginHeaders = ["Referer": "https://pan.baidu.com/"]
-            if !isolatedJar.isEmpty { loginHeaders["Cookie"] = formatCookieHeader(isolatedJar) }
-            let (loginData, loginResp) = try await sendRequest(urlString: loginUrl, headers: loginHeaders)
-            for (k, v) in extractSetCookies(from: loginResp, for: URL(string: "https://passport.baidu.com")!) { isolatedJar[k] = v }
+            let loginCookie = formatCookieHeader(isolatedJar)
+            if !loginCookie.isEmpty { loginHeaders["Cookie"] = loginCookie }
+            let (loginData, _, loginCookies) = try await sendRequestWithCookies(urlString: loginUrl, headers: loginHeaders)
+            for (k, v) in loginCookies { isolatedJar[k] = v }
             if let loginJson = try? parseJsonOrJsonpObject(loginData) {
                 let dataSection = (loginJson["data"] as? [String: Any]) ?? loginJson
                 let sessionSection = (dataSection["session"] as? [String: Any]) ?? dataSection
@@ -1012,12 +1367,13 @@ public final class NetdiskService: @unchecked Sendable {
                 if !ptoken.isEmpty && isolatedJar["PTOKEN"] == nil { isolatedJar["PTOKEN"] = ptoken }
             }
 
+            // Follow multi-hop Baidu passport -> pan.baidu.com redirects to capture STOKEN across every hop.
             if isolatedJar["BDUSS"] != nil && isolatedJar["STOKEN"] == nil {
-                if let (_, homeResp) = try? await sendRequest(
+                if let (_, _, homeCookies) = try? await sendRequestWithCookies(
                     urlString: "https://pan.baidu.com/disk/home",
                     headers: ["Referer": "https://pan.baidu.com/", "Cookie": formatCookieHeader(isolatedJar)]
                 ) {
-                    for (k, v) in extractSetCookies(from: homeResp, for: URL(string: "https://pan.baidu.com")!) { isolatedJar[k] = v }
+                    for (k, v) in homeCookies { isolatedJar[k] = v }
                 }
             }
 
@@ -1031,81 +1387,140 @@ public final class NetdiskService: @unchecked Sendable {
         }
     }
 
-    // MARK: - 4. AliyunDrive
+    // MARK: - 4. AliyunDrive / Alipan (Dual-Domain Auto-Fallback)
 
     private func startAliQrSession() async throws -> NetdiskQrSession {
         let ts = nowMs()
-        let urlStr = "https://passport.aliyundrive.com/newlogin/qrcode/generate.do?appName=aliyun_drive&fromSite=52&appEntrance=web&_csrf_token=&isMobile=false&lang=zh_CN&returnUrl=&hsbegin=\(ts)"
-        let (data, resp) = try await sendRequest(
-            urlString: urlStr,
-            headers: ["Accept": "application/json, text/plain, */*", "Referer": "https://passport.aliyundrive.com/"]
-        )
-        let root = try parseJsonObject(data)
-        let content = (root["content"] as? [String: Any]) ?? root
-        let inner = (content["data"] as? [String: Any]) ?? content
-        let codeContent = stringValue(inner["codeContent"])
-        let ck = stringValue(inner["ck"])
-        let tVal = stringValue(inner["t"])
-        guard !codeContent.isEmpty, !ck.isEmpty, !tVal.isEmpty else {
-            throw MarcoError.networkFailure("获取阿里云盘二维码参数失败")
+        var lastError: Error?
+
+        for host in Self.aliPassportHosts {
+            guard let urlStr = Self.buildAliQrGenerateUrl(host: host, timestampMs: ts) else {
+                continue
+            }
+            let referer = Self.buildAliPassportReferer(host: host)
+            do {
+                let (data, resp, capturedCookies) = try await sendRequestWithCookies(
+                    urlString: urlStr,
+                    headers: [
+                        "Accept": "application/json, text/plain, */*",
+                        "Referer": referer,
+                    ]
+                )
+                if let http = resp, !(200...299).contains(http.statusCode) {
+                    lastError = MarcoError.networkFailure("阿里云盘接口返回 HTTP \(http.statusCode)")
+                    continue
+                }
+                let root = try parseJsonObject(data)
+                let content = (root["content"] as? [String: Any]) ?? root
+                let inner = (content["data"] as? [String: Any]) ?? content
+                let codeContent = stringValue(inner["codeContent"])
+                let ck = stringValue(inner["ck"])
+                let tVal = stringValue(inner["t"])
+                guard !codeContent.isEmpty, !ck.isEmpty, !tVal.isEmpty else {
+                    lastError = MarcoError.networkFailure("获取阿里云盘二维码参数失败")
+                    continue
+                }
+                var cookies = capturedCookies
+                cookies[Self.aliHostCookieKey] = host
+                return NetdiskQrSession(
+                    driveKey: "ali",
+                    token: ck,
+                    qrUrl: codeContent,
+                    ck: ck,
+                    timestampToken: tVal,
+                    sessionCookies: cookies
+                )
+            } catch {
+                lastError = error
+                continue
+            }
         }
-        let cookies = extractSetCookies(from: resp, for: URL(string: "https://passport.aliyundrive.com")!)
-        return NetdiskQrSession(driveKey: "ali", token: ck, qrUrl: codeContent, ck: ck, timestampToken: tVal, sessionCookies: cookies)
+
+        throw lastError ?? MarcoError.networkFailure("获取阿里云盘二维码参数失败")
     }
 
     private func pollAliQrSession(_ qrSession: NetdiskQrSession) async -> NetdiskPollResult {
-        do {
-            let pollUrl = "https://passport.aliyundrive.com/newlogin/qrcode/query.do?appName=aliyun_drive&fromSite=52&_bx-v=2.2.3"
-            let formBody = [
-                "ck=\(queryEncode(qrSession.ck))",
-                "t=\(queryEncode(qrSession.timestampToken))",
-                "appName=aliyun_drive",
-                "appEntrance=web",
-                "fromSite=52",
-                "isMobile=false",
-                "lang=zh_CN",
-                "returnUrl=",
-                "navlanguage=zh-CN",
-            ].joined(separator: "&")
+        let preferredHost = qrSession.sessionCookies[Self.aliHostCookieKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var candidateHosts: [String] = []
+        if !preferredHost.isEmpty {
+            candidateHosts.append(preferredHost)
+        }
+        for host in Self.aliPassportHosts where !candidateHosts.contains(host) {
+            candidateHosts.append(host)
+        }
+
+        let formBody = [
+            "ck=\(queryEncode(qrSession.ck))",
+            "t=\(queryEncode(qrSession.timestampToken))",
+            "appName=aliyun_drive",
+            "appEntrance=web",
+            "fromSite=52",
+            "isMobile=false",
+            "lang=zh_CN",
+            "returnUrl=",
+            "navlanguage=zh-CN",
+        ].joined(separator: "&")
+        let cookieHeader = formatCookieHeader(qrSession.sessionCookies)
+
+        var lastError: Error?
+        for host in candidateHosts {
+            guard let pollUrl = Self.buildAliQrQueryUrl(host: host) else { continue }
             var headers = [
                 "Accept": "application/json, text/plain, */*",
                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "Origin": "https://passport.aliyundrive.com",
-                "Referer": "https://passport.aliyundrive.com/",
+                "Origin": Self.buildAliPassportOrigin(host: host),
+                "Referer": Self.buildAliPassportReferer(host: host),
             ]
-            if !qrSession.sessionCookies.isEmpty { headers["Cookie"] = formatCookieHeader(qrSession.sessionCookies) }
-            let (data, _) = try await sendRequest(urlString: pollUrl, method: "POST", headers: headers, body: Data(formBody.utf8))
-            let root = try parseJsonObject(data)
-            let content = (root["content"] as? [String: Any]) ?? root
-            let inner = (content["data"] as? [String: Any]) ?? content
-            let qrStatus = stringValue(inner["qrCodeStatus"]).uppercased()
+            if !cookieHeader.isEmpty { headers["Cookie"] = cookieHeader }
 
-            switch qrStatus {
-            case "NEW": return NetdiskPollResult(state: .waiting, message: "等待阿里云盘 App 扫码…")
-            case "SCANED", "SCANNED": return NetdiskPollResult(state: .scanned, message: "已扫码，请在手机阿里云盘上点击确认")
-            case "EXPIRED", "CANCELED", "CANCELLED": return NetdiskPollResult(state: .expired, message: "阿里云盘二维码已失效，请刷新")
-            case "CONFIRMED":
-                let bizExtRaw = stringValue(inner["bizExt"])
-                guard let refreshToken = Self.extractAliRefreshTokenFromBizExt(bizExtRaw) else {
-                    return NetdiskPollResult(state: .error, message: "解析阿里云盘授权 bizExt 失败")
+            do {
+                let (data, resp, _) = try await sendRequestWithCookies(
+                    urlString: pollUrl,
+                    method: "POST",
+                    headers: headers,
+                    body: Data(formBody.utf8)
+                )
+                if let http = resp, !(200...299).contains(http.statusCode) {
+                    lastError = MarcoError.networkFailure("阿里云盘轮询接口返回 HTTP \(http.statusCode)")
+                    continue
                 }
-                let credential = "ali_token=\(refreshToken)"
-                guard NetdiskSessionValidator.isUsable(driveKey: "ali", credential: credential) else {
-                    return NetdiskPollResult(state: .error, message: "阿里云盘返回的 refreshToken 格式无效")
+                let root = try parseJsonObject(data)
+                let content = (root["content"] as? [String: Any]) ?? root
+                let inner = (content["data"] as? [String: Any]) ?? content
+                let qrStatus = stringValue(inner["qrCodeStatus"]).uppercased()
+
+                switch qrStatus {
+                case "NEW": return NetdiskPollResult(state: .waiting, message: "等待阿里云盘 App 扫码…")
+                case "SCANED", "SCANNED": return NetdiskPollResult(state: .scanned, message: "已扫码，请在手机阿里云盘上点击确认")
+                case "EXPIRED", "CANCELED", "CANCELLED": return NetdiskPollResult(state: .expired, message: "阿里云盘二维码已失效，请刷新")
+                case "CONFIRMED":
+                    let bizExtRaw = stringValue(inner["bizExt"])
+                    guard let refreshToken = Self.extractAliRefreshTokenFromBizExt(bizExtRaw) else {
+                        return NetdiskPollResult(state: .error, message: "解析阿里云盘授权 bizExt 失败")
+                    }
+                    let credential = "ali_token=\(refreshToken)"
+                    guard NetdiskSessionValidator.isUsable(driveKey: "ali", credential: credential) else {
+                        return NetdiskPollResult(state: .error, message: "阿里云盘返回的 refreshToken 格式无效")
+                    }
+                    return NetdiskPollResult(state: .confirmed, message: "阿里云盘已登录", credential: credential)
+                default:
+                    return NetdiskPollResult(state: .waiting, message: "等待阿里云盘扫码状态…")
                 }
-                return NetdiskPollResult(state: .confirmed, message: "阿里云盘已登录", credential: credential)
-            default:
-                return NetdiskPollResult(state: .waiting, message: "等待阿里云盘扫码状态…")
+            } catch {
+                lastError = error
+                continue
             }
-        } catch {
-            return NetdiskPollResult(state: .error, message: "阿里云盘轮询异常：\(error.localizedDescription)")
         }
+
+        let desc = lastError?.localizedDescription ?? "网络连接失败"
+        return NetdiskPollResult(state: .error, message: "阿里云盘轮询异常：\(desc)")
     }
 
     // MARK: - 5. 115 Cloud Drive
 
     private func start115QrSession() async throws -> NetdiskQrSession {
-        let (data, resp) = try await sendRequest(
+        let (data, _, cookies) = try await sendRequestWithCookies(
             urlString: "https://qrcodeapi.115.com/api/1.0/web/1.0/token",
             headers: ["Accept": "application/json, text/plain, */*", "Referer": "https://115.com/"]
         )
@@ -1119,7 +1534,6 @@ public final class NetdiskService: @unchecked Sendable {
             throw MarcoError.networkFailure("获取 115 网盘扫码令牌失败")
         }
         let qrUrl = !qrcode.isEmpty ? qrcode : "https://115.com/scan/dg-\(queryEncode(uid))"
-        let cookies = extractSetCookies(from: resp, for: URL(string: "https://115.com")!)
         return NetdiskQrSession(
             driveKey: "115",
             token: uid,
@@ -1133,9 +1547,12 @@ public final class NetdiskService: @unchecked Sendable {
     private func poll115QrSession(_ qrSession: NetdiskQrSession) async -> NetdiskPollResult {
         do {
             let pollUrl = "https://qrcodeapi.115.com/get/status/?uid=\(queryEncode(qrSession.token))&time=\(queryEncode(qrSession.timestampToken))&sign=\(queryEncode(qrSession.sign))&_=\(nowMs())"
-            let (data, _) = try await sendRequest(
+            var pollHeaders = ["Accept": "application/json, text/plain, */*", "Referer": "https://115.com/"]
+            let forwardedCookie = formatCookieHeader(qrSession.sessionCookies)
+            if !forwardedCookie.isEmpty { pollHeaders["Cookie"] = forwardedCookie }
+            let (data, _, pollCookies) = try await sendRequestWithCookies(
                 urlString: pollUrl,
-                headers: ["Accept": "application/json, text/plain, */*", "Referer": "https://115.com/"]
+                headers: pollHeaders
             )
             let root = try parseJsonObject(data)
             let inner = (root["data"] as? [String: Any]) ?? root
@@ -1145,19 +1562,24 @@ public final class NetdiskService: @unchecked Sendable {
             if status == -1 || status == -2 { return NetdiskPollResult(state: .expired, message: "115 二维码已过期，请刷新") }
             guard status == 2 else { return NetdiskPollResult(state: .waiting, message: "等待 115 扫码状态…") }
 
+            var jar = qrSession.sessionCookies
+            for (k, v) in pollCookies { jar[k] = v }
+
             let formBody = "account=\(queryEncode(qrSession.token))&app=web"
-            let (loginData, loginResp) = try await sendRequest(
+            var loginHeaders = [
+                "Accept": "application/json, text/plain, */*",
+                "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+                "Referer": "https://115.com/",
+            ]
+            let loginCookie = formatCookieHeader(jar)
+            if !loginCookie.isEmpty { loginHeaders["Cookie"] = loginCookie }
+            let (loginData, _, loginCookies) = try await sendRequestWithCookies(
                 urlString: "https://passportapi.115.com/app/1.0/web/1.0/login/qrcode",
                 method: "POST",
-                headers: [
-                    "Accept": "application/json, text/plain, */*",
-                    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-                    "Referer": "https://115.com/",
-                ],
+                headers: loginHeaders,
                 body: Data(formBody.utf8)
             )
-            var jar = qrSession.sessionCookies
-            for (k, v) in extractSetCookies(from: loginResp, for: URL(string: "https://115.com")!) { jar[k] = v }
+            for (k, v) in loginCookies { jar[k] = v }
             if let loginJson = try? parseJsonObject(loginData),
                let lData = loginJson["data"] as? [String: Any],
                let cookieObj = lData["cookie"] as? [String: Any]
@@ -1249,12 +1671,12 @@ public final class NetdiskService: @unchecked Sendable {
 
     // MARK: - Internal Transport & Parsing Helpers
 
-    private func sendRequest(
+    private func sendRequestWithCookies(
         urlString: String,
         method: String = "GET",
         headers: [String: String] = [:],
         body: Data? = nil
-    ) async throws -> (Data, HTTPURLResponse?) {
+    ) async throws -> (Data, HTTPURLResponse?, [String: String]) {
         guard let url = URL(string: urlString) else {
             throw MarcoError.invalidFormat("无效的网盘接口地址")
         }
@@ -1264,8 +1686,8 @@ public final class NetdiskService: @unchecked Sendable {
         req.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
-        let (data, resp) = try await session.marcoData(for: req)
-        return (data, resp as? HTTPURLResponse)
+        let result = try await performRequestWithCapturedCookies(req)
+        return (result.data, result.response, result.capturedCookies)
     }
 
     private func parseJsonObject(_ data: Data) throws -> [String: Any] {
@@ -1290,7 +1712,7 @@ public final class NetdiskService: @unchecked Sendable {
         return obj
     }
 
-    private func extractSetCookies(from response: HTTPURLResponse?, for fallbackUrl: URL) -> [String: String] {
+    public static func extractSetCookies(from response: HTTPURLResponse?, for fallbackUrl: URL) -> [String: String] {
         guard let response = response else { return [:] }
         var out: [String: String] = [:]
         var stringHeaders: [String: String] = [:]
@@ -1324,15 +1746,20 @@ public final class NetdiskService: @unchecked Sendable {
         return out
     }
 
-    private func formatCookieHeader(_ cookies: [String: String]) -> String {
+    public static func formatCookieHeader(_ cookies: [String: String]) -> String {
+        let filtered = cookies.filter { !$0.key.hasPrefix("__marco_") && !$0.value.isEmpty }
         let priorityOrder = ["__pus", "__puus", "BDUSS", "BDUSS_BFESS", "STOKEN", "PTOKEN", "UID", "CID", "SEID", "KID"]
         var orderedKeys: [String] = []
-        for p in priorityOrder where cookies[p] != nil { orderedKeys.append(p) }
-        for k in cookies.keys.sorted() where !orderedKeys.contains(k) { orderedKeys.append(k) }
+        for p in priorityOrder where filtered[p] != nil { orderedKeys.append(p) }
+        for k in filtered.keys.sorted() where !orderedKeys.contains(k) { orderedKeys.append(k) }
         return orderedKeys.compactMap { k in
-            guard let v = cookies[k], !v.isEmpty else { return nil }
+            guard let v = filtered[k], !v.isEmpty else { return nil }
             return "\(k)=\(v)"
         }.joined(separator: "; ")
+    }
+
+    private func formatCookieHeader(_ cookies: [String: String]) -> String {
+        Self.formatCookieHeader(cookies)
     }
 
     private func queryEncode(_ s: String) -> String {

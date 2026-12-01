@@ -1855,7 +1855,7 @@ public final class HomeViewController: UIViewController,
         // Hide duplicate Brand Logo when iPad landscape sidebar is tiled beside Home (unless privacy unlocked!)
         brandHeaderView.isHidden = isSidebarTiledBeside && !store.isPrivacySpaceUnlocked
         brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact || traitCollection.verticalSizeClass == .compact)
-        brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 360)
+        brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 340)
         brandHeaderView.refreshState()
     }
 
@@ -2976,9 +2976,10 @@ public final class HomeViewController: UIViewController,
                 }
             case .curatedMoodCapsules:
                 header.configure(title: "心情胶囊", subtitle: "按当下观影灵感探索片单", actionTitle: "查看全部") { [weak self, weak header] in
-                    self?.openCuratedWall(
+                    self?.openStudioRibbonHelix(
                         presetId: "disney",
-                        title: "心情胶囊",
+                        title: "制片厂画廊",
+                        subtitle: "迪士尼 · 漫威 · DC",
                         sourceViewProvider: { [weak header] in header }
                     )
                 }
@@ -4103,12 +4104,21 @@ public final class HomeViewController: UIViewController,
             )
         case .moodCapsule(let spec):
             let cell = collectionView.cellForItem(at: indexPath)
-            openCuratedWall(
-                presetId: spec.presetId,
-                title: spec.title,
-                subtitle: spec.subtitle,
-                sourceViewProvider: { [weak cell] in cell }
-            )
+            if ["disney", "marvel", "dc"].contains(spec.presetId) {
+                openStudioRibbonHelix(
+                    presetId: spec.presetId,
+                    title: spec.title,
+                    subtitle: spec.subtitle,
+                    sourceViewProvider: { [weak cell] in cell }
+                )
+            } else {
+                openCuratedWall(
+                    presetId: spec.presetId,
+                    title: spec.title,
+                    subtitle: spec.subtitle,
+                    sourceViewProvider: { [weak cell] in cell }
+                )
+            }
         case .mosaicCard(let spec):
             let cell = collectionView.cellForItem(at: indexPath)
             openCuratedWall(

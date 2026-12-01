@@ -19,7 +19,7 @@ private final class HelixDisplayLinkProxy: NSObject {
     }
 }
 
-// MARK: - Passthrough Chrome Container (Never Steals 3D Stage or Poker Deck Touches)
+// MARK: - Passthrough Chrome Container (Never Steals 3D Stage or Lens Dial Touches)
 
 private final class HelixPassthroughView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -28,217 +28,66 @@ private final class HelixPassthroughView: UIView {
     }
 }
 
-// MARK: - Top-Right 3D Circular Poker Deck Studio Switcher
+// MARK: - Top-Right Apple Camera Optical Studio Lens Dial Switcher
 
-/// Sleek native 3D circular poker deck switcher positioned in the top-right safe area:
-/// - Renders one miniature 3D poker card per studio tab arranged in a circular fan/arc ring (`m34 = -1 / 480`)
-/// - Single-finger tap brings a card to front (or cycles to next when tapping the front card)
-/// - Single-finger pan/flick rotates the circular fan smoothly and snaps magnetically
-/// - Two-finger pinch dynamically scales card size, ring radius, and fan angular spacing (`0.72...1.55`)
-public final class CircularPokerDeckSwitcherView: UIView, UIGestureRecognizerDelegate {
+/// Sleek Apple Camera optical focal-length dial switcher positioned in the top-right safe area:
+/// - Height `38pt`, dark liquid frosted glass capsule (`MarcoGlassSurfaceView(style: .capsule, isInteractive: true)`)
+///   with obsidian dark veil and crisp specular hairline border
+/// - Subtle bottom optical dial micro-tick marks (`CAShapeLayer`) along the lower inner edge
+/// - Glowing fluid active indicator pill (`activeFluidPill`) tinted with the active studio's brand aura glow
+///   (Disney sapphire blue, Marvel crimson red, DC obsidian gold)
+/// - Supports both instant tap switching and single-finger horizontal continuous optical dial scrubbing with
+///   `UISelectionFeedbackGenerator` micro-tick detent haptics and magnetic snapping on release
+public final class StudioLensDialSwitcherView: UIView, UIGestureRecognizerDelegate {
     public struct StudioTab: Equatable {
         public let id: String
-        public let shortTitle: String
+        public let opticalTitle: String
         public let fullTitle: String
         public let accentColor: UIColor
-        public let suitSymbolName: String
 
         public init(
             id: String,
-            shortTitle: String,
+            opticalTitle: String,
             fullTitle: String,
-            accentColor: UIColor,
-            suitSymbolName: String
+            accentColor: UIColor
         ) {
             self.id = id
-            self.shortTitle = shortTitle
+            self.opticalTitle = opticalTitle
             self.fullTitle = fullTitle
             self.accentColor = accentColor
-            self.suitSymbolName = suitSymbolName
         }
     }
 
-    private final class PokerMiniCardView: UIView {
-        let tab: StudioTab
-
-        private let surfaceLayer = CAGradientLayer()
-        private let innerFrameLayer = CALayer()
-        private let topSuitView = UIImageView()
-        private let bottomSuitView = UIImageView()
-        private let titleLabel = UILabel()
-
-        init(tab: StudioTab) {
-            self.tab = tab
-            super.init(frame: CGRect(x: 0, y: 0, width: 48, height: 66))
-            setup()
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        private func setup() {
-            backgroundColor = .clear
-            isUserInteractionEnabled = false
-            layer.cornerCurve = .continuous
-            layer.shadowColor = UIColor.black.cgColor
-            layer.shadowOffset = CGSize(width: 0, height: 5)
-            layer.shadowRadius = 10
-            layer.shadowOpacity = 0.55
-
-            surfaceLayer.type = .axial
-            surfaceLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
-            surfaceLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
-            surfaceLayer.cornerCurve = .continuous
-            surfaceLayer.masksToBounds = true
-            surfaceLayer.allowsEdgeAntialiasing = true
-            layer.addSublayer(surfaceLayer)
-
-            innerFrameLayer.cornerCurve = .continuous
-            innerFrameLayer.borderWidth = 0.75
-            innerFrameLayer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-            surfaceLayer.addSublayer(innerFrameLayer)
-
-            let suitImage = MarcoSymbols.image(tab.suitSymbolName, pointSize: 10, weight: .bold)?
-                .withRenderingMode(.alwaysTemplate)
-
-            topSuitView.image = suitImage
-            topSuitView.tintColor = UIColor.white.withAlphaComponent(0.95)
-            topSuitView.contentMode = .scaleAspectFit
-            addSubview(topSuitView)
-
-            bottomSuitView.image = suitImage
-            bottomSuitView.tintColor = UIColor.white.withAlphaComponent(0.55)
-            bottomSuitView.contentMode = .scaleAspectFit
-            bottomSuitView.transform = CGAffineTransform(rotationAngle: .pi)
-            addSubview(bottomSuitView)
-
-            titleLabel.text = tab.shortTitle
-            titleLabel.textColor = .white
-            titleLabel.textAlignment = .center
-            titleLabel.numberOfLines = 1
-            titleLabel.adjustsFontSizeToFitWidth = true
-            titleLabel.minimumScaleFactor = 0.65
-            titleLabel.layer.shadowColor = UIColor.black.cgColor
-            titleLabel.layer.shadowOpacity = 0.65
-            titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
-            titleLabel.layer.shadowRadius = 3
-            addSubview(titleLabel)
-
-            applyVisualStyle(deckScale: 1.0, focusWeight: 0.0)
-        }
-
-        func applyVisualStyle(deckScale: CGFloat, focusWeight: CGFloat) {
-            let s = min(max(deckScale, 0.72), 1.55)
-            let clampedFocus = min(max(focusWeight, 0.0), 1.0)
-            let w = bounds.width
-            let h = bounds.height
-            let cornerR: CGFloat = 9.0 * s
-
-            var hue: CGFloat = 0.6
-            var sat: CGFloat = 0.7
-            var bri: CGFloat = 0.6
-            var alp: CGFloat = 1.0
-            let topColor: UIColor
-            let midColor: UIColor
-            let bottomColor: UIColor
-            if tab.accentColor.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alp) {
-                let topB: CGFloat = 0.24 + clampedFocus * 0.26
-                let midB: CGFloat = 0.14 + clampedFocus * 0.16
-                let botB: CGFloat = 0.08 + clampedFocus * 0.08
-                let clampedSat: CGFloat = min(max(sat * (0.72 + clampedFocus * 0.26), 0.32), 0.92)
-                topColor = UIColor(hue: hue, saturation: clampedSat, brightness: topB, alpha: 1.0)
-                midColor = UIColor(hue: hue, saturation: clampedSat * 0.92, brightness: midB, alpha: 1.0)
-                bottomColor = UIColor(hue: hue, saturation: clampedSat * 0.85, brightness: botB, alpha: 1.0)
-            } else {
-                topColor = UIColor(red: 0.22, green: 0.24, blue: 0.34, alpha: 1.0)
-                midColor = UIColor(red: 0.12, green: 0.14, blue: 0.20, alpha: 1.0)
-                bottomColor = UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 1.0)
-            }
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-
-            layer.cornerRadius = cornerR
-            surfaceLayer.frame = bounds
-            surfaceLayer.cornerRadius = cornerR
-            surfaceLayer.colors = [topColor.cgColor, midColor.cgColor, bottomColor.cgColor]
-
-            let borderW: CGFloat = clampedFocus > 0.6 ? 1.25 : 0.75
-            let borderAlpha: CGFloat = 0.24 + clampedFocus * 0.56
-            surfaceLayer.borderWidth = borderW
-            surfaceLayer.borderColor = (clampedFocus > 0.6
-                ? UIColor(red: 1.0, green: 0.93, blue: 0.78, alpha: borderAlpha)
-                : UIColor.white.withAlphaComponent(borderAlpha)
-            ).cgColor
-
-            let inset: CGFloat = max(3.0 * s, 2.5)
-            innerFrameLayer.frame = bounds.insetBy(dx: inset, dy: inset)
-            innerFrameLayer.cornerRadius = max(cornerR - inset * 0.6, 4.0)
-            innerFrameLayer.borderColor = UIColor.white.withAlphaComponent(0.10 + clampedFocus * 0.16).cgColor
-
-            if clampedFocus > 0.65 {
-                layer.shadowColor = tab.accentColor.cgColor
-                layer.shadowOpacity = Float(0.45 + clampedFocus * 0.32)
-                layer.shadowRadius = 12.0 * s
-                layer.shadowOffset = CGSize(width: 0, height: 4.0 * s)
-            } else {
-                layer.shadowColor = UIColor.black.cgColor
-                layer.shadowOpacity = 0.50
-                layer.shadowRadius = 8.0 * s
-                layer.shadowOffset = CGSize(width: 0, height: 4.0 * s)
-            }
-
-            CATransaction.commit()
-
-            let pipSize: CGFloat = max(9.0 * s, 7.5)
-            let pipPad: CGFloat = max(5.0 * s, 4.0)
-            topSuitView.frame = CGRect(x: pipPad, y: pipPad, width: pipSize, height: pipSize)
-            bottomSuitView.frame = CGRect(
-                x: w - pipPad - pipSize,
-                y: h - pipPad - pipSize,
-                width: pipSize,
-                height: pipSize
-            )
-
-            let fontSize: CGFloat = min(max(11.5 * s, 9.0), 18.0)
-            titleLabel.font = UIFont.systemFont(ofSize: fontSize, weight: clampedFocus > 0.6 ? .heavy : .bold)
-            titleLabel.alpha = 0.76 + clampedFocus * 0.24
-            let labelPad: CGFloat = 4.0 * s
-            let labelH: CGFloat = max(16.0 * s, 14.0)
-            titleLabel.frame = CGRect(
-                x: labelPad,
-                y: (h - labelH) * 0.5 + 1.0,
-                width: max(w - labelPad * 2.0, 12.0),
-                height: labelH
-            )
-        }
-    }
-
-    public static let minDeckScale: CGFloat = 0.72
-    public static let maxDeckScale: CGFloat = 1.55
-    private static let perspectiveDistance: CGFloat = 480.0
+    public static let preferredHeight: CGFloat = 38.0
 
     public private(set) var tabs: [StudioTab] = []
     public private(set) var selectedIndex: Int = 0
-    public private(set) var deckScale: CGFloat = 1.0
+    public var selectedStudioId: String? {
+        guard selectedIndex >= 0 && selectedIndex < tabs.count else { return nil }
+        return tabs[selectedIndex].id
+    }
 
     public var onSelectStudio: ((String) -> Void)?
-    public var onPreferredSizeChanged: ((CGSize) -> Void)?
 
-    private let stageView = UIView()
-    private var cardViews: [PokerMiniCardView] = []
-    private var projectedCenters: [CGPoint] = []
-    private var projectedSizes: [CGSize] = []
+    private let glassCapsule = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+    private let obsidianVeilView = UIView()
+    private let specularBorderLayer = CAShapeLayer()
+    private let tickMarksLayer = CAShapeLayer()
 
-    private var ringOffset: CGFloat = 0.0
-    private var pinchStartScale: CGFloat = 1.0
-    private var lastDetentBucket: Int = 1 // 0 = min, 1 = mid, 2 = default(1.0), 3 = max
+    private let activeFluidPill = UIView()
+    private let activePillGradient = CAGradientLayer()
+    private let activePillRimLayer = CALayer()
 
+    private var labelViews: [UILabel] = []
+    private var separatorDots: [UIView] = []
+
+    private var scrubProgress: CGFloat = 0.0
+    private var lastDetentIndex: Int = 0
+    private var isScrubbing: Bool = false
+
+    private let selectionFeedback = UISelectionFeedbackGenerator()
     private var tapGesture: UITapGestureRecognizer!
     private var panGesture: UIPanGestureRecognizer!
-    private var pinchGesture: UIPinchGestureRecognizer!
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -251,26 +100,60 @@ public final class CircularPokerDeckSwitcherView: UIView, UIGestureRecognizerDel
     }
 
     private func setup() {
+        overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
         isAccessibilityElement = false
-        accessibilityIdentifier = "marco.studio_helix.poker_deck"
+        accessibilityIdentifier = "marco.studio.lens_dial_switcher"
 
-        stageView.translatesAutoresizingMaskIntoConstraints = false
-        stageView.backgroundColor = .clear
-        stageView.clipsToBounds = false
-        addSubview(stageView)
+        glassCapsule.translatesAutoresizingMaskIntoConstraints = false
+        glassCapsule.overrideUserInterfaceStyle = .dark
+        addSubview(glassCapsule)
 
-        var perspective = CATransform3DIdentity
-        perspective.m34 = -1.0 / Self.perspectiveDistance
-        stageView.layer.sublayerTransform = perspective
+        // Rich obsidian dark tint inside the liquid glass capsule for crisp optical dial legibility
+        obsidianVeilView.isUserInteractionEnabled = false
+        obsidianVeilView.backgroundColor = UIColor(red: 0.045, green: 0.052, blue: 0.078, alpha: 0.58)
+        glassCapsule.contentView.addSubview(obsidianVeilView)
+
+        // Subtle optical micro-tick marks along lower inner edge of the capsule
+        tickMarksLayer.fillColor = UIColor.clear.cgColor
+        tickMarksLayer.strokeColor = UIColor.white.withAlphaComponent(0.30).cgColor
+        tickMarksLayer.lineCap = .round
+        tickMarksLayer.lineWidth = 1.0
+        glassCapsule.contentView.layer.addSublayer(tickMarksLayer)
+
+        // Fluid studio-tinted active indicator pill with brand aura glow
+        activeFluidPill.isUserInteractionEnabled = false
+        activeFluidPill.layer.cornerCurve = .continuous
+        activeFluidPill.layer.shadowOffset = .zero
+        activeFluidPill.layer.shadowRadius = 11.0
+        activeFluidPill.layer.shadowOpacity = 0.78
+
+        activePillGradient.type = .axial
+        activePillGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        activePillGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+        activePillGradient.cornerCurve = .continuous
+        activePillGradient.masksToBounds = true
+        activeFluidPill.layer.addSublayer(activePillGradient)
+
+        activePillRimLayer.cornerCurve = .continuous
+        activePillRimLayer.borderWidth = 0.75
+        activePillRimLayer.borderColor = UIColor.white.withAlphaComponent(0.34).cgColor
+        activeFluidPill.layer.addSublayer(activePillRimLayer)
+
+        glassCapsule.contentView.addSubview(activeFluidPill)
+
+        // Crisp 1px optical specular hairline border around outer capsule rim
+        specularBorderLayer.fillColor = UIColor.clear.cgColor
+        specularBorderLayer.strokeColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        layer.addSublayer(specularBorderLayer)
 
         NSLayoutConstraint.activate([
-            stageView.topAnchor.constraint(equalTo: topAnchor),
-            stageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glassCapsule.topAnchor.constraint(equalTo: topAnchor),
+            glassCapsule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassCapsule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassCapsule.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
         tapGesture = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
@@ -281,173 +164,251 @@ public final class CircularPokerDeckSwitcherView: UIView, UIGestureRecognizerDel
         panGesture.maximumNumberOfTouches = 1
         panGesture.delegate = self
         addGestureRecognizer(panGesture)
-
-        pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinchGesture.delegate = self
-        addGestureRecognizer(pinchGesture)
     }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        // Generous hit apron makes two-finger pinching comfortable even at compact scale
-        let expanded = bounds.insetBy(dx: -10, dy: -10)
-        return expanded.contains(point)
+        bounds.insetBy(dx: -8, dy: -8).contains(point)
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        var perspective = CATransform3DIdentity
-        perspective.m34 = -1.0 / Self.perspectiveDistance
-        stageView.layer.sublayerTransform = perspective
-        layoutCards(animated: false)
+        let b = bounds
+        guard b.width > 4, b.height > 4 else { return }
+
+        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
+        let onePx = 1.0 / scale
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        obsidianVeilView.frame = glassCapsule.contentView.bounds
+        let borderRect = b.insetBy(dx: onePx * 0.5, dy: onePx * 0.5)
+        specularBorderLayer.frame = b
+        specularBorderLayer.lineWidth = onePx
+        specularBorderLayer.path = UIBezierPath(
+            roundedRect: borderRect,
+            cornerRadius: borderRect.height * 0.5
+        ).cgPath
+        rebuildTickMarksPath(in: glassCapsule.contentView.bounds)
+        CATransaction.commit()
+
+        layoutSegmentsAndPill(animated: false)
     }
 
-    public func preferredContainerSize(forScale scale: CGFloat) -> CGSize {
-        let s = min(max(scale, Self.minDeckScale), Self.maxDeckScale)
-        let w = round(144.0 * s)
-        let h = round(92.0 * s)
-        return CGSize(width: w, height: h)
+    public func preferredWidth(forAvailableWidth availableWidth: CGFloat) -> CGFloat {
+        let count = max(tabs.count, 1)
+        let slotWidth: CGFloat = (count <= 3) ? 66.0 : 58.0
+        let ideal = CGFloat(count) * slotWidth + 16.0
+        let maxW = availableWidth > 120 ? min(availableWidth, 268.0) : 268.0
+        return min(max(ideal, 168.0), max(maxW, 168.0))
     }
 
     public func configure(tabs: [StudioTab], selectedId: String) {
         self.tabs = tabs
-        for view in cardViews {
+
+        for view in labelViews {
             view.removeFromSuperview()
         }
-        cardViews.removeAll()
-        projectedCenters = Array(repeating: .zero, count: tabs.count)
-        projectedSizes = Array(repeating: .zero, count: tabs.count)
+        labelViews.removeAll()
 
-        for tab in tabs {
-            let card = PokerMiniCardView(tab: tab)
-            stageView.addSubview(card)
-            cardViews.append(card)
+        for dot in separatorDots {
+            dot.removeFromSuperview()
+        }
+        separatorDots.removeAll()
+
+        for (idx, tab) in tabs.enumerated() {
+            let label = UILabel()
+            label.text = tab.opticalTitle
+            label.textAlignment = .center
+            label.numberOfLines = 1
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.72
+            label.isUserInteractionEnabled = false
+            label.accessibilityIdentifier = "marco.studio.lens_dial.\(tab.id)"
+            glassCapsule.contentView.addSubview(label)
+            labelViews.append(label)
+
+            if idx + 1 < tabs.count {
+                let dot = UIView()
+                dot.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+                dot.layer.cornerRadius = 1.25
+                dot.isUserInteractionEnabled = false
+                glassCapsule.contentView.addSubview(dot)
+                separatorDots.append(dot)
+            }
         }
 
         let matched = tabs.firstIndex(where: { $0.id == selectedId }) ?? 0
         selectedIndex = matched
-        ringOffset = CGFloat(matched)
-        onPreferredSizeChanged?(preferredContainerSize(forScale: deckScale))
-        layoutCards(animated: false)
+        lastDetentIndex = matched
+        scrubProgress = CGFloat(matched)
+
+        setNeedsLayout()
+        layoutSegmentsAndPill(animated: false)
     }
 
     public func selectStudio(id: String, animated: Bool) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         selectedIndex = idx
-        ringOffset = CGFloat(idx)
-        layoutCards(animated: animated)
+        lastDetentIndex = idx
+        scrubProgress = CGFloat(idx)
+        layoutSegmentsAndPill(animated: animated)
     }
 
-    public func applyPinchScale(_ scale: CGFloat, animated: Bool = false) {
-        let clamped = min(max(scale, Self.minDeckScale), Self.maxDeckScale)
-        deckScale = clamped
-        onPreferredSizeChanged?(preferredContainerSize(forScale: clamped))
-        layoutCards(animated: animated)
-    }
+    private func rebuildTickMarksPath(in rect: CGRect) {
+        let path = UIBezierPath()
+        let count = max(tabs.count, 1)
+        let insetX: CGFloat = 14.0
+        let usableW = max(rect.width - insetX * 2.0, 20.0)
+        let tickCount = max(count * 6 + 1, 13)
+        let bottomY = rect.height - 2.2
 
-    private func normalizedRingDelta(index: Int, offset: CGFloat, count: Int) -> CGFloat {
-        let countF = CGFloat(max(count, 1))
-        var rel = CGFloat(index) - offset
-        let halfCount = countF * 0.5
-        while rel > halfCount {
-            rel -= countF
+        for i in 0..<tickCount {
+            let frac = CGFloat(i) / CGFloat(max(tickCount - 1, 1))
+            let x = insetX + frac * usableW
+            let isMajor = (i % 3 == 0)
+            let tickH: CGFloat = isMajor ? 4.2 : 2.4
+            path.move(to: CGPoint(x: x, y: bottomY))
+            path.addLine(to: CGPoint(x: x, y: bottomY - tickH))
         }
-        while rel < -halfCount {
-            rel += countF
-        }
-        return rel
+        tickMarksLayer.frame = rect
+        tickMarksLayer.path = path.cgPath
     }
 
-    private func wrappedIndex(_ rawIndex: Int) -> Int {
+    private func interpolatedAccentColor(for progress: CGFloat) -> UIColor {
+        guard !tabs.isEmpty else {
+            return UIColor(red: 0.114, green: 0.420, blue: 1.0, alpha: 1.0)
+        }
+        let maxIdx = tabs.count - 1
+        let clamped = min(max(progress, 0.0), CGFloat(maxIdx))
+        let low = Int(floor(clamped))
+        let high = min(Int(ceil(clamped)), maxIdx)
+        let frac = clamped - CGFloat(low)
+        return AmbientGlowView.interpolateColor(
+            from: tabs[low].accentColor,
+            to: tabs[high].accentColor,
+            progress: frac
+        )
+    }
+
+    private func slotRect(at index: CGFloat, in containerBounds: CGRect) -> CGRect {
+        let count = max(tabs.count, 1)
+        let insetX: CGFloat = 5.0
+        let usableW = max(containerBounds.width - insetX * 2.0, 24.0)
+        let slotW = usableW / CGFloat(count)
+        let pillH = max(containerBounds.height - 11.0, 22.0)
+        let pillY: CGFloat = 3.5
+        let clampedIdx = min(max(index, 0.0), CGFloat(max(count - 1, 0)))
+        let x = insetX + clampedIdx * slotW
+        return CGRect(x: x, y: pillY, width: slotW, height: pillH)
+    }
+
+    private func layoutSegmentsAndPill(animated: Bool) {
+        let contentBounds = glassCapsule.contentView.bounds
+        guard contentBounds.width > 8, contentBounds.height > 8, !tabs.isEmpty else { return }
+
         let count = tabs.count
-        guard count > 0 else { return 0 }
-        let mod = rawIndex % count
-        return mod >= 0 ? mod : mod + count
-    }
+        let insetX: CGFloat = 5.0
+        let usableW = max(contentBounds.width - insetX * 2.0, 24.0)
+        let slotW = usableW / CGFloat(count)
+        let pillRect = slotRect(at: scrubProgress, in: contentBounds)
+        let activeAccent = interpolatedAccentColor(for: scrubProgress)
 
-    private func layoutCards(animated: Bool) {
-        let count = cardViews.count
-        guard count > 0 else { return }
-
-        let s = deckScale
-        let cardW: CGFloat = round(48.0 * s)
-        let cardH: CGFloat = round(66.0 * s)
-        let ringRadiusX: CGFloat = 34.0 * s
-        let ringRadiusY: CGFloat = 13.0 * s
-        let scaleRangeFactor: CGFloat = (s - Self.minDeckScale) / (Self.maxDeckScale - Self.minDeckScale)
-        let angularStep: CGFloat = 0.42 + 0.24 * scaleRangeFactor
-
-        let stageW = max(bounds.width, preferredContainerSize(forScale: s).width)
-        let stageH = max(bounds.height, preferredContainerSize(forScale: s).height)
-        // Anchor circular fan center slightly right-of-center so cards fan cleanly inward without clipping trailing edge
-        let pivotX: CGFloat = stageW * 0.54
-        let pivotY: CGFloat = stageH * 0.50
-
-        let applyBlock: () -> Void = { [weak self] in
+        let applyUpdates: () -> Void = { [weak self] in
             guard let self = self else { return }
-            for (idx, card) in self.cardViews.enumerated() {
-                let rel = self.normalizedRingDelta(index: idx, offset: self.ringOffset, count: count)
-                let absRel = abs(rel)
-                let theta = rel * angularStep
-                let focusWeight: CGFloat = exp(-(rel * rel) / 0.26)
 
-                let offsetX: CGFloat = sin(theta) * ringRadiusX
-                let arcY: CGFloat = (1.0 - cos(theta)) * ringRadiusY
-                let liftY: CGFloat = focusWeight * (3.0 * s)
-                let offsetY: CGFloat = arcY - liftY
-                let liftZ: CGFloat = focusWeight * (28.0 * s)
-                let recedeZ: CGFloat = absRel * (13.0 * s)
-                let posZ: CGFloat = liftZ - recedeZ
-                let rotY: CGFloat = -sin(theta) * 0.42
-                let rotX: CGFloat = absRel * 0.08
-                let rotZ: CGFloat = theta * 0.62
-                let cardScale: CGFloat = 0.85 + focusWeight * 0.21
+            let pillCorner = pillRect.height * 0.5
+            self.activeFluidPill.frame = pillRect
+            self.activeFluidPill.layer.cornerRadius = pillCorner
+            self.activeFluidPill.layer.shadowColor = activeAccent.cgColor
+            self.activeFluidPill.layer.shadowRadius = self.isScrubbing ? 13.0 : 11.0
+            self.activeFluidPill.layer.shadowOpacity = self.isScrubbing ? 0.92 : 0.78
+            self.activeFluidPill.layer.shadowPath = UIBezierPath(
+                roundedRect: self.activeFluidPill.bounds,
+                cornerRadius: pillCorner
+            ).cgPath
 
-                card.bounds = CGRect(x: 0, y: 0, width: cardW, height: cardH)
-                card.center = CGPoint(x: pivotX, y: pivotY)
-                card.applyVisualStyle(deckScale: s, focusWeight: focusWeight)
+            let outerBounds = self.bounds
+            if outerBounds.width > 4, outerBounds.height > 4 {
+                self.layer.shadowColor = activeAccent.cgColor
+                self.layer.shadowOffset = .zero
+                self.layer.shadowRadius = self.isScrubbing ? 12.0 : 8.5
+                self.layer.shadowOpacity = self.isScrubbing ? 0.36 : 0.22
+                self.layer.shadowPath = UIBezierPath(
+                    roundedRect: outerBounds,
+                    cornerRadius: outerBounds.height * 0.5
+                ).cgPath
+            }
 
-                var t = CATransform3DIdentity
-                t = CATransform3DTranslate(t, offsetX, offsetY, posZ)
-                t = CATransform3DRotate(t, rotY, 0, 1, 0)
-                t = CATransform3DRotate(t, rotX, 1, 0, 0)
-                t = CATransform3DRotate(t, rotZ, 0, 0, 1)
-                t = CATransform3DScale(t, cardScale, cardScale, 1.0)
-                card.layer.transform = t
-                card.layer.zPosition = posZ + 60.0
-                let rawAlpha: CGFloat = 0.72 + focusWeight * 0.28
-                card.alpha = max(0.58, min(1.0, rawAlpha))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.activePillGradient.frame = self.activeFluidPill.bounds
+            self.activePillGradient.cornerRadius = pillCorner
+            self.activePillGradient.colors = [
+                activeAccent.withAlphaComponent(self.isScrubbing ? 0.84 : 0.76).cgColor,
+                activeAccent.withAlphaComponent(self.isScrubbing ? 0.54 : 0.46).cgColor,
+            ]
+            self.activePillRimLayer.frame = self.activeFluidPill.bounds
+            self.activePillRimLayer.cornerRadius = pillCorner
+            self.activePillRimLayer.borderColor = activeAccent
+                .resolvedColor(with: self.traitCollection)
+                .withAlphaComponent(self.isScrubbing ? 0.78 : 0.68)
+                .cgColor
+            CATransaction.commit()
 
-                let perspDenom: CGFloat = max(Self.perspectiveDistance - posZ, 120.0)
-                let persp: CGFloat = Self.perspectiveDistance / perspDenom
-                let projX: CGFloat = pivotX + offsetX * persp
-                let projY: CGFloat = pivotY + offsetY * persp
-                let projW: CGFloat = cardW * cardScale * persp
-                let projH: CGFloat = cardH * cardScale * persp
-                if idx < self.projectedCenters.count {
-                    self.projectedCenters[idx] = CGPoint(x: projX, y: projY)
-                    self.projectedSizes[idx] = CGSize(width: projW, height: projH)
-                }
+            for (idx, label) in self.labelViews.enumerated() {
+                let frame = CGRect(
+                    x: insetX + CGFloat(idx) * slotW + 2.0,
+                    y: pillRect.minY,
+                    width: max(slotW - 4.0, 12.0),
+                    height: pillRect.height
+                )
+                label.frame = frame
+
+                let dist = abs(CGFloat(idx) - self.scrubProgress)
+                let focusWeight = max(0.0, 1.0 - min(dist, 1.0))
+                let fontSize: CGFloat = (count <= 3) ? 11.0 : 10.0
+                let weight: UIFont.Weight = focusWeight > 0.55 ? .heavy : .semibold
+                let alpha: CGFloat = 0.54 + focusWeight * 0.46
+                let attr = NSAttributedString(
+                    string: self.tabs[idx].opticalTitle,
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: fontSize, weight: weight),
+                        .foregroundColor: UIColor.white.withAlphaComponent(alpha),
+                        .kern: 0.75,
+                    ]
+                )
+                label.attributedText = attr
+            }
+
+            for (dotIdx, dot) in self.separatorDots.enumerated() {
+                let boundaryX = insetX + CGFloat(dotIdx + 1) * slotW
+                dot.frame = CGRect(
+                    x: boundaryX - 1.25,
+                    y: pillRect.midY - 1.25,
+                    width: 2.5,
+                    height: 2.5
+                )
+                let pillCenterX = pillRect.midX
+                let nearPill = abs(pillCenterX - boundaryX) < (slotW * 0.62)
+                dot.alpha = nearPill ? 0.0 : 0.34
             }
         }
 
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: 0.42,
+                withDuration: 0.38,
                 delay: 0,
                 usingSpringWithDamping: 0.76,
-                initialSpringVelocity: 0.45,
+                initialSpringVelocity: 0.52,
                 options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: applyBlock
+                animations: applyUpdates
             )
         } else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            applyBlock()
-            CATransaction.commit()
+            applyUpdates()
         }
     }
 
-    // MARK: - Poker Deck Gestures (Tap + Single-Finger Pan + Two-Finger Pinch)
+    // MARK: - Gestures (Tap + Single-Finger Horizontal Optical Dial Scrub)
 
     public func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
@@ -456,114 +417,84 @@ public final class CircularPokerDeckSwitcherView: UIView, UIGestureRecognizerDel
         false
     }
 
+    private func continuousIndex(forPointX x: CGFloat) -> CGFloat {
+        let count = tabs.count
+        guard count > 1 else { return 0.0 }
+        let insetX: CGFloat = 5.0
+        let usableW = max(glassCapsule.contentView.bounds.width - insetX * 2.0, 24.0)
+        let slotW = usableW / CGFloat(count)
+        let raw = ((x - insetX) / slotW) - 0.5
+        return min(max(raw, 0.0), CGFloat(count - 1))
+    }
+
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         guard !tabs.isEmpty else { return }
-        let pt = gesture.location(in: stageView)
+        let pt = gesture.location(in: glassCapsule.contentView)
+        let count = tabs.count
+        let insetX: CGFloat = 5.0
+        let usableW = max(glassCapsule.contentView.bounds.width - insetX * 2.0, 24.0)
+        let slotW = usableW / CGFloat(count)
+        let rawIdx = Int(floor((pt.x - insetX) / slotW))
+        let targetIdx = min(max(rawIdx, 0), count - 1)
 
-        var hitIndex: Int?
-        var highestZ: CGFloat = -CGFloat.greatestFiniteMagnitude
-        for idx in 0..<cardViews.count {
-            let center = projectedCenters[idx]
-            let size = projectedSizes[idx]
-            let halfW = max(size.width * 0.56, 22.0)
-            let halfH = max(size.height * 0.56, 28.0)
-            if abs(pt.x - center.x) <= halfW && abs(pt.y - center.y) <= halfH {
-                let z = cardViews[idx].layer.zPosition
-                if z > highestZ {
-                    highestZ = z
-                    hitIndex = idx
-                }
-            }
-        }
-
-        let targetIdx: Int
-        if let tapped = hitIndex, tapped != selectedIndex {
-            targetIdx = tapped
-        } else {
-            targetIdx = wrappedIndex(selectedIndex + 1)
-        }
+        selectionFeedback.prepare()
+        selectionFeedback.selectionChanged()
 
         selectedIndex = targetIdx
-        ringOffset = CGFloat(targetIdx)
-        MarcoHaptics.selection()
-        layoutCards(animated: true)
+        lastDetentIndex = targetIdx
+        scrubProgress = CGFloat(targetIdx)
+        layoutSegmentsAndPill(animated: true)
         onSelectStudio?(tabs[targetIdx].id)
     }
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard tabs.count > 1 else { return }
-        let dragUnit: CGFloat = max(42.0 * deckScale, 28.0)
+        let maxIdx = CGFloat(tabs.count - 1)
 
-        switch gesture.state {
-        case .changed:
-            let translation = gesture.translation(in: stageView)
-            gesture.setTranslation(.zero, in: stageView)
-            let combined = translation.x + translation.y * 0.25
-            ringOffset -= combined / dragUnit
-            let nearest = wrappedIndex(Int(round(ringOffset)))
-            if nearest != selectedIndex {
-                selectedIndex = nearest
-                MarcoHaptics.selection()
-            }
-            layoutCards(animated: false)
-
-        case .ended, .cancelled, .failed:
-            let velocityX = gesture.velocity(in: stageView).x
-            var targetRaw = Int(round(ringOffset))
-            if velocityX < -260.0 {
-                targetRaw += 1
-            } else if velocityX > 260.0 {
-                targetRaw -= 1
-            }
-            let snapped = wrappedIndex(targetRaw)
-            let changed = snapped != selectedIndex
-            selectedIndex = snapped
-            ringOffset = CGFloat(snapped)
-            if changed {
-                MarcoHaptics.selection()
-            }
-            layoutCards(animated: true)
-            onSelectStudio?(tabs[snapped].id)
-
-        default:
-            break
-        }
-    }
-
-    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
         case .began:
-            pinchStartScale = deckScale
+            isScrubbing = true
+            selectionFeedback.prepare()
+            let pt = gesture.location(in: glassCapsule.contentView)
+            scrubProgress = continuousIndex(forPointX: pt.x)
+            let nearest = min(max(Int(round(scrubProgress)), 0), tabs.count - 1)
+            if nearest != lastDetentIndex {
+                lastDetentIndex = nearest
+                selectedIndex = nearest
+                selectionFeedback.selectionChanged()
+            }
+            layoutSegmentsAndPill(animated: false)
 
         case .changed:
-            let raw = pinchStartScale * gesture.scale
-            let clamped = min(max(raw, Self.minDeckScale), Self.maxDeckScale)
-            deckScale = clamped
-
-            let nextBucket: Int
-            if clamped <= Self.minDeckScale + 0.015 {
-                nextBucket = 0
-            } else if clamped >= Self.maxDeckScale - 0.015 {
-                nextBucket = 3
-            } else if abs(clamped - 1.0) <= 0.04 {
-                nextBucket = 2
-            } else {
-                nextBucket = 1
+            let pt = gesture.location(in: glassCapsule.contentView)
+            scrubProgress = continuousIndex(forPointX: pt.x)
+            let nearest = min(max(Int(round(scrubProgress)), 0), tabs.count - 1)
+            if nearest != lastDetentIndex {
+                lastDetentIndex = nearest
+                selectedIndex = nearest
+                selectionFeedback.selectionChanged()
+                selectionFeedback.prepare()
             }
-            if nextBucket != lastDetentBucket && (nextBucket == 0 || nextBucket == 2 || nextBucket == 3) {
-                MarcoHaptics.light()
-            }
-            lastDetentBucket = nextBucket
-
-            onPreferredSizeChanged?(preferredContainerSize(forScale: clamped))
-            layoutCards(animated: false)
+            layoutSegmentsAndPill(animated: false)
 
         case .ended, .cancelled, .failed:
-            if abs(deckScale - 1.0) < 0.06 {
-                deckScale = 1.0
-                onPreferredSizeChanged?(preferredContainerSize(forScale: 1.0))
-                layoutCards(animated: true)
+            isScrubbing = false
+            let velX = gesture.velocity(in: glassCapsule.contentView).x
+            var target = Int(round(scrubProgress))
+            if velX > 280.0 {
+                target += 1
+            } else if velX < -280.0 {
+                target -= 1
             }
+            let snapped = min(max(target, 0), Int(maxIdx))
+            if snapped != lastDetentIndex {
+                selectionFeedback.selectionChanged()
+            }
+            selectedIndex = snapped
+            lastDetentIndex = snapped
+            scrubProgress = CGFloat(snapped)
+            layoutSegmentsAndPill(animated: true)
+            onSelectStudio?(tabs[snapped].id)
 
         default:
             break
@@ -781,7 +712,7 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
 
     /// Applies face darkening when a lower passing card glides behind the bottom focus title corridor.
     func setTitleZoneDimming(_ dimming: Float) {
-        titleZoneScrimLayer.opacity = min(max(dimming, 0.0), 0.78)
+        titleZoneScrimLayer.opacity = min(max(dimming, 0.0), 0.80)
     }
 
     /// Applies opacity directly to visible child planes because `CATransformLayer` ignores its own `opacity`.
@@ -793,14 +724,15 @@ private final class StudioPosterSlab3DLayer: CATransformLayer {
     }
 }
 
-// MARK: - Studio Ribbon Helix V4 3D Showcase View Controller
+// MARK: - Studio Ribbon Helix V6 3D Showcase View Controller
 
-/// Immersive dark-cinema vertical 3D Ribbon-Helix showcase for studio filmographies (Marvel / Disney / DC / Critics):
+/// Immersive dark-cinema vertical 3D Ribbon-Helix showcase for studio filmographies (Disney / Marvel / DC):
 /// - True `CATransformLayer` perspective stage (`m34 = -1 / 820`) with continuous-corner metallic-backplate slabs
 /// - Strict Center-Card Invariant (`rel == 0` -> `helixX = 0`, `helixY = 0`, `rotateX/Y/Z = 0°`, `posZ = +68pt`)
 /// - Top-to-bottom vertical 3D spiral driven by `focusBell = exp(-(rel * rel) / 0.52)`
 /// - Continuous two-finger pinch (`zoomLevel` in `0.0...1.0`) modulating curvature, vertical spacing & `0.82x...1.16x` scale
 /// - Single-finger vertical/diagonal pan with 120Hz `CADisplayLink` inertia, magnetic snap & live radial color blending
+/// - Top-right Apple Camera optical `StudioLensDialSwitcherView` with continuous scrub detents and studio aura glow
 public final class StudioRibbonHelixViewController: UIViewController, UIGestureRecognizerDelegate {
     private static let cinemaCanvasColor = UIColor(red: 0.035, green: 0.04, blue: 0.055, alpha: 1.0)
     private static let perspectiveDistance: CGFloat = 820.0
@@ -808,9 +740,8 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private struct StudioPresetTab {
         let id: String
         let title: String
-        let shortTitle: String
+        let opticalTitle: String
         let accentHex: UInt32
-        let suitSymbolName: String
     }
 
     private struct HelixCardPose {
@@ -834,10 +765,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     }
 
     private static let defaultStudioTabs: [StudioPresetTab] = [
-        StudioPresetTab(id: "marvel", title: "漫威宇宙", shortTitle: "漫威", accentHex: 0xE62429, suitSymbolName: "suit.spade.fill"),
-        StudioPresetTab(id: "disney", title: "迪士尼动画", shortTitle: "迪士尼", accentHex: 0x1D6BFF, suitSymbolName: "suit.heart.fill"),
-        StudioPresetTab(id: "dc", title: "DC 电影宇宙", shortTitle: "DC", accentHex: 0x0476F2, suitSymbolName: "suit.diamond.fill"),
-        StudioPresetTab(id: "douban_top", title: "口碑严选", shortTitle: "严选", accentHex: 0x00B51D, suitSymbolName: "suit.club.fill"),
+        StudioPresetTab(id: "disney", title: "迪士尼 · 皮克斯", opticalTitle: "DISNEY", accentHex: 0x1D6BFF),
+        StudioPresetTab(id: "marvel", title: "漫威宇宙", opticalTitle: "MARVEL", accentHex: 0xE62429),
+        StudioPresetTab(id: "dc", title: "DC 电影宇宙", opticalTitle: "DC", accentHex: 0xE8B93C),
     ]
 
     // MARK: - Configuration & State
@@ -880,7 +810,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var displayLink: CADisplayLink?
     private var lastFrameTimestamp: CFTimeInterval = 0
 
-    // MARK: - Floating Chrome, Poker Deck Switcher & Bottom Focus HUD
+    // MARK: - Floating Chrome, Optical Studio Lens Dial & Bottom Focus HUD
 
     private let topFeatherView = UIView()
     private let topFeatherLayer = CAGradientLayer()
@@ -888,9 +818,8 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private let backGlassButton = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let backIconView = UIImageView()
 
-    private let pokerDeckSwitcher = CircularPokerDeckSwitcherView()
-    private var pokerDeckWidthConstraint: NSLayoutConstraint?
-    private var pokerDeckHeightConstraint: NSLayoutConstraint?
+    private let lensDialSwitcher = StudioLensDialSwitcherView()
+    private var lensDialWidthConstraint: NSLayoutConstraint?
 
     private let focusTitleFeatherView = UIView()
     private let focusTitleFeatherLayer = CAGradientLayer()
@@ -901,7 +830,8 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     }()
     private let focusTitleLabel: UILabel = {
         let label = UILabel()
-        label.font = UIFont.systemFont(ofSize: 28, weight: .bold)
+        label.font = UIFont.systemFont(ofSize: 32, weight: .heavy)
+        label.layer.zPosition = 260
         return label
     }()
     private let focusMetaLabel = UILabel()
@@ -916,7 +846,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var singleTapGesture: UITapGestureRecognizer!
     private var doubleTapGesture: UITapGestureRecognizer!
 
-    // MARK: - QA Accessors (Existing V4 + Requirement 5)
+    // MARK: - QA Accessors (V4 + V6 Studio Lens Dial)
 
     public var currentZoomLevel: CGFloat { zoomLevel }
 
@@ -954,20 +884,34 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusInfoContainer.layer.zPosition
     }
 
-    public var pokerDeckSwitcherViewForTesting: UIView {
-        pokerDeckSwitcher
+    public var lensDialSwitcherViewForTesting: StudioLensDialSwitcherView {
+        lensDialSwitcher
     }
 
-    public var pokerDeckScaleForTesting: CGFloat {
-        pokerDeckSwitcher.deckScale
-    }
-
-    public func applyPokerDeckPinchScaleForTesting(_ scale: CGFloat) {
-        pokerDeckSwitcher.applyPinchScale(scale, animated: false)
-        updatePokerDeckSizeConstraints(preferred: pokerDeckSwitcher.preferredContainerSize(forScale: pokerDeckSwitcher.deckScale))
+    public func selectStudioViaDialForTesting(_ presetId: String) {
+        let trimmed = presetId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !studioTabs.contains(where: { $0.id == trimmed }) {
+            let matchedSpec = CuratedDiscoveryService.modules.first(where: { $0.id == trimmed })
+            let tabTitle = matchedSpec?.title ?? trimmed.uppercased()
+            let optical = String(tabTitle.prefix(6)).uppercased()
+            studioTabs.append(
+                StudioPresetTab(
+                    id: trimmed,
+                    title: tabTitle,
+                    opticalTitle: optical,
+                    accentHex: matchedSpec?.accentHex ?? 0x0A84FF
+                )
+            )
+            configureLensDialTabs()
+        }
+        lensDialSwitcher.selectStudio(id: trimmed, animated: false)
         if isViewLoaded {
+            loadStudioPreset(trimmed, animated: false, preserveFocus: false)
             view.setNeedsLayout()
             view.layoutIfNeeded()
+        } else {
+            activePresetId = trimmed
         }
     }
 
@@ -998,7 +942,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     ) {
         self.store = store
         let trimmed = initialPresetId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.activePresetId = trimmed.isEmpty ? "marvel" : trimmed
+        self.activePresetId = trimmed.isEmpty ? "disney" : trimmed
         self.initialTitle = initialTitle
         self.initialSubtitle = initialSubtitle
         self.initialVideos = initialVideos
@@ -1008,7 +952,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     public required init?(coder: NSCoder) {
         self.store = .shared
-        self.activePresetId = "marvel"
+        self.activePresetId = "disney"
         self.initialTitle = nil
         self.initialSubtitle = nil
         self.initialVideos = []
@@ -1030,17 +974,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             let tabTitle = (initialTitle?.isEmpty == false ? initialTitle! : nil)
                 ?? matchedSpec?.title
                 ?? "影业精选"
-            let shortName = String(tabTitle.prefix(3))
+            let rawOptical = matchedSpec?.badgeText.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let opticalTitle = (!rawOptical.isEmpty ? rawOptical : String(tabTitle.prefix(4))).uppercased()
             let hex = matchedSpec?.accentHex ?? 0x0A84FF
-            tabs.insert(
+            tabs.append(
                 StudioPresetTab(
                     id: activePresetId,
                     title: tabTitle,
-                    shortTitle: shortName,
-                    accentHex: hex,
-                    suitSymbolName: "star.fill"
-                ),
-                at: 0
+                    opticalTitle: opticalTitle,
+                    accentHex: hex
+                )
             )
         }
         studioTabs = tabs
@@ -1080,9 +1023,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateFeatherFrames()
-        updatePokerDeckSizeConstraints(
-            preferred: pokerDeckSwitcher.preferredContainerSize(forScale: pokerDeckSwitcher.deckScale)
-        )
+        updateLensDialWidthConstraint()
         updateStagePerspectiveAndCardMetrics()
         layoutHelixSlabs()
     }
@@ -1091,6 +1032,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateFocusTitleTypography()
+            updateLensDialWidthConstraint()
             updateStagePerspectiveAndCardMetrics()
             layoutHelixSlabs()
         }
@@ -1142,24 +1084,26 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         topFeatherView.layer.addSublayer(topFeatherLayer)
         view.addSubview(topFeatherView)
 
-        // Layer 3: Soft borderless dark feathered backdrop behind bottom focus title corridor (zero border, zero box)
+        // Layer 3: Strengthened multi-stop borderless dark feathered backdrop behind bottom focus title corridor
         focusTitleFeatherView.translatesAutoresizingMaskIntoConstraints = false
         focusTitleFeatherView.backgroundColor = .clear
         focusTitleFeatherView.isUserInteractionEnabled = false
         focusTitleFeatherView.layer.zPosition = 240
         focusTitleFeatherLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         focusTitleFeatherLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        focusTitleFeatherLayer.locations = [0.0, 0.38, 0.74, 1.0]
+        focusTitleFeatherLayer.locations = [0.0, 0.22, 0.46, 0.72, 0.88, 1.0]
         focusTitleFeatherLayer.colors = [
             UIColor.black.withAlphaComponent(0.0).cgColor,
-            UIColor.black.withAlphaComponent(0.56).cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
+            UIColor.black.withAlphaComponent(0.60).cgColor,
             UIColor.black.withAlphaComponent(0.84).cgColor,
             UIColor.black.withAlphaComponent(0.94).cgColor,
+            UIColor.black.withAlphaComponent(0.98).cgColor,
         ]
         focusTitleFeatherView.layer.addSublayer(focusTitleFeatherLayer)
         view.addSubview(focusTitleFeatherView)
 
-        // Layer 4: Bottom Focus HUD (Large Unobstructed Title 28-30pt + Metadata + Quick Detail CTA, strictly above slabs)
+        // Layer 4: Bottom Focus HUD (Bold 32pt Heavy / 36pt Black Title + Metadata + Quick Detail CTA, strictly above slabs)
         focusInfoContainer.translatesAutoresizingMaskIntoConstraints = false
         focusInfoContainer.axis = .vertical
         focusInfoContainer.alignment = .center
@@ -1172,14 +1116,15 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusTitleLabel.textAlignment = .center
         focusTitleLabel.numberOfLines = 2
         focusTitleLabel.lineBreakMode = .byTruncatingTail
+        focusTitleLabel.layer.zPosition = 260
         focusTitleLabel.layer.shadowColor = UIColor.black.cgColor
-        focusTitleLabel.layer.shadowOpacity = 0.76
-        focusTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 3)
-        focusTitleLabel.layer.shadowRadius = 14
+        focusTitleLabel.layer.shadowOpacity = 0.88
+        focusTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 4)
+        focusTitleLabel.layer.shadowRadius = 16
         focusTitleLabel.accessibilityIdentifier = "marco.studio_helix.focus_title"
 
         focusMetaLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .medium, textStyle: .footnote)
-        focusMetaLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        focusMetaLabel.textColor = UIColor.white.withAlphaComponent(0.88)
         focusMetaLabel.textAlignment = .center
         focusMetaLabel.numberOfLines = 1
 
@@ -1214,34 +1159,21 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         backIconView.isUserInteractionEnabled = false
         backGlassButton.contentView.addSubview(backIconView)
 
-        // Layer 6: Top-Right 3D Circular Poker Deck Studio Switcher (Highest Z-Order)
-        pokerDeckSwitcher.translatesAutoresizingMaskIntoConstraints = false
-        pokerDeckSwitcher.layer.zPosition = 300
-        pokerDeckSwitcher.accessibilityIdentifier = "marco.studio_helix.poker_deck"
-        pokerDeckSwitcher.onSelectStudio = { [weak self] presetId in
+        // Layer 6: Top-Right Apple Camera Optical Studio Lens Dial Switcher (Highest Z-Order)
+        lensDialSwitcher.translatesAutoresizingMaskIntoConstraints = false
+        lensDialSwitcher.layer.zPosition = 300
+        lensDialSwitcher.accessibilityIdentifier = "marco.studio.lens_dial_switcher"
+        lensDialSwitcher.onSelectStudio = { [weak self] presetId in
             self?.switchStudio(to: presetId)
         }
-        pokerDeckSwitcher.onPreferredSizeChanged = { [weak self] preferredSize in
-            self?.updatePokerDeckSizeConstraints(preferred: preferredSize)
-        }
-        view.addSubview(pokerDeckSwitcher)
+        view.addSubview(lensDialSwitcher)
+        configureLensDialTabs()
 
-        let deckTabs = studioTabs.map { tab in
-            CircularPokerDeckSwitcherView.StudioTab(
-                id: tab.id,
-                shortTitle: tab.shortTitle,
-                fullTitle: tab.title,
-                accentColor: Self.color(fromHex: tab.accentHex),
-                suitSymbolName: tab.suitSymbolName
-            )
-        }
-        pokerDeckSwitcher.configure(tabs: deckTabs, selectedId: activePresetId)
-
-        let initialDeckSize = pokerDeckSwitcher.preferredContainerSize(forScale: pokerDeckSwitcher.deckScale)
-        let deckW = pokerDeckSwitcher.widthAnchor.constraint(equalToConstant: initialDeckSize.width)
-        let deckH = pokerDeckSwitcher.heightAnchor.constraint(equalToConstant: initialDeckSize.height)
-        pokerDeckWidthConstraint = deckW
-        pokerDeckHeightConstraint = deckH
+        let dialW = lensDialSwitcher.widthAnchor.constraint(
+            equalToConstant: lensDialSwitcher.preferredWidth(forAvailableWidth: 224.0)
+        )
+        dialW.priority = .defaultHigh
+        lensDialWidthConstraint = dialW
 
         NSLayoutConstraint.activate([
             ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -1259,16 +1191,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             topFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             topFeatherView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 96),
 
-            focusTitleFeatherView.topAnchor.constraint(equalTo: focusInfoContainer.topAnchor, constant: -68),
+            focusTitleFeatherView.topAnchor.constraint(equalTo: focusInfoContainer.topAnchor, constant: -92),
             focusTitleFeatherView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             focusTitleFeatherView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             focusTitleFeatherView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             // Safe-area bound horizontal chrome for notch & Dynamic Island landscape protection
             topChromeBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            topChromeBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            topChromeBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            topChromeBar.heightAnchor.constraint(equalToConstant: 44),
+            topChromeBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            topChromeBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            topChromeBar.heightAnchor.constraint(equalToConstant: 40),
 
             backGlassButton.leadingAnchor.constraint(equalTo: topChromeBar.leadingAnchor),
             backGlassButton.centerYAnchor.constraint(equalTo: topChromeBar.centerYAnchor),
@@ -1280,36 +1212,47 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             backIconView.widthAnchor.constraint(equalToConstant: 18),
             backIconView.heightAnchor.constraint(equalToConstant: 18),
 
-            // Top-right safe area pinned 3D Circular Poker Deck Switcher
-            pokerDeckSwitcher.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            pokerDeckSwitcher.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
-            deckW,
-            deckH,
+            // Top-right safe area pinned 38pt Optical Studio Lens Dial Switcher
+            lensDialSwitcher.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            lensDialSwitcher.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            lensDialSwitcher.leadingAnchor.constraint(greaterThanOrEqualTo: backGlassButton.trailingAnchor, constant: 10),
+            lensDialSwitcher.heightAnchor.constraint(equalToConstant: StudioLensDialSwitcherView.preferredHeight),
+            dialW,
 
             focusInfoContainer.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             focusInfoContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
             focusInfoContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-            focusInfoContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 500),
+            focusInfoContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
             focusInfoContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
         ])
+    }
+
+    private func configureLensDialTabs() {
+        let dialTabs = studioTabs.map { tab in
+            StudioLensDialSwitcherView.StudioTab(
+                id: tab.id,
+                opticalTitle: tab.opticalTitle,
+                fullTitle: tab.title,
+                accentColor: Self.color(fromHex: tab.accentHex)
+            )
+        }
+        lensDialSwitcher.configure(tabs: dialTabs, selectedId: activePresetId)
     }
 
     private func updateFocusTitleTypography() {
         let isRegular = traitCollection.horizontalSizeClass == .regular
         focusTitleLabel.font = isRegular
-            ? UIFont.systemFont(ofSize: 30, weight: .heavy)
-            : UIFont.systemFont(ofSize: 28, weight: .bold)
+            ? UIFont.systemFont(ofSize: 36, weight: .black)
+            : UIFont.systemFont(ofSize: 32, weight: .heavy)
     }
 
-    private func updatePokerDeckSizeConstraints(preferred: CGSize) {
+    private func updateLensDialWidthConstraint() {
         let safeW = view.safeAreaLayoutGuide.layoutFrame.width
-        let safeH = view.safeAreaLayoutGuide.layoutFrame.height
-        let maxW: CGFloat = safeW > 120 ? min(safeW - 84.0, 232.0) : 232.0
-        let maxH: CGFloat = safeH > 160 ? min(safeH * 0.28, 152.0) : 152.0
-        let clampedW = min(max(preferred.width, 96.0), max(maxW, 96.0))
-        let clampedH = min(max(preferred.height, 64.0), max(maxH, 64.0))
-        pokerDeckWidthConstraint?.constant = clampedW
-        pokerDeckHeightConstraint?.constant = clampedH
+        let availableForDial = safeW > 120 ? (safeW - 78.0) : 224.0
+        let targetW = lensDialSwitcher.preferredWidth(forAvailableWidth: availableForDial)
+        if let constraint = lensDialWidthConstraint, abs(constraint.constant - targetW) > 0.5 {
+            constraint.constant = targetW
+        }
     }
 
     private func updateFeatherFrames() {
@@ -1350,7 +1293,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
     }
 
-    // MARK: - Gestures (Vertical/Diagonal Pan + Pinch + Left-Edge Pop + Poker Deck Yielding)
+    // MARK: - Gestures (Vertical/Diagonal Pan + Pinch + Left-Edge Pop + Lens Dial Yielding)
 
     private func setupGestures() {
         panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -1374,23 +1317,23 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         stageView.addGestureRecognizer(singleTapGesture)
     }
 
-    private func gestureBeginsInsidePokerDeck(_ gesture: UIGestureRecognizer) -> Bool {
-        let deckHitRect = pokerDeckSwitcher.bounds.insetBy(dx: -12, dy: -12)
+    private func gestureBeginsInsideLensDial(_ gesture: UIGestureRecognizer) -> Bool {
+        let dialHitRect = lensDialSwitcher.bounds.insetBy(dx: -12, dy: -12)
         let touchCount = gesture.numberOfTouches
         if touchCount > 0 {
             for idx in 0..<touchCount {
-                let pt = gesture.location(ofTouch: idx, in: pokerDeckSwitcher)
-                if deckHitRect.contains(pt) {
+                let pt = gesture.location(ofTouch: idx, in: lensDialSwitcher)
+                if dialHitRect.contains(pt) {
                     return true
                 }
             }
         }
-        let centerPt = gesture.location(in: pokerDeckSwitcher)
-        return deckHitRect.contains(centerPt)
+        let centerPt = gesture.location(in: lensDialSwitcher)
+        return dialHitRect.contains(centerPt)
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureBeginsInsidePokerDeck(gestureRecognizer) {
+        if gestureBeginsInsideLensDial(gestureRecognizer) {
             return false
         }
         if gestureRecognizer === panGesture {
@@ -1700,10 +1643,10 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         let titleCorridorDimming: CGFloat
         let opacityMultiplier: CGFloat
         if rel > 0.35 {
-            let lowerRamp = min(max((rel - 0.35) / 0.85, 0.0), 1.0)
+            let lowerRamp = min(max((rel - 0.35) / 0.80, 0.0), 1.0)
             let smoothRamp = lowerRamp * lowerRamp * (3.0 - 2.0 * lowerRamp)
-            titleCorridorDimming = smoothRamp * 0.72
-            opacityMultiplier = 1.0 - smoothRamp * 0.78
+            titleCorridorDimming = smoothRamp * 0.80
+            opacityMultiplier = 1.0 - smoothRamp * 0.82
         } else {
             titleCorridorDimming = 0.0
             opacityMultiplier = 1.0
@@ -1739,9 +1682,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
         let titleZoneGuardY: CGFloat
         if focusInfoContainer.frame.height > 1.0 {
-            titleZoneGuardY = focusInfoContainer.frame.minY - 24.0
+            titleZoneGuardY = focusInfoContainer.frame.minY - 30.0
         } else {
-            titleZoneGuardY = bounds.height * 0.68
+            titleZoneGuardY = bounds.height * 0.66
         }
         let corridorDepthSpan = max(bounds.height - titleZoneGuardY, 120.0)
 
@@ -1773,23 +1716,23 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
                 posZ: pose.posZ
             )
 
-            // Smooth title-corridor dimming for lower cards (rel > 0.35); center card (abs(rel) < 0.35) stays 100% bright
+            // Strengthened local title-corridor depth dimming for lower cards (rel > 0.35); center card stays 100% crisp
             let resolvedOpacityMult: CGFloat
             let resolvedScrimDimming: Float
             if rel > 0.35 {
-                let lowerWeight = min(max((rel - 0.35) / 0.50, 0.0), 1.0)
-                let rawOverlap = (projMaxY - titleZoneGuardY) / (corridorDepthSpan * 0.62)
+                let lowerWeight = min(max((rel - 0.35) / 0.45, 0.0), 1.0)
+                let rawOverlap = (projMaxY - titleZoneGuardY) / (corridorDepthSpan * 0.56)
                 let clampedOverlap = min(max(rawOverlap, 0.0), 1.0)
                 let smoothOverlap = clampedOverlap * clampedOverlap * (3.0 - 2.0 * clampedOverlap)
                 let geometricDim: CGFloat = lowerWeight * smoothOverlap
-                let normalizedPoseDim: CGFloat = pose.titleCorridorDimming / 0.72
+                let normalizedPoseDim: CGFloat = pose.titleCorridorDimming / 0.80
                 let poseOverlapDim: CGFloat = normalizedPoseDim * smoothOverlap
                 let combinedDim: CGFloat = max(geometricDim, poseOverlapDim)
                 let clampedDim = min(max(combinedDim, 0.0), 1.0)
-                // Attenuate opacity smoothly down to ~0.20 (within 0.16...0.26 behind title) + darken face scrim up to 0.72
-                let geoOpacityMult = 1.0 - clampedDim * 0.80
-                resolvedOpacityMult = min(max(geoOpacityMult, 0.18), 1.0)
-                resolvedScrimDimming = Float(clampedDim * 0.72)
+                // Attenuate opacity smoothly down to ~0.16 behind title + darken face scrim up to 0.80
+                let geoOpacityMult = 1.0 - clampedDim * 0.84
+                resolvedOpacityMult = min(max(geoOpacityMult, 0.16), 1.0)
+                resolvedScrimDimming = Float(clampedDim * 0.80)
             } else {
                 resolvedOpacityMult = 1.0
                 resolvedScrimDimming = 0.0
@@ -1886,7 +1829,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
 
     private func loadStudioPreset(_ presetId: String, animated: Bool, preserveFocus: Bool = false) {
         activePresetId = presetId
-        pokerDeckSwitcher.selectStudio(id: presetId, animated: animated)
+        lensDialSwitcher.selectStudio(id: presetId, animated: animated)
 
         let resolved: [CmsVideo]
         if let hit = videosByPreset[presetId], !hit.isEmpty {

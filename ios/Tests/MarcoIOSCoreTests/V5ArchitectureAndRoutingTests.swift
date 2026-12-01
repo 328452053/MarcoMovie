@@ -1093,23 +1093,29 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                 windowWidth: device.width,
                 safeAreaTop: device.safeAreaTop
             )
-            let expectedMinY = max(device.safeAreaTop + 6.0, 56.0)
-
-            XCTAssertEqual(capsule.minY, expectedMinY, accuracy: 0.001, "\(device.label) capsule minY mismatch")
-            XCTAssertGreaterThanOrEqual(capsule.minY, device.safeAreaTop, "\(device.label) capsule must stay below safeAreaTop")
-            XCTAssertGreaterThanOrEqual(capsule.minY, 56.0, "\(device.label) capsule minY must be >= 56pt")
-            XCTAssertEqual(capsule.midX, device.width * 0.5, accuracy: 0.001, "\(device.label) capsule must be horizontally centered")
-
             let islandPill = DynamicIslandDockingMath.islandPillRect(
                 windowWidth: device.width,
                 safeAreaTop: device.safeAreaTop
             )
+            let localContent = DynamicIslandDockingMath.favoriteExpandedContentLocalRect(
+                capsuleWidth: capsule.width,
+                capsuleHeight: capsule.height,
+                safeAreaTop: device.safeAreaTop
+            )
+
+            XCTAssertEqual(capsule.midX, device.width * 0.5, accuracy: 0.001, "\(device.label) capsule must be horizontally centered")
+
             if device.expectDynamicIsland {
                 XCTAssertEqual(islandPill.y, 11.0, accuracy: 0.001, "\(device.label) islandPill y must be 11pt")
-                XCTAssertLessThan(
-                    islandPill.maxY,
-                    capsule.minY,
-                    "\(device.label) expanded favorite capsule must have 0% overlap with Dynamic Island cutout"
+                XCTAssertEqual(islandPill.width, 126.0, accuracy: 0.001)
+                XCTAssertEqual(islandPill.height, 37.0, accuracy: 0.001)
+                XCTAssertEqual(capsule.minY, 11.0, accuracy: 0.001, "\(device.label) V6 OLED capsule must lock minY at 11.0pt")
+                XCTAssertEqual(capsule.width, min(356.0, device.width - 24.0), accuracy: 0.001)
+                XCTAssertEqual(capsule.height, 96.0, accuracy: 0.001)
+                XCTAssertGreaterThanOrEqual(
+                    localContent.minY,
+                    DynamicIslandDockingMath.expandedLowerChamberTop,
+                    "\(device.label) lower content chamber must stay strictly below 0..38pt cutout clearance"
                 )
             } else {
                 XCTAssertEqual(
@@ -1117,6 +1123,12 @@ final class V5ArchitectureAndRoutingTests: XCTestCase {
                     max(10.0, device.safeAreaTop + 6.0),
                     accuracy: 0.001,
                     "\(device.label) non-island pill y mismatch"
+                )
+                XCTAssertEqual(
+                    capsule.minY,
+                    max(device.safeAreaTop + 6.0, 14.0),
+                    accuracy: 0.001,
+                    "\(device.label) non-island capsule minY mismatch"
                 )
             }
         }

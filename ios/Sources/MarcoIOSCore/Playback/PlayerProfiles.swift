@@ -1865,3 +1865,76 @@ public struct SilentFallbackEscalator: Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - libmpv HTTP Header Builder
+
+/// Sanitized HTTP header & TLS verification bundle passed directly to `MMMpvNativeBridge`
+/// for zero-proxy direct playback across MP4/MKV/FLV/TS/Emby/WebDAV/AList streams.
+public struct MpvHeaderConfiguration: Equatable, Sendable {
+    public let userAgent: String
+    public let referrer: String
+    public let httpHeaderFields: [String]
+    public let tlsVerify: String
+
+    public init(
+        userAgent: String,
+        referrer: String,
+        httpHeaderFields: [String],
+        tlsVerify: String = "no"
+    ) {
+        self.userAgent = userAgent
+        self.referrer = referrer
+        self.httpHeaderFields = httpHeaderFields
+        self.tlsVerify = tlsVerify
+    }
+}
+
+public enum MpvHeaderBuilder {
+    private static func sanitize(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func build(
+        headers: [String: String],
+        defaultUserAgent: String
+    ) -> MpvHeaderConfiguration {
+        var headerList: [String] = []
+        var customUA: String?
+        var customReferer: String?
+
+        let sortedPairs = headers.sorted { lhs, rhs in
+            let lk = lhs.key.lowercased()
+            let rk = rhs.key.lowercased()
+            if lk != rk {
+                return lk < rk
+            }
+            return lhs.key < rhs.key
+        }
+
+        for (rawKey, rawVal) in sortedPairs {
+            let k = sanitize(rawKey)
+            let v = sanitize(rawVal)
+            guard !k.isEmpty, !v.isEmpty else { continue }
+            let lower = k.lowercased()
+            if lower == "user-agent" {
+                customUA = v
+            } else if lower == "referer" || lower == "referrer" {
+                customReferer = v
+            } else {
+                headerList.append("\(k): \(v)")
+            }
+        }
+
+        let cleanDefaultUA = sanitize(defaultUserAgent)
+        return MpvHeaderConfiguration(
+            userAgent: customUA ?? cleanDefaultUA,
+            referrer: customReferer ?? "",
+            httpHeaderFields: headerList,
+            tlsVerify: "no"
+        )
+    }
+}
+
+

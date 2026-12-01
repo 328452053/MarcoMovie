@@ -1618,7 +1618,7 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil,
         forceRefresh: Bool = false,
         primaryLimit: Int = 2,
-        stage1TimeoutSeconds: TimeInterval = 6.0,
+        stage1TimeoutSeconds: TimeInterval = 1.1,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async throws -> CmsVideo {
         let site = materializeEffectiveSite(rawSite, storage: storage)
@@ -1811,6 +1811,7 @@ public final class CmsClient: @unchecked Sendable {
 
     private struct ShareExpansionBatchResult: Sendable {
         let expandedByUrl: [String: [CmsEpisode]]
+        let transientFailedUrls: Set<String>
         let warnings: [String]
         let hadTransientError: Bool
     }
@@ -1876,7 +1877,12 @@ public final class CmsClient: @unchecked Sendable {
         timeoutSeconds: TimeInterval
     ) async -> ShareExpansionBatchResult {
         guard !targets.isEmpty else {
-            return ShareExpansionBatchResult(expandedByUrl: [:], warnings: [], hadTransientError: false)
+            return ShareExpansionBatchResult(
+                expandedByUrl: [:],
+                transientFailedUrls: [],
+                warnings: [],
+                hadTransientError: false
+            )
         }
 
         let shareClient = self.cloudShareClient
@@ -1890,6 +1896,7 @@ public final class CmsClient: @unchecked Sendable {
         let clampedTimeout = max(0.5, timeoutSeconds)
 
         var expandedByUrl: [String: [CmsEpisode]] = [:]
+        var transientFailedUrls = Set<String>()
         var warnings: [String] = []
         var hadTransient = false
 
@@ -1951,6 +1958,8 @@ public final class CmsClient: @unchecked Sendable {
                     detailCacheLock.unlock()
                     if let previous = previous, !previous.isEmpty {
                         expandedByUrl[url] = previous
+                    } else {
+                        transientFailedUrls.insert(url)
                     }
                     if !reason.isEmpty && !warnings.contains(reason) {
                         warnings.append(reason)
@@ -1962,6 +1971,7 @@ public final class CmsClient: @unchecked Sendable {
 
         return ShareExpansionBatchResult(
             expandedByUrl: expandedByUrl,
+            transientFailedUrls: transientFailedUrls,
             warnings: warnings,
             hadTransientError: hadTransient
         )
@@ -1970,6 +1980,7 @@ public final class CmsClient: @unchecked Sendable {
     private func buildVideoWithExpandedShares(
         _ video: CmsVideo,
         expandedByUrl: [String: [CmsEpisode]],
+        placeholderUrls: Set<String> = [],
         extraWarnings: [String],
         fallbackToOriginalWhenEmpty: Bool
     ) -> CmsVideo {
@@ -1999,16 +2010,27 @@ public final class CmsClient: @unchecked Sendable {
 
             var emittedCount = 0
             for entry in shareEntries {
+                let baseLabel: String = {
+                    let clean = line.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                    return NetdiskProvider.fromKey(entry.provider)?.displayName ?? "网盘线路"
+                }()
                 if let expandedEps = expandedByUrl[entry.canonical], !expandedEps.isEmpty {
                     emittedCount += 1
-                    let baseLabel: String = {
-                        let clean = line.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !clean.isEmpty { return clean }
-                        return NetdiskProvider.fromKey(entry.provider)?.displayName ?? "网盘线路"
-                    }()
                     let finalName = shareEntries.count > 1 ? "\(baseLabel) \(emittedCount)" : baseLabel
                     let finalId = "\(line.id)|\(entry.canonical)"
                     outputLines.append(CmsLine(id: finalId, name: finalName, episodes: expandedEps))
+                } else if placeholderUrls.contains(entry.canonical) {
+                    emittedCount += 1
+                    let finalName = shareEntries.count > 1 ? "\(baseLabel) \(emittedCount)" : baseLabel
+                    let finalId = "\(line.id)|\(entry.canonical)"
+                    let placeholderEpisode = CmsEpisode(
+                        name: "正在展开剧集…",
+                        url: entry.ep.url,
+                        originalFileName: "正在展开剧集…",
+                        nameIsGenerated: true
+                    )
+                    outputLines.append(CmsLine(id: finalId, name: finalName, episodes: [placeholderEpisode]))
                 }
             }
         }
@@ -2047,13 +2069,15 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     /// Two-stage share expansion: expands the top `primaryLimit` prioritized shares immediately
-    /// (Stage 1) so playback can start right away, then asynchronously expands any remaining shares
-    /// (Stage 2) and delivers the merged sorted `CmsVideo` via `onRemainingExpanded`.
+    /// (Stage 1) within `stage1TimeoutSeconds` so playback can start right away (emitting fast
+    /// `"正在展开剧集…"` placeholder lines if any Stage 1 share times out), then asynchronously
+    /// expands any timed-out Stage 1 + remaining Stage 2 shares and delivers the merged sorted
+    /// `CmsVideo` via `onRemainingExpanded`.
     public func expandMmShareLinesTwoStage(
         _ video: CmsVideo,
         storage: IOSStorageManager? = nil,
         primaryLimit: Int = 2,
-        stage1TimeoutSeconds: TimeInterval = 6.0,
+        stage1TimeoutSeconds: TimeInterval = 1.1,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async -> (video: CmsVideo, remainingShareCount: Int, hadTransientError: Bool) {
         let prioritizedShares = collectPrioritizedShareTargets(from: video, storage: storage)
@@ -2063,7 +2087,7 @@ public final class CmsClient: @unchecked Sendable {
 
         let splitCount = max(1, primaryLimit)
         let stage1Shares = Array(prioritizedShares.prefix(splitCount))
-        let stage2Shares = Array(prioritizedShares.dropFirst(stage1Shares.count))
+        let baseStage2Shares = Array(prioritizedShares.dropFirst(stage1Shares.count))
 
         let stage1Concurrency = max(1, min(stage1Shares.count, Self.maxShareExpansionConcurrency))
         let stage1Batch = await expandShareTargetsBatch(
@@ -2072,9 +2096,19 @@ public final class CmsClient: @unchecked Sendable {
             maxConcurrency: stage1Concurrency,
             timeoutSeconds: stage1TimeoutSeconds
         )
+
+        let timedOutStage1Shares = stage1Shares.filter { stage1Batch.transientFailedUrls.contains($0.canonicalUrl) }
+        let stage2Shares = timedOutStage1Shares + baseStage2Shares
+
+        var placeholderUrls = stage1Batch.transientFailedUrls
+        if stage1Batch.expandedByUrl.isEmpty && placeholderUrls.isEmpty && !stage2Shares.isEmpty {
+            placeholderUrls = Set(stage2Shares.map(\.canonicalUrl))
+        }
+
         let stage1Video = buildVideoWithExpandedShares(
             video,
             expandedByUrl: stage1Batch.expandedByUrl,
+            placeholderUrls: placeholderUrls,
             extraWarnings: stage1Batch.warnings,
             fallbackToOriginalWhenEmpty: stage1Batch.hadTransientError || !stage2Shares.isEmpty
         )
@@ -2261,15 +2295,48 @@ public final class CmsClient: @unchecked Sendable {
         let exactYearMatch: Bool
     }
 
+    /// Classifies fast native/lightweight sites (`true` -> 8-slot Fast Lane) vs heavy spider runtimes
+    /// like Python/CatPaw/JAR (`false` -> isolated 4-slot Deep-Water Lane) so slow runtimes never
+    /// starve fast JSON/XML/Wogg/External/QuickJS hits.
+    public static func isFastLaneSite(_ site: CmsSite) -> Bool {
+        if site.isPythonSource || site.isCatPaw || site.hasJarDexFallback {
+            return false
+        }
+        if site.type == 0
+            || site.type == 1
+            || site.isExternalMediaLibrary
+            || site.isM3uVodApi
+            || site.isNetdiskSite
+            || (site.isJavaScriptSource && !site.isCatPaw)
+        {
+            return true
+        }
+        return false
+    }
+
+    private struct IndexedCandidateSite: Sendable {
+        let order: Int
+        let site: CmsSite
+    }
+
     private final class CrossSiteFirstHitState: @unchecked Sendable {
         private let lock = NSLock()
         private var winner: (site: CmsSite, detail: CmsVideo)?
+        private var hasClaimedFirstMatchedCard = false
         private var emittedSourceIds = Set<String>()
 
         var hasWinner: Bool {
             lock.lock()
             defer { lock.unlock() }
             return winner != nil
+        }
+
+        func tryClaimFirstMatchedCard() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !hasClaimedFirstMatchedCard else { return false }
+            hasClaimedFirstMatchedCard = true
+            return true
         }
 
         func tryClaimWinner(site: CmsSite, detail: CmsVideo) -> Bool {
@@ -2363,48 +2430,36 @@ public final class CmsClient: @unchecked Sendable {
         return matched
     }
 
-    private func runCrossSitePlayableRace(
+    private func runCrossSiteRaceLane(
+        laneSites: [IndexedCandidateSite],
+        laneConcurrency: Int,
+        laneSearchTimeout: TimeInterval,
+        detailTimeout: TimeInterval,
         video: CmsVideo,
-        sites: [CmsSite],
+        query: String,
+        targetIdentity: WorkIdentity,
+        targetIsTrailerOrClip: Bool,
         storage: IOSStorageManager?,
-        maxConcurrency: Int,
-        perSiteSearchTimeoutSeconds: TimeInterval,
-        perSiteDetailTimeoutSeconds: TimeInterval,
         cancelAfterFirstHit: Bool,
+        raceState: CrossSiteFirstHitState,
+        onFirstMatchedCard: (@Sendable (CmsSite, CmsVideo) -> Void)?,
         onFirstPlayable: (@Sendable (CmsSite, CmsVideo) -> Void)?,
         onAdditionalSource: (@Sendable (WorkSourceRef) -> Void)?
-    ) async -> (site: CmsSite, detail: CmsVideo)? {
-        let query = CspBridge.searchTitleForVideo(video)
-        guard !query.isEmpty else { return nil }
-        let targetIdentity = WorkAggregationService.extractIdentity(from: video)
-        let targetIsTrailerOrClip = Self.looksLikeTrailerOrClip(title: video.title, remarks: video.remarks)
-        let eligibleSites = sites.filter {
-            $0.supported
-                && $0.searchable
-                && !$0.isBannerNoticeSite
-                && !$0.isPickerHiddenUtilitySite
-                && !$0.isDoubanSearchUtilitySite
-                && !CuratedDiscoveryService.isCuratedSite($0)
-        }
-        guard !eligibleSites.isEmpty else { return nil }
-
-        let workerLimit = max(1, maxConcurrency)
-        let orderedSites = latencyTracker.sortBySpeed(eligibleSites)
-        let siteBudget = max(24, workerLimit * 3)
-        let cappedSites = Array(orderedSites.prefix(siteBudget))
-        let searchTimeout = max(0.3, perSiteSearchTimeoutSeconds)
-        let detailTimeout = max(0.5, perSiteDetailTimeoutSeconds)
-        let raceState = CrossSiteFirstHitState()
+    ) async -> Bool {
+        guard !laneSites.isEmpty else { return false }
+        let workerLimit = max(1, min(laneConcurrency, laneSites.count))
+        var laneClaimedFirst = false
 
         await withTaskGroup(of: Bool.self) { group in
             var nextIndex = 0
 
             func enqueueOne() {
-                guard nextIndex < cappedSites.count else { return }
+                guard nextIndex < laneSites.count, !Task.isCancelled else { return }
                 if cancelAfterFirstHit && raceState.hasWinner { return }
-                let siteOrder = nextIndex
-                let site = cappedSites[nextIndex]
+                let entry = laneSites[nextIndex]
                 nextIndex += 1
+                let siteOrder = entry.order
+                let site = entry.site
                 group.addTask { [weak self] in
                     guard let self = self, !Task.isCancelled else { return false }
                     if cancelAfterFirstHit && raceState.hasWinner { return false }
@@ -2413,7 +2468,7 @@ public final class CmsClient: @unchecked Sendable {
                     let hits: [CmsVideo]
                     do {
                         hits = try await Self.withTimeout(
-                            seconds: searchTimeout,
+                            seconds: laneSearchTimeout,
                             timeoutMessage: "跨源搜索超时"
                         ) {
                             try await self.search(site: site, keyword: query, page: 1, storage: storage)
@@ -2439,6 +2494,11 @@ public final class CmsClient: @unchecked Sendable {
                         targetIsTrailerOrClip: targetIsTrailerOrClip
                     )
                     guard !matched.isEmpty else { return false }
+
+                    let topHit = matched[0]
+                    if let emitFirstCard = onFirstMatchedCard, raceState.tryClaimFirstMatchedCard() {
+                        emitFirstCard(site, topHit.video)
+                    }
 
                     if let emitAdditional = onAdditionalSource {
                         for cand in matched {
@@ -2466,7 +2526,13 @@ public final class CmsClient: @unchecked Sendable {
                             seconds: detailTimeout,
                             timeoutMessage: "片源详情加载超时"
                         ) {
-                            try await self.fetchDetail(site: cand.site, video: cand.video, storage: storage)
+                            try await self.fetchDetailFastTwoStage(
+                                site: cand.site,
+                                video: cand.video,
+                                storage: storage,
+                                primaryLimit: 1,
+                                stage1TimeoutSeconds: 1.1
+                            )
                         }
                         if let detail = detailOpt,
                            !detail.lines.isEmpty,
@@ -2484,13 +2550,15 @@ public final class CmsClient: @unchecked Sendable {
                 }
             }
 
-            let initialCount = min(workerLimit, cappedSites.count)
-            for _ in 0..<initialCount {
+            for _ in 0..<workerLimit {
                 enqueueOne()
             }
 
             for await claimedFirstHit in group {
-                if cancelAfterFirstHit && (claimedFirstHit || raceState.hasWinner) {
+                if claimedFirstHit {
+                    laneClaimedFirst = true
+                }
+                if Task.isCancelled || (cancelAfterFirstHit && (claimedFirstHit || raceState.hasWinner)) {
                     group.cancelAll()
                     break
                 }
@@ -2498,19 +2566,117 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        return laneClaimedFirst
+    }
+
+    private func runCrossSitePlayableRace(
+        video: CmsVideo,
+        sites: [CmsSite],
+        storage: IOSStorageManager?,
+        maxConcurrency: Int,
+        perSiteSearchTimeoutSeconds: TimeInterval,
+        perSiteDetailTimeoutSeconds: TimeInterval,
+        cancelAfterFirstHit: Bool,
+        onFirstMatchedCard: (@Sendable (CmsSite, CmsVideo) -> Void)? = nil,
+        onFirstPlayable: (@Sendable (CmsSite, CmsVideo) -> Void)?,
+        onAdditionalSource: (@Sendable (WorkSourceRef) -> Void)?
+    ) async -> (site: CmsSite, detail: CmsVideo)? {
+        let query = CspBridge.searchTitleForVideo(video)
+        guard !query.isEmpty else { return nil }
+        let targetIdentity = WorkAggregationService.extractIdentity(from: video)
+        let targetIsTrailerOrClip = Self.looksLikeTrailerOrClip(title: video.title, remarks: video.remarks)
+        let eligibleSites = sites.filter {
+            $0.supported
+                && $0.searchable
+                && !$0.isBannerNoticeSite
+                && !$0.isPickerHiddenUtilitySite
+                && !$0.isDoubanSearchUtilitySite
+                && !CuratedDiscoveryService.isCuratedSite($0)
+        }
+        guard !eligibleSites.isEmpty else { return nil }
+
+        let workerLimit = max(1, maxConcurrency)
+        let fastLaneConcurrency = max(1, min(workerLimit, 8))
+        let deepWaterConcurrency = max(1, min(workerLimit, 4))
+        let orderedSites = latencyTracker.sortBySpeed(eligibleSites)
+
+        let indexedSites = orderedSites.enumerated().map { IndexedCandidateSite(order: $0.offset, site: $0.element) }
+        let fastSiteBudget = max(24, fastLaneConcurrency * 3)
+        let deepSiteBudget = max(12, deepWaterConcurrency * 3)
+        let fastLaneSites = Array(indexedSites.filter { Self.isFastLaneSite($0.site) }.prefix(fastSiteBudget))
+        let deepWaterSites = Array(indexedSites.filter { !Self.isFastLaneSite($0.site) }.prefix(deepSiteBudget))
+
+        let fastSearchTimeout = max(0.3, min(perSiteSearchTimeoutSeconds, 2.2))
+        let deepSearchTimeout = max(0.3, min(perSiteSearchTimeoutSeconds, 2.5))
+        let detailTimeout = max(0.5, perSiteDetailTimeoutSeconds)
+        let raceState = CrossSiteFirstHitState()
+
+        await withTaskGroup(of: Bool.self) { parentGroup in
+            if !fastLaneSites.isEmpty {
+                parentGroup.addTask { [weak self] in
+                    guard let self = self else { return false }
+                    return await self.runCrossSiteRaceLane(
+                        laneSites: fastLaneSites,
+                        laneConcurrency: fastLaneConcurrency,
+                        laneSearchTimeout: fastSearchTimeout,
+                        detailTimeout: detailTimeout,
+                        video: video,
+                        query: query,
+                        targetIdentity: targetIdentity,
+                        targetIsTrailerOrClip: targetIsTrailerOrClip,
+                        storage: storage,
+                        cancelAfterFirstHit: cancelAfterFirstHit,
+                        raceState: raceState,
+                        onFirstMatchedCard: onFirstMatchedCard,
+                        onFirstPlayable: onFirstPlayable,
+                        onAdditionalSource: onAdditionalSource
+                    )
+                }
+            }
+            if !deepWaterSites.isEmpty {
+                parentGroup.addTask { [weak self] in
+                    guard let self = self else { return false }
+                    return await self.runCrossSiteRaceLane(
+                        laneSites: deepWaterSites,
+                        laneConcurrency: deepWaterConcurrency,
+                        laneSearchTimeout: deepSearchTimeout,
+                        detailTimeout: detailTimeout,
+                        video: video,
+                        query: query,
+                        targetIdentity: targetIdentity,
+                        targetIsTrailerOrClip: targetIsTrailerOrClip,
+                        storage: storage,
+                        cancelAfterFirstHit: cancelAfterFirstHit,
+                        raceState: raceState,
+                        onFirstMatchedCard: onFirstMatchedCard,
+                        onFirstPlayable: onFirstPlayable,
+                        onAdditionalSource: onAdditionalSource
+                    )
+                }
+            }
+            for await laneWon in parentGroup {
+                if cancelAfterFirstHit && (laneWon || raceState.hasWinner) {
+                    parentGroup.cancelAll()
+                    break
+                }
+            }
+        }
+
         return raceState.currentWinner()
     }
 
-    /// Streams cross-site search & detail probing concurrently: delivers the very first playable
-    /// detail immediately via `onFirstPlayable`, while remaining fast searches stream additional
-    /// matched sources via `onAdditionalSource` for instant source-switching.
+    /// Streams cross-site search & detail probing concurrently across isolated Fast-Lane (8 slots)
+    /// and Deep-Water (4 slots) pools: delivers the first search-matched card immediately via
+    /// `onFirstMatchedCard`, delivers the first playable detail via `onFirstPlayable`, and streams
+    /// additional matched sources via `onAdditionalSource` for instant source-switching.
     public func streamPlayableDetailAcrossSites(
         video: CmsVideo,
         sites: [CmsSite],
         storage: IOSStorageManager? = nil,
         maxConcurrency: Int = 8,
-        perSiteSearchTimeoutSeconds: TimeInterval = 3.5,
-        perSiteDetailTimeoutSeconds: TimeInterval = 5.0,
+        perSiteSearchTimeoutSeconds: TimeInterval = 2.2,
+        perSiteDetailTimeoutSeconds: TimeInterval = 2.0,
+        onFirstMatchedCard: (@Sendable (CmsSite, CmsVideo) -> Void)? = nil,
         onFirstPlayable: @escaping @Sendable (CmsSite, CmsVideo) -> Void,
         onAdditionalSource: @escaping @Sendable (WorkSourceRef) -> Void
     ) async -> (site: CmsSite, detail: CmsVideo)? {
@@ -2522,6 +2688,7 @@ public final class CmsClient: @unchecked Sendable {
             perSiteSearchTimeoutSeconds: perSiteSearchTimeoutSeconds,
             perSiteDetailTimeoutSeconds: perSiteDetailTimeoutSeconds,
             cancelAfterFirstHit: false,
+            onFirstMatchedCard: onFirstMatchedCard,
             onFirstPlayable: onFirstPlayable,
             onAdditionalSource: onAdditionalSource
         )
@@ -2538,9 +2705,10 @@ public final class CmsClient: @unchecked Sendable {
             sites: sites,
             storage: storage,
             maxConcurrency: 8,
-            perSiteSearchTimeoutSeconds: 3.5,
-            perSiteDetailTimeoutSeconds: 5.0,
+            perSiteSearchTimeoutSeconds: 2.2,
+            perSiteDetailTimeoutSeconds: 2.0,
             cancelAfterFirstHit: true,
+            onFirstMatchedCard: nil,
             onFirstPlayable: nil,
             onAdditionalSource: nil
         )
@@ -3179,6 +3347,51 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
+    private static let sensitiveNetdiskHostMarkers: [String] = [
+        "quark", "uc.cn", "baidu", "baidupcs", "alipan", "aliyundrive", "aliyunpds",
+        "115.com", "115cdn", "xunlei", "guangyapan", "189.cn", "139.com",
+        "123pan", "mypikpak", "pikpak",
+    ]
+
+    /// Decides whether a playable URL must route through `LocalHeaderProxyServer` (only HLS `.m3u8`
+    /// streams needing VOD ad stripping or segment header rewriting, and netdisk/cloud direct links
+    /// carrying sensitive `Cookie` / `Authorization` headers requiring cross-domain redirect isolation).
+    /// Ordinary MP4/MKV/FLV/TS/live/Emby/WebDAV/AList streams connect directly using native headers.
+    public static func shouldRouteThroughHeaderProxy(
+        url: URL,
+        headers: [String: String],
+        stripHlsAds: Bool,
+        isLive: Bool = false
+    ) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        let lowerPath = url.path.lowercased()
+        let isHls = (ext == "m3u8" || ext == "m3u" || lowerPath.contains(".m3u8"))
+
+        let hasAnyHeader = headers.contains { key, value in
+            !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        let effectiveStripHlsAds = stripHlsAds && !isLive
+        if isHls && (effectiveStripHlsAds || hasAnyHeader) {
+            return true
+        }
+
+        let hasSensitiveHeader = headers.contains { key, value in
+            let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (lowerKey == "cookie" || lowerKey == "authorization") && !cleanVal.isEmpty
+        }
+        if hasSensitiveHeader {
+            let host = (url.host ?? "").lowercased()
+            if !host.isEmpty && Self.sensitiveNetdiskHostMarkers.contains(where: { host.contains($0) }) {
+                return true
+            }
+        }
+
+        return false
+    }
+
     private func finalizePlayableUrl(
         urlStr: String,
         headers: [String: String],
@@ -3244,7 +3457,12 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         let prefs = storage?.preferences() ?? PlaybackPreferences()
-        let needsProxy = !headers.isEmpty || (prefs.hlsAdStripEnabled && finalUrl.path.lowercased().hasSuffix(".m3u8"))
+        let needsProxy = Self.shouldRouteThroughHeaderProxy(
+            url: finalUrl,
+            headers: headers,
+            stripHlsAds: prefs.hlsAdStripEnabled,
+            isLive: false
+        )
         if needsProxy, let proxy = headerProxy, (scheme == "http" || scheme == "https") {
             let (sessionId, proxiedUrl) = try await proxy.registerStreamWithId(
                 url: finalUrl,

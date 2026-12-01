@@ -8,7 +8,8 @@ import UIKit
 // MARK: - CoreImage QR Code Generator
 
 public enum MarcoQrCodeGenerator {
-    /// Generates a razor-sharp QR code image using CoreImage `CIQRCodeGenerator` with nearest-neighbor scaling.
+    /// Generates a razor-sharp, ISO-compliant QR code image with exact integer pixel-per-module scaling,
+    /// a 4-module pure white (`#FFFFFF`) quiet zone on all 4 sides, and non-antialiased nearest-neighbor rendering.
     public static func image(
         for content: String,
         size: CGSize = CGSize(width: 240, height: 240),
@@ -26,7 +27,11 @@ public enum MarcoQrCodeGenerator {
         qrFilter.setValue(correctionLevel, forKey: "inputCorrectionLevel")
         guard var outputImage = qrFilter.outputImage else { return nil }
 
-        if let colorFilter = CIFilter(name: "CIFalseColor") {
+        let useDefaultPalette = (foregroundColor == .black && backgroundColor == .white)
+        let pureWhiteCG = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0).cgColor
+        let resolvedBgCG = useDefaultPalette ? pureWhiteCG : backgroundColor.cgColor
+
+        if !useDefaultPalette, let colorFilter = CIFilter(name: "CIFalseColor") {
             colorFilter.setValue(outputImage, forKey: kCIInputImageKey)
             colorFilter.setValue(CIColor(color: foregroundColor), forKey: "inputColor0")
             colorFilter.setValue(CIColor(color: backgroundColor), forKey: "inputColor1")
@@ -35,37 +40,63 @@ public enum MarcoQrCodeGenerator {
             }
         }
 
+        // Render the unscaled CIImage extent (1px per QR module matrix w x h) into a CGImage.
         let extent = outputImage.extent.integral
-        guard extent.width > 0, extent.height > 0 else { return nil }
+        let moduleWidth = Int(extent.width)
+        let moduleHeight = Int(extent.height)
+        guard moduleWidth > 0, moduleHeight > 0 else { return nil }
 
-        let targetWidth = max(size.width, 64)
-        let targetHeight = max(size.height, 64)
-        let scale = UIScreen.main.scale
-        let pixelWidth = Int(ceil(targetWidth * scale))
-        let pixelHeight = Int(ceil(targetHeight * scale))
-
-        let ciContext = CIContext(options: nil)
-        guard let cgSmall = ciContext.createCGImage(outputImage, from: extent) else {
-            return nil
+        let hwContext = CIContext(options: [.useSoftwareRenderer: false])
+        let moduleCGImage: CGImage?
+        if let rendered = hwContext.createCGImage(outputImage, from: extent) {
+            moduleCGImage = rendered
+        } else {
+            let swContext = CIContext(options: [.useSoftwareRenderer: true])
+            moduleCGImage = swContext.createCGImage(outputImage, from: extent)
         }
+        guard let cgSmall = moduleCGImage else { return nil }
+
+        // Exact integer pixel scale per module + crisp 4-module pure white (#FFFFFF) quiet zone on all 4 sides.
+        let quietZoneModules = 4
+        let scale = max(UIScreen.main.scale, 1.0)
+        let targetWidthPx = Int(ceil(max(size.width, 64.0) * scale))
+        let targetHeightPx = Int(ceil(max(size.height, 64.0) * scale))
+        let totalModulesX = moduleWidth + quietZoneModules * 2
+        let totalModulesY = moduleHeight + quietZoneModules * 2
+        let maxSidePx = Double(min(targetWidthPx, targetHeightPx))
+        let usablePx = max(Double(moduleWidth), maxSidePx * Double(moduleWidth) / Double(max(totalModulesX, totalModulesY)))
+        let modulePixels = max(1, Int(floor(usablePx / Double(moduleWidth))))
+
+        let qrDrawWidthPx = moduleWidth * modulePixels
+        let qrDrawHeightPx = moduleHeight * modulePixels
+        let quietZonePx = quietZoneModules * modulePixels
+        let canvasWidthPx = max(targetWidthPx, qrDrawWidthPx + quietZonePx * 2)
+        let canvasHeightPx = max(targetHeightPx, qrDrawHeightPx + quietZonePx * 2)
+        let drawOriginX = (canvasWidthPx - qrDrawWidthPx) / 2
+        let drawOriginY = (canvasHeightPx - qrDrawHeightPx) / 2
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let bitmapCtx = CGContext(
             data: nil,
-            width: pixelWidth,
-            height: pixelHeight,
+            width: canvasWidthPx,
+            height: canvasHeightPx,
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ) else {
             return nil
         }
 
         bitmapCtx.interpolationQuality = .none
-        bitmapCtx.setFillColor(backgroundColor.cgColor)
-        bitmapCtx.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        bitmapCtx.draw(cgSmall, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        bitmapCtx.setShouldAntialias(false)
+        bitmapCtx.setAllowsAntialiasing(false)
+        bitmapCtx.setFillColor(resolvedBgCG)
+        bitmapCtx.fill(CGRect(x: 0, y: 0, width: canvasWidthPx, height: canvasHeightPx))
+        bitmapCtx.draw(
+            cgSmall,
+            in: CGRect(x: drawOriginX, y: drawOriginY, width: qrDrawWidthPx, height: qrDrawHeightPx)
+        )
 
         guard let crispCG = bitmapCtx.makeImage() else { return nil }
         return UIImage(cgImage: crispCG, scale: scale, orientation: .up)

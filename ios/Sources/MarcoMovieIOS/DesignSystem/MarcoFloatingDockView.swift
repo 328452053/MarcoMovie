@@ -301,7 +301,6 @@ private final class MarcoRexSculptedTabIconView: UIView {
         let frontFill: UIColor
         let specularTop: UIColor
         let specularBottom: UIColor
-        let emblemFill: UIColor
         let shadowColor: UIColor
 
         if isSelected {
@@ -310,7 +309,6 @@ private final class MarcoRexSculptedTabIconView: UIView {
             frontFill = accent
             specularTop = blended(accent, toward: .white, fraction: isDark ? 0.30 : 0.24)
             specularBottom = blended(accent, toward: .black, fraction: isDark ? 0.06 : 0.10)
-            emblemFill = UIColor.white.withAlphaComponent(0.96)
             shadowColor = UIColor.black.withAlphaComponent(isDark ? 0.48 : 0.28)
         } else {
             backFill = ink.withAlphaComponent(isDark ? 0.26 : 0.22)
@@ -318,9 +316,6 @@ private final class MarcoRexSculptedTabIconView: UIView {
             frontFill = ink.withAlphaComponent(isDark ? 0.58 : 0.56)
             specularTop = ink.withAlphaComponent(isDark ? 0.68 : 0.62)
             specularBottom = ink.withAlphaComponent(isDark ? 0.50 : 0.48)
-            emblemFill = isDark
-                ? UIColor.white.withAlphaComponent(0.86)
-                : UIColor.white.withAlphaComponent(0.94)
             shadowColor = UIColor.black.withAlphaComponent(isDark ? 0.40 : 0.20)
         }
 
@@ -477,56 +472,135 @@ private final class MarcoRexSculptedTabIconView: UIView {
                 )
 
             case .library:
-                // Layer 1: Back stacked film slab (smallest / softest)
-                let slab1 = UIBezierPath(
-                    roundedRect: CGRect(x: 6.2, y: 2.2, width: 13.6, height: 5.4),
-                    cornerRadius: 2.4
-                ).cgPath
-                drawSculptedLayer(path: slab1, in: ctx, fillColor: backFill)
+                // Rex sculpted portrait silhouette ("我的") on 26×24 canvas:
+                // Layer 1: Soft ambient outer silhouette pedestal depth behind shoulders
+                let bustPath = CGMutablePath()
+                bustPath.move(to: CGPoint(x: 3.6, y: 19.2))
+                bustPath.addCurve(
+                    to: CGPoint(x: 13.0, y: 13.0),
+                    control1: CGPoint(x: 3.6, y: 15.0),
+                    control2: CGPoint(x: 7.6, y: 13.0)
+                )
+                bustPath.addCurve(
+                    to: CGPoint(x: 22.4, y: 19.2),
+                    control1: CGPoint(x: 18.4, y: 13.0),
+                    control2: CGPoint(x: 22.4, y: 15.0)
+                )
+                bustPath.addCurve(
+                    to: CGPoint(x: 19.4, y: 22.0),
+                    control1: CGPoint(x: 22.4, y: 20.9),
+                    control2: CGPoint(x: 21.1, y: 22.0)
+                )
+                bustPath.addLine(to: CGPoint(x: 6.6, y: 22.0))
+                bustPath.addCurve(
+                    to: CGPoint(x: 3.6, y: 19.2),
+                    control1: CGPoint(x: 4.9, y: 22.0),
+                    control2: CGPoint(x: 3.6, y: 20.9)
+                )
+                bustPath.closeSubpath()
 
-                // Layer 2: Middle stacked slab casting soft shadow onto Layer 1
-                let slab2 = UIBezierPath(
-                    roundedRect: CGRect(x: 4.2, y: 5.2, width: 17.6, height: 7.2),
-                    cornerRadius: 3.0
-                ).cgPath
+                let bustSpecularTop = isSelected
+                    ? blended(midFill, toward: .white, fraction: isDark ? 0.24 : 0.20)
+                    : ink.withAlphaComponent(isDark ? 0.52 : 0.46)
+                let bustSpecularBottom = isSelected
+                    ? blended(midFill, toward: .black, fraction: isDark ? 0.08 : 0.12)
+                    : ink.withAlphaComponent(isDark ? 0.34 : 0.30)
+
+                // Draw shoulder bust with ambient soft rim shadow + top-left directional specular gradient
                 drawSculptedLayer(
-                    path: slab2,
+                    path: bustPath,
                     in: ctx,
                     fillColor: midFill,
-                    shadowOffset: CGSize(width: 0, height: 1.6),
-                    shadowBlur: 2.8,
-                    shadowColor: shadowColor
+                    shadowOffset: CGSize(width: 0.4, height: 1.6),
+                    shadowBlur: 3.0,
+                    shadowColor: shadowColor.withAlphaComponent(isDark ? 0.36 : 0.20)
                 )
+                if let bustGrad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [bustSpecularTop.cgColor, bustSpecularBottom.cgColor] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    ctx.saveGState()
+                    ctx.addPath(bustPath)
+                    ctx.clip()
+                    ctx.drawLinearGradient(
+                        bustGrad,
+                        start: CGPoint(x: 5.5, y: 13.0),
+                        end: CGPoint(x: 20.5, y: 22.0),
+                        options: []
+                    )
+                    ctx.restoreGState()
+                }
 
-                // Layer 3: Front full solid slab casting shadow onto Layer 2
-                let slab3 = UIBezierPath(
-                    roundedRect: CGRect(x: 2.2, y: 8.6, width: 21.6, height: 13.4),
-                    cornerRadius: 3.8
-                ).cgPath
+                // Layer 2: Crisp sculpted circular head casting real 3D inter-layer shadow onto shoulder crest
+                let headRect = CGRect(x: 8.3, y: 2.3, width: 9.4, height: 9.4)
+                let headPath = UIBezierPath(ovalIn: headRect).cgPath
                 drawSculptedLayer(
-                    path: slab3,
+                    path: headPath,
                     in: ctx,
                     fillColor: frontFill,
-                    specularTop: specularTop,
-                    specularBottom: specularBottom,
-                    shadowOffset: CGSize(width: 0, height: 2.0),
-                    shadowBlur: 3.5,
+                    shadowOffset: CGSize(width: 0.4, height: 2.0),
+                    shadowBlur: 3.4,
                     shadowColor: shadowColor
                 )
+                if let headGrad = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [specularTop.cgColor, specularBottom.cgColor] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    ctx.saveGState()
+                    ctx.addPath(headPath)
+                    ctx.clip()
+                    ctx.drawLinearGradient(
+                        headGrad,
+                        start: CGPoint(x: headRect.minX + 1.4, y: headRect.minY + 0.8),
+                        end: CGPoint(x: headRect.maxX - 1.0, y: headRect.maxY - 0.8),
+                        options: []
+                    )
+                    // Subtle top-left directional specular rim highlight on crown
+                    if let crownSheen = CGGradient(
+                        colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                        colors: [
+                            UIColor.white.withAlphaComponent(isSelected ? 0.34 : (isDark ? 0.22 : 0.26)).cgColor,
+                            UIColor.white.withAlphaComponent(0.0).cgColor,
+                        ] as CFArray,
+                        locations: [0.0, 1.0]
+                    ) {
+                        let sheenCenter = CGPoint(x: headRect.minX + 3.0, y: headRect.minY + 2.6)
+                        ctx.drawRadialGradient(
+                            crownSheen,
+                            startCenter: sheenCenter,
+                            startRadius: 0.2,
+                            endCenter: sheenCenter,
+                            endRadius: 5.2,
+                            options: []
+                        )
+                    }
+                    ctx.restoreGState()
+                }
 
-                // Layer 4: Foreground solid play emblem casting crisp shadow onto front slab
-                let libPlay = roundedPlayTrianglePath(
-                    in: CGRect(x: 10.6, y: 12.2, width: 6.0, height: 6.4),
-                    cornerRadius: 1.3
-                )
-                drawSculptedLayer(
-                    path: libPlay,
-                    in: ctx,
-                    fillColor: emblemFill,
-                    shadowOffset: CGSize(width: 0, height: 1.6),
-                    shadowBlur: 2.8,
-                    shadowColor: shadowColor
-                )
+                // Subtle top-left specular rim sheen clipped to shoulder contour
+                if let rimSheen = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: [
+                        UIColor.white.withAlphaComponent(isSelected ? 0.24 : (isDark ? 0.14 : 0.18)).cgColor,
+                        UIColor.white.withAlphaComponent(0.0).cgColor,
+                    ] as CFArray,
+                    locations: [0.0, 1.0]
+                ) {
+                    ctx.saveGState()
+                    ctx.addPath(bustPath)
+                    ctx.clip()
+                    ctx.drawRadialGradient(
+                        rimSheen,
+                        startCenter: CGPoint(x: 8.4, y: 13.8),
+                        startRadius: 0.5,
+                        endCenter: CGPoint(x: 9.6, y: 15.2),
+                        endRadius: 7.5,
+                        options: []
+                    )
+                    ctx.restoreGState()
+                }
 
             case .settings:
                 // Layer 1: Pure solid rounded squircle control base plate
@@ -2108,27 +2182,27 @@ public final class MarcoFloatingDockView: UIView {
 
         case .library:
             let fav = UIAction(
-                title: "收藏片单",
+                title: "我的收藏",
                 image: MarcoSymbols.image("heart.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryFavorites) }
             let hist = UIAction(
-                title: "观看历史",
+                title: "观影记录",
                 image: MarcoSymbols.image("clock.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryHistory) }
             let dl = UIAction(
-                title: "离线下载",
+                title: "离线下载管理",
                 image: MarcoSymbols.image("arrow.down.circle.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryDownloads) }
             let personal = UIAction(
-                title: "个人资源库",
-                image: MarcoSymbols.image("folder.fill", pointSize: 15)
+                title: "个人媒体库",
+                image: MarcoSymbols.image("server.rack", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryPersonal) }
             let addLib = UIAction(
-                title: "+ 添加资源库",
-                image: MarcoSymbols.image("plus.circle", pointSize: 15)
+                title: "+ 添加个人资源库",
+                image: MarcoSymbols.image("plus.circle.fill", pointSize: 15)
             ) { [weak self] _ in self?.onMenuAction?(.libraryAdd) }
             let primaryGroup = UIMenu(title: "", options: .displayInline, children: [fav, hist, dl, personal])
-            return UIMenu(title: "我的片库", children: [primaryGroup, addLib])
+            return UIMenu(title: "我的", children: [primaryGroup, addLib])
 
         case .settings:
             let configCenter = UIAction(

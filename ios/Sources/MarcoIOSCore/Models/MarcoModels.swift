@@ -3176,6 +3176,95 @@ public enum AppThemeMode: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
+public enum DoubleTapZoneAction: String, Codable, CaseIterable, Hashable, Sendable {
+    case seekBackward10 = "seek_back_10"
+    case seekBackward15 = "seek_back_15"
+    case togglePlayPause = "play_pause"
+    case seekForward10 = "seek_fwd_10"
+    case seekForward15 = "seek_fwd_15"
+    case cycleAspectRatio = "cycle_aspect"
+    case toggleDanmu = "toggle_danmu"
+    case toggleSubtitle = "toggle_subtitle"
+    case nextEpisode = "next_episode"
+    case toggleScreenLock = "toggle_lock"
+    case none = "none"
+
+    public static func fromId(_ raw: String?) -> DoubleTapZoneAction {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty
+        else {
+            return .none
+        }
+        return DoubleTapZoneAction(rawValue: trimmed) ?? .none
+    }
+
+    public var title: String {
+        switch self {
+        case .seekBackward10: return "快退 10 秒"
+        case .seekBackward15: return "快退 15 秒"
+        case .togglePlayPause: return "播放 / 暂停"
+        case .seekForward10: return "快进 10 秒"
+        case .seekForward15: return "快进 15 秒"
+        case .cycleAspectRatio: return "切换画面比例"
+        case .toggleDanmu: return "开关弹幕"
+        case .toggleSubtitle: return "开关字幕"
+        case .nextEpisode: return "下一集"
+        case .toggleScreenLock: return "锁屏 / 解锁"
+        case .none: return "无操作"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .seekBackward10: return "gobackward.10"
+        case .seekBackward15: return "gobackward.15"
+        case .togglePlayPause: return "playpause.fill"
+        case .seekForward10: return "goforward.10"
+        case .seekForward15: return "goforward.15"
+        case .cycleAspectRatio: return "aspectratio"
+        case .toggleDanmu: return "text.bubble"
+        case .toggleSubtitle: return "captions.bubble"
+        case .nextEpisode: return "forward.end.fill"
+        case .toggleScreenLock: return "lock.fill"
+        case .none: return "nosign"
+        }
+    }
+}
+
+public struct UserProfile: Codable, Hashable, Sendable {
+    public static let presetAvatarIds: [String] = [
+        "cinema_prism",
+        "film_reel",
+        "neon_director",
+        "starlight_cat",
+        "retro_projector",
+        "midnight_owl",
+    ]
+
+    public var nickname: String
+    public var bio: String
+    public var presetAvatarId: String
+    public var customAvatarFileName: String?
+    public var updatedAtMs: Int64
+
+    public init(
+        nickname: String = "影迷用户",
+        bio: String = "私人影院 · 原生沉浸体验",
+        presetAvatarId: String = "cinema_prism",
+        customAvatarFileName: String? = nil,
+        updatedAtMs: Int64 = 0
+    ) {
+        let cleanNick = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.nickname = cleanNick.isEmpty ? "影迷用户" : cleanNick
+        let cleanBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.bio = cleanBio.isEmpty ? "私人影院 · 原生沉浸体验" : cleanBio
+        self.presetAvatarId = Self.presetAvatarIds.contains(presetAvatarId) ? presetAvatarId : "cinema_prism"
+        let cleanFile = customAvatarFileName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.customAvatarFileName = (cleanFile?.isEmpty == false) ? cleanFile : nil
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
 public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public static let supportedAmbientThemes = ["aurora", "twilight", "ocean", "amber", "nebula", "frost"]
     public static let supportedAmbientIntensities = ["soft", "standard", "vivid"]
@@ -3249,6 +3338,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var prioritizeLoggedInDrives: Bool
     public var liveAutoCategorize: Bool
     public var liveHideUnreachable: Bool
+    public var doubleTapLeftAction: DoubleTapZoneAction
+    public var doubleTapCenterAction: DoubleTapZoneAction
+    public var doubleTapRightAction: DoubleTapZoneAction
 
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
@@ -3260,6 +3352,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case showHeroBanner, showContinueWatching, showCuratedDiscovery
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
+        case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -3333,7 +3426,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         gridDensity: String = "standard",
         cardSubtitleMode: String = "remarks",
         preferredQuality: String? = nil,
-        preferredDecoderTier: IosDecoderTier? = nil
+        preferredDecoderTier: IosDecoderTier? = nil,
+        doubleTapLeftAction: DoubleTapZoneAction = .seekBackward10,
+        doubleTapCenterAction: DoubleTapZoneAction = .togglePlayPause,
+        doubleTapRightAction: DoubleTapZoneAction = .seekForward10
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -3387,6 +3483,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.prioritizeLoggedInDrives = prioritizeLoggedInDrives
         self.liveAutoCategorize = liveAutoCategorize
         self.liveHideUnreachable = liveHideUnreachable
+        self.doubleTapLeftAction = doubleTapLeftAction
+        self.doubleTapCenterAction = doubleTapCenterAction
+        self.doubleTapRightAction = doubleTapRightAction
     }
 
     public init(from decoder: Decoder) throws {
@@ -3395,6 +3494,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedPreferred = try c.decodeIfPresent(String.self, forKey: .preferredQuality)
         let decodedTierRaw = (try? c.decodeIfPresent(String.self, forKey: .preferredDecoderTier)) ?? nil
         let decodedTier = IosDecoderTier.fromId(decodedTierRaw)
+        let decodedLeft = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapLeftAction)) ?? .seekBackward10
+        let decodedCenter = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapCenterAction)) ?? .togglePlayPause
+        let decodedRight = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapRightAction)) ?? .seekForward10
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -3434,7 +3536,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             gridDensity: try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "standard",
             cardSubtitleMode: try c.decodeIfPresent(String.self, forKey: .cardSubtitleMode) ?? "remarks",
             preferredQuality: decodedPreferred,
-            preferredDecoderTier: decodedTier
+            preferredDecoderTier: decodedTier,
+            doubleTapLeftAction: decodedLeft,
+            doubleTapCenterAction: decodedCenter,
+            doubleTapRightAction: decodedRight
         )
     }
 }
@@ -4452,6 +4557,63 @@ public struct AiProviderProfile: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public enum AiSubtitleRefinementMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case off = "off"
+    case replaceMatched = "replace_matched"
+    case overwriteIncomplete = "overwrite_incomplete"
+    case alwaysRefine = "always_refine"
+
+    public static func fromId(_ raw: String?) -> AiSubtitleRefinementMode {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty
+        else {
+            return .overwriteIncomplete
+        }
+        return AiSubtitleRefinementMode(rawValue: trimmed) ?? .overwriteIncomplete
+    }
+
+    public var title: String {
+        switch self {
+        case .off: return "关闭"
+        case .replaceMatched: return "精译替换匹配字幕"
+        case .overwriteIncomplete: return "残缺字幕直接覆盖"
+        case .alwaysRefine: return "始终启用 AI 精译"
+        }
+    }
+
+    public var summaryZh: String {
+        switch self {
+        case .off: return "仅显示原字幕轨，不调用 AI 精译"
+        case .replaceMatched: return "已有匹配字幕时可一键替换为 AI 精译版本"
+        case .overwriteIncomplete: return "检测到残缺/未译/乱码字幕时自动用 AI 精译直接覆盖"
+        case .alwaysRefine: return "全部匹配及外挂字幕均自动升级为 AI 精译版本"
+        }
+    }
+}
+
+public enum AiSubtitleDisplayStyle: String, Codable, CaseIterable, Hashable, Sendable {
+    case chineseOnly = "zh_only"
+    case bilingualZhTop = "bilingual_zh_top"
+    case bilingualOrigTop = "bilingual_orig_top"
+
+    public static func fromId(_ raw: String?) -> AiSubtitleDisplayStyle {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty
+        else {
+            return .bilingualZhTop
+        }
+        return AiSubtitleDisplayStyle(rawValue: trimmed) ?? .bilingualZhTop
+    }
+
+    public var title: String {
+        switch self {
+        case .chineseOnly: return "纯中文精译"
+        case .bilingualZhTop: return "中英双语（中文在上）"
+        case .bilingualOrigTop: return "双语对照（原文在上）"
+        }
+    }
+}
+
 public struct AiConfig: Codable, Hashable, Sendable {
     public var enabled: Bool
     public var authMode: AiAuthMode
@@ -4465,6 +4627,9 @@ public struct AiConfig: Codable, Hashable, Sendable {
     public var nlSearchEnabled: Bool
     public var titleCleanupEnabled: Bool
     public var subtitleTranslateEnabled: Bool
+    public var subtitleRefinementMode: AiSubtitleRefinementMode
+    public var subtitleDisplayStyle: AiSubtitleDisplayStyle
+    public var autoOverwriteIncompleteSubtitles: Bool
     public var spoilerFreeRecapEnabled: Bool
     public var moodCurationEnabled: Bool
     public var smartDiagnosticsEnabled: Bool
@@ -4475,6 +4640,7 @@ public struct AiConfig: Codable, Hashable, Sendable {
         case protocolType = "protocol"
         case baseUrl, model, fastModel, activeProfileId, timeoutSeconds, monthlyTokenBudget
         case nlSearchEnabled, titleCleanupEnabled, subtitleTranslateEnabled
+        case subtitleRefinementMode, subtitleDisplayStyle, autoOverwriteIncompleteSubtitles
         case spoilerFreeRecapEnabled, moodCurationEnabled, smartDiagnosticsEnabled, danmuMatchEnabled
     }
 
@@ -4491,6 +4657,9 @@ public struct AiConfig: Codable, Hashable, Sendable {
         nlSearchEnabled: Bool = true,
         titleCleanupEnabled: Bool = true,
         subtitleTranslateEnabled: Bool = true,
+        subtitleRefinementMode: AiSubtitleRefinementMode = .overwriteIncomplete,
+        subtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop,
+        autoOverwriteIncompleteSubtitles: Bool = true,
         spoilerFreeRecapEnabled: Bool = true,
         moodCurationEnabled: Bool = true,
         smartDiagnosticsEnabled: Bool = true,
@@ -4508,6 +4677,9 @@ public struct AiConfig: Codable, Hashable, Sendable {
         self.nlSearchEnabled = nlSearchEnabled
         self.titleCleanupEnabled = titleCleanupEnabled
         self.subtitleTranslateEnabled = subtitleTranslateEnabled
+        self.subtitleRefinementMode = subtitleRefinementMode
+        self.subtitleDisplayStyle = subtitleDisplayStyle
+        self.autoOverwriteIncompleteSubtitles = autoOverwriteIncompleteSubtitles
         self.spoilerFreeRecapEnabled = spoilerFreeRecapEnabled
         self.moodCurationEnabled = moodCurationEnabled
         self.smartDiagnosticsEnabled = smartDiagnosticsEnabled
@@ -4529,6 +4701,9 @@ public struct AiConfig: Codable, Hashable, Sendable {
             nlSearchEnabled: try c.decodeIfPresent(Bool.self, forKey: .nlSearchEnabled) ?? true,
             titleCleanupEnabled: try c.decodeIfPresent(Bool.self, forKey: .titleCleanupEnabled) ?? true,
             subtitleTranslateEnabled: try c.decodeIfPresent(Bool.self, forKey: .subtitleTranslateEnabled) ?? true,
+            subtitleRefinementMode: AiSubtitleRefinementMode.fromId(try c.decodeIfPresent(String.self, forKey: .subtitleRefinementMode)),
+            subtitleDisplayStyle: AiSubtitleDisplayStyle.fromId(try c.decodeIfPresent(String.self, forKey: .subtitleDisplayStyle)),
+            autoOverwriteIncompleteSubtitles: try c.decodeIfPresent(Bool.self, forKey: .autoOverwriteIncompleteSubtitles) ?? true,
             spoilerFreeRecapEnabled: try c.decodeIfPresent(Bool.self, forKey: .spoilerFreeRecapEnabled) ?? true,
             moodCurationEnabled: try c.decodeIfPresent(Bool.self, forKey: .moodCurationEnabled) ?? true,
             smartDiagnosticsEnabled: try c.decodeIfPresent(Bool.self, forKey: .smartDiagnosticsEnabled) ?? true,

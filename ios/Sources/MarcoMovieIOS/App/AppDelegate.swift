@@ -29,6 +29,89 @@ public final class AppDelegate: UIResponder, UIApplicationDelegate {
         return config
     }
 
+    public func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        let rootVC = window?.rootViewController ?? Self.fallbackKeyWindowRootViewController(in: application)
+        return Self.resolvedSupportedOrientations(for: rootVC)
+    }
+
+    @MainActor
+    public static func resolvedSupportedOrientations(
+        for rootViewController: UIViewController?,
+        idiom: UIUserInterfaceIdiom = UIDevice.current.userInterfaceIdiom
+    ) -> UIInterfaceOrientationMask {
+        guard let root = rootViewController else {
+            return idiom == .pad ? .all : .portrait
+        }
+
+        if let activePlayer = findActiveCinemaPlayer(startingFrom: root) {
+            return activePlayer.supportedInterfaceOrientations
+        }
+
+        if idiom == .pad {
+            return .all
+        }
+
+        if !(root is RootNavigationCoordinator) {
+            return root.supportedInterfaceOrientations
+        }
+
+        return .portrait
+    }
+
+    @MainActor
+    private static func unwrapCinemaPlayer(from controller: UIViewController) -> CinemaPlayerViewController? {
+        guard !controller.isBeingDismissed else { return nil }
+        if let player = controller as? CinemaPlayerViewController {
+            return player
+        }
+        if let nav = controller as? UINavigationController,
+           let top = nav.topViewController,
+           !top.isBeingDismissed,
+           let player = top as? CinemaPlayerViewController
+        {
+            return player
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func findActiveCinemaPlayer(startingFrom root: UIViewController) -> CinemaPlayerViewController? {
+        var activePlayer: CinemaPlayerViewController? = unwrapCinemaPlayer(from: root)
+        var current: UIViewController = root
+        while let presented = current.presentedViewController, !presented.isBeingDismissed {
+            if let player = unwrapCinemaPlayer(from: presented) {
+                activePlayer = player
+            }
+            current = presented
+        }
+        if let found = activePlayer {
+            return found
+        }
+        for child in root.children where !child.isBeingDismissed {
+            if let found = findActiveCinemaPlayer(startingFrom: child) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func fallbackKeyWindowRootViewController(in application: UIApplication) -> UIViewController? {
+        for scene in application.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if let keyRoot = windowScene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
+                return keyRoot
+            }
+            if let firstRoot = windowScene.windows.first?.rootViewController {
+                return firstRoot
+            }
+        }
+        return nil
+    }
+
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()

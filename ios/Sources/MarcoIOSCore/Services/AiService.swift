@@ -1539,3 +1539,587 @@ public final class AiDanmuMatcher: @unchecked Sendable {
         )
     }
 }
+
+// MARK: - AI Precision Subtitle Refinement & Incomplete-Subtitle Direct Overwrite (AI 精译)
+
+public struct SubtitleCueItem: Equatable, Hashable, Codable, Sendable {
+    public let index: Int
+    public let startMs: Int64
+    public let endMs: Int64
+    public let text: String
+    public var translatedText: String?
+
+    public init(
+        index: Int,
+        startMs: Int64,
+        endMs: Int64,
+        text: String,
+        translatedText: String? = nil
+    ) {
+        self.index = index
+        self.startMs = max(0, startMs)
+        self.endMs = max(self.startMs, endMs)
+        self.text = text
+        self.translatedText = translatedText
+    }
+
+    public func renderedText(style: AiSubtitleDisplayStyle) -> String {
+        let orig = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trans = translatedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trans.isEmpty
+        else {
+            return orig
+        }
+        if orig.isEmpty || orig == trans {
+            return trans
+        }
+        switch style {
+        case .chineseOnly:
+            return trans
+        case .bilingualZhTop:
+            return "\(trans)\n\(orig)"
+        case .bilingualOrigTop:
+            return "\(orig)\n\(trans)"
+        }
+    }
+}
+
+public enum SubtitleCompletenessIssue: String, Equatable, Hashable, Codable, Sendable {
+    case untranslatedForeign = "untranslated_foreign"
+    case truncatedEnding = "truncated_ending"
+    case sparseCoverage = "sparse_coverage"
+    case corruptedEncoding = "corrupted_encoding"
+
+    public var labelZh: String {
+        switch self {
+        case .untranslatedForeign: return "含大量未译外语字幕"
+        case .truncatedEnding: return "字幕时间轴中途截断残缺"
+        case .sparseCoverage: return "字幕条目稀疏或含占位残缺行"
+        case .corruptedEncoding: return "含乱码或损坏字符"
+        }
+    }
+}
+
+public struct SubtitleCompletenessReport: Equatable, Hashable, Sendable {
+    public let totalCues: Int
+    public let chineseCueCount: Int
+    public let foreignOrUntranslatedCount: Int
+    public let corruptedCueCount: Int
+    public let coverageRatio: Double
+    public let issues: [SubtitleCompletenessIssue]
+
+    public var isIncomplete: Bool { !issues.isEmpty }
+
+    public var summaryZh: String {
+        if issues.isEmpty {
+            return "原匹配字幕完整（共 \(totalCues) 条）"
+        }
+        return "检测到残缺字幕：" + issues.map(\.labelZh).joined(separator: "、")
+    }
+
+    public init(
+        totalCues: Int,
+        chineseCueCount: Int,
+        foreignOrUntranslatedCount: Int,
+        corruptedCueCount: Int,
+        coverageRatio: Double,
+        issues: [SubtitleCompletenessIssue]
+    ) {
+        self.totalCues = totalCues
+        self.chineseCueCount = chineseCueCount
+        self.foreignOrUntranslatedCount = foreignOrUntranslatedCount
+        self.corruptedCueCount = corruptedCueCount
+        self.coverageRatio = coverageRatio
+        self.issues = issues
+    }
+}
+
+public struct AiSubtitleRefinementResult: Equatable, Sendable {
+    public let cues: [SubtitleCueItem]
+    public let srtText: String
+    public let webVttText: String
+    public let report: SubtitleCompletenessReport
+    public let replacedOriginal: Bool
+    public let overwroteIncomplete: Bool
+    public let refinedCount: Int
+
+    public init(
+        cues: [SubtitleCueItem],
+        srtText: String,
+        webVttText: String,
+        report: SubtitleCompletenessReport,
+        replacedOriginal: Bool,
+        overwroteIncomplete: Bool,
+        refinedCount: Int
+    ) {
+        self.cues = cues
+        self.srtText = srtText
+        self.webVttText = webVttText
+        self.report = report
+        self.replacedOriginal = replacedOriginal
+        self.overwroteIncomplete = overwroteIncomplete
+        self.refinedCount = refinedCount
+    }
+}
+
+public enum SubtitleDocumentCodec {
+    public static func parse(_ rawText: String) -> [SubtitleCueItem] {
+        let normalized = rawText
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if normalized.contains("-->") {
+            return parseSrtOrVtt(normalized)
+        }
+        if normalized.contains("Dialogue:") {
+            return parseAss(normalized)
+        }
+        return []
+    }
+
+    public static func serializeSrt(_ cues: [SubtitleCueItem], style: AiSubtitleDisplayStyle) -> String {
+        var blocks: [String] = []
+        blocks.reserveCapacity(cues.count)
+        for (offset, cue) in cues.enumerated() {
+            let rendered = cue.renderedText(style: style).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rendered.isEmpty else { continue }
+            let block = "\(offset + 1)\n\(formatTimestamp(cue.startMs, comma: true)) --> \(formatTimestamp(cue.endMs, comma: true))\n\(rendered)"
+            blocks.append(block)
+        }
+        return blocks.joined(separator: "\n\n")
+    }
+
+    public static func serializeWebVtt(_ cues: [SubtitleCueItem], style: AiSubtitleDisplayStyle) -> String {
+        var blocks: [String] = ["WEBVTT"]
+        blocks.reserveCapacity(cues.count + 1)
+        for cue in cues {
+            let rendered = cue.renderedText(style: style).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rendered.isEmpty else { continue }
+            blocks.append("\(formatTimestamp(cue.startMs, comma: false)) --> \(formatTimestamp(cue.endMs, comma: false))\n\(rendered)")
+        }
+        return blocks.joined(separator: "\n\n")
+    }
+
+    public static func activeCue(in cues: [SubtitleCueItem], at positionMs: Int64) -> SubtitleCueItem? {
+        guard !cues.isEmpty else { return nil }
+        var low = 0
+        var high = cues.count - 1
+        while low <= high {
+            let mid = (low + high) >> 1
+            let cue = cues[mid]
+            if positionMs < cue.startMs {
+                high = mid - 1
+            } else if positionMs > cue.endMs {
+                low = mid + 1
+            } else {
+                return cue
+            }
+        }
+        return nil
+    }
+
+    private static func parseSrtOrVtt(_ text: String) -> [SubtitleCueItem] {
+        let lines = text.components(separatedBy: "\n")
+        var items: [SubtitleCueItem] = []
+        var idx = 0
+        var cueSeq = 1
+        while idx < lines.count {
+            let line = lines[idx].trimmingCharacters(in: .whitespaces)
+            if line.contains("-->") {
+                let parts = line.components(separatedBy: "-->")
+                if parts.count >= 2,
+                   let start = parseTimestampMs(parts[0]),
+                   let end = parseTimestampMs(parts[1].components(separatedBy: .whitespaces).first ?? parts[1])
+                {
+                    idx += 1
+                    var bodyLines: [String] = []
+                    while idx < lines.count {
+                        let bodyLine = lines[idx]
+                        if bodyLine.trimmingCharacters(in: .whitespaces).isEmpty {
+                            break
+                        }
+                        if bodyLine.contains("-->") {
+                            idx -= 1
+                            break
+                        }
+                        bodyLines.append(stripMarkup(bodyLine))
+                        idx += 1
+                    }
+                    let joined = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    items.append(SubtitleCueItem(index: cueSeq, startMs: start, endMs: max(start, end), text: joined))
+                    cueSeq += 1
+                }
+            }
+            idx += 1
+        }
+        return items.sorted { $0.startMs < $1.startMs }
+    }
+
+    private static func parseAss(_ text: String) -> [SubtitleCueItem] {
+        let lines = text.components(separatedBy: "\n")
+        var items: [SubtitleCueItem] = []
+        var seq = 1
+        for raw in lines {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("Dialogue:") else { continue }
+            let payload = String(trimmed.dropFirst("Dialogue:".count))
+            let fields = payload.split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false)
+            guard fields.count >= 10,
+                  let start = parseAssTimestampMs(String(fields[1])),
+                  let end = parseAssTimestampMs(String(fields[2]))
+            else { continue }
+            let dialogue = stripMarkup(
+                String(fields[9])
+                    .replacingOccurrences(of: "\\N", with: "\n")
+                    .replacingOccurrences(of: "\\n", with: "\n")
+            )
+            items.append(SubtitleCueItem(index: seq, startMs: start, endMs: max(start, end), text: dialogue))
+            seq += 1
+        }
+        return items.sorted { $0.startMs < $1.startMs }
+    }
+
+    private static func stripMarkup(_ raw: String) -> String {
+        var cleaned = raw.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseTimestampMs(_ raw: String) -> Int64? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        let parts = cleaned.components(separatedBy: ":")
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let hours: Double
+        let mins: Double
+        let secs: Double
+        if parts.count == 3 {
+            guard let h = Double(parts[0]), let m = Double(parts[1]), let s = Double(parts[2]) else { return nil }
+            hours = h; mins = m; secs = s
+        } else {
+            guard let m = Double(parts[0]), let s = Double(parts[1]) else { return nil }
+            hours = 0; mins = m; secs = s
+        }
+        return Int64(((hours * 3600.0) + (mins * 60.0) + secs) * 1000.0)
+    }
+
+    private static func parseAssTimestampMs(_ raw: String) -> Int64? {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: ":")
+        guard parts.count == 3,
+              let h = Double(parts[0]),
+              let m = Double(parts[1]),
+              let s = Double(parts[2])
+        else { return nil }
+        return Int64(((h * 3600.0) + (m * 60.0) + s) * 1000.0)
+    }
+
+    private static func formatTimestamp(_ ms: Int64, comma: Bool) -> String {
+        let clamped = max(0, ms)
+        let hours = clamped / 3_600_000
+        let mins = (clamped % 3_600_000) / 60_000
+        let secs = (clamped % 60_000) / 1_000
+        let millis = clamped % 1_000
+        let sep = comma ? "," : "."
+        return String(format: "%02lld:%02lld:%02lld%@%03lld", hours, mins, secs, sep, millis)
+    }
+}
+
+public final class AiSubtitleRefinementService: @unchecked Sendable {
+    private let aiService: AiService
+    private let cacheLock = NSLock()
+    private var liveLineCache: [String: String] = [:]
+
+    public init(aiService: AiService) {
+        self.aiService = aiService
+    }
+
+    public static func containsCjkCharacters(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) || (0xF900...0xFAFF).contains(v) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func isCueCorruptedOrIncomplete(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.contains("\u{FFFD}") || trimmed.contains("Ã") || trimmed.contains("Â") {
+            return true
+        }
+        let placeholderSet: Set<String> = ["???", "??", "...", "…", "-", "--", "N/A", "[?]", "(?)"]
+        if placeholderSet.contains(trimmed) { return true }
+        return false
+    }
+
+    public static func analyzeCompleteness(
+        cues: [SubtitleCueItem],
+        videoDurationMs: Int64 = 0
+    ) -> SubtitleCompletenessReport {
+        let total = cues.count
+        guard total > 0 else {
+            return SubtitleCompletenessReport(
+                totalCues: 0,
+                chineseCueCount: 0,
+                foreignOrUntranslatedCount: 0,
+                corruptedCueCount: 0,
+                coverageRatio: 0.0,
+                issues: [.sparseCoverage]
+            )
+        }
+
+        var chineseCount = 0
+        var foreignCount = 0
+        var corruptedCount = 0
+        var maxEndMs: Int64 = 0
+
+        for cue in cues {
+            if cue.endMs > maxEndMs { maxEndMs = cue.endMs }
+            let txt = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isCueCorruptedOrIncomplete(txt) {
+                corruptedCount += 1
+            } else if containsCjkCharacters(txt) {
+                chineseCount += 1
+            } else {
+                foreignCount += 1
+            }
+        }
+
+        let coverageRatio: Double
+        if videoDurationMs > 0 {
+            coverageRatio = min(1.0, max(0.0, Double(maxEndMs) / Double(videoDurationMs)))
+        } else {
+            coverageRatio = 1.0
+        }
+
+        var issues: [SubtitleCompletenessIssue] = []
+        if Double(corruptedCount) / Double(total) >= 0.15 {
+            issues.append(.corruptedEncoding)
+        }
+        let nonCorrupt = max(1, total - corruptedCount)
+        if Double(foreignCount) / Double(nonCorrupt) >= 0.35 {
+            issues.append(.untranslatedForeign)
+        }
+        if videoDurationMs >= 600_000 && coverageRatio < 0.65 {
+            issues.append(.truncatedEnding)
+        }
+        if total < 3 || Double(corruptedCount) / Double(total) >= 0.30 {
+            issues.append(.sparseCoverage)
+        }
+
+        return SubtitleCompletenessReport(
+            totalCues: total,
+            chineseCueCount: chineseCount,
+            foreignOrUntranslatedCount: foreignCount,
+            corruptedCueCount: corruptedCount,
+            coverageRatio: coverageRatio,
+            issues: issues
+        )
+    }
+
+    public func refineSubtitleDocument(
+        rawSubtitle: String,
+        workTitle: String,
+        episodeName: String = "",
+        mode: AiSubtitleRefinementMode,
+        style: AiSubtitleDisplayStyle,
+        videoDurationMs: Int64 = 0,
+        batchSize: Int = 24,
+        isPrivateSpace: Bool = false,
+        onBatchProgress: (@Sendable (Int, Int, [SubtitleCueItem]) -> Void)? = nil
+    ) async throws -> AiSubtitleRefinementResult {
+        guard !isPrivateSpace else {
+            throw MarcoError.unsupported("隐私空间已硬性禁用 AI 字幕精译请求")
+        }
+        let parsed = SubtitleDocumentCodec.parse(rawSubtitle)
+        let report = Self.analyzeCompleteness(cues: parsed, videoDurationMs: videoDurationMs)
+        guard !parsed.isEmpty else {
+            throw MarcoError.invalidFormat("当前字幕内容为空或格式无法解析")
+        }
+        if mode == .off {
+            return AiSubtitleRefinementResult(
+                cues: parsed,
+                srtText: SubtitleDocumentCodec.serializeSrt(parsed, style: style),
+                webVttText: SubtitleDocumentCodec.serializeWebVtt(parsed, style: style),
+                report: report,
+                replacedOriginal: false,
+                overwroteIncomplete: false,
+                refinedCount: 0
+            )
+        }
+
+        var working = parsed
+        let shouldRefineAll = (mode == .replaceMatched || mode == .alwaysRefine)
+        let targetIndices: [Int]
+        if shouldRefineAll {
+            targetIndices = Array(working.indices)
+        } else {
+            // overwriteIncomplete: target all foreign/untranslated/corrupted cues, or full track if truncated/incomplete
+            let incompleteIndices = working.indices.filter { idx in
+                let txt = working[idx].text
+                return Self.isCueCorruptedOrIncomplete(txt) || !Self.containsCjkCharacters(txt)
+            }
+            targetIndices = incompleteIndices.isEmpty && report.isIncomplete ? Array(working.indices) : incompleteIndices
+        }
+
+        if targetIndices.isEmpty {
+            return AiSubtitleRefinementResult(
+                cues: working,
+                srtText: SubtitleDocumentCodec.serializeSrt(working, style: style),
+                webVttText: SubtitleDocumentCodec.serializeWebVtt(working, style: style),
+                report: report,
+                replacedOriginal: false,
+                overwroteIncomplete: false,
+                refinedCount: 0
+            )
+        }
+
+        let safeBatch = max(4, min(batchSize, 40))
+        let totalBatches = (targetIndices.count + safeBatch - 1) / safeBatch
+        var refinedCount = 0
+
+        for batchIdx in 0..<totalBatches {
+            try Task.checkCancellation()
+            let start = batchIdx * safeBatch
+            let end = min(start + safeBatch, targetIndices.count)
+            let batchSlice = Array(targetIndices[start..<end])
+            let payloadItems: [[String: Any]] = batchSlice.map { idx in
+                ["i": idx, "t": working[idx].text]
+            }
+            let payloadData = try JSONSerialization.data(withJSONObject: payloadItems, options: [])
+            let payloadJson = String(decoding: payloadData, as: UTF8.self)
+
+            let sysPrompt = """
+            你是影视字幕专业精译师。结合影片语境与口语节奏，将以下字幕条目精译/润色为自然地道的简体中文：
+            1) 已有外语、机翻生硬、错字乱码或残缺条目请直接精译覆盖修正；
+            2) 保留专有名词一致性，对白简练符合银幕阅读节奏；
+            3) 严格仅输出 JSON 对象：{"items":[{"i":原索引,"t":"精译中文"}]}，严禁输出任何网址或解释。
+            """
+            let userPrompt = "影片：\(workTitle) \(episodeName)\n字幕批次(\(batchIdx + 1)/\(totalBatches))：\n\(payloadJson)"
+            let completion = try await aiService.complete(
+                systemPrompt: sysPrompt,
+                userPrompt: userPrompt,
+                preferFastModel: false,
+                isPrivateSpace: isPrivateSpace
+            )
+            let translatedMap = Self.parseBatchRefinementJson(completion.text)
+            for idx in batchSlice {
+                if let polished = translatedMap[idx],
+                   !polished.isEmpty,
+                   !AiService.containsForbiddenUrl(polished)
+                {
+                    working[idx].translatedText = polished
+                    refinedCount += 1
+                }
+            }
+            onBatchProgress?(batchIdx + 1, totalBatches, working)
+        }
+
+        let srt = SubtitleDocumentCodec.serializeSrt(working, style: style)
+        let vtt = SubtitleDocumentCodec.serializeWebVtt(working, style: style)
+        return AiSubtitleRefinementResult(
+            cues: working,
+            srtText: srt,
+            webVttText: vtt,
+            report: report,
+            replacedOriginal: shouldRefineAll && refinedCount > 0,
+            overwroteIncomplete: (mode == .overwriteIncomplete || report.isIncomplete) && refinedCount > 0,
+            refinedCount: refinedCount
+        )
+    }
+
+    public func refineLiveCueLines(
+        _ rawLines: [String],
+        workTitle: String,
+        contextHistory: [String] = [],
+        style: AiSubtitleDisplayStyle = .bilingualZhTop,
+        isPrivateSpace: Bool = false
+    ) async throws -> [String] {
+        guard !isPrivateSpace else {
+            throw MarcoError.unsupported("隐私空间已硬性禁用 AI 字幕精译请求")
+        }
+        let joined = rawLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        guard !joined.isEmpty else { return [] }
+
+        cacheLock.lock()
+        let cached = liveLineCache[joined]
+        cacheLock.unlock()
+
+        let polished: String
+        if let hit = cached {
+            polished = hit
+        } else {
+            let ctx = contextHistory.suffix(3).joined(separator: " | ")
+            let completion = try await aiService.complete(
+                systemPrompt: "你是影视字幕精译师。将当前台词精译为地道流畅的简体中文，仅输出精译结果文本，严禁输出解释或网址。",
+                userPrompt: "影片：\(workTitle)\n上下文：\(ctx)\n台词：\(joined)",
+                preferFastModel: true,
+                isPrivateSpace: isPrivateSpace
+            )
+            let clean = completion.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, !AiService.containsForbiddenUrl(clean) else {
+                return rawLines
+            }
+            polished = clean
+            cacheLock.lock()
+            if liveLineCache.count > 400 {
+                liveLineCache.removeAll(keepingCapacity: true)
+            }
+            liveLineCache[joined] = polished
+            cacheLock.unlock()
+        }
+
+        let synthetic = SubtitleCueItem(index: 1, startMs: 0, endMs: 1000, text: joined, translatedText: polished)
+        return synthetic.renderedText(style: style).components(separatedBy: "\n")
+    }
+
+    public func cachedLiveRefinement(for rawLines: [String], style: AiSubtitleDisplayStyle) -> [String]? {
+        let joined = rawLines
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        guard !joined.isEmpty else { return nil }
+        cacheLock.lock()
+        let hit = liveLineCache[joined]
+        cacheLock.unlock()
+        guard let hit else { return nil }
+        let synthetic = SubtitleCueItem(index: 1, startMs: 0, endMs: 1000, text: joined, translatedText: hit)
+        return synthetic.renderedText(style: style).components(separatedBy: "\n")
+    }
+
+    private static func parseBatchRefinementJson(_ raw: String) -> [Int: String] {
+        var result: [Int: String] = [:]
+        if let slice = AiService.extractJsonObjectSlice(raw),
+           let obj = (try? JSONSerialization.jsonObject(with: Data(slice.utf8))) as? [String: Any],
+           let items = obj["items"] as? [[String: Any]]
+        {
+            for item in items {
+                if let idx = (item["i"] as? NSNumber)?.intValue,
+                   let text = (item["t"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !text.isEmpty
+                {
+                    result[idx] = text
+                }
+            }
+            return result
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let s = trimmed.firstIndex(of: "["), let e = trimmed.lastIndex(of: "]"), s < e,
+           let items = (try? JSONSerialization.jsonObject(with: Data(String(trimmed[s...e]).utf8))) as? [[String: Any]]
+        {
+            for item in items {
+                if let idx = (item["i"] as? NSNumber)?.intValue,
+                   let text = (item["t"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !text.isEmpty
+                {
+                    result[idx] = text
+                }
+            }
+        }
+        return result
+    }
+}

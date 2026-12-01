@@ -517,6 +517,7 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("hwdec", value: activeDecoderTier.mpvHwdecValue)
         target.setPropertyString("hwdec-image-format", value: "nv12")
         target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
+        target.setPropertyString("tls-verify", value: "no")
 
         // RAM-tiered demuxer cache sizing matching physical iOS device memory.
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
@@ -752,33 +753,16 @@ public final class MarcoMpvMetalView: UIView {
         resetDecodedTrackSpecState()
         delegate?.mpvMetalView(self, onBufferingChanged: true)
 
-        var headerList: [String] = []
-        var customUA: String?
-        var customReferer: String?
-        for (rawKey, rawVal) in headers.sorted(by: { $0.key.lowercased() < $1.key.lowercased() }) {
-            let k = rawKey
-                .replacingOccurrences(of: "\r", with: "")
-                .replacingOccurrences(of: "\n", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let v = rawVal
-                .replacingOccurrences(of: "\r", with: "")
-                .replacingOccurrences(of: "\n", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !k.isEmpty, !v.isEmpty else { continue }
-            let lower = k.lowercased()
-            if lower == "user-agent" {
-                customUA = v
-            } else if lower == "referer" || lower == "referrer" {
-                customReferer = v
-            } else {
-                headerList.append("\(k): \(v)")
-            }
-        }
-        target.setPropertyString("user-agent", value: customUA ?? CmsClient.defaultSafariUserAgent)
-        target.setPropertyString("referrer", value: customReferer ?? "")
+        let headerConfig = MpvHeaderBuilder.build(
+            headers: headers,
+            defaultUserAgent: CmsClient.defaultSafariUserAgent
+        )
+        target.setPropertyString("user-agent", value: headerConfig.userAgent)
+        target.setPropertyString("referrer", value: headerConfig.referrer)
         // Pass comma-safe header array directly via MPV_FORMAT_NODE_ARRAY so User-Agent, Accept,
         // Accept-Language, and Cookie values containing commas remain 100% intact.
-        target.setHttpHeaderFields(headerList)
+        target.setHttpHeaderFields(headerConfig.httpHeaderFields)
+        target.setPropertyString("tls-verify", value: headerConfig.tlsVerify)
 
         target.setPropertyString("cache", value: "yes")
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
@@ -895,6 +879,15 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         let val = (id == nil || id == "off" || id == "no") ? "no" : id!
         bridge?.setPropertyString("sid", value: val)
+        refreshTracksSnapshotFromBridge()
+        #endif
+    }
+
+    public func addExternalSubtitle(path: String, title: String = "AI 精译字幕", select: Bool = true) {
+        #if canImport(MarcoNativeBridges)
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        bridge?.command(["sub-add", trimmed, select ? "select" : "auto", title])
         refreshTracksSnapshotFromBridge()
         #endif
     }
