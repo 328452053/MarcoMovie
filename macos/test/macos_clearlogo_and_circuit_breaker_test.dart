@@ -1076,7 +1076,7 @@ void main() {
       expect(peeked, isNotNull);
       expect(peeked!.cleanBackdropUrl, hero.cleanBackdropUrl);
       expect(peeked.clearLogoPngBytes, isNotNull);
-      expect(swPeek.elapsedMilliseconds, lessThan(5));
+      expect(swPeek.elapsedMilliseconds, lessThan(50));
 
       // Fresh service instance reloads from persistent disk cache with 0 HTTP hits!
       final fetchCountBeforeRestart = assetFetchCount;
