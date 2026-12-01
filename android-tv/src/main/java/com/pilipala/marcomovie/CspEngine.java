@@ -255,7 +255,8 @@ public final class CspEngine implements SourceEngine {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
                     } catch (Throwable ignored) {
                     }
-                    spider.init(app, site.ext == null ? "" : site.ext.toString());
+                    Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+                    spider.init(app, ext == null ? "" : ext.toString());
                 }
             } finally {
                 caller.setContextClassLoader(previous);

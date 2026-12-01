@@ -104,6 +104,41 @@ public final class NetdiskAccountIsolationChecks {
         require(
                 accountA.equals(prefsB.getString(STORAGE_KEY, "")),
                 "explicit confirmation shares A");
+        require(originalPointer.equals(two.ext), "sharing keeps the imported source definition clean");
+        require(NetdiskCookieSync.approvedExt(a, a.config, two).toString()
+                        .equals("http://127.0.0.1:45678/file/TV/tokenm.json"),
+                "confirmed credentials resolve through the current proxy after engine reload");
+        require(NetdiskCookieSync.readScriptCredential(
+                        NetdiskCookieSync.approvedCredentials(a, a.config, two),
+                        "夸父网盘:ck", ':', "").equals(accountA),
+                "a not-yet-created WebView alias reads the shared login");
+        Cms.Config reloaded = new Cms.Config();
+        Cms.Site reloadedTwo = site(two.key, originalPointer);
+        reloaded.sites.add(reloadedTwo);
+        require(NetdiskCookieSync.approvedCredentials(a, reloaded, reloadedTwo).get(DRIVE).equals(accountA),
+                "consent survives loading the same source configuration");
+        reloadedTwo.jar = "replacement-fixture.jar";
+        require(NetdiskCookieSync.approvedCredentials(a, reloaded, reloadedTwo).isEmpty(),
+                "a replacement plugin needs explicit consent");
+        require(NetdiskCookieSync.approvedCredentials(a, reloaded, site("new-site", originalPointer)).isEmpty(),
+                "a newly added source needs explicit consent");
+
+        java.util.Map<String, String> shared = NetdiskCookieSync.approvedCredentials(a, a.config, two);
+        String sourceExt = "{\"pan\":{\"夸父\":{\"CK\":\"expired-login-fixture\","
+                + "\"authEndpoint\":\"https://fixture-b.invalid/qr\"},\"优汐\":{\"cookie\":null}}}";
+        org.json.JSONObject nested = new org.json.JSONObject(
+                NetdiskCookieSync.enrichExtJson(sourceExt, "线路", "csp_MultiPan", shared))
+                .getJSONObject("pan");
+        require(accountA.equals(nested.getJSONObject("夸父").getString("CK")),
+                "confirmed share fills the existing localized nested cookie field");
+        require(nested.getJSONObject("优汐").isNull("cookie"),
+                "a different provider stays isolated");
+        require(nested.getJSONObject("夸父").optString("authEndpoint").endsWith("/qr"),
+                "unrelated endpoint stays intact");
+
+        NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountB);
+        require(NetdiskCookieSync.approvedCredentials(a, a.config, two).isEmpty(),
+                "a new vault login requires explicit confirmation before sharing");
         System.out.println("PASS: two source accounts are separate until confirmed sharing");
     }
 }

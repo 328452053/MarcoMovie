@@ -58,11 +58,8 @@ final class NetdiskCookieSync {
 
     private static final class SyncSummary {
         final int driveCount;
-        final int sourceCount;
-
-        SyncSummary(int driveCount, int sourceCount) {
+        SyncSummary(int driveCount) {
             this.driveCount = driveCount;
-            this.sourceCount = sourceCount;
         }
     }
 
@@ -309,14 +306,14 @@ final class NetdiskCookieSync {
         if (rawKey == null) return null;
         String k = rawKey.trim().toLowerCase(Locale.ROOT);
         if (k.isEmpty()) return null;
-        if (k.contains("quark") || k.contains("kuake") || k.contains("夸克")) return "quark";
+        if (k.contains("quark") || k.contains("kuake") || k.contains("夸克") || k.contains("夸父")) return "quark";
         if (k.equals("uc")
                 || k.startsWith("uc_")
                 || k.startsWith("uc\n")
                 || k.contains("uccookie")
-                || k.contains("ucpan")) return "uc";
-        if (k.contains("pikpak") || k.contains("guangya")) return "pikpak";
-        if (k.contains("阿里") || k.contains("ali_token")
+                || k.contains("ucpan") || k.contains("优汐") || k.contains("优视网盘")) return "uc";
+        if (k.contains("pikpak") || k.contains("guangya") || k.contains("光鸭") || k.contains("光雅")) return "pikpak";
+        if (k.contains("阿里") || k.contains("阿狸") || k.contains("ali_token")
                 || k.contains("alitoken")
                 || k.contains("alipan")
                 || k.contains("aliyun")
@@ -624,6 +621,7 @@ final class NetdiskCookieSync {
                 || lower.contains("series_scrape")
                 || lower.contains("marco_player_hud")
                 || lower.startsWith("js-source-")
+                || lower.startsWith("wvjs-source-")
                 || lower.startsWith("webview")
                 || lower.startsWith("chromium")
                 || lower.startsWith("com.google.");
@@ -867,68 +865,114 @@ final class NetdiskCookieSync {
         return rawPointer;
     }
 
-    /**
-     * Enriches JSON-object {@code ext} configs when spiders leave cookie/token keys empty, while
-     * leaving URL-based {@code ext} (such as {@code http://127.0.0.1:9978/file/TV/tokenm.json})
-     * completely intact.
-     */
     static String enrichExtJson(
             String rawExt, String siteName, String siteApi, Map<String, String> vault) {
-        if (rawExt == null || vault == null || vault.isEmpty()) return rawExt;
-        String trimmed = rawExt.trim();
-        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return rawExt;
-        try {
-            JSONObject obj = new JSONObject(trimmed);
-            boolean changed = false;
-
-            Iterator<String> it = obj.keys();
-            List<String> keys = new ArrayList<>();
-            while (it.hasNext()) keys.add(it.next());
-
-            for (String k : keys) {
-                Object valObj = obj.opt(k);
-                if (valObj instanceof JSONObject) {
-                    String provider = detectDriveHint(k, "");
-                    if (provider != null) {
-                        JSONObject nested = (JSONObject) valObj;
-                        String replacement = vault.get(provider);
-                        if (!isValidCredentialForDrive(provider, replacement)) continue;
-                        Iterator<String> fields = nested.keys();
-                        while (fields.hasNext()) {
-                            String field = fields.next();
-                            String lower = field.toLowerCase(Locale.ROOT);
-                            String declared = driveForJsonOrPrefKey(field);
-                            boolean matches = "ali".equals(provider)
-                                    ? (lower.equals("token") || lower.equals("refresh_token") || lower.equals("refreshtoken"))
-                                    : (lower.equals("cookie") || lower.equals("cookies") || lower.equals("ck"));
-                            if (!matches && !(provider.equals(declared) && isCredentialLikeKey(field))) continue;
-                            Object old = nested.opt(field);
-                            if (old instanceof String && ((String) old).trim().isEmpty()) {
-                                nested.put(field, replacement);
-                                changed = true;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (!(valObj instanceof String)) continue;
-                String cur = ((String) valObj).trim();
-                if (!cur.isEmpty() && !"null".equalsIgnoreCase(cur)) continue;
-                if (!isCredentialLikeKey(k)) continue;
-                boolean generic = "cookie".equalsIgnoreCase(k) || "token".equalsIgnoreCase(k);
-                String drive = generic ? detectDriveHint(siteName, siteApi) : driveForJsonOrPrefKey(k);
-                if (drive != null) {
-                    String vaulted = vault.get(drive);
-                    if (isValidCredentialForDrive(drive, vaulted)) {
-                        obj.put(k, vaulted);
-                        changed = true;
-                    }
-                }
-            }
-            return changed ? obj.toString() : rawExt;
-        } catch (Throwable ignored) {
+        if (rawExt == null || vault == null || vault.isEmpty() || !rawExt.trim().startsWith("{")) {
             return rawExt;
         }
+        try {
+            JSONObject obj = new JSONObject(rawExt.trim());
+            String provider = detectDriveHint(siteApi, "");
+            if (provider == null) provider = detectDriveHint(siteName, "");
+            return enrichCredentialFields(obj, provider, vault, 0) ? obj.toString() : rawExt;
+        } catch (Exception invalid) {
+            return rawExt;
+        }
+    }
+
+    private static boolean enrichCredentialFields(JSONObject obj, String provider,
+            Map<String, String> vault, int depth) throws Exception {
+        if (depth > 6) return false;
+        boolean changed = false;
+        Iterator<String> fields = obj.keys();
+        while (fields.hasNext()) {
+            String field = fields.next();
+            Object current = obj.opt(field);
+            if (current instanceof JSONObject) {
+                String declared = detectDriveHint(field, "");
+                changed |= enrichCredentialFields((JSONObject) current,
+                        declared == null ? provider : declared, vault, depth + 1);
+                continue;
+            }
+            if (!(current instanceof String) && !obj.isNull(field)) continue;
+            String drive = driveForStorageField(provider, field);
+            if (drive == null) continue;
+            String replacement = vault.get(drive);
+            if (!isValidCredentialForDrive(drive, replacement)) continue;
+            String old = obj.optString(field, "").trim();
+            if (isCredentialPointer(old) || old.equals(replacement)) continue;
+            obj.put(field, replacement);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static String driveForStorageField(String provider, String field) {
+        String key = field.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "");
+        switch (key) {
+            case "cookie":
+            case "cookies":
+            case "ck":
+                return "ali".equals(provider) ? null : provider;
+            case "token":
+            case "refreshtoken":
+                return "ali".equals(provider) ? provider : null;
+            default:
+                return isCredentialLikeKey(field) || key.endsWith("ck")
+                        ? driveForJsonOrPrefKey(field) : null;
+        }
+    }
+
+    private static String grantKey(Cms.Config config, Cms.Site site) {
+        return "share_" + sha256(config.origin + "\n" + site.key + "\n" + site.api + "\n"
+                + (site.jar == null || site.jar.isEmpty() ? config.spider : site.jar)
+                + "\n" + site.ext);
+    }
+
+    static Map<String, String> approvedCredentials(Context ctx, Cms.Config config, Cms.Site site) {
+        Map<String, String> approved = new LinkedHashMap<>();
+        if (config == null || site == null) return approved;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+            String approval = prefs.getString(grantKey(config, site), "");
+            if (approval.isEmpty()) return approved;
+            JSONObject fingerprints = new JSONObject(approval);
+            for (String drive : SUPPORTED_DRIVES) {
+                String value = prefs.getString(KEY_CRED_PREFIX + drive, "").trim();
+                if (isValidCredentialForDrive(drive, value)
+                        && sha256(value).equals(fingerprints.optString(drive))) {
+                    approved.put(drive, value);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return approved;
+    }
+
+    static Object approvedExt(Context ctx, Cms.Config config, Cms.Site site) {
+        return rewriteSiteExtForRuntime(site.ext, site.name, site.api,
+                approvedCredentials(ctx, config, site), ProxyAddress.port);
+    }
+
+    static String readScriptCredential(Map<String, String> approved, String key, char separator, String local) {
+        if (approved.isEmpty() || isCredentialPointer(local.trim())) return local;
+        String drive = scriptStorageDrive(key, separator);
+        if (drive == null || isValidCredentialForDrive(drive, local)) return local;
+        String credential = approved.get(drive);
+        return credential == null ? local : credential;
+    }
+
+    private static String scriptStorageDrive(String key, char separator) {
+        int split = key.lastIndexOf(separator);
+        String scope = split > 0 ? key.substring(0, split) : "";
+        String field = split > 0 ? key.substring(split + 1) : key;
+        return driveForStorageField(detectDriveHint(scope, ""), field);
+    }
+
+    private static boolean isCredentialPointer(String value) {
+        return value.startsWith("http://") || value.startsWith("https://")
+                || value.startsWith("file:") || value.startsWith("clan:")
+                || value.startsWith("/") || value.startsWith("./") || value.startsWith("../");
     }
 
     private static String detectDriveHint(String siteName, String siteApi) {
@@ -937,7 +981,7 @@ final class NetdiskCookieSync {
                 + (api.startsWith("csp_") ? api.substring(4) : "");
         String lower = combined.toLowerCase(Locale.ROOT);
         String[][] aliases = {
-            {"quark", "quark", "kuake", "夸克", "夸父"}, {"uc", "ucpan", "uc4k", "优汐", "优视网盘"},
+            {"quark", "quark", "kuake", "夸克", "夸父"}, {"uc", "ucpan", "uc4k", "ucdrive", "ucsearch", "优汐", "优视网盘", "神马网盘"},
             {"pikpak", "pikpak", "guangya", "光鸭", "光雅", "派克"},
             {"ali", "alipan", "aliyun", "alydrive", "阿里", "阿狸", "阿盘"},
             {"baidu", "baidu", "百度", "嘟嘟"}, {"115", "115"}, {"189", "189", "天翼"},
@@ -1052,58 +1096,48 @@ final class NetdiskCookieSync {
         return xmls;
     }
 
-    private static void mirrorToQuickJsSites(
+    private static void mirrorToScriptSites(
             Context ctx, Cms.Config config, Map<String, String> vault) {
-        if (ctx == null
-                || config == null
-                || config.sites == null
-                || vault == null
-                || vault.isEmpty()) return;
-        for (Cms.Site s : config.sites) {
-            if (s == null || s.key == null || s.key.isEmpty()) continue;
-            if (!JsEngine.eligible(s)) continue;
-            try {
-                SharedPreferences sp =
-                        ctx.getSharedPreferences(
-                                "js-source-" + sha256(s.key), Context.MODE_PRIVATE);
-                SharedPreferences.Editor ed = sp.edit();
-                boolean changed = false;
-                for (Map.Entry<String, String> entry : vault.entrySet()) {
-                    String drive = entry.getKey();
-                    String cred = entry.getValue();
-                    if (!isValidCredentialForDrive(drive, cred)) continue;
-                    String primaryField = "ali".equals(drive) ? "token" : "cookie";
-                    String k1 = drive + "\n" + primaryField;
-                    if (!cred.equals(sp.getString(k1, ""))) {
-                        ed.putString(k1, cred);
-                        changed = true;
-                    }
-                    String k2 = drive + "_cookie\n" + primaryField;
-                    if (sp.contains(k2) && !cred.equals(sp.getString(k2, ""))) {
-                        ed.putString(k2, cred);
-                        changed = true;
-                    }
+        if (config == null) return;
+        for (Cms.Site site : config.sites) {
+            if (site == null || site.key == null || site.key.isEmpty() || !JsEngine.eligible(site)) continue;
+            String digest = sha256(site.key);
+            updateScriptStorage(ctx.getSharedPreferences("js-source-" + digest, Context.MODE_PRIVATE),
+                    '\n', vault, true);
+            updateScriptStorage(ctx.getSharedPreferences(
+                    "wvjs-source-" + digest.substring(0, 16), Context.MODE_PRIVATE), ':', vault, true);
+        }
+    }
+
+    private static void updateScriptStorage(SharedPreferences prefs, char separator,
+            Map<String, String> vault, boolean addCanonical) {
+        SharedPreferences.Editor editor = prefs.edit();
+        boolean changed = false;
+        for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+            if (!(entry.getValue() instanceof String)) continue;
+            String key = entry.getKey();
+            String old = (String) entry.getValue();
+            String drive = scriptStorageDrive(key, separator);
+            if (!vault.containsKey(drive)) continue;
+            String replacement = vault.get(drive);
+            if (replacement.isEmpty()) {
+                editor.remove(key);
+            } else if (!isCredentialPointer(old.trim()) && !replacement.equals(old)) {
+                editor.putString(key, replacement);
+            } else continue;
+            changed = true;
+        }
+        if (addCanonical) {
+            for (Map.Entry<String, String> entry : vault.entrySet()) {
+                String drive = entry.getKey();
+                String canonical = drive + separator + ("ali".equals(drive) ? "token" : "cookie");
+                if (!prefs.contains(canonical)) {
+                    editor.putString(canonical, entry.getValue());
+                    changed = true;
                 }
-                // Some JS lines store the login under their localized provider namespace.
-                for (Map.Entry<String, ?> existing : sp.getAll().entrySet()) {
-                    String key = existing.getKey();
-                    int split = key.lastIndexOf('\n');
-                    if (split < 1 || !(existing.getValue() instanceof String)) continue;
-                    String drive = detectDriveHint(key.substring(0, split), "");
-                    if (drive == null) continue;
-                    String field = key.substring(split + 1);
-                    if (!(("ali".equals(drive) && ("token".equals(field) || "refresh_token".equals(field)))
-                            || (!"ali".equals(drive) && "cookie".equals(field)))) continue;
-                    String credential = vault.get(drive);
-                    if (isValidCredentialForDrive(drive, credential) && !credential.equals(existing.getValue())) {
-                        ed.putString(key, credential);
-                        changed = true;
-                    }
-                }
-                if (changed) ed.apply();
-            } catch (Throwable ignored) {
             }
         }
+        if (changed) editor.apply();
     }
 
     private static void mirrorToExistingSpiderSharedPrefs(
@@ -1141,7 +1175,7 @@ final class NetdiskCookieSync {
     }
 
     private static SyncSummary syncAllSources(Context ctx, Cms.Config config) {
-        if (ctx == null) return new SyncSummary(0, 0);
+        if (ctx == null) return new SyncSummary(0);
         Context app = ctx.getApplicationContext();
         synchronized (SYNC_LOCK) {
             List<File> harvestDirs = buildHarvestDirs(app);
@@ -1179,26 +1213,32 @@ final class NetdiskCookieSync {
             }
 
             if (vault.isEmpty()) {
-                int siteCount = (config != null && config.sites != null) ? config.sites.size() : 0;
-                return new SyncSummary(0, siteCount);
+                return new SyncSummary(0);
             }
 
             mirrorVaultToDirectories(
                     vault, buildPrimaryTvDirs(app), buildSecondaryWriteDirs(app), harvestDirs);
             mirrorToExistingSpiderSharedPrefs(app, spiderXmls, vault);
-            mirrorToQuickJsSites(app, config, vault);
+            mirrorToScriptSites(app, config, vault);
 
             if (config != null && config.sites != null) {
-                for (Cms.Site s : config.sites) {
-                    if (s == null) continue;
-                    s.ext =
-                            rewriteSiteExtForRuntime(
-                                    s.ext, s.name, s.api, vault, ProxyAddress.port);
+                JSONObject fingerprints = new JSONObject();
+                try {
+                    for (Map.Entry<String, String> entry : vault.entrySet()) {
+                        fingerprints.put(entry.getKey(), sha256(entry.getValue()));
+                    }
+                } catch (Exception invalid) {
+                    throw new IllegalStateException("无法保存同步授权", invalid);
                 }
+                SharedPreferences.Editor grants = vaultSp.edit();
+                String approved = fingerprints.toString();
+                for (Cms.Site site : config.sites) {
+                    if (site != null) grants.putString(grantKey(config, site), approved);
+                }
+                grants.apply();
             }
 
-            int siteCount = (config != null && config.sites != null) ? config.sites.size() : 0;
-            return new SyncSummary(vault.size(), siteCount);
+            return new SyncSummary(vault.size());
         }
     }
 
@@ -1249,11 +1289,9 @@ final class NetdiskCookieSync {
                                             a.toast("暂无已登录网盘 Cookie，请先点击任一网盘扫码登录");
                                         } else {
                                             a.toast(
-                                                    "已将 "
+                                                    "已同步 "
                                                             + summary.driveCount
-                                                            + " 个网盘凭据同步至全部 "
-                                                            + summary.sourceCount
-                                                            + " 个片源"
+                                                            + " 个网盘登录，适配的线路将读取新凭据"
                                                             + (evictedCount > 0
                                                                     ? "（已刷新 "
                                                                             + evictedCount
@@ -1334,7 +1372,7 @@ final class NetdiskCookieSync {
                             }
 
                             clearDriveKeysFromSpiderPrefs(app, dk);
-                            clearDriveKeysFromQuickJsPrefs(app, a.config, dk);
+                            clearDriveKeysFromScriptPrefs(app, a.config, dk);
                         }
                         SourceController.evictIdleVodEnginesForCookieSync(a);
                         a.ui.post(
@@ -1410,31 +1448,16 @@ final class NetdiskCookieSync {
         }
     }
 
-    private static void clearDriveKeysFromQuickJsPrefs(
-            Context ctx, Cms.Config config, String driveKey) {
-        if (ctx == null || config == null || config.sites == null) return;
-        for (Cms.Site s : config.sites) {
-            if (s == null || s.key == null || s.key.isEmpty()) continue;
-            if (!JsEngine.eligible(s)) continue;
-            try {
-                SharedPreferences sp =
-                        ctx.getSharedPreferences(
-                                "js-source-" + sha256(s.key), Context.MODE_PRIVATE);
-                SharedPreferences.Editor ed = sp.edit();
-                boolean dirty = false;
-                String primaryField = "ali".equals(driveKey) ? "token" : "cookie";
-                for (String k :
-                        new String[] {
-                            driveKey + "\n" + primaryField, driveKey + "_cookie\n" + primaryField
-                        }) {
-                    if (sp.contains(k)) {
-                        ed.remove(k);
-                        dirty = true;
-                    }
-                }
-                if (dirty) ed.apply();
-            } catch (Throwable ignored) {
-            }
+    private static void clearDriveKeysFromScriptPrefs(Context ctx, Cms.Config config, String drive) {
+        if (config == null) return;
+        Map<String, String> removal = java.util.Collections.singletonMap(drive, "");
+        for (Cms.Site site : config.sites) {
+            if (site == null || site.key == null || site.key.isEmpty() || !JsEngine.eligible(site)) continue;
+            String digest = sha256(site.key);
+            updateScriptStorage(ctx.getSharedPreferences("js-source-" + digest, Context.MODE_PRIVATE),
+                    '\n', removal, false);
+            updateScriptStorage(ctx.getSharedPreferences(
+                    "wvjs-source-" + digest.substring(0, 16), Context.MODE_PRIVATE), ':', removal, false);
         }
     }
 

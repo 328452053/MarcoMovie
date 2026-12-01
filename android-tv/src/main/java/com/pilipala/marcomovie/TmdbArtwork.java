@@ -22,7 +22,7 @@ final class TmdbArtwork {
     private static final String KEY = "tmdb_read_credential";
     private static final String API_PRIMARY = "https://api.themoviedb.org/3";
     private static final String API_ALTERNATE = "https://api.tmdb.org/3";
-    private static volatile String reachableApi = API_PRIMARY;
+    private static final String KEY_ALTERNATE = "prefer_alternate_api";
     private static final Map<String, Images> cache = new LinkedHashMap<String, Images>(48, .75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Images> eldest) { return size() > 48; }
     };
@@ -114,13 +114,13 @@ final class TmdbArtwork {
             String encrypted = storage(a).getString(KEY, "");
             String token = SecureStorage.decrypt(encrypted);
             if (token == null || token.isEmpty()) return;
-            JSONObject search = api("/search/multi?language=zh-CN&include_adult=false&query="
+            JSONObject search = api(a, "/search/multi?language=zh-CN&include_adult=false&query="
                     + URLEncoder.encode(title, "UTF-8"), token);
             JSONObject item = match(search.optJSONArray("results"), title, year, series);
             Images images = new Images();
             if (item != null && !Thread.currentThread().isInterrupted()) {
                 String route = "/" + item.getString("media_type") + "/" + item.getLong("id") + "/images";
-                images = rank(api(route, token).optJSONArray("backdrops"));
+                images = rank(api(a, route, token).optJSONArray("backdrops"));
             }
             images.expires = now + 30L * 60 * 1000;
             if (!encrypted.equals(storage(a).getString(KEY, "")) || a.privateMode) return;
@@ -131,8 +131,9 @@ final class TmdbArtwork {
         }
     }
 
-    private static JSONObject api(String path, String token) throws Exception {
-        String first = reachableApi;
+    private static JSONObject api(Context context, String path, String token) throws Exception {
+        SharedPreferences preferences = storage(context);
+        String first = preferences.getBoolean(KEY_ALTERNATE, false) ? API_ALTERNATE : API_PRIMARY;
         String fallback = API_PRIMARY.equals(first) ? API_ALTERNATE : API_PRIMARY;
         try {
             return request(first, path, token);
@@ -140,7 +141,7 @@ final class TmdbArtwork {
             if (connectionFailure instanceof ApiStatusException || Thread.currentThread().isInterrupted())
                 throw connectionFailure;
             JSONObject response = request(fallback, path, token);
-            reachableApi = fallback;
+            preferences.edit().putBoolean(KEY_ALTERNATE, API_ALTERNATE.equals(fallback)).apply();
             return response;
         }
     }

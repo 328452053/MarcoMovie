@@ -90,9 +90,9 @@ class MainActivity extends Context {
 }
 class Ui { void post(Runnable task) { task.run(); } }
 class Cms {
-    static class Config { List<Site> sites = new ArrayList<>(); }
+    static class Config { List<Site> sites = new ArrayList<>(); String origin = "", spider = ""; }
     static class Site {
-        String key, name, api;
+        String key, name, api, jar;
         Object ext;
     }
 }

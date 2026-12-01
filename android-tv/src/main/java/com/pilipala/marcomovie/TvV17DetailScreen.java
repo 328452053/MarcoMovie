@@ -405,8 +405,7 @@ final class TvV17DetailScreen {
         populateCast(ImmersivePoster.parseCastNamesFallback(video.director, video.actor));
 
         // Kick off verified official HD landscape artwork, ratings, and Douban metadata/cast
-        boolean likelyTv =
-                hasMultipleEpisodes(video) || (video.tag != null && video.tag.contains("剧"));
+        boolean likelyTv = ImmersivePoster.likelySeries(video);
         String artwork =
                 verifiedBackdrop != null && !verifiedBackdrop.trim().isEmpty()
                         ? verifiedBackdrop.trim()
@@ -605,7 +604,7 @@ final class TvV17DetailScreen {
                     this.video.actor,
                     this.video.director,
                     true,
-                    hasMultipleEpisodes(this.video));
+                    ImmersivePoster.likelySeries(this.video));
         }
         rebuildNameplateBadges();
         wireHeroFocus();
@@ -850,14 +849,6 @@ final class TvV17DetailScreen {
         }
 
         nameplateRow.setVisibility(nameplateRow.getChildCount() > 0 ? View.VISIBLE : View.GONE);
-    }
-
-    private static boolean hasMultipleEpisodes(Cms.Video video) {
-        if (video == null || video.lines == null) return false;
-        for (Cms.Line line : video.lines) {
-            if (line != null && line.episodes != null && line.episodes.size() > 1) return true;
-        }
-        return false;
     }
 
     private void applyRatings(double dbScore, int rtPercent) {

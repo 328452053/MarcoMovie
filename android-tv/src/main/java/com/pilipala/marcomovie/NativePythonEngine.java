@@ -124,7 +124,8 @@ public final class NativePythonEngine implements SourceEngine {
         this.instanceKey = selected.key + ":" + proxyKey.substring(0, 8);
         ensureRuntimeInitialized(application);
         this.scriptPath = materializeScript(application, selected);
-        this.extString = resolveExtString(selected);
+        Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+        this.extString = "csp_LocalPython".equals(site.api) || ext == null ? "" : ext.toString();
         LocalProxy.nativePythonProxy = NativePythonEngine::proxyFor;
         ACTIVE.put(proxyKey, this);
         try {
@@ -278,13 +279,6 @@ public final class NativePythonEngine implements SourceEngine {
         File target = new File(dir, "spider.py");
         writeBytes(target, code.getBytes(StandardCharsets.UTF_8));
         return target.getAbsolutePath();
-    }
-
-    private static String resolveExtString(Cms.Site s) {
-        if ("csp_LocalPython".equals(s.api)) return "";
-        if (s.ext == null) return "";
-        if (s.ext instanceof String) return (String) s.ext;
-        return String.valueOf(s.ext);
     }
 
     private String proxyBaseUrl() {

@@ -118,6 +118,7 @@ final class SourceController {
         if (a == null) return 0;
         List<SourceEngine> evicted = new ArrayList<>();
         synchronized (a) {
+            a.engineEpoch++;
             if (a.engines.isEmpty()) return 0;
             boolean playing = a.player != null || (a.current != null && a.current.player);
             String activeSiteKey =
