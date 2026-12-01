@@ -1295,7 +1295,7 @@ final class PlayerChrome {
     private Button tvTouchBack;
     private boolean tvTouchActive;
 
-    void enableTvTouch(View surface) {
+    void enableTvTouch(FrameLayout playbackLayer) {
         Button back = DetailScreen.glassNavButton(a, "‹ 返回", "tv-touch-player-back",
                 false, () -> {
                     if (a.playerLocked || a.playbackLoading != null) {
@@ -1314,7 +1314,12 @@ final class PlayerChrome {
         overlay.addView(back, position);
         tvTouchBack = back;
         // Keep the remote layout until the player surface receives a tap.
-        surface.setOnClickListener(v -> {
+        View touchTarget = new View(a);
+        touchTarget.setTag("tv-player-touch-target");
+        touchTarget.setFocusable(false);
+        touchTarget.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        playbackLayer.addView(touchTarget, new FrameLayout.LayoutParams(-1, -1));
+        touchTarget.setOnClickListener(v -> {
             if (a.miniMode) {
                 a.expandPlayback();
             } else {
@@ -1328,7 +1333,6 @@ final class PlayerChrome {
                 updateTvTouchBack();
             }
         });
-        surface.setFocusable(false);
     }
 
     private void updateTvTouchBack() {

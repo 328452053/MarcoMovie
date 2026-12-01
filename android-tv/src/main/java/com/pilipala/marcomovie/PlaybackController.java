@@ -1810,7 +1810,7 @@ final class PlaybackController {
         if (!a.isTvDevice()) {
             TouchPlayerGesture.attach(a, surface);
         } else {
-            a.playerChrome.enableTvTouch(surface);
+            a.playerChrome.enableTvTouch(a.playbackLayer);
         }
         final PlaybackControls controls = a.playbackControls;
         a.root.addOnLayoutChangeListener(
