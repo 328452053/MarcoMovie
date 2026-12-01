@@ -3398,7 +3398,8 @@ public final class TvUxOptimizationChecks {
                 imgSrc.contains("DISK_DECODE_POOL")
                         && imgSrc.contains("hasFreshDiskCachedPoster(")
                         && posterSrc.contains("hasDiskWideBackdrop(")
-                        && posterSrc.contains("ImageLoader.readDiskCachedPoster("),
+                        && posterSrc.contains("ImageLoader.loadPosterBitmap(")
+                        && posterSrc.contains("showHeroPreview("),
                 "ImageLoader separates local disk decode pool and ImmersivePoster paints disk"
                         + " fallback preview while wide backdrop resolves");
     }
