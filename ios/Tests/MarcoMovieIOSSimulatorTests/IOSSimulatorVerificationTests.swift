@@ -66,8 +66,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     private func settle(seconds: Double) async {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            try? await Task.sleep(nanoseconds: 25_000_000)
+            let remaining = deadline.timeIntervalSinceNow
+            let slice = min(max(remaining, 0.01), 0.05)
+            try? await Task.sleep(nanoseconds: UInt64(slice * 1_000_000_000))
         }
     }
 

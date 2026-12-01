@@ -361,6 +361,10 @@ def _run_test_pass(
         str(derived_dir),
         "-resultBundlePath",
         str(xcresult_path),
+        "-test-timeouts-enabled",
+        "YES",
+        "-default-test-execution-time-allowance",
+        "120",
     ]
     if only_testing:
         cmd.append(f"-only-testing:{only_testing}")
