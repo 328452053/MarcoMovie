@@ -1060,20 +1060,33 @@ private final class CuratedImaxArcStageView: UIView, CuratedSpatialStageView, UI
     }
 }
 
-// MARK: - Stage 2: cn_hot (华语强档) — CuratedHardcoverDeckStageView (精装画册层叠翻页台)
+// MARK: - Stage 2: cn_hot (华语强档) — CuratedHardcoverDeckStageView (120Hz 精装画册层叠物理翻页台)
 
-private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageView, UIGestureRecognizerDelegate {
+private final class HardcoverPassthroughStackView: UIStackView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+public final class CuratedHardcoverDeckStageView: UIView, UIGestureRecognizerDelegate {
     private final class HardcoverPlateView: UIView {
         let posterImageView = UIImageView()
-        private let spineSheenLayer = CAGradientLayer()
+        let spineSheenLayer = CAGradientLayer()
+        let dimScrimLayer = CALayer()
+        private let spineRidgeLayer = CAGradientLayer()
         private let pageEdgeLayer = CALayer()
-        private let foldShadowLayer = CAGradientLayer()
         private let updateBadge = UILabel()
 
         var loadToken: PosterImageLoadToken?
         var loadedImage: UIImage?
         var loadedImageIsReal: Bool = false
         var videoId: String = ""
+        var boundIndex: Int = -1
+
+        private var cachedBadgeSize: CGSize = .zero
+        private var lastShadowBoundsSize: CGSize = .zero
+        private var badgeNeedsFrameUpdate: Bool = false
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -1104,30 +1117,40 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
             posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
             addSubview(posterImageView)
 
-            // Tactile hardcover book-spine specular ridge along left edge
-            spineSheenLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
-            spineSheenLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
-            spineSheenLayer.colors = [
+            // Static tactile hardcover book-spine ridge along left edge
+            spineRidgeLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+            spineRidgeLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            spineRidgeLayer.colors = [
                 UIColor.black.withAlphaComponent(0.36).cgColor,
                 UIColor.white.withAlphaComponent(0.22).cgColor,
                 UIColor.black.withAlphaComponent(0.14).cgColor,
                 UIColor.clear.cgColor,
             ]
-            spineSheenLayer.locations = [0.0, 0.28, 0.55, 1.0]
-            posterImageView.layer.addSublayer(spineSheenLayer)
+            spineRidgeLayer.locations = [0.0, 0.28, 0.55, 1.0]
+            posterImageView.layer.addSublayer(spineRidgeLayer)
 
             // Crisp right-edge ivory book-pages trim
             pageEdgeLayer.backgroundColor = UIColor(red: 0.94, green: 0.92, blue: 0.87, alpha: 0.42).cgColor
             posterImageView.layer.addSublayer(pageEdgeLayer)
 
-            foldShadowLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
-            foldShadowLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
-            foldShadowLayer.colors = [
-                UIColor.black.withAlphaComponent(0.55).cgColor,
+            // Dynamic specular light sweep modulated at 120Hz as cards glide into focus or flip past
+            spineSheenLayer.type = .axial
+            spineSheenLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+            spineSheenLayer.endPoint = CGPoint(x: 0.96, y: 0.72)
+            spineSheenLayer.colors = [
+                UIColor.clear.cgColor,
+                UIColor.white.withAlphaComponent(0.28).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
                 UIColor.clear.cgColor,
             ]
-            foldShadowLayer.opacity = 0.0
-            posterImageView.layer.addSublayer(foldShadowLayer)
+            spineSheenLayer.locations = [0.0, 0.34, 0.56, 1.0]
+            spineSheenLayer.opacity = 0.16
+            posterImageView.layer.addSublayer(spineSheenLayer)
+
+            // Depth darkening scrim for receding stack cards (0.0 on front hero card)
+            dimScrimLayer.backgroundColor = UIColor.black.cgColor
+            dimScrimLayer.opacity = 0.0
+            posterImageView.layer.addSublayer(dimScrimLayer)
 
             updateBadge.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
             updateBadge.textColor = .white
@@ -1139,13 +1162,41 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
             posterImageView.addSubview(updateBadge)
         }
 
+        func prepareForRecycle() {
+            loadToken?.cancel()
+            loadToken = nil
+            videoId = ""
+            boundIndex = -1
+            loadedImage = nil
+            loadedImageIsReal = false
+            isHidden = true
+            layer.transform = CATransform3DIdentity
+            alpha = 1.0
+            dimScrimLayer.opacity = 0.0
+            spineSheenLayer.opacity = 0.16
+        }
+
         func configure(video: CmsVideo, showBadge: Bool, onReady: @escaping (UIImage, Bool) -> Void) {
             loadToken?.cancel()
             videoId = video.id
             loadedImageIsReal = false
+
             let badgeText = video.remarks.isEmpty ? "热播中" : video.remarks
             updateBadge.text = "  \(badgeText)  "
             updateBadge.isHidden = !showBadge
+
+            // Measure badge text ONCE during configure (never per 120Hz frame)
+            if showBadge {
+                let measured = updateBadge.sizeThatFits(CGSize(width: 240, height: 22))
+                cachedBadgeSize = CGSize(width: max(ceil(measured.width) + 6.0, 48.0), height: 22.0)
+                badgeNeedsFrameUpdate = true
+                if lastShadowBoundsSize.width > 24.0 {
+                    applyCachedBadgeFrame(forCardWidth: lastShadowBoundsSize.width)
+                }
+            } else {
+                cachedBadgeSize = .zero
+                badgeNeedsFrameUpdate = false
+            }
 
             loadToken = CuratedStageCopyHelper.loadPoster(
                 for: video,
@@ -1159,59 +1210,121 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
             }
         }
 
-        func applyBounds(_ size: CGSize, foldDarkness: Float = 0.0) {
-            bounds = CGRect(x: 0, y: 0, width: size.width, height: size.height)
-            posterImageView.frame = bounds
-            spineSheenLayer.frame = CGRect(x: 0, y: 0, width: 16, height: size.height)
-            pageEdgeLayer.frame = CGRect(x: size.width - 2.0, y: 4, width: 2.0, height: max(size.height - 8, 4))
-            foldShadowLayer.frame = bounds
-            foldShadowLayer.opacity = min(max(foldDarkness, 0.0), 0.72)
+        func applyCardGeometryIfNeeded(_ size: CGSize) {
+            guard size.width > 1, size.height > 1 else { return }
+            let sizeChanged = abs(lastShadowBoundsSize.width - size.width) > 0.25
+                || abs(lastShadowBoundsSize.height - size.height) > 0.25
 
-            let badgeFit = updateBadge.sizeThatFits(CGSize(width: size.width - 20, height: 22))
-            updateBadge.frame = CGRect(
-                x: 10,
-                y: 10,
-                width: min(max(badgeFit.width + 6, 48), size.width - 20),
-                height: 22
-            )
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 14).cgPath
+            if sizeChanged {
+                lastShadowBoundsSize = size
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                bounds = CGRect(origin: .zero, size: size)
+                posterImageView.frame = bounds
+                spineRidgeLayer.frame = CGRect(x: 0, y: 0, width: 16, height: size.height)
+                pageEdgeLayer.frame = CGRect(x: size.width - 2.0, y: 4, width: 2.0, height: max(size.height - 8, 4))
+                spineSheenLayer.frame = bounds
+                dimScrimLayer.frame = bounds
+                layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 14).cgPath
+                CATransaction.commit()
+                badgeNeedsFrameUpdate = true
+            }
+
+            if badgeNeedsFrameUpdate && !updateBadge.isHidden {
+                applyCachedBadgeFrame(forCardWidth: size.width)
+            }
+        }
+
+        private func applyCachedBadgeFrame(forCardWidth cardWidth: CGFloat) {
+            let maxW = max(cardWidth - 20.0, 48.0)
+            let clampedW = min(max(cachedBadgeSize.width, 48.0), maxW)
+            updateBadge.frame = CGRect(x: 10, y: 10, width: clampedW, height: 22)
+            badgeNeedsFrameUpdate = false
         }
     }
+
+    // MARK: - Spatial Stage Contract & Continuous Ambient Blend Callback
 
     var stageIdentifier: String { "hardcover_deck" }
     var onSelectVideo: ((CmsVideo, UIView?) -> Void)?
     var onFocusedVideoChanged: ((CmsVideo, UIImage?, Bool) -> Void)?
+    var onContinuousAmbientBlend: ((UIColor, UIColor, CGFloat) -> Void)?
 
     var interactiveStateSummary: String {
         let sortName = sortByRating ? "rating" : "heat"
         return String(format: "cn_hot|spread=%.2f|sort=%@|idx=%d", stackSpread, sortName, focusedIndex)
     }
 
+    // MARK: - Testing & QA Inspection Hooks
+
+    public var scrollPositionForTesting: CGFloat { scrollPosition }
+    public var focusedIndexForTesting: Int { focusedIndex }
+    public var isSettledForTesting: Bool { isSettled }
+    public var residentPlateIndicesForTesting: [Int] { residentPlates.keys.sorted() }
+    public private(set) var totalPlateConfigureCountForTesting: Int = 0
+
+    public func residentPlateObjectIdentifierForTesting(at index: Int) -> ObjectIdentifier? {
+        residentPlates[index].map(ObjectIdentifier.init)
+    }
+
+    public func simulateContinuousDragForTesting(deltaCards: CGFloat, releaseVelocityCardsPerSec: CGFloat) {
+        guard !orderedVideos.isEmpty else { return }
+        pauseAnimations()
+        isPanning = false
+        isSettled = false
+        let maxIdx = max(0, orderedVideos.count - 1)
+        scrollPosition = applyRubberBand(to: scrollPosition + deltaCards)
+        syncDuringContinuousScroll(haptic: false)
+
+        let clampedV = min(max(releaseVelocityCardsPerSec, -18.0), 18.0)
+        let projected = scrollPosition + clampedV * 0.22
+        targetIndex = min(max(Int(round(projected)), 0), maxIdx)
+        velocityCardsPerSec = clampedV
+        ensureDisplayLink()
+    }
+
+    public func stepSpringSimulationForTesting(steps: Int, dt: CGFloat = 1.0 / 120.0) {
+        guard steps > 0, !orderedVideos.isEmpty else { return }
+        let safeDt = max(dt, 1.0 / 240.0)
+        for _ in 0..<steps {
+            if isSettled { break }
+            advanceSpring(dt: safeDt)
+        }
+    }
+
+    // MARK: - 120Hz Physics & Resident Pool State
+
     private static let perspectiveDistance: CGFloat = 1050.0
+    private static let springStiffness: CGFloat = 240.0
+    private static let springDamping: CGFloat = 31.0
+    private static let rubberBandFactor: CGFloat = 0.32
+    private static let maxPoolCapacity: Int = 8
+    private static let defaultTopicAccent: UIColor = CuratedTopicDescriptor.descriptor(for: "cn_hot").accentColor
 
     private var rawVideos: [CmsVideo] = []
     private var orderedVideos: [CmsVideo] = []
     private var focusedIndex: Int = 0
 
-    // Continuous page-turn progress in -1...1 (+progress turns current page left to next; -progress brings previous page back)
-    private var turnProgress: CGFloat = 0.0
-    private var targetTurnProgress: CGFloat?
-    private var pendingIndexDelta: Int = 0
+    private var scrollPosition: CGFloat = 0.0
+    private var velocityCardsPerSec: CGFloat = 0.0
+    private var targetIndex: Int = 0
     private var isPanning: Bool = false
+    private var isSettled: Bool = true
+    private var dragStartScrollPosition: CGFloat = 0.0
 
     private var stackSpread: CGFloat = 0.38 // 0.0 tight stack -> 1.0 wide fanned stack
     private var pinchStartSpread: CGFloat = 0.38
     private var sortByRating: Bool = false
 
     private let bookStage = UIView()
-    private let activePlate = HardcoverPlateView()
-    private let incomingPrevPlate = HardcoverPlateView()
-    private var cascadePlates: [HardcoverPlateView] = []
-    private var cascadeHitRects: [CGRect] = []
-    private var activeHitRect: CGRect = .zero
+    private var residentPlates: [Int: HardcoverPlateView] = [:]
+    private var recyclePool: [HardcoverPlateView] = []
+    private var plateHitRectsByIndex: [Int: CGRect] = [:]
+    private var cachedCardSize: CGSize = .zero
+    private var preExtractedColorsByVideoId: [String: UIColor] = [:]
 
-    private let infoContainer = UIStackView()
-    private let rankAndSortRow = UIStackView()
+    private let infoContainer = HardcoverPassthroughStackView()
+    private let rankAndSortRow = HardcoverPassthroughStackView()
     private let rankPill = UILabel()
     private let sortPill = UILabel()
     private let titleLabel = UILabel()
@@ -1221,10 +1334,11 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
 
     private var panGesture: UIPanGestureRecognizer!
     private var tapGesture: UITapGestureRecognizer!
+    private var sortPillTapGesture: UITapGestureRecognizer!
     private var displayLink: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
 
-    override init(frame: CGRect) {
+    public override init(frame: CGRect) {
         super.init(frame: frame)
         setup()
     }
@@ -1236,6 +1350,7 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
 
     deinit {
         displayLink?.invalidate()
+        displayLink = nil
     }
 
     private func setup() {
@@ -1250,26 +1365,16 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         bookStage.layer.sublayerTransform = persp
         addSubview(bookStage)
 
-        for _ in 0..<4 {
-            let plate = HardcoverPlateView()
-            bookStage.addSubview(plate)
-            cascadePlates.append(plate)
-        }
-        cascadeHitRects = Array(repeating: .zero, count: 4)
-
-        bookStage.addSubview(activePlate)
-        incomingPrevPlate.isHidden = true
-        bookStage.addSubview(incomingPrevPlate)
-
         infoContainer.axis = .vertical
         infoContainer.alignment = .leading
         infoContainer.spacing = 6
-        infoContainer.isUserInteractionEnabled = false
+        infoContainer.isUserInteractionEnabled = true
         addSubview(infoContainer)
 
         rankAndSortRow.axis = .horizontal
         rankAndSortRow.alignment = .center
         rankAndSortRow.spacing = 8
+        rankAndSortRow.isUserInteractionEnabled = true
 
         rankPill.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .heavy, textStyle: .caption2)
         rankPill.textColor = .white
@@ -1277,13 +1382,23 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         rankPill.layer.cornerRadius = 7
         rankPill.layer.cornerCurve = .continuous
         rankPill.clipsToBounds = true
+        rankPill.isUserInteractionEnabled = false
 
         sortPill.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        sortPill.textColor = UIColor.white.withAlphaComponent(0.84)
-        sortPill.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        sortPill.textColor = UIColor.white.withAlphaComponent(0.92)
+        sortPill.backgroundColor = UIColor.white.withAlphaComponent(0.14)
         sortPill.layer.cornerRadius = 7
         sortPill.layer.cornerCurve = .continuous
+        sortPill.layer.borderWidth = 0.5
+        sortPill.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
         sortPill.clipsToBounds = true
+        sortPill.isUserInteractionEnabled = true
+        sortPill.isAccessibilityElement = true
+        sortPill.accessibilityTraits = .button
+        sortPill.accessibilityIdentifier = "marco.curated.hardcover.sort_pill"
+
+        sortPillTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleSortPillTapped))
+        sortPill.addGestureRecognizer(sortPillTapGesture)
 
         rankAndSortRow.addArrangedSubview(rankPill)
         rankAndSortRow.addArrangedSubview(sortPill)
@@ -1292,20 +1407,24 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = false
 
         metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold, textStyle: .footnote)
         metaLabel.textColor = MarcoColors.ratingGold
         metaLabel.numberOfLines = 1
+        metaLabel.isUserInteractionEnabled = false
 
         castLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
         castLabel.textColor = UIColor.white.withAlphaComponent(0.82)
         castLabel.numberOfLines = 1
         castLabel.lineBreakMode = .byTruncatingTail
+        castLabel.isUserInteractionEnabled = false
 
         introLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
         introLabel.textColor = UIColor.white.withAlphaComponent(0.66)
         introLabel.numberOfLines = 2
         introLabel.lineBreakMode = .byTruncatingTail
+        introLabel.isUserInteractionEnabled = false
 
         infoContainer.addArrangedSubview(rankAndSortRow)
         infoContainer.addArrangedSubview(titleLabel)
@@ -1323,24 +1442,160 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         addGestureRecognizer(tapGesture)
     }
 
+    // MARK: - Data & Resident Card Pool Lifecycle
+
     func updateVideos(_ videos: [CmsVideo]) {
         rawVideos = videos
         rebuildOrdering(resetFocus: false)
     }
 
     private func rebuildOrdering(resetFocus: Bool) {
-        orderedVideos = sortByRating
+        let nextOrdered = sortByRating
             ? rawVideos.sorted { ($0.doubanScore ?? 0.0) > ($1.doubanScore ?? 0.0) }
             : rawVideos
+        let orderChanged = nextOrdered.count != orderedVideos.count
+            || zip(nextOrdered, orderedVideos).contains {
+                $0.id != $1.id || $0.poster != $1.poster || $0.remarks != $1.remarks
+            }
+        orderedVideos = nextOrdered
+
+        if !orderChanged && !resetFocus && !residentPlates.isEmpty && !orderedVideos.isEmpty {
+            updateFocusedHudText()
+            emitContinuousAmbientBlend()
+            renderContinuousDeck()
+            return
+        }
+
+        evictAllResidentPlates()
+
+        if orderedVideos.isEmpty {
+            focusedIndex = 0
+            scrollPosition = 0
+            targetIndex = 0
+            velocityCardsPerSec = 0
+            isSettled = true
+            pauseAnimations()
+            updateFocusedHudText()
+            return
+        }
+
         if resetFocus || focusedIndex >= orderedVideos.count {
             focusedIndex = 0
         }
-        turnProgress = 0
-        targetTurnProgress = nil
-        pendingIndexDelta = 0
-        bindVisiblePlates()
-        layoutBookStage()
+        scrollPosition = CGFloat(focusedIndex)
+        targetIndex = focusedIndex
+        velocityCardsPerSec = 0
+        isSettled = true
+        pauseAnimations()
+
+        syncResidentPool(around: focusedIndex)
+        updateFocusedHudText()
+        emitContinuousAmbientBlend()
+        renderContinuousDeck()
+        notifySettledFocus()
     }
+
+    private func evictAllResidentPlates() {
+        for (_, plate) in residentPlates {
+            plate.prepareForRecycle()
+            if recyclePool.count < Self.maxPoolCapacity {
+                recyclePool.append(plate)
+            } else {
+                plate.removeFromSuperview()
+            }
+        }
+        residentPlates.removeAll()
+        plateHitRectsByIndex.removeAll()
+    }
+
+    private func syncResidentPool(around centerIndex: Int) {
+        guard !orderedVideos.isEmpty else {
+            evictAllResidentPlates()
+            return
+        }
+
+        let count = orderedVideos.count
+        let clampedCenter = min(max(centerIndex, 0), count - 1)
+        let low = max(0, clampedCenter - 2)
+        let high = min(count - 1, clampedCenter + 4)
+        let activeWindow = low...high
+
+        // 1. Evict ONLY plates outside [center - 2 ... center + 4]
+        let keysToEvict = residentPlates.keys.filter { !activeWindow.contains($0) }
+        for idx in keysToEvict {
+            if let plate = residentPlates.removeValue(forKey: idx) {
+                plate.prepareForRecycle()
+                if recyclePool.count < Self.maxPoolCapacity {
+                    recyclePool.append(plate)
+                } else {
+                    plate.removeFromSuperview()
+                }
+            }
+            plateHitRectsByIndex.removeValue(forKey: idx)
+        }
+
+        // 2. Mount ONLY newly entering indices — existing plates inside the window are NEVER rebound!
+        for idx in activeWindow where residentPlates[idx] == nil {
+            let video = orderedVideos[idx]
+            let plate: HardcoverPlateView
+            if let reused = recyclePool.popLast() {
+                plate = reused
+            } else {
+                plate = HardcoverPlateView()
+                plate.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                bookStage.addSubview(plate)
+            }
+            plate.isHidden = false
+            plate.boundIndex = idx
+            if cachedCardSize.width > 1 && cachedCardSize.height > 1 {
+                plate.applyCardGeometryIfNeeded(cachedCardSize)
+            }
+            totalPlateConfigureCountForTesting += 1
+            let showBadge = !video.remarks.isEmpty
+            plate.configure(video: video, showBadge: showBadge) { [weak self] img, isReal in
+                guard let self = self else { return }
+                self.handlePlateImageReady(video: video, index: idx, image: img, isReal: isReal)
+            }
+            residentPlates[idx] = plate
+        }
+    }
+
+    private func handlePlateImageReady(video: CmsVideo, index: Int, image: UIImage, isReal: Bool) {
+        if isReal,
+           let cachedColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
+               for: video.poster,
+               isPrivate: false
+           )
+        {
+            preExtractedColorsByVideoId[video.id] = cachedColor
+            emitContinuousAmbientBlend()
+        } else {
+            let expectedVideoId = video.id
+            PosterImageLoader.shared.cinemaBackdropColor(
+                for: image,
+                urlString: isReal ? video.poster : nil,
+                isPrivate: false
+            ) { [weak self] extracted in
+                guard let self = self, let extracted = extracted else { return }
+                if isReal || self.preExtractedColorsByVideoId[expectedVideoId] == nil {
+                    self.preExtractedColorsByVideoId[expectedVideoId] = extracted
+                    self.emitContinuousAmbientBlend()
+                }
+            }
+        }
+
+        // Only push settled focus notifications (never preheat while scrolling)
+        if isSettled,
+           isReal,
+           index == focusedIndex,
+           index < orderedVideos.count,
+           orderedVideos[index].id == video.id
+        {
+            onFocusedVideoChanged?(video, image, true)
+        }
+    }
+
+    // MARK: - Pinch, Creative Sort & Pause Hooks
 
     func applyPinchGesture(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
@@ -1353,7 +1608,7 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
                 MarcoHaptics.light()
             }
             stackSpread = next
-            layoutBookStage()
+            renderContinuousDeck()
         default:
             break
         }
@@ -1362,7 +1617,7 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
     func applyPinchForTesting(scale: CGFloat) {
         let delta = CGFloat(log2(Double(max(scale, 0.25)))) * 0.72
         stackSpread = min(max(stackSpread + delta, 0.0), 1.0)
-        layoutBookStage()
+        renderContinuousDeck()
     }
 
     func triggerCreativeGestureForTesting() {
@@ -1371,16 +1626,53 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         rebuildOrdering(resetFocus: false)
     }
 
+    @objc private func handleSortPillTapped() {
+        sortByRating.toggle()
+        MarcoHaptics.selection()
+        rebuildOrdering(resetFocus: false)
+    }
+
     func pauseAnimations() {
         displayLink?.isPaused = true
         lastTimestamp = 0
     }
 
-    private func bindVisiblePlates() {
+    // MARK: - Ambient Color Interpolation & Focused HUD
+
+    private func resolvedAmbientColor(at index: Int) -> UIColor {
+        guard index >= 0 && index < orderedVideos.count else {
+            return Self.defaultTopicAccent
+        }
+        let video = orderedVideos[index]
+        if let cached = preExtractedColorsByVideoId[video.id] {
+            return cached
+        }
+        if let loaderCached = PosterImageLoader.shared.cachedCinemaBackdropColor(
+            for: video.poster,
+            isPrivate: false
+        ) {
+            preExtractedColorsByVideoId[video.id] = loaderCached
+            return loaderCached
+        }
+        return Self.defaultTopicAccent
+    }
+
+    private func emitContinuousAmbientBlend() {
+        guard !orderedVideos.isEmpty else { return }
+        let maxIdx = orderedVideos.count - 1
+        let clampedPos = min(max(scrollPosition, 0.0), CGFloat(maxIdx))
+        let lowIdx = Int(floor(clampedPos))
+        let highIdx = min(Int(ceil(clampedPos)), maxIdx)
+        let frac = clampedPos - CGFloat(lowIdx)
+        let lowColor = resolvedAmbientColor(at: lowIdx)
+        let highColor = resolvedAmbientColor(at: highIdx)
+        onContinuousAmbientBlend?(lowColor, highColor, frac)
+    }
+
+    private func updateFocusedHudText() {
         guard !orderedVideos.isEmpty else {
-            activePlate.isHidden = true
-            incomingPrevPlate.isHidden = true
-            cascadePlates.forEach { $0.isHidden = true }
+            rankPill.text = "  #0 / 0  "
+            sortPill.text = sortByRating ? "  口碑排序  " : "  热度排序  "
             titleLabel.text = "华语强档"
             metaLabel.text = "正在加载精装画册…"
             castLabel.isHidden = true
@@ -1391,28 +1683,9 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         let idx = min(max(focusedIndex, 0), orderedVideos.count - 1)
         let current = orderedVideos[idx]
 
-        activePlate.isHidden = false
-        activePlate.configure(video: current, showBadge: true) { [weak self] img, isReal in
-            guard let self = self, idx == self.focusedIndex, idx < self.orderedVideos.count else { return }
-            self.onFocusedVideoChanged?(self.orderedVideos[idx], img, isReal)
-        }
-
-        if idx > 0 {
-            incomingPrevPlate.configure(video: orderedVideos[idx - 1], showBadge: true) { _, _ in }
-        }
-
-        for slot in 0..<cascadePlates.count {
-            let targetIdx = idx + 1 + slot
-            if targetIdx < orderedVideos.count {
-                cascadePlates[slot].isHidden = false
-                cascadePlates[slot].configure(video: orderedVideos[targetIdx], showBadge: slot == 0) { _, _ in }
-            } else {
-                cascadePlates[slot].isHidden = true
-            }
-        }
-
         rankPill.text = "  #\(idx + 1) / \(orderedVideos.count)  "
         sortPill.text = sortByRating ? "  口碑排序  " : "  热度排序  "
+        sortPill.accessibilityLabel = sortByRating ? "当前口碑排序，轻点切换热度排序" : "当前热度排序，轻点切换口碑排序"
         titleLabel.text = current.title
 
         var metaParts: [String] = []
@@ -1433,11 +1706,19 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         }
         introLabel.text = CuratedStageCopyHelper.conciseSynopsis(for: current)
         introLabel.isHidden = false
-
-        onFocusedVideoChanged?(current, activePlate.loadedImage, activePlate.loadedImageIsReal)
     }
 
-    override func layoutSubviews() {
+    private func notifySettledFocus() {
+        guard isSettled, !orderedVideos.isEmpty else { return }
+        let idx = min(max(focusedIndex, 0), orderedVideos.count - 1)
+        let current = orderedVideos[idx]
+        let plate = residentPlates[idx]
+        onFocusedVideoChanged?(current, plate?.loadedImage, plate?.loadedImageIsReal ?? false)
+    }
+
+    // MARK: - Layout & Zero-Allocation 120Hz Pure-GPU Render Pass
+
+    public override func layoutSubviews() {
         super.layoutSubviews()
         let b = bounds
         guard b.width > 1, b.height > 1 else { return }
@@ -1461,133 +1742,248 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         )
         introLabel.numberOfLines = isCompactV ? 1 : 2
 
-        layoutBookStage()
+        let nextCardSize = computeCardSize(in: bookStage.bounds)
+        if abs(nextCardSize.width - cachedCardSize.width) > 0.25
+            || abs(nextCardSize.height - cachedCardSize.height) > 0.25
+        {
+            cachedCardSize = nextCardSize
+            for plate in residentPlates.values {
+                plate.applyCardGeometryIfNeeded(cachedCardSize)
+            }
+            for plate in recyclePool {
+                plate.applyCardGeometryIfNeeded(cachedCardSize)
+            }
+        }
+
+        renderContinuousDeck()
     }
 
-    private func layoutBookStage() {
-        let sb = bookStage.bounds
-        guard sb.width > 1, sb.height > 1, !orderedVideos.isEmpty else { return }
-
+    private func computeCardSize(in sb: CGRect) -> CGSize {
+        guard sb.width > 1, sb.height > 1 else {
+            return CGSize(width: 170, height: 252)
+        }
         let isWide = sb.width >= 600
         let maxH = max(sb.height * 0.88, 130)
         let idealW = isWide ? min(sb.width * 0.28, 224) : min(sb.width * 0.45, 186)
         let unclampedH = round(idealW * 1.48)
         let cardH = min(unclampedH, maxH)
         let cardW = (cardH < unclampedH) ? round(cardH / 1.48) : idealW
-        let cardSize = CGSize(width: max(cardW, 92), height: max(cardH, 130))
+        return CGSize(width: max(cardW, 92), height: max(cardH, 130))
+    }
 
-        // Left active hardcover anchor + orderly right-side depth-stacked cascade of next 4 posters
+    private func currentDragWidth() -> CGFloat {
+        let cardW = cachedCardSize.width > 1 ? cachedCardSize.width : computeCardSize(in: bookStage.bounds).width
+        return max(cardW * 0.92, 160.0)
+    }
+
+    private func renderContinuousDeck() {
+        let sb = bookStage.bounds
+        guard sb.width > 1, sb.height > 1, !orderedVideos.isEmpty else { return }
+
+        let cardSize = cachedCardSize.width > 1 ? cachedCardSize : computeCardSize(in: sb)
         let spreadFactor = min(max(stackSpread, 0.0), 1.0)
         let cascadeStepX = cardSize.width * (0.20 + spreadFactor * 0.22)
-        let totalCascadeSpan = cascadeStepX * CGFloat(min(4, max(0, orderedVideos.count - 1 - focusedIndex)))
+        let visibleCascadeCount = CGFloat(min(4, max(0, orderedVideos.count - 1)))
+        let totalCascadeSpan = cascadeStepX * visibleCascadeCount
         let totalGroupW = cardSize.width + totalCascadeSpan + 24.0
         let startLeftX = max(18.0, (sb.width - totalGroupW) * 0.5)
         let activeCenterX = startLeftX + cardSize.width * 0.5
         let centerY = sb.midY
 
-        let turn = min(max(turnProgress, -1.0), 1.0)
-        let forwardTurn = max(0.0, turn)
-        let backwardTurn = max(0.0, -turn)
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
 
-        // 1. Orderly right-side cascade (next 4 upcoming dramas)
-        for (slot, plate) in cascadePlates.enumerated() {
-            guard !plate.isHidden else {
-                cascadeHitRects[slot] = .zero
-                continue
+        plateHitRectsByIndex.removeAll(keepingCapacity: true)
+
+        for (index, plate) in residentPlates {
+            let rel = CGFloat(index) - scrollPosition
+
+            if rel >= 0.0 {
+                // Active hero card (rel == 0) & right-side fanned hardcover cascade (rel > 0)
+                let offsetX = rel * cascadeStepX + (rel > 0.0 ? 18.0 * min(rel, 1.0) : 0.0)
+                let scale = max(0.62, 1.0 - rel * 0.085)
+                let posZ = 18.0 - rel * 30.0
+                let yaw = -0.15 * min(rel, 1.0) - max(0.0, rel - 1.0) * 0.025
+
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, 0, 0, posZ)
+                t = CATransform3DRotate(t, yaw, 0, 1, 0)
+                t = CATransform3DScale(t, scale, scale, 1.0)
+
+                let cx = activeCenterX + offsetX
+                plate.center = CGPoint(x: cx, y: centerY)
+                plate.layer.transform = t
+                plate.layer.zPosition = 100.0 - rel * 16.0
+
+                let cardAlpha: CGFloat
+                if rel > 3.6 {
+                    cardAlpha = max(0.0, (4.4 - rel) / 0.8) * 0.44
+                } else {
+                    cardAlpha = max(0.36, 1.0 - rel * 0.15)
+                }
+                plate.alpha = cardAlpha
+
+                let approachPeak = max(0.0, 1.0 - abs(rel - 0.15) * 1.4)
+                plate.spineSheenLayer.opacity = Float(0.14 + approachPeak * 0.34)
+                plate.dimScrimLayer.opacity = Float(min(0.46, rel * 0.14))
+
+                if cardAlpha > 0.08 {
+                    let hitW = cardSize.width * scale
+                    let hitH = cardSize.height * scale
+                    plateHitRectsByIndex[index] = CGRect(
+                        x: cx - hitW * 0.5,
+                        y: centerY - hitH * 0.5,
+                        width: hitW,
+                        height: hitH
+                    )
+                }
+            } else {
+                // Continuously reversible left-side departing hardcover turn (rel < 0)
+                let depart = -rel
+                let clampedDepart = min(depart, 2.0)
+                let departX = -clampedDepart * (cardSize.width * 0.86 + 26.0)
+                let liftArcZ = 18.0 + sin(min(clampedDepart, 1.0) * .pi) * 34.0 - max(0.0, clampedDepart - 1.0) * 24.0
+                let turnYaw = -min(clampedDepart, 1.35) * (58.0 * .pi / 180.0)
+                let scale = max(0.76, 1.0 - clampedDepart * 0.10)
+
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, 0, 0, liftArcZ)
+                t = CATransform3DRotate(t, turnYaw, 0, 1, 0)
+                t = CATransform3DScale(t, scale, scale, 1.0)
+
+                let cx = activeCenterX + departX
+                plate.center = CGPoint(x: cx, y: centerY)
+                plate.layer.transform = t
+                plate.layer.zPosition = 100.0 + min(clampedDepart, 1.0) * 28.0
+
+                let cardAlpha = max(0.0, 1.0 + rel * 0.90)
+                plate.alpha = cardAlpha
+
+                let glint = sin(min(clampedDepart, 1.0) * .pi)
+                plate.spineSheenLayer.opacity = Float(0.22 + glint * 0.56)
+                plate.dimScrimLayer.opacity = Float(min(0.32, clampedDepart * 0.24))
+
+                if cardAlpha > 0.12 {
+                    let hitW = cardSize.width * scale
+                    let hitH = cardSize.height * scale
+                    plateHitRectsByIndex[index] = CGRect(
+                        x: cx - hitW * 0.5,
+                        y: centerY - hitH * 0.5,
+                        width: hitW,
+                        height: hitH
+                    )
+                }
             }
-            // As active page turns forward, slot 0 smoothly glides forward into the active left position!
-            let effectiveSlot = max(0.0, CGFloat(slot + 1) - forwardTurn)
-            let offsetX = effectiveSlot * cascadeStepX + (effectiveSlot > 0 ? 18.0 * (1.0 - max(0, 1.0 - effectiveSlot)) : 0)
-            let scale = max(0.64, 1.0 - effectiveSlot * 0.085)
-            let posZ = -effectiveSlot * 28.0
-            let yaw = -0.14 * min(effectiveSlot, 1.0)
-
-            plate.layer.transform = CATransform3DIdentity
-            plate.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            plate.applyBounds(cardSize, foldDarkness: Float(min(effectiveSlot * 0.14, 0.42)))
-            plate.center = CGPoint(x: activeCenterX + offsetX, y: centerY)
-
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, 0, 0, posZ)
-            t = CATransform3DRotate(t, yaw, 0, 1, 0)
-            t = CATransform3DScale(t, scale, scale, 1.0)
-            plate.layer.transform = t
-            plate.layer.zPosition = 60.0 - effectiveSlot * 14.0
-            plate.alpha = max(0.38, 1.0 - effectiveSlot * 0.15)
-
-            let hitW = cardSize.width * scale
-            let hitH = cardSize.height * scale
-            cascadeHitRects[slot] = CGRect(
-                x: (activeCenterX + offsetX) - hitW * 0.5,
-                y: centerY - hitH * 0.5,
-                width: hitW,
-                height: hitH
-            )
         }
-
-        // 2. Active left hardcover (rotates smoothly around its left book spine during forward page-turn!)
-        activePlate.layer.transform = CATransform3DIdentity
-        activePlate.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
-        activePlate.applyBounds(cardSize, foldDarkness: Float(forwardTurn * 0.46))
-        activePlate.layer.position = CGPoint(x: startLeftX, y: centerY)
-
-        if forwardTurn > 0.001 {
-            let pageAngle = -forwardTurn * (116.0 * .pi / 180.0)
-            let liftZ = sin(forwardTurn * .pi) * 34.0
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, 0, 0, liftZ + 20.0)
-            t = CATransform3DRotate(t, pageAngle, 0, 1, 0)
-            activePlate.layer.transform = t
-            activePlate.layer.zPosition = 120.0
-            activePlate.alpha = max(0.0, 1.0 - max(0.0, forwardTurn - 0.65) / 0.35)
-        } else if backwardTurn > 0.001 {
-            // Gently recedes right into slot 1 as previous page flips back over it
-            let shiftX = backwardTurn * (cascadeStepX + 18.0)
-            let scale = 1.0 - backwardTurn * 0.085
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, shiftX, 0, -backwardTurn * 24.0)
-            t = CATransform3DRotate(t, -0.14 * backwardTurn, 0, 1, 0)
-            t = CATransform3DScale(t, scale, scale, 1.0)
-            activePlate.layer.transform = t
-            activePlate.layer.zPosition = 75.0
-            activePlate.alpha = 1.0 - backwardTurn * 0.14
-        } else {
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, 0, 0, 14.0)
-            activePlate.layer.transform = t
-            activePlate.layer.zPosition = 90.0
-            activePlate.alpha = 1.0
-        }
-        activeHitRect = CGRect(x: startLeftX, y: centerY - cardSize.height * 0.5, width: cardSize.width, height: cardSize.height)
-
-        // 3. Incoming previous page flipping cleanly back from left during backward swipe
-        if backwardTurn > 0.001 && focusedIndex > 0 {
-            incomingPrevPlate.isHidden = false
-            incomingPrevPlate.layer.transform = CATransform3DIdentity
-            incomingPrevPlate.layer.anchorPoint = CGPoint(x: 0.0, y: 0.5)
-            incomingPrevPlate.applyBounds(cardSize, foldDarkness: Float((1.0 - backwardTurn) * 0.44))
-            incomingPrevPlate.layer.position = CGPoint(x: startLeftX, y: centerY)
-            let angle = -(1.0 - backwardTurn) * (116.0 * .pi / 180.0)
-            let liftZ = sin(backwardTurn * .pi) * 34.0
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, 0, 0, liftZ + 26.0)
-            t = CATransform3DRotate(t, angle, 0, 1, 0)
-            incomingPrevPlate.layer.transform = t
-            incomingPrevPlate.layer.zPosition = 135.0
-            incomingPrevPlate.alpha = min(1.0, backwardTurn * 2.2)
-        } else {
-            incomingPrevPlate.isHidden = true
-        }
-
-        CATransaction.commit()
     }
 
-    // MARK: - Page-Turn Gestures & 120Hz Physics
+    // MARK: - 1:1 Continuous Drag & 2nd-Order Critically Damped Spring Physics
 
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    private func applyRubberBand(to rawPos: CGFloat) -> CGFloat {
+        let maxIdx = CGFloat(max(0, orderedVideos.count - 1))
+        if rawPos < 0.0 {
+            return rawPos * Self.rubberBandFactor
+        } else if rawPos > maxIdx {
+            return maxIdx + (rawPos - maxIdx) * Self.rubberBandFactor
+        }
+        return rawPos
+    }
+
+    private func syncDuringContinuousScroll(haptic: Bool) {
+        guard !orderedVideos.isEmpty else { return }
+        let maxIdx = orderedVideos.count - 1
+        let clampedPos = min(max(scrollPosition, 0.0), CGFloat(maxIdx))
+        let nearest = min(max(Int(round(clampedPos)), 0), maxIdx)
+
+        syncResidentPool(around: nearest)
+
+        if nearest != focusedIndex {
+            focusedIndex = nearest
+            if haptic {
+                MarcoHaptics.selection()
+            }
+            updateFocusedHudText()
+        }
+
+        emitContinuousAmbientBlend()
+        renderContinuousDeck()
+    }
+
+    private func beginSpringRelease(velocityCardsPerSec vCards: CGFloat, maxIndex: Int) {
+        let projected = scrollPosition + vCards * 0.22
+        targetIndex = min(max(Int(round(projected)), 0), maxIndex)
+        velocityCardsPerSec = vCards
+        isSettled = false
+
+        if UIAccessibility.isReduceMotionEnabled {
+            scrollPosition = CGFloat(targetIndex)
+            velocityCardsPerSec = 0
+            completeSettleIfNeeded()
+        } else {
+            ensureDisplayLink()
+        }
+    }
+
+    private func completeSettleIfNeeded() {
+        let maxIdx = max(0, orderedVideos.count - 1)
+        let finalIdx = min(max(targetIndex, 0), maxIdx)
+        let focusChanged = (finalIdx != focusedIndex)
+
+        scrollPosition = CGFloat(finalIdx)
+        targetIndex = finalIdx
+        velocityCardsPerSec = 0
+        focusedIndex = finalIdx
+        isSettled = true
+        pauseAnimations()
+
+        syncResidentPool(around: finalIdx)
+        if focusChanged {
+            MarcoHaptics.selection()
+        }
+        updateFocusedHudText()
+        emitContinuousAmbientBlend()
+        renderContinuousDeck()
+        notifySettledFocus()
+    }
+
+    private func advanceSpring(dt rawDt: CGFloat) {
+        guard !orderedVideos.isEmpty else {
+            pauseAnimations()
+            return
+        }
+
+        // Sub-step into <= 1/120s increments for unconditional numerical stability at k=240, c=31
+        let totalDt = min(max(rawDt, 1.0 / 240.0), 1.0 / 30.0)
+        let maxSubStep: CGFloat = 1.0 / 120.0
+        var remaining = totalDt
+        while remaining > 0.0001 {
+            let stepDt = min(remaining, maxSubStep)
+            remaining -= stepDt
+            let displacement = scrollPosition - CGFloat(targetIndex)
+            let accel = -Self.springStiffness * displacement - Self.springDamping * velocityCardsPerSec
+            velocityCardsPerSec += accel * stepDt
+            scrollPosition += velocityCardsPerSec * stepDt
+        }
+
+        let dist = abs(scrollPosition - CGFloat(targetIndex))
+        let speed = abs(velocityCardsPerSec)
+        if dist < 0.002 && speed < 0.015 {
+            completeSettleIfNeeded()
+        } else {
+            syncDuringContinuousScroll(haptic: true)
+        }
+    }
+
+    // MARK: - Gestures & 120Hz CADisplayLink
+
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === tapGesture {
+            let sortPt = gestureRecognizer.location(in: sortPill)
+            if sortPill.bounds.insetBy(dx: -8, dy: -8).contains(sortPt) {
+                return false
+            }
+        }
         if gestureRecognizer === panGesture {
             let startX = gestureRecognizer.location(in: self).x
             if startX < 28.0 { return false }
@@ -1599,38 +1995,29 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
 
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         guard orderedVideos.count > 1 else { return }
-        let span = max(bounds.width * 0.52, 160.0)
+        let maxIdx = orderedVideos.count - 1
+        let dragWidth = currentDragWidth()
 
         switch gesture.state {
         case .began:
             isPanning = true
-            targetTurnProgress = nil
-            pendingIndexDelta = 0
+            isSettled = false
+            velocityCardsPerSec = 0
+            dragStartScrollPosition = scrollPosition
             pauseAnimations()
+
         case .changed:
             let tx = gesture.translation(in: self).x
-            var raw = -tx / span
-            if raw > 0 && focusedIndex >= orderedVideos.count - 1 {
-                raw *= 0.22
-            } else if raw < 0 && focusedIndex <= 0 {
-                raw *= 0.22
-            }
-            turnProgress = min(max(raw, -1.0), 1.0)
-            layoutBookStage()
+            let rawPos = dragStartScrollPosition - tx / dragWidth
+            scrollPosition = applyRubberBand(to: rawPos)
+            syncDuringContinuousScroll(haptic: true)
+
         case .ended, .cancelled, .failed:
             isPanning = false
             let velX = gesture.velocity(in: self).x
-            if (turnProgress > 0.28 || velX < -320) && focusedIndex < orderedVideos.count - 1 {
-                targetTurnProgress = 1.0
-                pendingIndexDelta = 1
-            } else if (turnProgress < -0.28 || velX > 320) && focusedIndex > 0 {
-                targetTurnProgress = -1.0
-                pendingIndexDelta = -1
-            } else {
-                targetTurnProgress = 0.0
-                pendingIndexDelta = 0
-            }
-            ensureDisplayLink()
+            let vCards = min(max(-velX / dragWidth, -18.0), 18.0)
+            beginSpringRelease(velocityCardsPerSec: vCards, maxIndex: maxIdx)
+
         default:
             break
         }
@@ -1640,33 +2027,32 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
         guard !orderedVideos.isEmpty else { return }
         let pt = gesture.location(in: bookStage)
 
-        if activeHitRect.contains(pt) {
-            MarcoHaptics.selection()
-            onSelectVideo?(orderedVideos[focusedIndex], activePlate.posterImageView)
+        var bestHitIndex: Int?
+        var bestZ: CGFloat = -CGFloat.greatestFiniteMagnitude
+        for (idx, rect) in plateHitRectsByIndex where rect.contains(pt) {
+            let z = residentPlates[idx]?.layer.zPosition ?? 0
+            if z > bestZ {
+                bestZ = z
+                bestHitIndex = idx
+            }
+        }
+
+        guard let tappedIdx = bestHitIndex, tappedIdx < orderedVideos.count else { return }
+        MarcoHaptics.selection()
+
+        if tappedIdx == focusedIndex && abs(scrollPosition - CGFloat(focusedIndex)) < 0.15 {
+            onSelectVideo?(orderedVideos[focusedIndex], residentPlates[focusedIndex]?.posterImageView)
             return
         }
 
-        // Check right-side cascade plates from front-most (slot 0) to back-most (slot 3)
-        for slot in 0..<cascadePlates.count {
-            guard !cascadePlates[slot].isHidden else { continue }
-            if cascadeHitRects[slot].contains(pt) {
-                let targetIdx = focusedIndex + 1 + slot
-                guard targetIdx < orderedVideos.count else { return }
-                MarcoHaptics.selection()
-                focusedIndex = targetIdx
-                turnProgress = 0
-                targetTurnProgress = nil
-                bindVisiblePlates()
-                UIView.animate(
-                    withDuration: 0.34,
-                    delay: 0,
-                    usingSpringWithDamping: 0.82,
-                    initialSpringVelocity: 0.4,
-                    options: [.allowUserInteraction],
-                    animations: { self.layoutBookStage() }
-                )
-                return
-            }
+        targetIndex = tappedIdx
+        velocityCardsPerSec = 0
+        isSettled = false
+        if UIAccessibility.isReduceMotionEnabled {
+            scrollPosition = CGFloat(tappedIdx)
+            completeSettleIfNeeded()
+        } else {
+            ensureDisplayLink()
         }
     }
 
@@ -1678,6 +2064,8 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
             let link = CADisplayLink(target: proxy, selector: #selector(SpatialStageDisplayLinkProxy.tick(_:)))
             if #available(iOS 15.0, *) {
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            } else {
+                link.preferredFramesPerSecond = 120
             }
             link.add(to: .main, forMode: .common)
             displayLink = link
@@ -1687,7 +2075,7 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
     }
 
     private func stepDisplayLink(_ link: CADisplayLink) {
-        guard let target = targetTurnProgress else {
+        guard !orderedVideos.isEmpty, !isPanning, !isSettled else {
             pauseAnimations()
             return
         }
@@ -1695,28 +2083,11 @@ private final class CuratedHardcoverDeckStageView: UIView, CuratedSpatialStageVi
             ? CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
             : (1.0 / 120.0)
         lastTimestamp = link.timestamp
-
-        let diff = target - turnProgress
-        if abs(diff) < 0.012 {
-            turnProgress = 0
-            targetTurnProgress = nil
-            if pendingIndexDelta != 0 {
-                let nextIdx = min(max(focusedIndex + pendingIndexDelta, 0), max(0, orderedVideos.count - 1))
-                pendingIndexDelta = 0
-                if nextIdx != focusedIndex {
-                    focusedIndex = nextIdx
-                    MarcoHaptics.selection()
-                    bindVisiblePlates()
-                }
-            }
-            layoutBookStage()
-            pauseAnimations()
-        } else {
-            turnProgress += diff * (1.0 - exp(-15.0 * dt))
-            layoutBookStage()
-        }
+        advanceSpring(dt: dt)
     }
 }
+
+extension CuratedHardcoverDeckStageView: CuratedSpatialStageView {}
 
 // MARK: - Stage 3: douban_top (豆瓣高分) — CuratedGoldChronicleStageView (鎏金编年史阶梯长卷)
 
@@ -4342,6 +4713,13 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
         activeStageView?.applyPinchForTesting(scale: scale)
     }
 
+    public var hardcoverDeckStageForTesting: CuratedHardcoverDeckStageView? {
+        if let active = activeStageView as? CuratedHardcoverDeckStageView {
+            return active
+        }
+        return stageByTopicId["cn_hot"] as? CuratedHardcoverDeckStageView
+    }
+
     public func triggerThreeFingerCreativeGestureForTesting() {
         activeStageView?.triggerCreativeGestureForTesting()
     }
@@ -4804,6 +5182,12 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
         let videos = videosForTopic(normalized)
         activeStageView = nextStage
+        if let hardcoverDeck = nextStage as? CuratedHardcoverDeckStageView {
+            hardcoverDeck.onContinuousAmbientBlend = { [weak self] fromColor, toColor, progress in
+                guard let self = self, self.activePresetId == "cn_hot" else { return }
+                self.ambientGlowView.setBlendedColor(from: fromColor, to: toColor, progress: progress)
+            }
+        }
         nextStage.isHidden = false
         nextStage.updateVideos(videos)
 

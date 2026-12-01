@@ -154,6 +154,8 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     public var onTargetTransition: (() -> Void)?
 
     private let engine: PlaybackEngineAdapterProtocol
+    private let fallbackEngine: PlaybackEngineAdapterProtocol?
+    private let headerProxy: LocalHeaderProxyServer?
     private let resolver: PlaybackStreamResolver
     private let resourceReleaser: PlaybackResourceReleaser?
     private let progressRecorder: PlaybackProgressRecorder
@@ -164,9 +166,28 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     private var activeResolvedPlayback: ResolvedPlayback?
     private var lastObservedPositionMs: Int?
     private var autoAdvanceConsumedToken: UInt64?
+    private var proxyWashAttemptedToken: UInt64?
+    private var fallbackEngineAttemptedToken: UInt64?
+    private var coordinatorHeaderProxySessionId: String?
+    private var usingFallbackEngine: Bool = false
     private var resolveTask: Task<Void, Never>?
+    private var recoveryTask: Task<Void, Never>?
     private var pendingReleaseTasks: [UUID: Task<Void, Never>] = [:]
     private var isTornDown: Bool = false
+
+    private var currentEngine: PlaybackEngineAdapterProtocol {
+        (usingFallbackEngine ? fallbackEngine : nil) ?? engine
+    }
+
+    public static func isTlsOrForbiddenFailureMessage(_ message: String) -> Bool {
+        let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let markers = [
+            "-1200", "-1201", "-1202", "-1203", "-1204", "-1205", "-1206",
+            "403", "forbidden", "certificate", "ssl", "tls", "server trust", "untrusted",
+        ]
+        return markers.contains { lower.contains($0) }
+    }
 
     public init(
         initialTarget: PlaybackTargetDescriptor,
@@ -177,10 +198,14 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         playbackSpeed: Double = 1.0,
         skipIntroSec: Int = 0,
         skipOutroSec: Int = 0,
-        autoNext: Bool = true
+        autoNext: Bool = true,
+        headerProxy: LocalHeaderProxyServer? = nil,
+        fallbackEngine: PlaybackEngineAdapterProtocol? = nil
     ) {
         self.target = initialTarget
         self.engine = engine
+        self.fallbackEngine = fallbackEngine
+        self.headerProxy = headerProxy
         self.resolver = resolver
         self.resourceReleaser = resourceReleaser
         self.progressRecorder = progressRecorder
@@ -231,8 +256,8 @@ public final class PlaybackSessionCoordinator: ObservableObject {
 
     /// Unified viewing-position policy shared by manual line switch and error-overlay line switch.
     public func resolvedCarrySeekMsForLineSwitch() -> Int {
-        if activeLoaded != nil && engine.hasReadyCurrentItem {
-            return max(0, engine.currentTimeMs)
+        if activeLoaded != nil && currentEngine.hasReadyCurrentItem {
+            return max(0, currentEngine.currentTimeMs)
         }
         if let observed = lastObservedPositionMs {
             return max(0, observed)
@@ -410,7 +435,7 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     public func applyPlaybackSpeed(_ speed: Double) {
         playbackSpeed = speed
         if !target.isLiveStream {
-            engine.setPlaybackRate(Float(speed))
+            currentEngine.setPlaybackRate(Float(speed))
         }
     }
 
@@ -425,12 +450,12 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         let pos: Int
         if let explicitPosMs = explicitPosMs {
             pos = explicitPosMs
-        } else if engine.hasReadyCurrentItem {
-            pos = engine.currentTimeMs
+        } else if currentEngine.hasReadyCurrentItem {
+            pos = currentEngine.currentTimeMs
         } else {
             pos = lastObservedPositionMs ?? 0
         }
-        let dur = explicitDurMs ?? engine.durationMs
+        let dur = explicitDurMs ?? currentEngine.durationMs
         guard pos > 0 else { return }
         progressRecorder(activeDesc, pos, dur)
     }
@@ -441,12 +466,18 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         isTornDown = true
         resolveTask?.cancel()
         resolveTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         pendingToken = nil
         activeLoadedToken = nil
         activeLoaded = nil
         lastObservedPositionMs = nil
+        proxyWashAttemptedToken = nil
+        fallbackEngineAttemptedToken = nil
+        usingFallbackEngine = false
         isResolving = false
         engine.teardown()
+        fallbackEngine?.teardown()
         releaseActiveResolvedPlayback()
     }
 
@@ -607,6 +638,22 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         engine.onPlaybackFailed = { [weak self] token, message in
             self?.handlePlaybackFailed(token: token, message: message)
         }
+        fallbackEngine?.onProgressTick = { [weak self] token, posMs, durMs in
+            self?.handleProgressTick(token: token, posMs: posMs, durMs: durMs)
+        }
+        fallbackEngine?.onPlaybackEnded = { [weak self] token in
+            self?.handlePlaybackEnded(token: token)
+        }
+        fallbackEngine?.onPlaybackFailed = { [weak self] token, message in
+            self?.handlePlaybackFailed(token: token, message: message)
+        }
+    }
+
+    private func revokeCoordinatorHeaderProxySession() {
+        if let sid = coordinatorHeaderProxySessionId {
+            coordinatorHeaderProxySessionId = nil
+            headerProxy?.revokeSession(sid)
+        }
     }
 
     private func scheduleRelease(_ resolved: ResolvedPlayback?) {
@@ -623,6 +670,7 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     }
 
     private func releaseActiveResolvedPlayback() {
+        revokeCoordinatorHeaderProxySession()
         let old = activeResolvedPlayback
         activeResolvedPlayback = nil
         scheduleRelease(old)
@@ -631,12 +679,18 @@ public final class PlaybackSessionCoordinator: ObservableObject {
     private func cancelPendingAndDetachActiveItem() {
         resolveTask?.cancel()
         resolveTask = nil
+        recoveryTask?.cancel()
+        recoveryTask = nil
         pendingToken = nil
         activeLoadedToken = nil
         activeLoaded = nil
         lastObservedPositionMs = nil
         autoAdvanceConsumedToken = nil
+        proxyWashAttemptedToken = nil
+        fallbackEngineAttemptedToken = nil
+        usingFallbackEngine = false
         engine.stopCurrentItem()
+        fallbackEngine?.stopCurrentItem()
         releaseActiveResolvedPlayback()
     }
 
@@ -685,6 +739,9 @@ public final class PlaybackSessionCoordinator: ObservableObject {
                 self.activeResolvedPlayback = resolved
                 self.lastObservedPositionMs = nil
                 self.autoAdvanceConsumedToken = nil
+                self.proxyWashAttemptedToken = nil
+                self.fallbackEngineAttemptedToken = nil
+                self.usingFallbackEngine = false
                 self.activeKernelLabel = resolved.kernelLabel
                 self.activeResolutionBadge = resolved.resolutionBadge
                 self.errorMessage = nil
@@ -752,9 +809,54 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         }
         triggerAutoAdvanceOnce(
             forToken: token,
-            posMs: engine.currentTimeMs,
-            durMs: engine.durationMs
+            posMs: currentEngine.currentTimeMs,
+            durMs: currentEngine.durationMs
         )
+    }
+
+    private func attemptFallbackEngineHandoff(
+        token: UInt64,
+        resolved: ResolvedPlayback,
+        descriptor: PlaybackTargetDescriptor,
+        carrySeekMs: Int
+    ) -> Bool {
+        guard fallbackEngineAttemptedToken != token,
+              let altEngine = fallbackEngine
+        else {
+            return false
+        }
+        fallbackEngineAttemptedToken = token
+        engine.stopCurrentItem()
+        revokeCoordinatorHeaderProxySession()
+        usingFallbackEngine = true
+        let directUrl = URL(string: resolved.originalUrl) ?? resolved.playableUrl
+        let rate = descriptor.isLiveStream ? Float(1.0) : Float(playbackSpeed)
+        activeKernelLabel = "libmpv 兼容播放"
+        errorMessage = nil
+        errorIsPlaybackFailure = false
+        altEngine.load(
+            token: token,
+            url: directUrl,
+            initialSeekMs: carrySeekMs,
+            rate: rate
+        )
+        return true
+    }
+
+    private func finalizePlaybackFailure(token: UInt64, message: String) {
+        guard !isTornDown, activeLoadedToken == token else { return }
+        persistActiveProgressIfBound()
+        engine.stopCurrentItem()
+        fallbackEngine?.stopCurrentItem()
+        releaseActiveResolvedPlayback()
+        activeLoadedToken = nil
+        activeLoaded = nil
+        lastObservedPositionMs = nil
+        usingFallbackEngine = false
+        isResolving = false
+        errorIsPlaybackFailure = true
+        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        errorMessage = clean.isEmpty ? "视频加载或播放中断" : clean
     }
 
     private func handlePlaybackFailed(token: UInt64, message: String) {
@@ -764,23 +866,96 @@ public final class PlaybackSessionCoordinator: ObservableObject {
         else {
             return
         }
+        var carrySeekMs = 0
         if !target.isLiveStream {
-            if engine.hasReadyCurrentItem {
-                target.initialSeekMs = max(0, engine.currentTimeMs)
+            if currentEngine.hasReadyCurrentItem {
+                carrySeekMs = max(0, currentEngine.currentTimeMs)
             } else if let observed = lastObservedPositionMs {
-                target.initialSeekMs = max(0, observed)
+                carrySeekMs = max(0, observed)
+            } else {
+                carrySeekMs = max(0, target.initialSeekMs)
+            }
+            target.initialSeekMs = carrySeekMs
+        }
+
+        // Silent 1x recovery for TLS certificate (-1200...-1206) and HTTP 403 failures:
+        // 1) Proxy-wash direct upstream streams through LocalHeaderProxyServer (tolerates self-signed certs
+        //    and preserves headers across redirects), preserving current playback position.
+        // 2) If already proxied or proxy wash is unavailable/fails, hand off to optional fallbackEngine.
+        if Self.isTlsOrForbiddenFailureMessage(message),
+           let resolved = activeResolvedPlayback,
+           let activeDesc = activeLoaded
+        {
+            if proxyWashAttemptedToken != token,
+               !usingFallbackEngine,
+               let proxy = headerProxy,
+               !resolved.isProxied,
+               resolved.headerProxySessionId == nil,
+               resolved.rangeProxyResourceId == nil,
+               let upstreamUrl = URL(string: resolved.originalUrl) ?? Optional(resolved.playableUrl),
+               let scheme = upstreamUrl.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https"),
+               !(upstreamUrl.host.map { ResilientHttpClient.isLoopbackHost($0) } ?? false)
+            {
+                proxyWashAttemptedToken = token
+                currentEngine.stopCurrentItem()
+                recoveryTask?.cancel()
+                let rate = activeDesc.isLiveStream ? Float(1.0) : Float(playbackSpeed)
+                recoveryTask = Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        let registered = try await proxy.registerStreamWithId(
+                            url: upstreamUrl,
+                            headers: resolved.headers,
+                            isLive: activeDesc.isLiveStream,
+                            stripHlsAds: !activeDesc.isLiveStream
+                        )
+                        guard !Task.isCancelled,
+                              !self.isTornDown,
+                              self.activeLoadedToken == token
+                        else {
+                            proxy.revokeSession(registered.sessionId)
+                            return
+                        }
+                        self.revokeCoordinatorHeaderProxySession()
+                        self.coordinatorHeaderProxySessionId = registered.sessionId
+                        self.activeKernelLabel = "AVPlayer 代理兼容"
+                        self.errorMessage = nil
+                        self.errorIsPlaybackFailure = false
+                        self.engine.load(
+                            token: token,
+                            url: registered.proxyUrl,
+                            initialSeekMs: carrySeekMs,
+                            rate: rate
+                        )
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard !self.isTornDown, self.activeLoadedToken == token else { return }
+                        if !self.attemptFallbackEngineHandoff(
+                            token: token,
+                            resolved: resolved,
+                            descriptor: activeDesc,
+                            carrySeekMs: carrySeekMs
+                        ) {
+                            self.finalizePlaybackFailure(token: token, message: message)
+                        }
+                    }
+                }
+                return
+            }
+
+            if attemptFallbackEngineHandoff(
+                token: token,
+                resolved: resolved,
+                descriptor: activeDesc,
+                carrySeekMs: carrySeekMs
+            ) {
+                return
             }
         }
-        persistActiveProgressIfBound()
-        engine.stopCurrentItem()
-        releaseActiveResolvedPlayback()
-        activeLoadedToken = nil
-        activeLoaded = nil
-        lastObservedPositionMs = nil
-        isResolving = false
-        errorIsPlaybackFailure = true
-        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        errorMessage = clean.isEmpty ? "视频加载或播放中断" : clean
+
+        finalizePlaybackFailure(token: token, message: message)
     }
 
     private func triggerAutoAdvanceOnce(forToken token: UInt64, posMs: Int, durMs: Int) {

@@ -235,7 +235,7 @@ public final class CmsClient: @unchecked Sendable {
     private static let detailEmptyCacheTTL: TimeInterval = 120.0
     private static let detailCacheLimit = 48
     private static let maxExpandedSharesPerDetail = 10
-    private static let maxShareExpansionConcurrency = 3
+    private static let maxShareExpansionConcurrency = 4
     private static let shareExpansionTimeoutSeconds: TimeInterval = 18.0
 
     public let latencyTracker: SiteLatencyTracker
@@ -303,12 +303,12 @@ public final class CmsClient: @unchecked Sendable {
         let shareClient = cloudShareClient ?? CloudShareClient(httpClient: resilient)
         self.cloudShareClient = shareClient
         self.netdiskResolver = NetdiskShareResolver(cloudShareClient: shareClient)
-        self.cspBridge = CspBridge(session: effectiveSession)
+        self.cspBridge = CspBridge(httpClient: resilient)
         self.woggSource = WoggSource(httpClient: resilient, cloudShareClient: shareClient)
         self.woggNetdiskSource = WoggNetdiskSource(httpClient: resilient)
-        self.appGetClient = AppGetNativeClient(session: effectiveSession)
-        self.netdiskSearchSource = NetdiskSearchSource(session: effectiveSession)
-        self.htmlFallbackSource = MacCmsHtmlFallbackSource(session: effectiveSession)
+        self.appGetClient = AppGetNativeClient(httpClient: resilient)
+        self.netdiskSearchSource = NetdiskSearchSource(httpClient: resilient)
+        self.htmlFallbackSource = MacCmsHtmlFallbackSource(httpClient: resilient)
         self.pythonHost = pythonHost
         self.catpawHost = catpawHost
         self.gatewayClient = gatewayClient ?? SpiderGatewayClient(session: effectiveSession)
@@ -485,6 +485,69 @@ public final class CmsClient: @unchecked Sendable {
         let config: CmsConfig
     }
 
+    public static func effectiveHeaders(
+        for site: CmsSite,
+        extra: [String: String] = [:]
+    ) -> [String: String] {
+        var merged = site.headers
+        let hasUa = merged.contains { k, v in
+            k.lowercased() == "user-agent" && !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let siteUa = site.ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hasUa && !siteUa.isEmpty {
+            merged["User-Agent"] = siteUa
+        }
+        for (k, v) in extra {
+            let cleanK = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanV = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanK.isEmpty && !cleanV.isEmpty {
+                merged[cleanK] = cleanV
+            }
+        }
+        return merged
+    }
+
+    public static func looksLikeAntiBotHtmlBlock(_ text: String) -> Bool {
+        var trimmed = text
+        while trimmed.hasPrefix("\u{FEFF}") {
+            trimmed.removeFirst()
+        }
+        trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let first = trimmed.first
+        if first == "{" || first == "[" {
+            return false
+        }
+        let head = String(trimmed.prefix(128)).lowercased()
+        if head.hasPrefix("<?xml") || head.hasPrefix("<rss") || head.hasPrefix("<list") {
+            return false
+        }
+        if head.hasPrefix("<!doctype html")
+            || head.hasPrefix("<html")
+            || head.hasPrefix("<head")
+            || head.hasPrefix("<script")
+            || head.hasPrefix("<title")
+            || head.contains("<html")
+        {
+            return true
+        }
+        let sample = String(trimmed.prefix(1024)).lowercased()
+        let blockMarkers = [
+            "cloudflare",
+            "just a moment",
+            "checking your browser",
+            "access denied",
+            "403 forbidden",
+            "503 service",
+            "人机验证",
+            "安全验证",
+            "访问受限",
+            "请使用tvbox",
+            "请使用 okhttp",
+        ]
+        return blockMarkers.contains { sample.contains($0) }
+    }
+
     public func fetchRawData(
         from rawUrl: String,
         headers: [String: String] = [:],
@@ -493,7 +556,8 @@ public final class CmsClient: @unchecked Sendable {
         maxBytes: Int = 16 * 1024 * 1024,
         isPrivate: Bool = false,
         timeoutOverride: TimeInterval? = nil,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        retryUaFallback: Bool = true
     ) async throws -> (data: Data, response: HTTPURLResponse?) {
         let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !isPrivate,
@@ -538,7 +602,7 @@ public final class CmsClient: @unchecked Sendable {
             maxRedirects: 5,
             followRedirects: true,
             retryWithDoh: true,
-            retryUaFallback: false,
+            retryUaFallback: retryUaFallback,
             isPrivate: isPrivate,
             storage: storage
         )
@@ -571,17 +635,44 @@ public final class CmsClient: @unchecked Sendable {
         headers: [String: String] = [:],
         maxBytes: Int = 16 * 1024 * 1024,
         isPrivate: Bool = false,
-        storage: IOSStorageManager = .shared
+        storage: IOSStorageManager = .shared,
+        retryUaFallback: Bool = true
     ) async throws -> String {
         let (data, http) = try await fetchRawData(
             from: rawUrl,
             headers: headers,
             maxBytes: maxBytes,
             isPrivate: isPrivate,
-            storage: storage
+            storage: storage,
+            retryUaFallback: retryUaFallback
         )
         let contentType = http?.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(data, contentType: contentType)
+    }
+
+    private func fetchSiteApiText(
+        from rawUrl: String,
+        site: CmsSite,
+        extraHeaders: [String: String] = [:],
+        isPrivate: Bool? = nil
+    ) async throws -> String {
+        let effHeaders = Self.effectiveHeaders(for: site, extra: extraHeaders)
+        let priv = isPrivate ?? site.isEffectivelyPrivate
+        let body = try await fetchText(from: rawUrl, headers: effHeaders, isPrivate: priv)
+        let currentUa = effHeaders.first(where: { $0.key.lowercased() == "user-agent" })?.value ?? ""
+        if Self.looksLikeAntiBotHtmlBlock(body), currentUa != Self.tvBoxUserAgent {
+            var retryHeaders = effHeaders
+            retryHeaders["User-Agent"] = Self.tvBoxUserAgent
+            if let retried = try? await fetchText(
+                from: rawUrl,
+                headers: retryHeaders,
+                isPrivate: priv,
+                retryUaFallback: false
+            ), !retried.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return retried
+            }
+        }
+        return body
     }
 
     private static func looksLikeHtmlLandingPage(_ decoded: String) -> Bool {
@@ -613,7 +704,8 @@ public final class CmsClient: @unchecked Sendable {
                     from: normalized,
                     headers: ["User-Agent": ua],
                     isPrivate: isPrivate,
-                    storage: storage
+                    storage: storage,
+                    retryUaFallback: false
                 )
                 let decoded = try ConfigDecoder.decodeConfigDocument(data)
                 if Self.looksLikeHtmlLandingPage(decoded) {
@@ -1579,7 +1671,7 @@ public final class CmsClient: @unchecked Sendable {
             } else {
                 isClassicMacCms = true
                 let catUrl = appendQuery(site.api, params: ["ac": "list"])
-                let catBody = try await fetchText(from: catUrl, headers: site.headers)
+                let catBody = try await fetchSiteApiText(from: catUrl, site: site)
                 let categories = CmsParser.parseCategories(catBody)
 
                 let primaryAc = (site.type == 0) ? "videolist" : "detail"
@@ -1587,7 +1679,7 @@ public final class CmsClient: @unchecked Sendable {
                 var listing = CmsListing()
                 for ac in [primaryAc, secondaryAc] {
                     let u = appendQuery(site.api, params: ["ac": ac, "pg": "1"])
-                    if let body = try? await fetchText(from: u, headers: site.headers),
+                    if let body = try? await fetchSiteApiText(from: u, site: site),
                        let parsed = try? CmsParser.parseListing(body),
                        !parsed.videos.isEmpty
                     {
@@ -1782,7 +1874,7 @@ public final class CmsClient: @unchecked Sendable {
                     params[lowerK] = v
                 }
             }
-            if let body = try? await fetchText(from: appendQuery(site.api, params: params), headers: site.headers) {
+            if let body = try? await fetchSiteApiText(from: appendQuery(site.api, params: params), site: site) {
                 lastBody = body
                 let parsed = try CmsParser.parseListing(body)
                 if !parsed.videos.isEmpty || ac == secondaryAc {
@@ -1834,7 +1926,7 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager? = nil,
         forceRefresh: Bool = false,
         primaryLimit: Int = 2,
-        stage1TimeoutSeconds: TimeInterval = 1.1,
+        stage1TimeoutSeconds: TimeInterval = 3.2,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async throws -> CmsVideo {
         let site = materializeEffectiveSite(rawSite, storage: storage)
@@ -2007,7 +2099,7 @@ public final class CmsClient: @unchecked Sendable {
                 let secondaryAc = (site.type == 0) ? "detail" : "videolist"
                 var resolvedDetail: CmsVideo?
                 for ac in [primaryAc, secondaryAc] {
-                    if let body = try? await fetchText(from: appendQuery(site.api, params: ["ac": ac, "ids": video.id]), headers: site.headers),
+                    if let body = try? await fetchSiteApiText(from: appendQuery(site.api, params: ["ac": ac, "ids": video.id]), site: site),
                        let parsed = try? CmsParser.parseListing(body).videos.first
                     {
                         resolvedDetail = mergeVideoFallback(primary: parsed, fallback: video)
@@ -2296,7 +2388,7 @@ public final class CmsClient: @unchecked Sendable {
         _ video: CmsVideo,
         storage: IOSStorageManager? = nil,
         primaryLimit: Int = 2,
-        stage1TimeoutSeconds: TimeInterval = 1.1,
+        stage1TimeoutSeconds: TimeInterval = 3.2,
         onRemainingExpanded: (@Sendable (CmsVideo) -> Void)? = nil
     ) async -> (video: CmsVideo, remainingShareCount: Int, hadTransientError: Bool) {
         let prioritizedShares = collectPrioritizedShareTargets(from: video, storage: storage)
@@ -2750,7 +2842,7 @@ public final class CmsClient: @unchecked Sendable {
                                 video: cand.video,
                                 storage: storage,
                                 primaryLimit: 1,
-                                stage1TimeoutSeconds: 1.1
+                                stage1TimeoutSeconds: min(3.2, max(1.0, detailTimeout * 0.6))
                             )
                         }
                         if let detail = detailOpt,
@@ -2825,8 +2917,10 @@ public final class CmsClient: @unchecked Sendable {
         let fastLaneSites = Array(indexedSites.filter { Self.isFastLaneSite($0.site) }.prefix(fastSiteBudget))
         let deepWaterSites = Array(indexedSites.filter { !Self.isFastLaneSite($0.site) }.prefix(deepSiteBudget))
 
-        let fastSearchTimeout = max(0.3, min(perSiteSearchTimeoutSeconds, 2.2))
-        let deepSearchTimeout = max(0.3, min(perSiteSearchTimeoutSeconds, 2.5))
+        let fastSearchTimeout = max(0.3, min(perSiteSearchTimeoutSeconds, 4.2))
+        let deepSearchTimeout = perSiteSearchTimeoutSeconds >= 4.0
+            ? max(perSiteSearchTimeoutSeconds, 6.0)
+            : max(0.3, min(perSiteSearchTimeoutSeconds, 6.0))
         let detailTimeout = max(0.5, perSiteDetailTimeoutSeconds)
         let raceState = CrossSiteFirstHitState()
 
@@ -2893,8 +2987,8 @@ public final class CmsClient: @unchecked Sendable {
         sites: [CmsSite],
         storage: IOSStorageManager? = nil,
         maxConcurrency: Int = 8,
-        perSiteSearchTimeoutSeconds: TimeInterval = 2.2,
-        perSiteDetailTimeoutSeconds: TimeInterval = 2.0,
+        perSiteSearchTimeoutSeconds: TimeInterval = 4.2,
+        perSiteDetailTimeoutSeconds: TimeInterval = 5.5,
         onFirstMatchedCard: (@Sendable (CmsSite, CmsVideo) -> Void)? = nil,
         onFirstPlayable: @escaping @Sendable (CmsSite, CmsVideo) -> Void,
         onAdditionalSource: @escaping @Sendable (WorkSourceRef) -> Void
@@ -2924,8 +3018,8 @@ public final class CmsClient: @unchecked Sendable {
             sites: sites,
             storage: storage,
             maxConcurrency: 8,
-            perSiteSearchTimeoutSeconds: 2.2,
-            perSiteDetailTimeoutSeconds: 2.0,
+            perSiteSearchTimeoutSeconds: 4.2,
+            perSiteDetailTimeoutSeconds: 5.5,
             cancelAfterFirstHit: true,
             onFirstMatchedCard: nil,
             onFirstPlayable: nil,
@@ -3134,7 +3228,7 @@ public final class CmsClient: @unchecked Sendable {
             let url = appendQuery(site.api, params: ["ac": ac, "wd": trimmed, "pg": "\(max(1, page))"])
             let body: String
             do {
-                body = try await fetchText(from: url, headers: site.headers)
+                body = try await fetchSiteApiText(from: url, site: site)
             } catch {
                 if error is CancellationError { throw error }
                 continue
@@ -3151,12 +3245,13 @@ public final class CmsClient: @unchecked Sendable {
 
     private func fetchT4Text(site: CmsSite, params: [String: String]) async throws -> String {
         var mergedParams = params
+        let effHeaders = Self.effectiveHeaders(for: site)
         let rawExt = site.ext.trimmingCharacters(in: .whitespacesAndNewlines)
         if !rawExt.isEmpty && mergedParams["ext"] == nil {
             let isVirtualExt = !site.isEffectivelyPrivate
                 && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawExt)
             if (rawExt.lowercased().hasPrefix("http://") || rawExt.lowercased().hasPrefix("https://") || isVirtualExt),
-               let fetchedExt = try? await fetchText(from: rawExt, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
+               let fetchedExt = try? await fetchText(from: rawExt, headers: effHeaders, isPrivate: site.isEffectivelyPrivate)
             {
                 mergedParams["ext"] = fetchedExt
             } else {
@@ -3171,20 +3266,43 @@ public final class CmsClient: @unchecked Sendable {
                 let encV = v.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? v
                 formParts.append("\(encK)=\(encV)")
             }
-            var headers = site.headers
+            var headers = effHeaders
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+            let bodyBytes = Data(formParts.joined(separator: "&").utf8)
             let (data, http) = try await fetchRawData(
                 from: baseUrl,
                 headers: headers,
                 method: "POST",
-                body: Data(formParts.joined(separator: "&").utf8),
+                body: bodyBytes,
                 isPrivate: site.isEffectivelyPrivate
             )
-            return ConfigDecoder.decodeText(data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+            let decoded = ConfigDecoder.decodeText(data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
+            let currentUa = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value ?? ""
+            if Self.looksLikeAntiBotHtmlBlock(decoded), currentUa != Self.tvBoxUserAgent {
+                var retryHeaders = headers
+                retryHeaders["User-Agent"] = Self.tvBoxUserAgent
+                if let (retryData, retryHttp) = try? await fetchRawData(
+                    from: baseUrl,
+                    headers: retryHeaders,
+                    method: "POST",
+                    body: bodyBytes,
+                    isPrivate: site.isEffectivelyPrivate,
+                    retryUaFallback: false
+                ) {
+                    let retryDecoded = ConfigDecoder.decodeText(
+                        retryData,
+                        contentType: retryHttp?.value(forHTTPHeaderField: "Content-Type")
+                    )
+                    if !retryDecoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        return retryDecoded
+                    }
+                }
+            }
+            return decoded
         }
-        return try await fetchText(
+        return try await fetchSiteApiText(
             from: appendQuery(site.api, params: mergedParams),
-            headers: site.headers,
+            site: site,
             isPrivate: site.isEffectivelyPrivate
         )
     }
@@ -3327,7 +3445,7 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
-        var mergedHeaders = LiveCatalogParser.mergeHeaders([site.headers, episode.headers])
+        var mergedHeaders = LiveCatalogParser.mergeHeaders([Self.effectiveHeaders(for: site), episode.headers])
         var forceParseOrSniff = false
 
         let lowerUrlStr = urlStr.lowercased()
@@ -3584,10 +3702,14 @@ public final class CmsClient: @unchecked Sendable {
         "123pan", "mypikpak", "pikpak",
     ]
 
-    /// Decides whether a playable URL must route through `LocalHeaderProxyServer` (only HLS `.m3u8`
-    /// streams needing VOD ad stripping or segment header rewriting, and netdisk/cloud direct links
-    /// carrying sensitive `Cookie` / `Authorization` headers requiring cross-domain redirect isolation).
-    /// Ordinary MP4/MKV/FLV/TS/live/Emby/WebDAV/AList streams connect directly using native headers.
+    /// Decides whether a playable URL must route through `LocalHeaderProxyServer`:
+    /// - HLS `.m3u8` / `.m3u` streams (and extensionless HLS endpoints containing `/hls`, `/m3u8`,
+    ///   `/playlist`, `/manifest`, `format=hls`, `type=hls`, or `m3u8` in query) needing VOD ad
+    ///   stripping or segment header rewriting;
+    /// - Extensionless / non-container stream URLs carrying anti-hotlink headers (`Referer`,
+    ///   `Origin`, `Cookie`) whose sub-requests or cross-origin redirects could drop headers;
+    /// - Netdisk/cloud direct links carrying sensitive `Cookie` / `Authorization` headers.
+    /// Ordinary MP4/MKV/FLV/TS/live/Emby/WebDAV/AList containers connect directly using native headers.
     public static func shouldRouteThroughHeaderProxy(
         url: URL,
         headers: [String: String],
@@ -3596,7 +3718,23 @@ public final class CmsClient: @unchecked Sendable {
     ) -> Bool {
         let ext = url.pathExtension.lowercased()
         let lowerPath = url.path.lowercased()
-        let isHls = (ext == "m3u8" || ext == "m3u" || lowerPath.contains(".m3u8"))
+        let lowerQuery = (url.query ?? "").lowercased()
+        let directContainerExts: Set<String> = [
+            "mp4", "mkv", "flv", "mov", "webm", "avi", "ts", "m4v", "mp3", "m4a", "aac", "flac",
+        ]
+        let isExplicitDirectContainer = directContainerExts.contains(ext)
+
+        let isExtensionlessHls = !isExplicitDirectContainer && (
+            lowerPath.contains("/hls")
+                || lowerPath.contains("/m3u8")
+                || lowerPath.contains("/playlist")
+                || lowerPath.contains("/manifest")
+                || lowerQuery.contains("m3u8")
+                || lowerQuery.contains("format=hls")
+                || lowerQuery.contains("type=hls")
+                || lowerQuery.contains("playlist")
+        )
+        let isHls = (ext == "m3u8" || ext == "m3u" || lowerPath.contains(".m3u8") || isExtensionlessHls)
 
         let hasAnyHeader = headers.contains { key, value in
             !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3606,6 +3744,26 @@ public final class CmsClient: @unchecked Sendable {
         let effectiveStripHlsAds = stripHlsAds && !isLive
         if isHls && (effectiveStripHlsAds || hasAnyHeader) {
             return true
+        }
+
+        let hasStrictAntiHotlinkHeader = headers.contains { key, value in
+            let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (lowerKey == "origin" || lowerKey == "cookie") && !cleanVal.isEmpty
+        }
+        if hasStrictAntiHotlinkHeader {
+            return true
+        }
+
+        if !isExplicitDirectContainer {
+            let hasRefererHeader = headers.contains { key, value in
+                let lowerKey = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                return lowerKey == "referer" && !cleanVal.isEmpty
+            }
+            if hasRefererHeader {
+                return true
+            }
         }
 
         let hasSensitiveHeader = headers.contains { key, value in
@@ -4267,7 +4425,11 @@ public final class CmsClient: @unchecked Sendable {
             return .drpy(drpyHost)
         }
 
-        let host = try JsSourceHost(site: site, scriptSource: scriptSource)
+        let host = try JsSourceHost(
+            site: site,
+            scriptSource: scriptSource,
+            remoteModuleFetcher: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
+        )
         if Task.isCancelled {
             host.signalImmediateAbort()
             DispatchQueue.global(qos: .utility).async {
@@ -4293,7 +4455,11 @@ public final class CmsClient: @unchecked Sendable {
         guard origin.lowercased().hasPrefix("http") else {
             throw MarcoError.invalidFormat("M3U 点播源缺少可读取内容")
         }
-        return try await fetchText(from: origin, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
+        return try await fetchText(
+            from: origin,
+            headers: Self.effectiveHeaders(for: site),
+            isPrivate: site.isEffectivelyPrivate
+        )
     }
 
     private func m3uOrigin(for site: CmsSite) -> String {
@@ -4506,6 +4672,325 @@ public final class CmsClient: @unchecked Sendable {
         return (resolvedUrl, extraHeaders, needsSniff)
     }
 
+    /// Decodes JavaScript `unescape()` output (`%uXXXX` UTF-16 code units including surrogate pairs
+    /// and `%XX` UTF-8 / Latin-1 percent escapes) into a Swift `String`.
+    public static func decodeJsUnescape(_ input: String) -> String {
+        guard input.contains("%") else { return input }
+        let scalars = Array(input.unicodeScalars)
+        let count = scalars.count
+        var result = ""
+        result.reserveCapacity(input.count)
+        var pendingBytes: [UInt8] = []
+
+        func hexValue(_ scalar: UnicodeScalar) -> UInt32? {
+            switch scalar.value {
+            case 48...57: return scalar.value - 48
+            case 65...70: return scalar.value - 55
+            case 97...102: return scalar.value - 87
+            default: return nil
+            }
+        }
+
+        func flushPendingBytes() {
+            guard !pendingBytes.isEmpty else { return }
+            if let utf8Str = String(bytes: pendingBytes, encoding: .utf8) {
+                result.append(utf8Str)
+            } else {
+                for b in pendingBytes {
+                    result.unicodeScalars.append(UnicodeScalar(b))
+                }
+            }
+            pendingBytes.removeAll(keepingCapacity: true)
+        }
+
+        var i = 0
+        while i < count {
+            if scalars[i] == "%" {
+                if i + 5 < count,
+                   (scalars[i + 1] == "u" || scalars[i + 1] == "U"),
+                   let h0 = hexValue(scalars[i + 2]),
+                   let h1 = hexValue(scalars[i + 3]),
+                   let h2 = hexValue(scalars[i + 4]),
+                   let h3 = hexValue(scalars[i + 5])
+                {
+                    flushPendingBytes()
+                    let unit = UInt16((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+                    if (0xD800...0xDBFF).contains(unit),
+                       i + 11 < count,
+                       scalars[i + 6] == "%",
+                       (scalars[i + 7] == "u" || scalars[i + 7] == "U"),
+                       let l0 = hexValue(scalars[i + 8]),
+                       let l1 = hexValue(scalars[i + 9]),
+                       let l2 = hexValue(scalars[i + 10]),
+                       let l3 = hexValue(scalars[i + 11])
+                    {
+                        let low = UInt16((l0 << 12) | (l1 << 8) | (l2 << 4) | l3)
+                        if (0xDC00...0xDFFF).contains(low) {
+                            result.append(String(utf16CodeUnits: [unit, low], count: 2))
+                            i += 12
+                            continue
+                        }
+                    }
+                    if let scalar = UnicodeScalar(unit) {
+                        result.unicodeScalars.append(scalar)
+                    }
+                    i += 6
+                    continue
+                }
+                if i + 2 < count,
+                   let hi = hexValue(scalars[i + 1]),
+                   let lo = hexValue(scalars[i + 2])
+                {
+                    pendingBytes.append(UInt8((hi << 4) | lo))
+                    i += 3
+                    continue
+                }
+            }
+            flushPendingBytes()
+            result.unicodeScalars.append(scalars[i])
+            i += 1
+        }
+        flushPendingBytes()
+        return result
+    }
+
+    private static func decodeBase64Flexible(_ raw: String) -> String? {
+        var cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        guard !cleaned.isEmpty else { return nil }
+        let rem = cleaned.count % 4
+        if rem != 0 {
+            cleaned += String(repeating: "=", count: 4 - rem)
+        }
+        guard let data = Data(base64Encoded: cleaned), !data.isEmpty else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func extractBalancedObjectBlock(named varName: String, in html: String) -> String? {
+        let pattern = #"(?:\bvar\s+|\blet\s+|\bconst\s+|window\.)?"# + varName + #"\s*=\s*\{"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        guard let match = re.firstMatch(in: html, range: fullRange),
+              let matchRange = Range(match.range, in: html)
+        else {
+            return nil
+        }
+        let openBraceIdx = html.index(before: matchRange.upperBound)
+        var idx = openBraceIdx
+        var depth = 0
+        var inQuote: Character? = nil
+        var escaped = false
+        var scanned = 0
+        let maxScan = 32_768
+
+        while idx < html.endIndex && scanned < maxScan {
+            let ch = html[idx]
+            if let q = inQuote {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    inQuote = nil
+                }
+            } else {
+                if ch == "\"" || ch == "'" {
+                    inQuote = ch
+                } else if ch == "{" {
+                    depth += 1
+                } else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        let endIdx = html.index(after: idx)
+                        return String(html[openBraceIdx..<endIdx])
+                    }
+                }
+            }
+            idx = html.index(after: idx)
+            scanned += 1
+        }
+        return nil
+    }
+
+    private static func parsePlayerObjectFields(from block: String) -> (url: String, encrypt: Int)? {
+        let cleanedJson = ConfigDecoder.stripJsonComments(block)
+        if let data = cleanedJson.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) as? [String: Any]
+        {
+            let rawUrl = ((obj["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawUrl.isEmpty {
+                let encVal: Int = {
+                    if let n = obj["encrypt"] as? NSNumber { return n.intValue }
+                    if let s = obj["encrypt"] as? String {
+                        return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                    }
+                    return 0
+                }()
+                return (rawUrl, encVal)
+            }
+        }
+
+        // Lenient fallback for non-strict JS object literals (single quotes / unquoted keys)
+        let urlPattern = #"["']?url["']?\s*:\s*["']([^"']+)["']"#
+        guard let urlRe = try? NSRegularExpression(pattern: urlPattern, options: [.caseInsensitive]),
+              let urlMatch = urlRe.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)),
+              let urlRange = Range(urlMatch.range(at: 1), in: block)
+        else {
+            return nil
+        }
+        let rawUrl = String(block[urlRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawUrl.isEmpty else { return nil }
+
+        var encVal = 0
+        let encPattern = #"["']?encrypt["']?\s*:\s*["']?(\d+)["']?"#
+        if let encRe = try? NSRegularExpression(pattern: encPattern, options: [.caseInsensitive]),
+           let encMatch = encRe.firstMatch(in: block, range: NSRange(block.startIndex..., in: block)),
+           let encRange = Range(encMatch.range(at: 1), in: block)
+        {
+            encVal = Int(String(block[encRange])) ?? 0
+        }
+        return (rawUrl, encVal)
+    }
+
+    private static func decodePlayerPayloadUrl(_ rawUrl: String, encryptMode: Int) -> String {
+        var value = rawUrl
+            .replacingOccurrences(of: "\\/", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if encryptMode == 2 {
+            if let b64Decoded = decodeBase64Flexible(value) {
+                value = decodeJsUnescape(b64Decoded)
+            } else {
+                value = decodeJsUnescape(value)
+            }
+        } else if encryptMode == 1 {
+            value = decodeJsUnescape(value)
+        } else {
+            let lower = value.lowercased()
+            if lower.hasPrefix("http%3a") || lower.hasPrefix("https%3a") || lower.hasPrefix("%u0068") {
+                value = decodeJsUnescape(value)
+            }
+        }
+        return value
+            .replacingOccurrences(of: "\\/", with: "/")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Extracts a playable media URL from a static HTML play page (`player_aaaa`, `player_data`,
+    /// `cms_player` with MacCMS `encrypt` modes 0/1/2, `<video>/<source>`, and direct media links).
+    public static func extractStaticPlayableUrl(
+        fromHtml html: String,
+        pageUrl: String,
+        ads: [String] = []
+    ) -> String? {
+        guard !html.isEmpty else { return nil }
+        let normalizedAds = ads
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let cleanPageUrl = pageUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonMediaExts: Set<String> = [
+            "html", "htm", "shtml", "js", "css", "png", "jpg", "jpeg",
+            "gif", "webp", "svg", "ico", "woff", "woff2", "ttf", "json", "xml",
+        ]
+        let webPlayerPageHosts: [String] = [
+            "v.qq.com", "iqiyi.com", "youku.com", "mgtv.com", "bilibili.com", "le.com", "sohu.com",
+        ]
+        let mediaExts = [".m3u8", ".m3u", ".mp4", ".flv", ".mpd", ".mkv", ".webm", ".mov"]
+
+        func isAdUrl(_ candidate: String) -> Bool {
+            let lower = candidate.lowercased()
+            let host = URL(string: candidate)?.host?.lowercased() ?? ""
+            for ad in normalizedAds {
+                if !host.isEmpty && (host == ad || host.hasSuffix("." + ad)) { return true }
+                if lower.contains(ad) { return true }
+            }
+            return false
+        }
+
+        func validateCandidate(_ raw: String, allowExtensionlessStream: Bool) -> String? {
+            let unescaped = raw
+                .replacingOccurrences(of: "\\/", with: "/")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !unescaped.isEmpty else { return nil }
+            let resolved = CmsParser.resolveUrl(base: pageUrl, relative: unescaped)
+            let lower = resolved.lowercased()
+            guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                  resolved != cleanPageUrl,
+                  !isAdUrl(resolved),
+                  !CmsEpisode(name: "", url: resolved).isNetdiskUrl
+            else {
+                return nil
+            }
+            let pathOnly = (lower.components(separatedBy: "#").first ?? lower)
+                .components(separatedBy: "?").first ?? lower
+            if mediaExts.contains(where: { pathOnly.hasSuffix($0) }) {
+                return resolved
+            }
+            guard allowExtensionlessStream else { return nil }
+            guard let parsedUrl = URL(string: resolved) else { return nil }
+            let ext = parsedUrl.pathExtension.lowercased()
+            if nonMediaExts.contains(ext) {
+                return nil
+            }
+            let host = (parsedUrl.host ?? "").lowercased()
+            if !host.isEmpty,
+               webPlayerPageHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            {
+                return nil
+            }
+            if ["php", "asp", "aspx", "jsp"].contains(ext) {
+                let lowerFull = lower
+                let hasStreamMarker = lowerFull.contains("m3u8")
+                    || lowerFull.contains("mp4")
+                    || lowerFull.contains("hls")
+                    || lowerFull.contains("stream")
+                    || lowerFull.contains("token=")
+                if !hasStreamMarker {
+                    return nil
+                }
+            }
+            return resolved
+        }
+
+        // 1. MacCMS player_aaaa / player_data / cms_player JSON objects (encrypt 0 / 1 / 2)
+        for varName in ["player_aaaa", "player_data", "cms_player"] {
+            if let block = extractBalancedObjectBlock(named: varName, in: html),
+               let fields = parsePlayerObjectFields(from: block)
+            {
+                let decoded = decodePlayerPayloadUrl(fields.url, encryptMode: fields.encrypt)
+                if let candidate = validateCandidate(decoded, allowExtensionlessStream: true) {
+                    return candidate
+                }
+            }
+        }
+
+        // 2. <video>/<source src="..."> & direct media URL fallbacks
+        let patterns = [
+            #"<(?:video|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#,
+            #"(https?:\\?/\\?/[^\s"'<>\\]+\.(?:m3u8|mp4|flv|mpd|mkv|webm)(?:\?[^\s"'<>\\]*)?)"#,
+        ]
+        let nsRange = NSRange(html.startIndex..., in: html)
+        for pattern in patterns {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            for match in re.matches(in: html, range: nsRange) {
+                let capIdx = match.numberOfRanges > 1 ? 1 : 0
+                guard let r = Range(match.range(at: capIdx), in: html) else { continue }
+                if let candidate = validateCandidate(String(html[r]), allowExtensionlessStream: false) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
     private func tryStaticHtmlExtraction(
         pageUrl: String,
         headers: [String: String],
@@ -4525,48 +5010,8 @@ public final class CmsClient: @unchecked Sendable {
         guard let html = try? ConfigDecoder.decodeTextDocument(fetched.data), !html.isEmpty else {
             return nil
         }
-        let normalizedAds = ads.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
-        func isAdUrl(_ candidate: String) -> Bool {
-            let lower = candidate.lowercased()
-            let host = URL(string: candidate)?.host?.lowercased() ?? ""
-            for ad in normalizedAds {
-                if !host.isEmpty && (host == ad || host.hasSuffix("." + ad)) { return true }
-                if lower.contains(ad) { return true }
-            }
-            return false
-        }
-        func cleanCandidate(_ raw: String) -> String? {
-            let unescaped = raw
-                .replacingOccurrences(of: "\\/", with: "/")
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolved = CmsParser.resolveUrl(base: pageUrl, relative: unescaped)
-            let lower = resolved.lowercased()
-            guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
-                  !isAdUrl(resolved),
-                  CmsEpisode(name: "", url: resolved).isDirectPlayable
-            else { return nil }
-            let pathOnly = (lower.components(separatedBy: "#").first ?? lower).components(separatedBy: "?").first ?? lower
-            let mediaExts = [".m3u8", ".m3u", ".mp4", ".flv", ".mpd", ".mkv", ".webm", ".mov"]
-            guard mediaExts.contains(where: { pathOnly.hasSuffix($0) }) else { return nil }
-            return resolved
-        }
-
-        let patterns = [
-            #"player_aaaa\s*=\s*\{[\s\S]{0,4000}?"url"\s*:\s*"([^"]+)""#,
-            #"<(?:video|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#,
-            #"(https?:\\?/\\?/[^\s"'<>\\]+\.(?:m3u8|mp4|flv|mpd|mkv|webm)(?:\?[^\s"'<>\\]*)?)"#,
-        ]
-        let nsRange = NSRange(html.startIndex..., in: html)
-        for pattern in patterns {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            for match in re.matches(in: html, range: nsRange) {
-                let capIdx = match.numberOfRanges > 1 ? 1 : 0
-                guard let r = Range(match.range(at: capIdx), in: html) else { continue }
-                if let candidate = cleanCandidate(String(html[r])) {
-                    return (candidate, ["Referer": pageUrl])
-                }
-            }
+        if let candidate = Self.extractStaticPlayableUrl(fromHtml: html, pageUrl: pageUrl, ads: ads) {
+            return (candidate, ["Referer": pageUrl])
         }
         return nil
     }

@@ -1766,7 +1766,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             "preferPortrait: false must prefer textless backdrop ahead of textless poster"
         )
 
-        // Portrait preference with ONLY text-printed en posters still prefers textless backdrop
+        // V9 Portrait preference with ONLY tagged posters NEVER falls back to horizontal 16:9 textless backdrop
         let enOnlyPosters: [[String: Any]] = [enTextPoster]
         let imagesOnlyTaggedPosters: [String: Any] = [
             "posters": enOnlyPosters,
@@ -1777,8 +1777,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                 fromImagesJson: imagesOnlyTaggedPosters,
                 preferPortrait: true
             ),
-            "/textless_bg.jpg",
-            "preferPortrait: true must still prefer textless backdrop ahead of text-printed en poster"
+            "/en_text_poster.jpg",
+            "V9 preferPortrait: true must pick portrait tagged poster and NEVER fall back to horizontal textless backdrop"
         )
 
         // 8B. TmdbNetworkCoordinator.fetchTmdbCleanTextlessKeyArtUrl offline mock, mirror rewrite & breaker short-circuit
@@ -1812,7 +1812,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             if host == "api.themoviedb.org", url.path == "/3/movie/999/images" {
                 let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let langParam = queryItems.first(where: { $0.name == "include_image_language" })?.value
-                if langParam == "null,zh,en" {
+                if langParam == "zh,cn,null,en,ja" {
                     sawIncludeImageLanguage.value = true
                 }
                 let taggedZh: [String: Any] = [
@@ -1858,7 +1858,7 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         )
         XCTAssertTrue(
             sawIncludeImageLanguage.value,
-            "Expected /3/movie/999/images request to pass include_image_language=null,zh,en"
+            "Expected /3/movie/999/images request to pass include_image_language=zh,cn,null,en,ja"
         )
         XCTAssertEqual(
             officialKeyArtUrl,
@@ -2005,13 +2005,10 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             zhCnLogo,
         ]
         let rankedLogoPaths = StylizedTitleLogoService.rankTmdbLogoFilePaths(from: mixedLogos)
-        XCTAssertFalse(
-            rankedLogoPaths.contains(where: { $0.lowercased().hasSuffix(".svg") }),
-            "rankTmdbLogoFilePaths must exclude .svg entries"
-        )
         XCTAssertEqual(
             rankedLogoPaths,
             [
+                "/logo_cn_vector.svg",
                 "/logo_zh_cn.png",
                 "/logo_zh_sg.png",
                 "/logo_zh_tw.png",
@@ -2021,7 +2018,12 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                 "/logo_ja.png",
                 "/logo_null.png",
             ],
-            "rankTmdbLogoFilePaths must enforce zh-CN/zh-SG -> zh-TW/zh-HK -> zh -> en -> ja -> null"
+            "V9 rankTmdbLogoFilePaths must include .svg entries and enforce zh-CN/zh-SG -> zh-TW/zh-HK -> zh -> en -> ja -> null"
+        )
+        XCTAssertEqual(
+            StylizedTitleLogoService.rewriteTmdbLogoPathForCdn("/logo_cn_vector.svg"),
+            "/logo_cn_vector.png",
+            "V9 CDN rewrite must rasterize TMDB .svg logo paths to .png"
         )
 
         // 8D. StylizedTitleLogoService parallel domestic racing + breaker fast-return + shared RAM cache

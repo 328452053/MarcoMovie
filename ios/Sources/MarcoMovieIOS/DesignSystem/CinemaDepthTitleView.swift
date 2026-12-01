@@ -336,6 +336,45 @@ public final class CinemaDepthTitleView: UIView {
         }
     }
 
+    /// Minimum fallback display font point size (default `24.0`).
+    public var minimumFallbackFontSize: CGFloat = 24.0 {
+        didSet {
+            if abs(oldValue - minimumFallbackFontSize) > 0.1 {
+                if !isShowingClearLogo && !currentDisplayTitle.isEmpty {
+                    let effectiveWidth = bounds.width > 40 ? min(bounds.width, configuredMaxWidth) : configuredMaxWidth
+                    updateFallbackTitleLayout(title: currentDisplayTitle, availableWidth: effectiveWidth)
+                } else if currentDisplayTitle.isEmpty {
+                    titleLabel.font = Self.makeFallbackFont(
+                        pointSize: max(preferredFallbackMaxFontSize, minimumFallbackFontSize),
+                        archetype: currentArchetype
+                    )
+                }
+            }
+        }
+    }
+
+    /// Preferred maximum fallback display font point size (default `32.0`; e.g., `36.0` on iPad regular Studio Helix).
+    public var preferredFallbackMaxFontSize: CGFloat = 32.0 {
+        didSet {
+            if abs(oldValue - preferredFallbackMaxFontSize) > 0.1 {
+                if !isShowingClearLogo && !currentDisplayTitle.isEmpty {
+                    let effectiveWidth = bounds.width > 40 ? min(bounds.width, configuredMaxWidth) : configuredMaxWidth
+                    updateFallbackTitleLayout(title: currentDisplayTitle, availableWidth: effectiveWidth)
+                } else {
+                    titleLabel.font = Self.makeFallbackFont(
+                        pointSize: max(preferredFallbackMaxFontSize, minimumFallbackFontSize),
+                        archetype: currentArchetype
+                    )
+                }
+            }
+        }
+    }
+
+    /// Read-only point size of the fallback typography label (for layout & testing inspection).
+    public var fallbackFontPointSize: CGFloat {
+        titleLabel.font?.pointSize ?? max(preferredFallbackMaxFontSize, 32.0)
+    }
+
     public private(set) var currentDisplayTitle: String = ""
     public private(set) var isShowingClearLogo: Bool = false
     public private(set) var currentArchetype: TypographyArchetype = .geometricSciFiAction
@@ -614,10 +653,13 @@ public final class CinemaDepthTitleView: UIView {
         }
 
         // Immediate single-layer display title fallback (adapts ink in Light Mode when `adaptsToInterfaceStyle == true`)
+        logoImageView.layer.removeAllAnimations()
+        titleLabel.layer.removeAllAnimations()
         isShowingClearLogo = false
         currentLogoAverageLuminance = nil
         logoImageView.image = nil
         logoImageView.isHidden = true
+        logoImageView.alpha = 0.0
         titleLabel.isHidden = false
         titleLabel.alpha = 1.0
         updateFallbackTitleLayout(title: displayTitle, availableWidth: renderWidth)
@@ -770,6 +812,51 @@ public final class CinemaDepthTitleView: UIView {
             height: shadowOffsetY + tiltShadowOffset.y
         )
         foregroundContainer.layer.shadowOpacity = shadowOpacity
+    }
+
+    /// Direct Plane-2 pure-GPU micro-parallax & optical shadow breathing (used by Studio 3D Ribbon Helix).
+    public func applyPlane2Motion(
+        translationX: CGFloat,
+        translationY: CGFloat,
+        scale: CGFloat = 1.0,
+        alpha: CGFloat = 1.0,
+        shadowRadius: CGFloat? = nil
+    ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let baseline = baselineOpticalShadowSpec()
+        if UIAccessibility.isReduceMotionEnabled {
+            foregroundContainer.layer.transform = CATransform3DIdentity
+            foregroundContainer.alpha = 1.0
+            foregroundContainer.layer.shadowColor = baseline.color
+            foregroundContainer.layer.shadowRadius = baseline.radius
+            foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: baseline.offsetY)
+            foregroundContainer.layer.shadowOpacity = baseline.opacity
+            return
+        }
+
+        let isIdentityMotion = abs(translationX) < 0.001
+            && abs(translationY) < 0.001
+            && abs(scale - 1.0) < 0.0005
+            && abs(alpha - 1.0) < 0.0005
+        if isIdentityMotion {
+            foregroundContainer.layer.transform = CATransform3DIdentity
+            foregroundContainer.alpha = 1.0
+        } else {
+            let clampedScale = min(max(scale, 0.85), 1.15)
+            var transform = CATransform3DIdentity
+            transform.m34 = -1.0 / 1200.0
+            transform = CATransform3DTranslate(transform, translationX, translationY, 0)
+            transform = CATransform3DScale(transform, clampedScale, clampedScale, 1.0)
+            foregroundContainer.layer.transform = transform
+            foregroundContainer.alpha = min(max(alpha, 0.0), 1.0)
+        }
+        foregroundContainer.layer.shadowColor = baseline.color
+        foregroundContainer.layer.shadowRadius = shadowRadius ?? baseline.radius
+        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: baseline.offsetY)
+        foregroundContainer.layer.shadowOpacity = baseline.opacity
     }
 
     public func applyParallaxOffset(
@@ -959,6 +1046,8 @@ public final class CinemaDepthTitleView: UIView {
         updateFittedHeightIfNeeded(nextHeight)
 
         let commitImages = {
+            self.logoImageView.layer.removeAllAnimations()
+            self.titleLabel.layer.removeAllAnimations()
             self.logoImageView.image = image
             self.logoImageView.isHidden = false
             self.logoImageView.alpha = 1.0
@@ -969,6 +1058,8 @@ public final class CinemaDepthTitleView: UIView {
         }
 
         if animated && !UIAccessibility.isReduceMotionEnabled {
+            logoImageView.layer.removeAllAnimations()
+            titleLabel.layer.removeAllAnimations()
             logoImageView.image = image
             logoImageView.alpha = 0.0
             logoImageView.isHidden = false
@@ -1069,12 +1160,23 @@ public final class CinemaDepthTitleView: UIView {
 
         let tracking: CGFloat = (currentArchetype == .serifDrama) ? 0.55 : 0.20
 
-        // Pick archetype-styled display title 32pt -> 28pt (or down to 24pt only if ultra-long title exceeds maxHeight)
-        var chosenFont = Self.makeFallbackFont(pointSize: 28, archetype: currentArchetype)
+        // Pick archetype-styled display title spanning configured max -> min point sizes
+        let maxPt = max(preferredFallbackMaxFontSize, minimumFallbackFontSize)
+        let minPt = max(14.0, min(minimumFallbackFontSize, maxPt))
+        let baseCandidates: [CGFloat] = [maxPt, 36, 34, 32, 30, 29, 28, 26, 24, minPt]
+        var preferredSizes: [CGFloat] = []
+        for pt in baseCandidates {
+            let clamped = min(max(pt, minPt), maxPt)
+            if !preferredSizes.contains(where: { abs($0 - clamped) < 0.01 }) {
+                preferredSizes.append(clamped)
+            }
+        }
+        preferredSizes.sort(by: >)
+
+        var chosenFont = Self.makeFallbackFont(pointSize: preferredSizes.first ?? 28, archetype: currentArchetype)
         var chosenMeasured = CGRect(x: 0, y: 0, width: maxW, height: 42)
         var chosenAttr = NSAttributedString(string: cleanTitle)
 
-        let preferredSizes: [CGFloat] = [32, 30, 29, 28, 26, 24]
         for pt in preferredSizes {
             let font = Self.makeFallbackFont(pointSize: pt, archetype: currentArchetype)
             let attrs: [NSAttributedString.Key: Any] = [

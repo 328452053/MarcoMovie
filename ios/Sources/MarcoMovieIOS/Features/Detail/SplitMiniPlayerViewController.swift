@@ -1748,7 +1748,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     /// to Tier 3 (`.mpvMetalHardware`) or Tier 4 (`.mpvMultiCoreSoftware`) unless
     /// `activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil`, and wraps local `.m3u8`
     /// via `OfflineHlsLease` when needed.
-    private func escalateMiniPlayerSilently(positionMs: Int64) {
+    private func escalateMiniPlayerSilently(positionMs: Int64, failureReason: String = "") {
+        _ = failureReason
         guard !isSessionHandedOffToFullscreen, !isEscalatingSilently else { return }
         let session = sharedPlaybackSession
         let rawUrlStr = session.currentOriginalStreamURL.isEmpty
@@ -1766,7 +1767,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let scheme = baseUrl.scheme?.lowercased() ?? ""
         let host = baseUrl.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let isLoopback = (host == "127.0.0.1" || host == "localhost" || host == "::1")
-        let allowWash = (scheme == "http" || scheme == "https") && !baseUrl.isFileURL && !isLoopback
+        let alreadyProxied = session.activeHeaderProxySessionId != nil
+            || session.activeRangeProxyResourceId != nil
+            || session.activeOfflineHlsLease != nil
+        let allowWash = !alreadyProxied && (scheme == "http" || scheme == "https") && !baseUrl.isFileURL && !isLoopback
         guard let step = escalator.escalateAfterFailure(
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
             allowProxyWash: allowWash
@@ -3915,7 +3919,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        escalateMiniPlayerSilently(positionMs: positionMs)
+        escalateMiniPlayerSilently(positionMs: positionMs, failureReason: reason)
     }
 
     // MARK: - MarcoMpvMetalViewDelegate

@@ -6,6 +6,13 @@ import Foundation
 public enum CloudShareUrlNormalizer {
     private static let maxInputBytes = 16 * 1024
 
+    private static let quarkHosts: Set<String> = [
+        "pan.quark.cn",
+        "drive.quark.cn",
+        "pan.quark.com",
+        "quark.cn",
+    ]
+
     private static let aliHosts: Set<String> = [
         "www.alipan.com",
         "alipan.com",
@@ -26,7 +33,7 @@ public enum CloudShareUrlNormalizer {
         let normalized = DohResolver.stripHostBrackets(host)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        if normalized == "pan.quark.cn" { return "quark" }
+        if quarkHosts.contains(normalized) { return "quark" }
         if normalized == "drive.uc.cn" || normalized == "fast.uc.cn" { return "uc" }
         if normalized == "pan.baidu.com" { return "baidu" }
         if aliHosts.contains(normalized) { return "ali" }
@@ -272,7 +279,12 @@ public enum CloudShareUrlNormalizer {
             }
         }
 
-        if provider != "yidong" && provider != "guangya" {
+        let keepTianyiFragment: Bool = {
+            guard provider == "tianyi", let frag = comps.fragment, !frag.isEmpty else { return false }
+            let lower = frag.lowercased()
+            return lower.contains("/t/") || lower.contains("code=")
+        }()
+        if provider != "yidong" && provider != "guangya" && !keepTianyiFragment {
             normalized.fragment = nil
         }
         return normalized.url?.absoluteString
@@ -285,6 +297,13 @@ public enum CloudShareUrlNormalizer {
 }
 
 private final class ResilientNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let allowUntrustedTls: Bool
+
+    init(allowUntrustedTls: Bool = false) {
+        self.allowUntrustedTls = allowUntrustedTls
+        super.init()
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -294,11 +313,43 @@ private final class ResilientNoRedirectDelegate: NSObject, URLSessionTaskDelegat
     ) {
         completionHandler(nil)
     }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleAuthChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleAuthChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    private func handleAuthChallenge(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if allowUntrustedTls,
+           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           ResilientHttpClient.allowsRelaxedTls(forHost: challenge.protectionSpace.host)
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
 }
 
 /// Resilient HTTP client with manual cross-origin credential-stripping redirect loops,
-/// dead loopback system proxy direct fallback, DoH direct-IP fallback on DNS failure,
-/// and optional User-Agent retry fallback.
+/// dead loopback system proxy direct fallback, strict-first relaxed TLS fallback for third-party
+/// media/spider hosts, DoH direct-IP fallback on DNS failure, and optional User-Agent retry fallback.
 public final class ResilientHttpClient: @unchecked Sendable {
     public static let shared = ResilientHttpClient()
 
@@ -309,19 +360,83 @@ public final class ResilientHttpClient: @unchecked Sendable {
         "proxy-authorization",
     ]
 
-    private static let fallbackUserAgents: [String] = [
+    public static let fallbackUserAgents: [String] = [
+        "okhttp/3.15",
+        "okhttp/4.12.0",
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "okhttp/4.12.0",
     ]
+
+    private static let tlsCertificateErrorCodes: Set<Int> = [
+        NSURLErrorServerCertificateHasBadDate,       // -1201
+        NSURLErrorServerCertificateUntrusted,        // -1202
+        NSURLErrorServerCertificateHasUnknownRoot,   // -1203
+        NSURLErrorServerCertificateNotYetValid,      // -1204
+        NSURLErrorClientCertificateRejected,         // -1205
+        NSURLErrorClientCertificateRequired,         // -1206
+    ]
+
+    /// Hosts and parent domains where strict system TLS verification is ALWAYS mandatory
+    /// (GitHub, WebDAV, official netdisk auth/API domains, and AI API providers).
+    private static let strictTlsDomainSuffixes: [String] = [
+        "github.com",
+        "githubusercontent.com",
+        "jianguoyun.com",
+        "quark.cn",
+        "uc.cn",
+        "baidu.com",
+        "baidupcs.com",
+        "aliyundrive.com",
+        "alipan.com",
+        "aliyunpds.com",
+        "115.com",
+        "115cdn.com",
+        "anxia.com",
+        "xunlei.com",
+        "guangyapan.com",
+        "189.cn",
+        "139.com",
+        "123pan.com",
+        "123pan.cn",
+        "123684.com",
+        "123865.com",
+        "123912.com",
+        "mypikpak.com",
+        "openai.com",
+        "anthropic.com",
+        "googleapis.com",
+        "deepseek.com",
+        "aliyuncs.com",
+        "moonshot.cn",
+        "bigmodel.cn",
+        "siliconflow.cn",
+        "openrouter.ai",
+        "kimi.com",
+    ]
+
+    private static let builtInProtocolClassNames: Set<String> = {
+        var names = Set<String>()
+        for cls in URLSessionConfiguration.ephemeral.protocolClasses ?? [] {
+            names.insert(NSStringFromClass(cls))
+        }
+        for cls in URLSessionConfiguration.default.protocolClasses ?? [] {
+            names.insert(NSStringFromClass(cls))
+        }
+        return names
+    }()
 
     private let primarySession: URLSession
     private let customSessionInjected: Bool
-    private let redirectDelegate = ResilientNoRedirectDelegate()
+    private let requestTimeout: TimeInterval
+    private let resourceTimeout: TimeInterval
+    private let redirectDelegate = ResilientNoRedirectDelegate(allowUntrustedTls: false)
+    private let relaxedTlsDelegate = ResilientNoRedirectDelegate(allowUntrustedTls: true)
     private let dohResolver: DohResolver
 
     private let stateLock = NSLock()
     private var directSessionStorage: URLSession?
+    private var relaxedTlsSessionStorage: URLSession?
+    private var relaxedTlsDirectSessionStorage: URLSession?
     private var preferDirect = false
 
     public init(
@@ -332,17 +447,25 @@ public final class ResilientHttpClient: @unchecked Sendable {
     ) {
         self.dohResolver = dohResolver
         if let session = session {
+            let cfgTimeoutReq = session.configuration.timeoutIntervalForRequest
+            let cfgTimeoutRes = session.configuration.timeoutIntervalForResource
+            self.requestTimeout = cfgTimeoutReq > 0 ? cfgTimeoutReq : requestTimeout
+            self.resourceTimeout = cfgTimeoutRes > 0 ? cfgTimeoutRes : resourceTimeout
+            let hasCustomProtocol = Self.hasCustomUrlProtocol(session)
             if session.delegate == nil {
                 self.primarySession = URLSession(
                     configuration: session.configuration,
                     delegate: redirectDelegate,
                     delegateQueue: nil
                 )
+                self.customSessionInjected = hasCustomProtocol
             } else {
                 self.primarySession = session
+                self.customSessionInjected = true
             }
-            self.customSessionInjected = true
         } else {
+            self.requestTimeout = requestTimeout
+            self.resourceTimeout = resourceTimeout
             let cfg = URLSessionConfiguration.ephemeral
             cfg.timeoutIntervalForRequest = requestTimeout
             cfg.timeoutIntervalForResource = resourceTimeout
@@ -354,6 +477,68 @@ public final class ResilientHttpClient: @unchecked Sendable {
     }
 
     // MARK: - Classification Helpers
+
+    public static func hasCustomUrlProtocol(_ session: URLSession) -> Bool {
+        guard let classes = session.configuration.protocolClasses, !classes.isEmpty else {
+            return false
+        }
+        for cls in classes {
+            let name = NSStringFromClass(cls)
+            if !builtInProtocolClassNames.contains(name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func isTlsCertificateError(_ error: Error) -> Bool {
+        return isTlsCertificateError(error as NSError, depth: 0)
+    }
+
+    private static func isTlsCertificateError(_ nsError: NSError, depth: Int) -> Bool {
+        guard depth < 6 else { return false }
+        if (nsError.domain == NSURLErrorDomain || nsError.domain == "kCFErrorDomainCFNetwork"),
+           tlsCertificateErrorCodes.contains(nsError.code)
+        {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           isTlsCertificateError(underlying, depth: depth + 1)
+        {
+            return true
+        }
+        return false
+    }
+
+    public static func allowsRelaxedTls(for url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
+            return false
+        }
+        let lowerPath = url.path.lowercased()
+        if lowerPath.contains("webdav") || lowerPath.hasPrefix("/dav/") || lowerPath == "/dav" {
+            return false
+        }
+        guard let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return allowsRelaxedTls(forHost: host)
+    }
+
+    public static func allowsRelaxedTls(forHost host: String) -> Bool {
+        let clean = DohResolver.stripHostBrackets(host)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !clean.isEmpty else { return false }
+        if clean.hasPrefix("dav.") || clean.hasPrefix("webdav.") || clean.contains(".webdav.") {
+            return false
+        }
+        for suffix in strictTlsDomainSuffixes {
+            if clean == suffix || clean.hasSuffix("." + suffix) {
+                return false
+            }
+        }
+        return true
+    }
 
     public static func isLoopbackHost(_ host: String) -> Bool {
         let clean = DohResolver.stripHostBrackets(host)
@@ -470,6 +655,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                         data = retryData
                         http = retryHttp
                         if (200...399).contains(retryHttp.statusCode) {
+                            currentRequest.setValue(candidateUa, forHTTPHeaderField: "User-Agent")
                             break
                         }
                     }
@@ -653,6 +839,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
             throw CancellationError()
         } catch {
             var lastError: Error = error
+            var usedDirect = useDirectFirst
 
             // 1. Dead local system proxy -> switch to direct session (`DIRECT`)
             if !customSessionInjected && !useDirectFirst && !isLoopback
@@ -661,6 +848,7 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 stateLock.lock()
                 preferDirect = true
                 stateLock.unlock()
+                usedDirect = true
                 let direct = getOrCreateDirectSession()
                 do {
                     let (data, resp) = try await direct.marcoData(for: request)
@@ -682,7 +870,37 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 }
             }
 
-            // 2. DoH fallback on DNS failure for public hosts
+            // 2. Strict-first relaxed TLS retry for third-party CMS/spider/parse hosts
+            //    (strictly skipped for GitHub, WebDAV, official netdisk auth/API & AI providers,
+            //    and never overrides injected mock URLProtocol sessions).
+            if !customSessionInjected
+                && Self.allowsRelaxedTls(for: url)
+                && Self.isTlsCertificateError(lastError)
+            {
+                let relaxedSession = usedDirect
+                    ? getOrCreateRelaxedTlsDirectSession()
+                    : getOrCreateRelaxedTlsSession()
+                do {
+                    let (data, resp) = try await relaxedSession.marcoData(for: request)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
+                    }
+                    let overlaid = applyRemoteConfigOverlayIfNeeded(
+                        data: data,
+                        http: http,
+                        requestUrl: url,
+                        isPrivate: isPrivate,
+                        storage: storage
+                    )
+                    return (overlaid, http)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                }
+            }
+
+            // 3. DoH fallback on DNS failure for public hosts
             if retryWithDoh && !isLoopback && !host.isEmpty && Self.isDnsResolutionError(lastError) {
                 let dohIps = await dohResolver.resolveViaDohOnly(host: host)
                 if !dohIps.isEmpty {
@@ -714,8 +932,8 @@ public final class ResilientHttpClient: @unchecked Sendable {
             return existing
         }
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 35
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
         cfg.httpShouldSetCookies = false
         cfg.httpCookieAcceptPolicy = .never
         cfg.connectionProxyDictionary = [:]
@@ -724,8 +942,42 @@ public final class ResilientHttpClient: @unchecked Sendable {
         return created
     }
 
-    private static func shouldRetryWithFallbackUa(statusCode: Int, data: Data) -> Bool {
-        statusCode == 403 || statusCode == 406 || statusCode == 418 || (statusCode == 503 && data.count < 4096)
+    private func getOrCreateRelaxedTlsSession() -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = relaxedTlsSessionStorage {
+            return existing
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        let created = URLSession(configuration: cfg, delegate: relaxedTlsDelegate, delegateQueue: nil)
+        relaxedTlsSessionStorage = created
+        return created
+    }
+
+    private func getOrCreateRelaxedTlsDirectSession() -> URLSession {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let existing = relaxedTlsDirectSessionStorage {
+            return existing
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = requestTimeout
+        cfg.timeoutIntervalForResource = resourceTimeout
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.connectionProxyDictionary = [:]
+        let created = URLSession(configuration: cfg, delegate: relaxedTlsDelegate, delegateQueue: nil)
+        relaxedTlsDirectSessionStorage = created
+        return created
+    }
+
+    public static func shouldRetryWithFallbackUa(statusCode: Int, data: Data) -> Bool {
+        _ = data
+        return statusCode == 403 || statusCode == 406 || statusCode == 418 || statusCode == 503
     }
 
     private static func headerValue(in response: HTTPURLResponse, named target: String) -> String? {

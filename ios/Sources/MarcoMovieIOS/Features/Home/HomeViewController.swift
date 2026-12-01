@@ -895,15 +895,19 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         // 1. Kick off background clean textless key-art resolution with 0.20s cross-dissolve swap
         if !isPrivate && !lookupTitle.isEmpty {
-            let candidateBackdrop = CuratedDiscoveryService.backdropFor(video)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let directBackdrop = video.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let overrideBackdrop = override?.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawBackdrop = !directBackdrop.isEmpty ? directBackdrop : overrideBackdrop
+            let trimmedPoster = posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
             let token = PosterImageLoader.shared.loadTextlessKeyArt(
                 title: lookupTitle,
                 year: lookupYear,
                 preferPortrait: preferPortrait,
                 tmdbApiKey: tmdbApiKey,
+                maxPixelDimension: 2400,
                 videoId: video.id,
-                videoBackdropUrl: candidateBackdrop.isEmpty ? nil : candidateBackdrop
+                videoBackdropUrl: cleanBackdrop
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -2310,6 +2314,8 @@ public final class HomeViewController: UIViewController,
     private var loadTask: Task<Void, Never>?
     private var curatedTask: Task<Void, Never>?
     private var heroEnrichmentTask: Task<Void, Never>?
+    private var studioLogoPrewarmTask: Task<Void, Never>?
+    private var hasScheduledStudioLogoPrewarm = false
     private var enrichedHeroVideoKeys = Set<String>()
     private lazy var heroEnrichmentSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -2334,6 +2340,7 @@ public final class HomeViewController: UIViewController,
         loadTask?.cancel()
         curatedTask?.cancel()
         heroEnrichmentTask?.cancel()
+        studioLogoPrewarmTask?.cancel()
         if isRegisteredWithTiltDriver {
             Task { @MainActor in
                 DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
@@ -4059,14 +4066,18 @@ public final class HomeViewController: UIViewController,
             let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanTitle.isEmpty else { continue }
             let cleanYear = item.year.trimmingCharacters(in: .whitespacesAndNewlines)
-            let backdropUrl = CuratedDiscoveryService.backdropFor(item)
+            let rawBackdrop = item.backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedPoster = item.poster.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanBackdrop: String? = (!rawBackdrop.isEmpty && rawBackdrop != trimmedPoster) ? rawBackdrop : nil
             PosterImageLoader.shared.prefetchTextlessKeyArtAndLogo(
                 title: cleanTitle,
                 year: cleanYear.isEmpty ? nil : cleanYear,
                 preferPortrait: preferPortrait,
                 tmdbApiKey: tmdbKey,
                 videoId: item.id,
-                videoBackdropUrl: backdropUrl.isEmpty ? nil : backdropUrl
+                videoBackdropUrl: cleanBackdrop,
+                videoArea: item.area,
+                videoTag: item.tag
             )
         }
     }
@@ -5173,6 +5184,133 @@ public final class HomeViewController: UIViewController,
             prefetchAdjacentHeroSlides(around: activeHeroSlideIndex)
         }
         enrichHeroSlidesMetadataIfNeeded()
+        scheduleIdleStudioLogoPrewarmIfNeeded()
+    }
+
+    /// Deterministic top-N ClearLogo prewarm batch across the 3 studio galleries (`disney`, `marvel`, `dc`),
+    /// deduplicated by video ID. Exposed for deterministic unit & simulator testing.
+    public nonisolated static func studioPrewarmBatch(
+        from itemsByModule: [String: [CmsVideo]],
+        limitPerStudio: Int = 8
+    ) -> [CmsVideo] {
+        let limit = max(0, limitPerStudio)
+        guard limit > 0 else { return [] }
+        let studioIds = ["disney", "marvel", "dc"]
+        var result: [CmsVideo] = []
+        var seenIds = Set<String>()
+        for studioId in studioIds {
+            guard let items = itemsByModule[studioId], !items.isEmpty else { continue }
+            var addedForStudio = 0
+            for video in items {
+                guard addedForStudio < limit else { break }
+                if seenIds.insert(video.id).inserted {
+                    result.append(video)
+                    addedForStudio += 1
+                }
+            }
+        }
+        return result
+    }
+
+    private func scheduleIdleStudioLogoPrewarmIfNeeded() {
+        guard !hasScheduledStudioLogoPrewarm else { return }
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode { return }
+        #endif
+        if ProcessInfo.processInfo.arguments.contains("-MarcoSimVerifyMode") {
+            return
+        }
+
+        hasScheduledStudioLogoPrewarm = true
+        studioLogoPrewarmTask?.cancel()
+        studioLogoPrewarmTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+
+            let payload: (batch: [CmsVideo], tmdbKey: String, scale: CGFloat)? = await MainActor.run { [weak self] in
+                guard let self = self else { return nil }
+                #if DEBUG || targetEnvironment(simulator)
+                if self.store.isSimulatorDemoMode { return nil }
+                #endif
+                let studioMap: [String: [CmsVideo]] = [
+                    "disney": self.curatedItems(for: "disney"),
+                    "marvel": self.curatedItems(for: "marvel"),
+                    "dc": self.curatedItems(for: "dc"),
+                ]
+                let batch = Self.studioPrewarmBatch(from: studioMap, limitPerStudio: 8)
+                guard !batch.isEmpty else { return nil }
+                let key = self.cachedTmdbApiKey.isEmpty ? self.store.storage.tmdbApiKey() : self.cachedTmdbApiKey
+                let scale = max((self.isViewLoaded ? self.view.window?.screen.scale : nil) ?? UIScreen.main.scale, 1.0)
+                return (batch, key, scale)
+            }
+            guard !Task.isCancelled, let payload = payload else { return }
+
+            await Self.runStudioLogoPrewarmBatch(
+                payload.batch,
+                tmdbApiKey: payload.tmdbKey,
+                scale: payload.scale,
+                maxConcurrency: 3
+            )
+        }
+    }
+
+    private nonisolated static func runStudioLogoPrewarmBatch(
+        _ batch: [CmsVideo],
+        tmdbApiKey: String,
+        scale: CGFloat,
+        maxConcurrency: Int
+    ) async {
+        guard !batch.isEmpty else { return }
+        let concurrency = max(1, maxConcurrency)
+        await withTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            let initialCount = min(concurrency, batch.count)
+            while nextIndex < initialCount {
+                let video = batch[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await Self.prewarmStudioLogo(video: video, tmdbApiKey: tmdbApiKey, scale: scale)
+                }
+            }
+            while await group.next() != nil {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                if nextIndex < batch.count {
+                    let video = batch[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await Self.prewarmStudioLogo(video: video, tmdbApiKey: tmdbApiKey, scale: scale)
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func prewarmStudioLogo(
+        video: CmsVideo,
+        tmdbApiKey: String,
+        scale: CGFloat
+    ) async {
+        guard !Task.isCancelled else { return }
+        let resolved: StylizedLogoResolved?
+        if let cached = StylizedTitleLogoService.shared.cachedLogo(for: video, isPrivate: false) {
+            resolved = cached
+        } else {
+            resolved = await StylizedTitleLogoService.shared.resolveLogo(
+                for: video,
+                tmdbApiKey: tmdbApiKey,
+                isPrivate: false
+            )
+        }
+        guard !Task.isCancelled, let resolved = resolved else { return }
+        await CinemaDepthTitleView.prewarmDecodedLogo(
+            for: video,
+            resolved: resolved,
+            isPrivate: false,
+            scale: scale
+        )
     }
 
     private var activeFilterBadgeCount: Int {

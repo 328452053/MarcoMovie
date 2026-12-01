@@ -255,13 +255,24 @@ public final class JsSourceHost: @unchecked Sendable {
             storageFileUrl: resolvedStorageUrl,
             isPrivate: site.isEffectivelyPrivate
         )
+        let mergedHeaders = Self.headersWithSiteUserAgent(site: site)
         self.bridge.configureSourceContext(
             origin: resolvedEntry,
-            headers: site.headers,
-            localModules: modules
+            headers: mergedHeaders,
+            localModules: modules,
+            userAgent: site.ua
         )
 
         try installRuntimeEnvironment()
+    }
+
+    private static func headersWithSiteUserAgent(site: CmsSite) -> [String: String] {
+        var merged = site.headers
+        let ua = site.ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ua.isEmpty, !merged.keys.contains(where: { $0.lowercased() == "user-agent" }) {
+            merged["User-Agent"] = ua
+        }
+        return merged
     }
 
     deinit {
@@ -308,8 +319,9 @@ public final class JsSourceHost: @unchecked Sendable {
         }
         bridge.configureSourceContext(
             origin: entryUrl,
-            headers: site.headers,
-            localModules: resolvedModules
+            headers: Self.headersWithSiteUserAgent(site: site),
+            localModules: resolvedModules,
+            userAgent: site.ua
         )
 
         let syntax = JsSourceSyntax.inspect(scriptSource)
@@ -766,7 +778,11 @@ public final class JsSourceHost: @unchecked Sendable {
                 && u1.host?.lowercased() == u2.host?.lowercased()
                 && u1.port == u2.port
         }()
-        let headers = sameOrigin ? site.headers : [:]
+        var headers = sameOrigin ? site.headers : [:]
+        let siteUa = site.ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !siteUa.isEmpty, !headers.keys.contains(where: { $0.lowercased() == "user-agent" }) {
+            headers["User-Agent"] = siteUa
+        }
         if let fetcher = remoteModuleFetcher {
             let text = try await fetcher(url, headers)
             if !site.isEffectivelyPrivate && NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(url) {
@@ -784,39 +800,23 @@ public final class JsSourceHost: @unchecked Sendable {
         }
         var request = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         request.httpMethod = "GET"
-        request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(siteUa.isEmpty ? CmsClient.defaultSafariUserAgent : siteUa, forHTTPHeaderField: "User-Agent")
         for (k, v) in headers {
             request.setValue(v, forHTTPHeaderField: k)
         }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpShouldSetCookies = false
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
-        let (rawData, response) = try await session.marcoData(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        let (rawData, http, _) = try await ResilientHttpClient.shared.send(
+            request,
+            retryUaFallback: true,
+            isPrivate: site.isEffectivelyPrivate
+        )
+        if !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("脚本模块下载失败（HTTP \(http.statusCode)）")
         }
         if rawData.count > QuickJSBridge.maxHttpResponseBytes {
             throw MarcoError.invalidFormat("脚本模块体积超过 6 MB 上限")
         }
-        let finalUrl = (response as? HTTPURLResponse)?.url?.absoluteString ?? url
-        let data: Data
-        if !site.isEffectivelyPrivate {
-            let overlayUrl = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalUrl) ? finalUrl : url
-            if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayUrl) {
-                data = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
-                    rawData,
-                    urlString: overlayUrl,
-                    isPrivate: false
-                )
-            } else {
-                data = rawData
-            }
-        } else {
-            data = rawData
-        }
-        let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
-        return ConfigDecoder.decodeText(data, contentType: contentType)
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
+        return ConfigDecoder.decodeText(rawData, contentType: contentType)
     }
 
     private func buildCommonJsResolutionMap(modules: [String: String]) -> [String: [String: String]] {

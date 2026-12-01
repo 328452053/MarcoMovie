@@ -328,9 +328,37 @@ public final class MarcoAvPlayerEngine: NSObject,
 
     private static let fatalErrorLogStatusCodes: Set<Int> = [
         403, 404, 410, 500, 502, 503, 504,
-        -12660, -12938, -12642, -12889, -1200, -1005, -1001, -1003, -1004,
+        -12660, -12938, -12642, -12889,
+        -1200, -1201, -1202, -1203, -1204, -1205, -1206,
+        -1005, -1001, -1003, -1004,
     ]
-    private static let immediateErrorLogStatusCodes: Set<Int> = [403, 404, 502]
+    private static let immediateErrorLogStatusCodes: Set<Int> = [
+        403, 404, 502,
+        -1200, -1201, -1202, -1203, -1204, -1205, -1206,
+    ]
+
+    public static func isTlsOrForbiddenErrorCode(_ code: Int) -> Bool {
+        code == 403 || (-1206 ... -1200).contains(code)
+    }
+
+    private static func formatItemFailureReason(_ error: Error?, fallback: String) -> String {
+        guard let error = error else { return fallback }
+        let nsErr = error as NSError
+        var codes: [Int] = [nsErr.code]
+        var cursor: NSError? = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError
+        var depth = 0
+        while let underlying = cursor, depth < 4 {
+            if !codes.contains(underlying.code) {
+                codes.append(underlying.code)
+            }
+            cursor = underlying.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        let codeSummary = codes.map { "code=\($0)" }.joined(separator: ",")
+        let base = nsErr.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = base.isEmpty ? fallback : base
+        return "\(label) (\(codeSummary))"
+    }
 
     private var nowPlayingTitle = ""
     private var nowPlayingSubtitle = ""
@@ -1666,7 +1694,7 @@ public final class MarcoAvPlayerEngine: NSObject,
                     self.pushNowPlayingInfo(force: true)
 
                 case .failed:
-                    let message = observedItem.error?.localizedDescription ?? "AVPlayerItem 播放失败"
+                    let message = Self.formatItemFailureReason(observedItem.error, fallback: "AVPlayerItem 播放失败")
                     self.triggerFallbackToMpv(reason: message)
 
                 case .unknown:
@@ -1745,7 +1773,7 @@ public final class MarcoAvPlayerEngine: NSObject,
             ) { [weak self] notif in
                 guard let self = self, self.currentSessionId == sessionId else { return }
                 let err = notif.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-                self.triggerFallbackToMpv(reason: err?.localizedDescription ?? "流媒体播放中断")
+                self.triggerFallbackToMpv(reason: Self.formatItemFailureReason(err, fallback: "流媒体播放中断"))
             }
         )
 

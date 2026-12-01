@@ -847,6 +847,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var siteOverridesCache: [String: SiteOverride] = [:]
     private var pickerSiteOrderCache: [String] = []
     private var pickerRemovedSitesCache: [String] = []
+    private var siteHealthResultsCache: [String: SiteHealthProbeResult] = [:]
+    private var depotHealthResultsCache: [String: DepotHealthProbeResult] = [:]
     private var episodeScrapeOverridesCache: [String: EpisodeScrapeOverride] = [:]
     private var seriesScrapeOverridesCache: [String: SeriesScrapeOverride] = [:]
     private var danmuSettingsCache = DanmuSettings()
@@ -940,6 +942,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         siteOverridesCache = readCodable(from: file("site_overrides.json")) ?? [:]
         pickerSiteOrderCache = readCodable(from: file("picker_site_order.json")) ?? []
         pickerRemovedSitesCache = readCodable(from: file("picker_removed_sites.json")) ?? []
+        siteHealthResultsCache = readCodable(from: file("site_health_results.json")) ?? [:]
+        depotHealthResultsCache = readCodable(from: file("depot_health_results.json")) ?? [:]
         episodeScrapeOverridesCache = readCodable(from: file("episode_scrape_overrides.json")) ?? [:]
         seriesScrapeOverridesCache = readCodable(from: file("series_scrape_overrides.json")) ?? [:]
         danmuSettingsCache = readCodable(from: file("danmu_settings.json")) ?? DanmuSettings()
@@ -1238,6 +1242,110 @@ public final class IOSStorageManager: @unchecked Sendable {
         bumpConfigVersionLocked()
         writeCodableAtomically(subscriptionsCache, to: file("subscriptions.json"))
         persistPrivacyMetaLocked()
+    }
+
+    /// Removes matching sub-depots (case-insensitive trimmed URL match) from a multi-depot subscription,
+    /// protecting at least one remaining depot (preferring the active depot) so the subscription never
+    /// becomes empty. Persists updated `subscriptions.json`, prunes stale depot health records, bumps
+    /// `configVersion`, and reports whether the active depot was removed plus the first remaining fallback.
+    public func removeDepots(
+        urls depotUrlsToRemove: Set<String>,
+        fromSubscriptionId subscriptionId: String,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> (updatedEntry: SubscriptionEntry, removedActiveDepot: Bool, fallbackDepot: CmsDepot?)? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let cleanSubId = subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSubId.isEmpty,
+              let idx = subscriptionsCache.firstIndex(where: { $0.id == cleanSubId })
+        else {
+            return nil
+        }
+
+        let entry = subscriptionsCache[idx]
+        guard !entry.depots.isEmpty else {
+            return nil
+        }
+
+        let normalizedTargets = Set(
+            depotUrlsToRemove
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        guard !normalizedTargets.isEmpty else {
+            return (updatedEntry: entry, removedActiveDepot: false, fallbackDepot: entry.depots.first)
+        }
+
+        let activeNormalized = entry.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let activeNameClean = entry.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+        func isActiveDepot(_ depot: CmsDepot) -> Bool {
+            let cleanUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !activeNormalized.isEmpty {
+                return cleanUrl == activeNormalized
+            }
+            if !activeNameClean.isEmpty {
+                return depot.name.trimmingCharacters(in: .whitespacesAndNewlines) == activeNameClean
+            }
+            return false
+        }
+
+        var remaining = entry.depots.filter { depot in
+            let normalized = depot.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return !normalizedTargets.contains(normalized)
+        }
+
+        // Never wipe every depot from a multi-depot subscription; keep the active depot (or first depot) protected.
+        if remaining.isEmpty {
+            if let protected = entry.depots.first(where: isActiveDepot) ?? entry.depots.first {
+                remaining = [protected]
+            }
+        }
+
+        let fallbackDepot = remaining.first
+        guard remaining.count != entry.depots.count else {
+            return (updatedEntry: entry, removedActiveDepot: false, fallbackDepot: fallbackDepot)
+        }
+
+        let hadActiveInDepots = entry.depots.contains(where: isActiveDepot)
+        let stillHasActive = remaining.contains(where: isActiveDepot)
+        let removedActiveDepot = (hadActiveInDepots && !stillHasActive)
+            || (!activeNormalized.isEmpty
+                && normalizedTargets.contains(activeNormalized)
+                && !remaining.contains(where: {
+                    $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == activeNormalized
+                }))
+
+        var updated = entry
+        updated.depots = remaining
+        updated.updatedAt = max(nowMs, entry.updatedAt + 1)
+        subscriptionsCache[idx] = updated
+
+        let remainingLower = Set(
+            remaining.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        let removedLower = Set(
+            entry.depots
+                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !remainingLower.contains($0) }
+        )
+        if !removedLower.isEmpty && !depotHealthResultsCache.isEmpty {
+            let beforeCount = depotHealthResultsCache.count
+            depotHealthResultsCache = depotHealthResultsCache.filter { key, _ in
+                !removedLower.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            }
+            if depotHealthResultsCache.count != beforeCount {
+                writeCodableAtomically(depotHealthResultsCache, to: file("depot_health_results.json"))
+            }
+        }
+
+        pruneParsedSubscriptionCacheLocked()
+        syncMetadataTrackersLocked(additionalSubs: [entry])
+        mutationVersionCounter &+= 1
+        bumpConfigVersionLocked()
+        writeCodableAtomically(subscriptionsCache, to: file("subscriptions.json"))
+        persistPrivacyMetaLocked()
+        return (updatedEntry: updated, removedActiveDepot: removedActiveDepot, fallbackDepot: fallbackDepot)
     }
 
     internal static func buildOwnershipConfig(
@@ -2640,6 +2748,48 @@ public final class IOSStorageManager: @unchecked Sendable {
         writeCodableAtomically(pickerRemovedSitesCache, to: file("picker_removed_sites.json"))
     }
 
+    // MARK: - Source & Multi-Depot Health Probe Persistence
+
+    public func siteHealthResults() -> [String: SiteHealthProbeResult] {
+        lock.lock()
+        defer { lock.unlock() }
+        return siteHealthResultsCache
+    }
+
+    public func saveSiteHealthResults(_ results: [String: SiteHealthProbeResult]) {
+        lock.lock()
+        defer { lock.unlock() }
+        siteHealthResultsCache = results
+        writeCodableAtomically(siteHealthResultsCache, to: file("site_health_results.json"))
+    }
+
+    public func clearSiteHealthResults() {
+        lock.lock()
+        defer { lock.unlock() }
+        siteHealthResultsCache = [:]
+        scheduleFileRemoval(at: file("site_health_results.json"))
+    }
+
+    public func depotHealthResults() -> [String: DepotHealthProbeResult] {
+        lock.lock()
+        defer { lock.unlock() }
+        return depotHealthResultsCache
+    }
+
+    public func saveDepotHealthResults(_ results: [String: DepotHealthProbeResult]) {
+        lock.lock()
+        defer { lock.unlock() }
+        depotHealthResultsCache = results
+        writeCodableAtomically(depotHealthResultsCache, to: file("depot_health_results.json"))
+    }
+
+    public func clearDepotHealthResults() {
+        lock.lock()
+        defer { lock.unlock() }
+        depotHealthResultsCache = [:]
+        scheduleFileRemoval(at: file("depot_health_results.json"))
+    }
+
     public func episodeScrapeOverrides() -> [String: EpisodeScrapeOverride] {
         lock.lock()
         defer { lock.unlock() }
@@ -3608,6 +3758,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         siteOverridesCache = [:]
         pickerSiteOrderCache = []
         pickerRemovedSitesCache = []
+        siteHealthResultsCache = [:]
+        depotHealthResultsCache = [:]
         episodeScrapeOverridesCache = [:]
         seriesScrapeOverridesCache = [:]
         danmuSettingsCache = DanmuSettings()

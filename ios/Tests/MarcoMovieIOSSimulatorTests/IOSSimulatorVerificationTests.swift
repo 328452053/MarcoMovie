@@ -3551,5 +3551,361 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Sim Test 12: V9 UHD Poster Gate, Source & Depot Health Cleanup, Helix ClearLogo & 120Hz Hardcover Deck
+
+    func testSim12_V9UhdPostersSourceHealthHelixLogoAndHardcover120Hz() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let storage = AppStateStore.shared.storage
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevOverrides = storage.siteOverrides()
+        let prevRemoved = storage.pickerRemovedSites()
+        let prevOrder = storage.pickerSiteOrder()
+        let prevSubs = storage.subscriptions()
+        let prevSiteHealth = storage.siteHealthResults()
+        let prevDepotHealth = storage.depotHealthResults()
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            storage.saveSiteOverrides(prevOverrides)
+            storage.savePickerRemovedSites(prevRemoved)
+            storage.savePickerSiteOrder(prevOrder)
+            storage.saveSubscriptions(prevSubs)
+            storage.saveSiteHealthResults(prevSiteHealth)
+            storage.saveDepotHealthResults(prevDepotHealth)
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        func makeSimUrl(host: String, path: String, query: String? = nil) -> String {
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = host
+            comps.path = path
+            comps.percentEncodedQuery = query
+            return comps.url?.absoluteString ?? ""
+        }
+
+        // 1. Strict Portrait & Landscape KeyArt Dimension Gates + Domestic CDN HD Upgrades
+        XCTAssertTrue(PosterImageLoader.isAcceptableKeyArtDimensions(width: 1000, height: 1500, preferPortrait: true))
+        XCTAssertFalse(
+            PosterImageLoader.isAcceptableKeyArtDimensions(width: 1920, height: 1080, preferPortrait: true),
+            "16:9 horizontal still must NEVER pass portrait key-art dimension gate"
+        )
+        XCTAssertFalse(
+            PosterImageLoader.isAcceptableKeyArtDimensions(width: 600, height: 900, preferPortrait: true),
+            "Sub-900px portrait image must be rejected by UHD portrait gate"
+        )
+        XCTAssertTrue(PosterImageLoader.isAcceptableKeyArtDimensions(width: 1920, height: 1080, preferPortrait: false))
+        XCTAssertFalse(
+            PosterImageLoader.isAcceptableKeyArtDimensions(width: 1000, height: 1500, preferPortrait: false),
+            "Portrait poster must NEVER pass landscape key-art dimension gate"
+        )
+
+        let qpicRaw = makeSimUrl(host: "puui.qpic.cn", path: "/vcover_vt_pic/0/abc123/260")
+        let qpicHd = PosterImageLoader.upgradeUrlToHdForTesting(qpicRaw, preferHighRes: true)
+        XCTAssertTrue(qpicHd.hasSuffix("/0"), "Tencent cover /260 must upgrade to /0 (got \(qpicHd))")
+        let qpicAttempts = PosterImageLoader.buildFetchAttempts(rawUrlString: qpicRaw, preferHighRes: true)
+        XCTAssertTrue(
+            qpicAttempts.contains(where: { $0.url.absoluteString == qpicRaw }),
+            "Upgraded domestic cover attempts must retain original URL as fallback"
+        )
+
+        let iqiyiRaw = makeSimUrl(host: "pic1.iqiyipic.com", path: "/image/2025/poster_260_360.jpg")
+        let iqiyiHd = PosterImageLoader.upgradeUrlToHdForTesting(iqiyiRaw, preferHighRes: true)
+        XCTAssertFalse(iqiyiHd.contains("_260_360"), "iQIYI cover must strip _260_360 thumbnail suffix (got \(iqiyiHd))")
+
+        let mgtvRaw = makeSimUrl(host: "0img.mgtv.com", path: "/preview/internettv/poster.jpg_220x308.jpg")
+        let mgtvHd = PosterImageLoader.upgradeUrlToHdForTesting(mgtvRaw, preferHighRes: true)
+        XCTAssertTrue(mgtvHd.hasSuffix("/poster.jpg"), "MangoTV cover must strip _220x308.jpg suffix (got \(mgtvHd))")
+
+        let youkuRaw = makeSimUrl(host: "m.ykimg.com", path: "/0584000066.jpg", query: "x-oss-process=image/resize,w_260&fmt=webp")
+        let youkuHd = PosterImageLoader.upgradeUrlToHdForTesting(youkuRaw, preferHighRes: true)
+        XCTAssertFalse(youkuHd.contains("x-oss-process=image/resize"), "Youku/Aliyun cover must strip resize query (got \(youkuHd))")
+
+        let doubanStill = "https://img2.doubanio.com/view/photo/l/public/p999999.jpg"
+        XCTAssertEqual(
+            PosterImageLoader.upgradeUrlToHdForTesting(doubanStill, preferHighRes: true),
+            doubanStill,
+            "Douban non-poster still /view/photo/l/public/ must NOT be corrupted into /l_ratio_poster/"
+        )
+
+        // 2. SitePickerViewController V9 One-Click Verify, Quick-Select Strip & One-Click Clean
+        storage.saveSiteOverrides([:])
+        storage.savePickerRemovedSites([])
+        storage.savePickerSiteOrder([])
+        storage.saveSiteHealthResults([:])
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+
+        let sitePicker = SitePickerViewController(store: AppStateStore.shared)
+        let sitePickerNav = UINavigationController(rootViewController: sitePicker)
+        _ = await mountInWindow(
+            sitePickerNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.30)
+        window.layoutIfNeeded()
+
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.verify_all_button", in: sitePicker.view),
+            "SitePicker must expose marco.sitepicker.verify_all_button"
+        )
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.one_click_clean_button", in: sitePicker.view),
+            "SitePicker must expose marco.sitepicker.one_click_clean_button"
+        )
+
+        let demoSites = SimulatorDemoFixtures.sites
+        let firstKey = demoSites.first?.key ?? ""
+        let secondKey = demoSites.dropFirst().first?.key ?? ""
+        let thirdKey = demoSites.dropFirst(2).first?.key ?? ""
+        await sitePicker.startProbeForTesting { site in
+            if site.key == firstKey { return .healthy(latencyMs: 120, count: 20) }
+            if site.key == secondKey { return .empty(latencyMs: 180) }
+            if site.key == thirdKey { return .unreachable(reason: "HTTP 502") }
+            return .slow(latencyMs: 2600, count: 8)
+        }
+        await settle(seconds: 0.20)
+        XCTAssertFalse(sitePicker.currentHealthResultsForTesting.isEmpty, "Probe must populate currentHealthResultsForTesting")
+
+        let preselectedAbnormal = sitePicker.enterSelectiveCleanModeForTesting()
+        XCTAssertTrue(sitePicker.isMultiSelectModeForTesting, "Selective clean must enter multi-select mode")
+        XCTAssertGreaterThanOrEqual(preselectedAbnormal, 1, "Selective clean must pre-select abnormal/empty sites")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.quick_select_bar", in: sitePicker.view),
+            "Multi-select mode must mount marco.sitepicker.quick_select_bar"
+        )
+        sitePicker.applyQuickSelectForTesting("dead")
+        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        sitePicker.applyQuickSelectForTesting("empty")
+        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        sitePicker.applyQuickSelectForTesting("invert")
+        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        sitePicker.setMultiSelectModeForTesting(false)
+
+        let cleanedDeletedCount = sitePicker.performOneClickCleanDeleteForTesting()
+        XCTAssertGreaterThanOrEqual(cleanedDeletedCount, 2, "One-click clean delete must remove empty + unreachable sites")
+        XCTAssertFalse(storage.pickerRemovedSites().isEmpty, "Deleted sites must persist to pickerRemovedSites for restore")
+        sitePicker.restoreRemovedSitesForTesting()
+        await settle(seconds: 0.15)
+        XCTAssertTrue(storage.pickerRemovedSites().isEmpty)
+
+        // 3. MultiDepotPickerViewController V9 One-Click Verify, Clean Dead & Multi-Select Delete
+        let multiDepots = [
+            CmsDepot(name: "极速主仓", url: "https://sim-depot-a.marco.test/tv.json", subscriptionId: "sim_v9_multi"),
+            CmsDepot(name: "备用绿仓", url: "https://sim-depot-b.marco.test/tv.json", subscriptionId: "sim_v9_multi"),
+            CmsDepot(name: "失效废仓", url: "https://sim-depot-dead.marco.test/tv.json", subscriptionId: "sim_v9_multi"),
+        ]
+        let multiSub = try storage.upsertSubscription(
+            id: "sim_v9_multi",
+            name: "V9 测试多仓",
+            url: "https://sim-warehouse.marco.test/dc.json",
+            rawContent: #"{"sites":[{"key":"v9_s1","name":"测试站","type":1,"api":"https://sim-s1.marco.test/vod/"}]}"#,
+            group: "默认分组",
+            warehouseUrl: "https://sim-warehouse.marco.test/dc.json",
+            activeDepotUrl: multiDepots[0].url,
+            activeDepotName: multiDepots[0].name,
+            depots: multiDepots
+        ).entry
+
+        let depotPicker = MultiDepotPickerViewController(subscription: multiSub, dismissOnSwitch: false)
+        let depotNav = UINavigationController(rootViewController: depotPicker)
+        _ = await mountInWindow(
+            depotNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+
+        await depotPicker.startDepotProbeForTesting { depot in
+            depot.url.contains("dead") ? .dead(reason: "HTTP 404") : .healthy(latencyMs: 140, siteCount: 25)
+        }
+        await settle(seconds: 0.15)
+
+        let deadCleaned = try await depotPicker.performOneClickCleanDeadDepotsForTesting()
+        XCTAssertEqual(deadCleaned, 1, "One-click clean dead depots must delete exactly the 1 dead sub-depot")
+        XCTAssertEqual(depotPicker.visibleDepotUrlsForTesting.count, 2)
+        XCTAssertFalse(depotPicker.visibleDepotUrlsForTesting.contains("https://sim-depot-dead.marco.test/tv.json"))
+
+        depotPicker.setDepotMultiSelectModeForTesting(true)
+        depotPicker.toggleDepotSelectionForTesting(url: multiDepots[0].url)
+        let selectedDeleted = try await depotPicker.performDeleteSelectedDepotsWithoutAlertForTesting()
+        XCTAssertEqual(selectedDeleted, 1, "Multi-select delete must delete selected active depot and fall back cleanly")
+        XCTAssertEqual(depotPicker.visibleDepotUrlsForTesting, [multiDepots[1].url])
+        XCTAssertEqual(depotPicker.activeDepotUrlForTesting, multiDepots[1].url)
+
+        // 4. StudioRibbonHelixViewController V9 Bottom CinemaDepthTitleView, Prewarm & Micro-Parallax
+        XCTAssertEqual(
+            StudioRibbonHelixViewController.neighborFirstOrder(count: 6, around: 2),
+            [2, 3, 1, 4, 0, 5],
+            "Helix ClearLogo prewarm queue must expand neighbor-first from focusedIndex"
+        )
+        let sampleBatch = HomeViewController.studioPrewarmBatch(
+            from: [
+                "disney": (0..<12).map { CmsVideo(id: "d_\($0)", title: "迪士尼\($0)") },
+                "marvel": (0..<12).map { CmsVideo(id: "m_\($0)", title: "漫威\($0)") },
+                "dc": (0..<12).map { CmsVideo(id: "c_\($0)", title: "DC\($0)") },
+            ],
+            limitPerStudio: 8
+        )
+        XCTAssertEqual(sampleBatch.count, 24, "Home idle studio prewarm must cap at 8 titles per studio across disney/marvel/dc")
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.40)
+
+        // Prewarm a synthetic transparent PNG logo for the focused studio video so 0ms swap triggers
+        let studioVideos = SimulatorDemoFixtures.videos
+        let initialFocusIdx = min(2, max(0, studioVideos.count - 1))
+        if studioVideos.indices.contains(initialFocusIdx) {
+            let focusTarget = studioVideos[initialFocusIdx]
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1.0
+            fmt.opaque = false
+            let logoImg = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 96), format: fmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 40, y: 20, width: 240, height: 56))
+            }
+            if let png = logoImg.pngData() {
+                let resolved = StylizedLogoResolved(
+                    imageData: png,
+                    sourceUrl: "https://cdn.marco.test/v9_helix_logo.png",
+                    tier: 2,
+                    pixelWidth: 320,
+                    pixelHeight: 96
+                )
+                await CinemaDepthTitleView.prewarmDecodedLogo(
+                    for: focusTarget,
+                    resolved: resolved,
+                    isPrivate: false,
+                    scale: 2.0
+                )
+            }
+        }
+
+        coordinator.pushStudioRibbonHelix(
+            initialPresetId: "marvel",
+            initialVideos: studioVideos,
+            animated: false
+        )
+        await settle(seconds: 0.45)
+        window.layoutIfNeeded()
+
+        let helixVC = try XCTUnwrap(
+            findDescendant(ofType: StudioRibbonHelixViewController.self, in: coordinator),
+            "StudioRibbonHelixViewController missing"
+        )
+        XCTAssertEqual(helixVC.focusDepthTitleViewForTesting.accessibilityIdentifier, "marco.studio_helix.focus_title")
+        XCTAssertGreaterThanOrEqual(helixVC.focusTitleFontSizeForTesting, 32.0)
+        XCTAssertGreaterThanOrEqual(helixVC.focusTitleZPositionForTesting, 200.0)
+        XCTAssertTrue(
+            helixVC.isShowingClearLogoForTesting,
+            "Prewarmed ClearLogo must display synchronously at 0ms in StudioRibbonHelix bottom CinemaDepthTitleView"
+        )
+
+        helixVC.setScrollPositionForTesting(CGFloat(initialFocusIdx) + 0.35)
+        let parallaxT = helixVC.focusTitleParallaxTransformForTesting
+        XCTAssertNotEqual(
+            parallaxT.m41,
+            0.0,
+            accuracy: 0.05,
+            "Helix scroll must drive bottom CinemaDepthTitleView micro-parallax transform"
+        )
+        helixVC.setScrollPositionForTesting(CGFloat(initialFocusIdx))
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.20)
+
+        // 5. CuratedHardcoverDeckStageView (cn_hot) 120Hz Continuous Physics & Zero Resident Rebinding
+        coordinator.pushCuratedPosterWall(initialPresetId: "cn_hot", animated: false)
+        await settle(seconds: 0.45)
+        window.layoutIfNeeded()
+
+        let curatedVC = try XCTUnwrap(
+            findDescendant(ofType: CuratedPosterWallViewController.self, in: coordinator),
+            "CuratedPosterWallViewController missing"
+        )
+        curatedVC.switchPresetForTesting("cn_hot")
+        curatedVC.view.layoutIfNeeded()
+
+        let deck = try XCTUnwrap(
+            curatedVC.hardcoverDeckStageForTesting,
+            "cn_hot must mount refactored CuratedHardcoverDeckStageView"
+        )
+        XCTAssertEqual(deck.accessibilityIdentifier, "marco.curated.stage.hardcover_deck")
+        XCTAssertTrue(deck.isSettledForTesting)
+
+        let initialCard2Id = try XCTUnwrap(
+            deck.residentPlateObjectIdentifierForTesting(at: 2),
+            "Resident pool must pre-mount index 2 inside [center-2...center+4]"
+        )
+        let configCountBeforeDrag = deck.totalPlateConfigureCountForTesting
+
+        // Multi-card continuous drag + velocity handoff into 2nd-order critically damped spring
+        deck.simulateContinuousDragForTesting(deltaCards: 1.6, releaseVelocityCardsPerSec: 3.2)
+        XCTAssertGreaterThan(
+            deck.scrollPositionForTesting,
+            1.0,
+            "Continuous scrollPosition must cross > 1.0 cards in a single drag with zero [-1,1] hard wall"
+        )
+        XCTAssertFalse(deck.isSettledForTesting)
+
+        // Step 120Hz spring physics to convergence
+        deck.stepSpringSimulationForTesting(steps: 180, dt: 1.0 / 120.0)
+        XCTAssertTrue(deck.isSettledForTesting, "2nd-order critically damped spring (k=240, c=31) must converge cleanly")
+        XCTAssertGreaterThanOrEqual(deck.focusedIndexForTesting, 2)
+
+        // Resident card #2 MUST remain the exact same UIView instance (zero rebinding/recreation!)
+        XCTAssertEqual(
+            deck.residentPlateObjectIdentifierForTesting(at: 2),
+            initialCard2Id,
+            "Resident plate at index 2 must NEVER be destroyed or recreated during continuous scroll"
+        )
+
+        // Small intra-window drag must trigger ZERO additional plate configures
+        let configCountAtCenter = deck.totalPlateConfigureCountForTesting
+        deck.simulateContinuousDragForTesting(deltaCards: 0.35, releaseVelocityCardsPerSec: -0.5)
+        deck.stepSpringSimulationForTesting(steps: 120, dt: 1.0 / 120.0)
+        XCTAssertEqual(
+            deck.totalPlateConfigureCountForTesting,
+            configCountAtCenter,
+            "Zero rebinding allowed for cards already resident in window (before=\(configCountBeforeDrag), atCenter=\(configCountAtCenter))"
+        )
+
+        // Rubber-band boundary damping at left edge (< 0)
+        deck.simulateContinuousDragForTesting(deltaCards: -10.0, releaseVelocityCardsPerSec: 0)
+        XCTAssertLessThan(deck.scrollPositionForTesting, 0.0)
+        deck.stepSpringSimulationForTesting(steps: 180, dt: 1.0 / 120.0)
+        XCTAssertEqual(deck.focusedIndexForTesting, 0)
+        XCTAssertEqual(deck.scrollPositionForTesting, 0.0, accuracy: 0.01)
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.20)
+    }
 }
 #endif

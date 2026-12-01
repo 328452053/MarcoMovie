@@ -964,6 +964,83 @@ public final class AppStateStore {
         return saved.entry
     }
 
+    /// Deletes one or more sub-depots from a multi-depot subscription, protecting at least one remaining depot
+    /// (preserving the active depot if all depots were targeted), invalidating cached depot switch snapshots,
+    /// smoothly switching to the first remaining depot when the active depot is removed, and persisting changes.
+    @discardableResult
+    public func deleteDepots(
+        _ depotsToDelete: [CmsDepot],
+        from subscription: SubscriptionEntry
+    ) async throws -> (entry: SubscriptionEntry, deletedCount: Int, switchedToFallback: CmsDepot?) {
+        let liveSub = storage.subscriptions().first(where: { $0.id == subscription.id }) ?? subscription
+        guard !liveSub.depots.isEmpty else {
+            throw MarcoError.invalidFormat("当前订阅不包含可删除的子仓库")
+        }
+
+        let targetUrls = Set(
+            depotsToDelete
+                .map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+        guard !targetUrls.isEmpty else {
+            return (entry: liveSub, deletedCount: 0, switchedToFallback: nil)
+        }
+        guard liveSub.depots.count > 1 else {
+            throw MarcoError.invalidFormat("至少需保留 1 个有效子仓库")
+        }
+
+        guard let removal = storage.removeDepots(urls: targetUrls, fromSubscriptionId: liveSub.id) else {
+            throw MarcoError.invalidFormat("未找到要更新的多仓订阅")
+        }
+        let deletedCount = max(0, liveSub.depots.count - removal.updatedEntry.depots.count)
+        guard deletedCount > 0 else {
+            throw MarcoError.invalidFormat("至少需保留 1 个有效子仓库")
+        }
+
+        let remainingLower = Set(
+            removal.updatedEntry.depots.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        for depot in liveSub.depots {
+            let cleanUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remainingLower.contains(cleanUrl.lowercased()) {
+                let cacheKey = Self.depotSwitchCacheKey(subscriptionId: liveSub.id, depotUrl: cleanUrl)
+                cachedDepotSwitchByKey.removeValue(forKey: cacheKey)
+            }
+        }
+
+        var finalEntry = removal.updatedEntry
+        var switchedFallback: CmsDepot? = nil
+        if removal.removedActiveDepot, let fallback = removal.fallbackDepot {
+            var switchedOnline = false
+            if !isSimulatorDemoMode {
+                if let switched = try? await switchDepot(fallback, for: removal.updatedEntry) {
+                    finalEntry = switched
+                    switchedFallback = fallback
+                    switchedOnline = true
+                }
+            }
+            if !switchedOnline {
+                var patched = removal.updatedEntry
+                patched.activeDepotUrl = fallback.url
+                patched.activeDepotName = fallback.name
+                var allSubs = storage.subscriptions()
+                if let idx = allSubs.firstIndex(where: { $0.id == patched.id }) {
+                    allSubs[idx] = patched
+                    storage.saveSubscriptions(allSubs)
+                }
+                finalEntry = patched
+                switchedFallback = fallback
+            }
+        }
+
+        cmsClient.clearDetailCaches()
+        reloadConfig(postNotification: true)
+        if !finalEntry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
+        }
+        return (entry: finalEntry, deletedCount: deletedCount, switchedToFallback: switchedFallback)
+    }
+
     /// Re-fetches a remote URL or multi-depot warehouse subscription and updates local content/depots in place.
     @discardableResult
     public func refreshSubscription(_ subscription: SubscriptionEntry) async throws -> SubscriptionEntry {

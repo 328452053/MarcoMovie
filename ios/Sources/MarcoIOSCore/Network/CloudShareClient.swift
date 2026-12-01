@@ -179,6 +179,85 @@ public final class CloudShareClient: @unchecked Sendable {
 
     // MARK: - 3. Unified 11-Drive Playback Resolution
 
+    /// Picks the target video file from a cloud share listing:
+    /// 1) exact `preferredFid` match (matching `fid` or `shareFidToken` for 115),
+    /// 2) episode hint extracted from `rawUrl` query parameters (`name`/`ep`/`title`/`episode`/`file`),
+    /// 3) first valid non-ad video file after `postProcessListResult` sorting.
+    public static func selectPlaybackFile(
+        from result: CloudShareListResult,
+        preferredFid: String,
+        rawUrl: String
+    ) -> CloudShareFileEntry? {
+        let processed = postProcessListResult(result)
+        let pool = processed.files.isEmpty ? result.files : processed.files
+        guard !pool.isEmpty else { return nil }
+
+        let cleanFid = preferredFid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanFid.isEmpty {
+            if let exact = pool.first(where: { $0.fid == cleanFid || $0.shareFidToken == cleanFid }) {
+                return exact
+            }
+            if let rawExact = result.files.first(where: { $0.fid == cleanFid || $0.shareFidToken == cleanFid }) {
+                return rawExact
+            }
+        }
+
+        let hint = extractEpisodeHint(from: rawUrl)
+        if !hint.isEmpty {
+            let lowerHint = hint.lowercased()
+            if let exactName = pool.first(where: { $0.fileName.lowercased() == lowerHint }) {
+                return exactName
+            }
+            if let containsName = pool.first(where: { entry in
+                let lowerFile = entry.fileName.lowercased()
+                let stem = (lowerFile as NSString).deletingPathExtension
+                return lowerFile.contains(lowerHint) || (!stem.isEmpty && lowerHint.contains(stem))
+            }) {
+                return containsName
+            }
+            if let hintKey = extractEpisodeOrderKey(from: hint) {
+                if let byEp = pool.first(where: { entry in
+                    guard let ek = extractEpisodeOrderKey(from: entry.fileName) else { return false }
+                    return ek.season == hintKey.season && ek.episode == hintKey.episode
+                }) {
+                    return byEp
+                }
+                if let byEpOnly = pool.first(where: { entry in
+                    extractEpisodeOrderKey(from: entry.fileName)?.episode == hintKey.episode
+                }) {
+                    return byEpOnly
+                }
+            }
+        }
+
+        return pool.first
+    }
+
+    private static func extractEpisodeHint(from rawUrl: String) -> String {
+        var trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("mmshare://") {
+            trimmed = String(trimmed.dropFirst("mmshare://".count))
+        } else if lower.hasPrefix("push://") {
+            trimmed = String(trimmed.dropFirst("push://".count))
+        }
+        guard let comps = URLComponents(string: trimmed),
+              let items = comps.queryItems
+        else {
+            return ""
+        }
+        let hintKeys = ["name", "ep", "episode", "title", "file", "filename"]
+        for key in hintKeys {
+            if let val = items.first(where: { $0.name.lowercased() == key })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty
+            {
+                return val
+            }
+        }
+        return ""
+    }
+
     public func resolvePlayback(
         rawUrl: String,
         storage: IOSStorageManager?,
@@ -196,11 +275,38 @@ public final class CloudShareClient: @unchecked Sendable {
                 throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的夸父（夸克网盘）")
             }
             let parsed = QuarkDriveClient.parseShareUrl(trimmed)
+            var resolvedShareUrl = parsed?.normalizedShareUrl ?? trimmed
+            var resolvedFid = parsed?.fid ?? ""
+            var resolvedPdirFid = parsed?.initialPdirFid ?? "0"
+            var resolvedPasscode = parsed?.passcode ?? ""
+            if resolvedFid.isEmpty {
+                let listing = try await listShare(
+                    rawUrl: trimmed,
+                    cookieProvider: { key in storage?.netdiskCredential(for: key) }
+                )
+                guard let picked = Self.selectPlaybackFile(
+                    from: listing,
+                    preferredFid: "",
+                    rawUrl: trimmed
+                ) else {
+                    throw MarcoError.networkFailure("夸克分享中未找到可播放视频文件")
+                }
+                resolvedFid = picked.fid
+                if !picked.parentDirId.isEmpty {
+                    resolvedPdirFid = picked.parentDirId
+                }
+                if !picked.shareUrl.isEmpty {
+                    resolvedShareUrl = picked.shareUrl
+                }
+                if resolvedPasscode.isEmpty && !picked.passcode.isEmpty {
+                    resolvedPasscode = picked.passcode
+                }
+            }
             return try await quarkClient.resolvePlayback(
-                shareUrl: trimmed,
-                fid: parsed?.fid ?? "",
-                pdirFid: parsed?.initialPdirFid ?? "0",
-                passcode: parsed?.passcode ?? "",
+                shareUrl: resolvedShareUrl,
+                fid: resolvedFid,
+                pdirFid: resolvedPdirFid,
+                passcode: resolvedPasscode,
                 cookie: cookie,
                 preferredQuality: preferredQuality,
                 onCookieRotated: { rotated in
@@ -216,10 +322,33 @@ public final class CloudShareClient: @unchecked Sendable {
                 throw MarcoError.unsupportedSite("请先在「设置 -> 4K 网盘账号」登录我的阿狸（阿里云盘）")
             }
             let parsed = AliShareClient.parseShareUrl(trimmed)
+            var resolvedShareUrl = parsed?.normalizedShareUrl ?? trimmed
+            var resolvedFid = parsed?.fid ?? ""
+            var resolvedPasscode = parsed?.passcode ?? ""
+            if resolvedFid.isEmpty {
+                let listing = try await listShare(
+                    rawUrl: trimmed,
+                    cookieProvider: { key in storage?.netdiskCredential(for: key) }
+                )
+                guard let picked = Self.selectPlaybackFile(
+                    from: listing,
+                    preferredFid: "",
+                    rawUrl: trimmed
+                ) else {
+                    throw MarcoError.networkFailure("阿里云盘分享中未找到可播放视频文件")
+                }
+                resolvedFid = picked.fid
+                if !picked.shareUrl.isEmpty {
+                    resolvedShareUrl = picked.shareUrl
+                }
+                if resolvedPasscode.isEmpty && !picked.passcode.isEmpty {
+                    resolvedPasscode = picked.passcode
+                }
+            }
             return try await aliClient.resolvePlayback(
-                shareUrl: trimmed,
-                fid: parsed?.fid ?? "",
-                passcode: parsed?.passcode ?? "",
+                shareUrl: resolvedShareUrl,
+                fid: resolvedFid,
+                passcode: resolvedPasscode,
                 refreshToken: cred,
                 preferredQuality: preferredQuality,
                 onTokenRotated: { rotated in
@@ -474,9 +603,11 @@ public final class CloudShareClient: @unchecked Sendable {
     private func resolveUcPlayback(rawUrl: String, storage: IOSStorageManager?) async throws -> ResolvedPlayback {
         let descriptor = try parseUcDescriptor(rawUrl)
         let ctx = try await listUcShareInternal(shareUrl: descriptor.normalizedShareUrl)
-        let selected = (!descriptor.fid.isEmpty
-            ? ctx.result.files.first(where: { $0.fid == descriptor.fid })
-            : ctx.result.files.max(by: { $0.size < $1.size })) ?? ctx.result.files.first
+        let selected = Self.selectPlaybackFile(
+            from: ctx.result,
+            preferredFid: descriptor.fid,
+            rawUrl: rawUrl
+        )
 
         guard let file = selected else {
             throw MarcoError.networkFailure("原 UC 分享中已找不到此视频")
@@ -852,9 +983,11 @@ public final class CloudShareClient: @unchecked Sendable {
             cookieProvider: { _ in rawCred }
         )
 
-        let selected = (!parsed.fid.isEmpty
-            ? ctx.result.files.first(where: { $0.fid == parsed.fid })
-            : ctx.result.files.max(by: { $0.size < $1.size })) ?? ctx.result.files.first
+        let selected = Self.selectPlaybackFile(
+            from: ctx.result,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("原百度分享中已找不到此视频")
         }
@@ -1126,9 +1259,11 @@ public final class CloudShareClient: @unchecked Sendable {
             shareUrl: parsed.normalizedShareUrl,
             cookieProvider: { _ in cookie }
         )
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid || $0.shareFidToken == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("115 分享目录中未找到可播放视频")
         }
@@ -2049,6 +2184,26 @@ public final class CloudShareClient: @unchecked Sendable {
                 code = codeQuery
             } else if parts.count >= 2 && ["t", "s"].contains(parts[0].lowercased()) {
                 code = parts[1]
+            } else if let frag = comps.fragment, !frag.isEmpty {
+                if let qIdx = frag.firstIndex(of: "?") {
+                    let fq = String(frag[frag.index(after: qIdx)...])
+                    for pair in fq.components(separatedBy: "&") {
+                        let kv = pair.components(separatedBy: "=")
+                        if kv.count >= 2 && kv[0].lowercased() == "code" && !kv[1].isEmpty {
+                            code = kv[1]
+                            break
+                        }
+                    }
+                }
+                if code.isEmpty {
+                    let fParts = frag.components(separatedBy: "?").first?
+                        .split(separator: "/").map(String.init) ?? []
+                    if let idx = fParts.firstIndex(where: { ["t", "s"].contains($0.lowercased()) }),
+                       idx + 1 < fParts.count
+                    {
+                        code = fParts[idx + 1]
+                    }
+                }
             }
         case "yidong":
             if parts.count >= 3 && (parts[0].lowercased() == "w" || parts[0].lowercased() == "link") {
@@ -2235,9 +2390,11 @@ public final class CloudShareClient: @unchecked Sendable {
         Self.applyCredentialHeaders(driveKey: "xunlei", rawCredential: rawCred, into: &headers)
 
         let listing = try await listXunleiShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("迅雷云盘分享中未找到可播放视频")
         }
@@ -2386,9 +2543,11 @@ public final class CloudShareClient: @unchecked Sendable {
         Self.applyCredentialHeaders(driveKey: "guangya", rawCredential: rawCred, into: &headers)
 
         let listing = try await listGuangyaShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("光鸭云盘分享中未找到可播放视频")
         }
@@ -2636,9 +2795,11 @@ public final class CloudShareClient: @unchecked Sendable {
         Self.applyCredentialHeaders(driveKey: "tianyi", rawCredential: rawCred, into: &headers)
 
         let listing = try await listTianyiShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("天翼云盘分享中未找到可播放视频")
         }
@@ -2819,9 +2980,11 @@ public final class CloudShareClient: @unchecked Sendable {
         Self.applyCredentialHeaders(driveKey: "yidong", rawCredential: rawCred, into: &headers)
 
         let listing = try await listYidongShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("中国移动云盘分享中未找到可播放视频")
         }
@@ -3019,9 +3182,11 @@ public final class CloudShareClient: @unchecked Sendable {
             shareUrl: parsed.normalizedShareUrl,
             cookieProvider: { _ in rawCred.isEmpty ? nil : rawCred }
         )
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("123 云盘分享中未找到可播放视频")
         }
@@ -3239,9 +3404,11 @@ public final class CloudShareClient: @unchecked Sendable {
         }
 
         let listing = try await listPikpakShareInternal(shareUrl: parsed.normalizedShareUrl, cookieProvider: { _ in rawCred })
-        let selected = (!parsed.fid.isEmpty
-            ? listing.files.first(where: { $0.fid == parsed.fid })
-            : listing.files.max(by: { $0.size < $1.size })) ?? listing.files.first
+        let selected = Self.selectPlaybackFile(
+            from: listing,
+            preferredFid: parsed.fid,
+            rawUrl: rawUrl
+        )
         guard let file = selected else {
             throw MarcoError.networkFailure("PikPak 分享中未找到可播放视频")
         }
@@ -3307,11 +3474,23 @@ public extension CloudShareUrlNormalizer {
 
     private static let tianyiHosts: Set<String> = [
         "cloud.189.cn",
+        "h5.cloud.189.cn",
+        "m.cloud.189.cn",
+        "189.cn",
     ]
 
     private static let yidongHosts: Set<String> = [
         "caiyun.139.com",
         "yun.139.com",
+    ]
+
+    private static let pan123RootDomains: [String] = [
+        "123pan.com",
+        "123pan.cn",
+        "123684.com",
+        "123865.com",
+        "123912.com",
+        "123592.com",
     ]
 
     private static let pan123Hosts: Set<String> = [
@@ -3342,9 +3521,13 @@ public extension CloudShareUrlNormalizer {
             .lowercased()
         if xunleiHosts.contains(normalized) { return "xunlei" }
         if guangyaHosts.contains(normalized) { return "guangya" }
-        if tianyiHosts.contains(normalized) { return "tianyi" }
+        if tianyiHosts.contains(normalized) || normalized.hasSuffix(".cloud.189.cn") { return "tianyi" }
         if yidongHosts.contains(normalized) { return "yidong" }
-        if pan123Hosts.contains(normalized) { return "pan123" }
+        if pan123Hosts.contains(normalized)
+            || pan123RootDomains.contains(where: { normalized == $0 || normalized.hasSuffix("." + $0) })
+        {
+            return "pan123"
+        }
         if pikpakHosts.contains(normalized) { return "pikpak" }
         return nil
     }
@@ -3383,8 +3566,12 @@ public extension CloudShareUrlNormalizer {
             return matchesExtendedPattern(path, pattern: #"^/(?:s|share)/[A-Za-z0-9_-]{3,128}/?$"#)
                 || ((comps.fragment ?? "").lowercased().contains("/s/"))
         case "tianyi":
+            let lowerFrag = (comps.fragment ?? "").lowercased()
+            let hasFragCode = lowerFrag.contains("/t/") || lowerFrag.contains("code=")
             return matchesExtendedPattern(path, pattern: #"^/(?:t|s)/[A-Za-z0-9_-]{4,128}/?$"#)
-                || (path.lowercased() == "/web/share" && (comps.queryItems ?? []).contains(where: { $0.name.lowercased() == "code" && !($0.value ?? "").isEmpty }))
+                || ((path.lowercased() == "/web/share" || path.lowercased() == "/t")
+                    && (comps.queryItems ?? []).contains(where: { $0.name.lowercased() == "code" && !($0.value ?? "").isEmpty }))
+                || hasFragCode
         case "yidong":
             return matchesExtendedPattern(path, pattern: #"^/(?:m/i|w/i/[A-Za-z0-9_-]{4,128}|link/w/[A-Za-z0-9_-]{4,128})/?$"#)
                 || ((comps.fragment ?? "").lowercased().contains("/m/i"))

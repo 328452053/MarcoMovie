@@ -2584,7 +2584,8 @@ public final class LiveTvViewController: UIViewController,
     }
 
     /// Silent 4-tier escalation for live streams inside the upper mini-stage (zero toast!).
-    private func escalateLiveMiniPlayerSilently() {
+    private func escalateLiveMiniPlayerSilently(failureReason: String = "") {
+        _ = failureReason
         guard !isLiveSessionHandedOff,
               let session = liveSharedSession,
               let channel = activePreviewChannel,
@@ -2603,7 +2604,10 @@ public final class LiveTvViewController: UIViewController,
         }
 
         let scheme = baseUrl.scheme?.lowercased() ?? ""
-        let allowWash = (scheme == "http" || scheme == "https") && !baseUrl.isFileURL
+        let host = baseUrl.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let isLoopback = (host == "127.0.0.1" || host == "localhost" || host == "::1")
+        let alreadyProxied = session.activeHeaderProxySessionId != nil
+        let allowWash = !alreadyProxied && (scheme == "http" || scheme == "https") && !baseUrl.isFileURL && !isLoopback
         guard let step = escalator.escalateAfterFailure(
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
             allowProxyWash: allowWash
@@ -2647,37 +2651,79 @@ public final class LiveTvViewController: UIViewController,
             let adHosts = store.config.ads
             Task { [weak self] in
                 guard let self = self else { return }
-                let proxyUrl: URL
-                if let wrapped = try? await session.headerProxy.registerStreamWithId(
+                let registered = try? await session.headerProxy.registerStreamWithId(
                     url: baseUrl,
                     headers: headers,
                     isLive: true,
                     stripHlsAds: prefs.hlsAdStripEnabled,
                     adHosts: adHosts
-                ) {
-                    session.activeHeaderProxySessionId = wrapped.sessionId
-                    proxyUrl = wrapped.proxyUrl
-                } else {
-                    proxyUrl = session.currentResolvedURL ?? baseUrl
-                }
+                )
                 await MainActor.run { [weak self] in
                     guard let self = self, !self.isLiveSessionHandedOff else { return }
-                    session.currentResolvedURL = proxyUrl
-                    self.startLiveEnginePlayback(
-                        session: session,
-                        tier: targetTier,
-                        plan: decision.adaptivePlan,
-                        url: proxyUrl,
-                        headers: headers,
-                        title: channel.name,
-                        subtitle: channel.group
-                    )
+                    if let wrapped = registered {
+                        session.activeHeaderProxySessionId = wrapped.sessionId
+                        session.currentResolvedURL = wrapped.proxyUrl
+                        self.startLiveEnginePlayback(
+                            session: session,
+                            tier: targetTier,
+                            plan: decision.adaptivePlan,
+                            url: wrapped.proxyUrl,
+                            headers: headers,
+                            title: channel.name,
+                            subtitle: channel.group
+                        )
+                    } else if MarcoMpvMetalView.isRuntimeAvailable {
+                        let mpvDecision = StreamQualityAutoRouter.route(
+                            stream: streamProfile,
+                            headers: headers,
+                            probe: nil,
+                            hardware: hardware,
+                            preferredTierOverride: .mpvMetalHardware,
+                            preferredMode: .mpv,
+                            preferredToneMapping: prefs.hdrToneMapping,
+                            vocalLoudness: prefs.vocalLoudness,
+                            mpvAvailable: true
+                        )
+                        session.currentResolvedURL = baseUrl
+                        self.startLiveEnginePlayback(
+                            session: session,
+                            tier: .mpvMetalHardware,
+                            plan: mpvDecision.adaptivePlan,
+                            url: baseUrl,
+                            headers: headers,
+                            title: channel.name,
+                            subtitle: channel.group
+                        )
+                    } else {
+                        session.currentResolvedURL = baseUrl
+                        self.startLiveEnginePlayback(
+                            session: session,
+                            tier: targetTier,
+                            plan: decision.adaptivePlan,
+                            url: baseUrl,
+                            headers: headers,
+                            title: channel.name,
+                            subtitle: channel.group
+                        )
+                    }
                 }
             }
             return
         }
 
-        let playUrl = session.currentResolvedURL ?? baseUrl
+        // Unwrap back to direct upstream URL and revoke any stale Tier-2 header-proxy session
+        // before handing off to libmpv (`tls-verify=no` + native headers).
+        let playUrl: URL
+        if targetTier.engineMode == .mpv {
+            if let oldSid = session.activeHeaderProxySessionId {
+                session.headerProxy.revokeSession(oldSid)
+                session.activeHeaderProxySessionId = nil
+            }
+            playUrl = baseUrl
+            session.currentResolvedURL = baseUrl
+        } else {
+            playUrl = session.currentResolvedURL ?? baseUrl
+        }
         startLiveEnginePlayback(
             session: session,
             tier: targetTier,
@@ -2921,7 +2967,7 @@ public final class LiveTvViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onFallbackToMpv positionMs: Int64, reason: String) {
         guard !isLiveSessionHandedOff, let session = liveSharedSession, session.activeEngineMode == .avplayer else { return }
-        escalateLiveMiniPlayerSilently()
+        escalateLiveMiniPlayerSilently(failureReason: reason)
     }
 
     // MARK: - MarcoMpvMetalViewDelegate

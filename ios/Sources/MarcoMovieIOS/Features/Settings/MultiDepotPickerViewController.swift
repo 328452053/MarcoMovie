@@ -195,9 +195,173 @@ private final class MultiDepotSubscriptionRowCell: UITableViewCell {
     }
 }
 
+// MARK: - Sub-Depot Row Cell with Health Capsule
+
+private final class MultiDepotRowCell: UITableViewCell {
+    static let reuseIdentifier = "MultiDepotRowCell"
+
+    private let selectIconView = UIImageView()
+    private let textStack = UIStackView()
+    private let titleRow = UIStackView()
+    private let titleLabel = UILabel()
+    private let healthBadgeContainer = UIView()
+    private let healthBadgeLabel = UILabel()
+    private let subtitleLabel = UILabel()
+
+    private var textLeadingNormalConstraint: NSLayoutConstraint!
+    private var textLeadingMultiSelectConstraint: NSLayoutConstraint!
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = MarcoColors.cardSurface
+        selectionStyle = .default
+
+        selectIconView.translatesAutoresizingMaskIntoConstraints = false
+        selectIconView.contentMode = .scaleAspectFit
+        selectIconView.isHidden = true
+        contentView.addSubview(selectIconView)
+
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 3
+        textStack.alignment = .fill
+        contentView.addSubview(textStack)
+
+        titleRow.axis = .horizontal
+        titleRow.spacing = 6
+        titleRow.alignment = .center
+
+        titleLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(
+            for: UIFont.systemFont(ofSize: 15, weight: .medium),
+            maximumPointSize: 21
+        )
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        healthBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        healthBadgeContainer.applyContinuousCorners(6)
+        healthBadgeContainer.setContentHuggingPriority(.required, for: .horizontal)
+        healthBadgeContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
+        healthBadgeContainer.isHidden = true
+        healthBadgeContainer.accessibilityIdentifier = "marco.multidepot.health_badge"
+
+        healthBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        healthBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        healthBadgeLabel.numberOfLines = 1
+        healthBadgeContainer.addSubview(healthBadgeLabel)
+
+        let titleSpacer = UIView()
+        titleSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        titleRow.addArrangedSubview(titleLabel)
+        titleRow.addArrangedSubview(healthBadgeContainer)
+        titleRow.addArrangedSubview(titleSpacer)
+
+        subtitleLabel.font = MarcoTypography.cardSubtitle
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 1
+        subtitleLabel.lineBreakMode = .byTruncatingMiddle
+
+        textStack.addArrangedSubview(titleRow)
+        textStack.addArrangedSubview(subtitleLabel)
+
+        textLeadingNormalConstraint = textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
+        textLeadingMultiSelectConstraint = textStack.leadingAnchor.constraint(equalTo: selectIconView.trailingAnchor, constant: 10)
+
+        NSLayoutConstraint.activate([
+            selectIconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
+            selectIconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            selectIconView.widthAnchor.constraint(equalToConstant: 20),
+            selectIconView.heightAnchor.constraint(equalToConstant: 20),
+
+            textLeadingNormalConstraint,
+            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+
+            healthBadgeLabel.topAnchor.constraint(equalTo: healthBadgeContainer.topAnchor, constant: 2.5),
+            healthBadgeLabel.bottomAnchor.constraint(equalTo: healthBadgeContainer.bottomAnchor, constant: -2.5),
+            healthBadgeLabel.leadingAnchor.constraint(equalTo: healthBadgeContainer.leadingAnchor, constant: 6),
+            healthBadgeLabel.trailingAnchor.constraint(equalTo: healthBadgeContainer.trailingAnchor, constant: -6),
+        ])
+    }
+
+    func configure(
+        depot: CmsDepot,
+        isActive: Bool,
+        isLoading: Bool,
+        isMultiSelectMode: Bool,
+        isSelected: Bool,
+        healthResult: DepotHealthProbeResult?
+    ) {
+        titleLabel.text = depot.name
+        titleLabel.textColor = (isActive || isLoading) ? MarcoColors.accentTint : MarcoColors.primaryText
+
+        if let health = healthResult {
+            let color: UIColor = health.status.isHealthy ? MarcoColors.success : MarcoColors.destructive
+            healthBadgeLabel.text = health.status.shortBadgeText
+            healthBadgeLabel.textColor = color
+            healthBadgeContainer.backgroundColor = color.withAlphaComponent(0.15)
+            healthBadgeContainer.isHidden = false
+
+            if case .dead(let reason) = health.status {
+                let cleanReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                subtitleLabel.text = cleanReason.isEmpty ? depot.url : "\(cleanReason) · \(depot.url)"
+                subtitleLabel.textColor = MarcoColors.destructive.withAlphaComponent(0.85)
+            } else {
+                subtitleLabel.text = depot.url
+                subtitleLabel.textColor = MarcoColors.secondaryText
+            }
+        } else {
+            healthBadgeLabel.text = nil
+            healthBadgeContainer.isHidden = true
+            subtitleLabel.text = depot.url
+            subtitleLabel.textColor = MarcoColors.secondaryText
+        }
+
+        selectIconView.isHidden = !isMultiSelectMode
+        textLeadingNormalConstraint.isActive = !isMultiSelectMode
+        textLeadingMultiSelectConstraint.isActive = isMultiSelectMode
+
+        if isLoading {
+            let spinner = UIActivityIndicatorView(style: .medium)
+            spinner.startAnimating()
+            accessoryView = spinner
+            accessoryType = .none
+            backgroundColor = MarcoColors.cardSurface
+            selectionStyle = .none
+        } else if isMultiSelectMode {
+            accessoryView = nil
+            accessoryType = .none
+            let symbol = isSelected ? "checkmark.circle.fill" : "circle"
+            let color = isSelected ? MarcoColors.accentTint : MarcoColors.tertiaryText
+            selectIconView.image = MarcoSymbols.image(symbol, pointSize: 20, weight: .medium, hierarchicalColor: color)
+            selectIconView.tintColor = color
+            backgroundColor = isSelected ? MarcoColors.accentTint.withAlphaComponent(0.10) : MarcoColors.cardSurface
+            selectionStyle = .none
+        } else {
+            accessoryView = nil
+            accessoryType = isActive ? .checkmark : .none
+            tintColor = MarcoColors.accentTint
+            backgroundColor = MarcoColors.cardSurface
+            selectionStyle = .default
+        }
+    }
+}
+
 /// Native iOS / iPadOS multi-depot warehouse browser & management sheet supporting unlimited sub-depots,
 /// instant search filtering, single-tap switching, multi-depot merge, warehouse directory refresh,
-/// and single-depot / unimported multi-depot management mode.
+/// health probing, one-click dead depot cleanup, and multi-select / swipe depot deletion.
 public final class MultiDepotPickerViewController: MarcoBaseSettingsTableController, UISearchResultsUpdating {
     private var subscription: SubscriptionEntry?
     private let startedInManagementMode: Bool
@@ -207,14 +371,82 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     private var selectedUrls = Set<String>()
     private var busyDepotUrl: String?
     private var isBusyGlobal: Bool = false
+    private var isProbingDepots: Bool = false
+    private var depotProbeProgress: DepotHealthProbeProgress?
+    private var depotHealthByUrl: [String: DepotHealthProbeResult] = [:]
+    private var hasInjectedDepotHealthForTesting: Bool = false
     private var mergeProgressText: String?
     private var activeTask: Task<Void, Never>?
     private var activeOperationID: UInt64 = 0
+    private let probeService: SourceHealthProbeService
     private let dismissOnSwitch: Bool
     private let onDepotUpdated: ((SubscriptionEntry) -> Void)?
     private let onManagementUpdated: (() -> Void)?
 
     private let searchController = UISearchController(searchResultsController: nil)
+
+    // MARK: - Testing Hooks
+
+    public var visibleDepotUrlsForTesting: [String] {
+        cachedFilteredDepots.map(\.url)
+    }
+
+    public var activeDepotUrlForTesting: String {
+        subscription?.activeDepotUrl ?? ""
+    }
+
+    public func injectDepotHealthResultsForTesting(_ results: [String: DepotHealthProbeResult]) {
+        loadViewIfNeeded()
+        hasInjectedDepotHealthForTesting = true
+        depotHealthByUrl = results
+        tableView.reloadData()
+    }
+
+    public func startDepotProbeForTesting(handler: SourceHealthProbeService.DepotProbeHandler?) async {
+        loadViewIfNeeded()
+        await runDepotProbeAndWait(handler: handler)
+    }
+
+    public func performOneClickCleanDeadDepotsForTesting() async throws -> Int {
+        loadViewIfNeeded()
+        guard let sub = subscription else { return 0 }
+        let deadDepots = sub.depots.filter { healthResult(for: $0)?.status.isHealthy == false }
+        guard !deadDepots.isEmpty else { return 0 }
+        let result = try await performDeleteDepotsCore(deadDepots)
+        return result.deletedCount
+    }
+
+    public func setDepotMultiSelectModeForTesting(_ enabled: Bool) {
+        loadViewIfNeeded()
+        isMultiSelectMode = enabled
+        selectedUrls.removeAll()
+        rebuildNavBarItems()
+        tableView.reloadData()
+    }
+
+    public func toggleDepotSelectionForTesting(url: String) {
+        loadViewIfNeeded()
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedUrl = subscription?.depots.first(where: {
+            $0.url.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(clean) == .orderedSame
+        })?.url ?? clean
+        if selectedUrls.contains(matchedUrl) {
+            selectedUrls.remove(matchedUrl)
+        } else {
+            selectedUrls.insert(matchedUrl)
+        }
+        rebuildNavBarItems()
+        tableView.reloadData()
+    }
+
+    public func performDeleteSelectedDepotsWithoutAlertForTesting() async throws -> Int {
+        loadViewIfNeeded()
+        guard let sub = subscription else { return 0 }
+        let chosen = sub.depots.filter { selectedUrls.contains($0.url) }
+        guard !chosen.isEmpty else { return 0 }
+        let result = try await performDeleteDepotsCore(chosen)
+        return result.deletedCount
+    }
 
     public init(
         subscription: SubscriptionEntry,
@@ -226,7 +458,14 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         self.dismissOnSwitch = dismissOnSwitch
         self.onDepotUpdated = onDepotUpdated
         self.onManagementUpdated = nil
-        super.init(pageTitle: "切换子仓库", store: .shared)
+        let sharedStore = AppStateStore.shared
+        self.probeService = SourceHealthProbeService(
+            cmsClient: sharedStore.cmsClient,
+            storage: sharedStore.storage,
+            latencyTracker: sharedStore.cmsClient.latencyTracker
+        )
+        self.depotHealthByUrl = sharedStore.storage.depotHealthResults()
+        super.init(pageTitle: "切换子仓库", store: sharedStore)
         rebuildFilteredDepots()
     }
 
@@ -241,6 +480,12 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         self.dismissOnSwitch = dismissOnSwitch
         self.onDepotUpdated = nil
         self.onManagementUpdated = onManagementUpdated
+        self.probeService = SourceHealthProbeService(
+            cmsClient: store.cmsClient,
+            storage: store.storage,
+            latencyTracker: store.cmsClient.latencyTracker
+        )
+        self.depotHealthByUrl = store.storage.depotHealthResults()
         super.init(pageTitle: subscription == nil ? "多仓管理" : "切换子仓库", store: store)
         rebuildFilteredDepots()
     }
@@ -321,6 +566,10 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             MultiDepotSubscriptionRowCell.self,
             forCellReuseIdentifier: MultiDepotSubscriptionRowCell.reuseIdentifier
         )
+        tableView.register(
+            MultiDepotRowCell.self,
+            forCellReuseIdentifier: MultiDepotRowCell.reuseIdentifier
+        )
 
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
@@ -341,6 +590,9 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         tableView.isUserInteractionEnabled = true
+        if !isProbingDepots && !hasInjectedDepotHealthForTesting {
+            depotHealthByUrl = store.storage.depotHealthResults()
+        }
         if isManagementMode && !isBusyGlobal {
             tableView.reloadData()
         }
@@ -348,7 +600,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        let hadActiveOperation = (activeTask != nil || busyDepotUrl != nil || isBusyGlobal)
+        let hadActiveOperation = (activeTask != nil || busyDepotUrl != nil || isBusyGlobal || isProbingDepots)
         activeTask?.cancel()
         if hadActiveOperation {
             cancelActiveOperation(resetState: true)
@@ -364,6 +616,8 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         if resetState {
             busyDepotUrl = nil
             isBusyGlobal = false
+            isProbingDepots = false
+            depotProbeProgress = nil
             mergeProgressText = nil
         }
     }
@@ -579,6 +833,17 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             )
             mergeBtn.isEnabled = !isBusyGlobal && selectedUrls.count >= 2
 
+            let deleteBtn = UIBarButtonItem(
+                image: MarcoSymbols.image("trash", pointSize: 15, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+                style: .plain,
+                target: self,
+                action: #selector(handleDeleteSelectedDepots)
+            )
+            deleteBtn.tintColor = MarcoColors.destructive
+            deleteBtn.accessibilityLabel = "删除已选子仓"
+            deleteBtn.accessibilityIdentifier = "marco.multidepot.nav_delete_selected_button"
+            deleteBtn.isEnabled = !isBusyGlobal && !selectedUrls.isEmpty && sub.depots.count >= 2
+
             let toggleAllBtn = UIBarButtonItem(
                 title: areAllTargetDepotsSelected ? "取消全选" : "全选",
                 style: .plain,
@@ -588,12 +853,12 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             toggleAllBtn.accessibilityIdentifier = "marco.multidepot.toggle_select_all_button"
             toggleAllBtn.isEnabled = !isBusyGlobal && !selectAllTargetDepots.isEmpty
 
-            navigationItem.rightBarButtonItems = [mergeBtn, toggleAllBtn]
+            navigationItem.rightBarButtonItems = [mergeBtn, deleteBtn, toggleAllBtn]
         } else {
             var items: [UIBarButtonItem] = []
             if sub.depots.count >= 2 {
                 let multiBtn = UIBarButtonItem(
-                    title: "多选合并",
+                    title: "多选管理",
                     style: .plain,
                     target: self,
                     action: #selector(handleEnterMultiSelect)
@@ -633,17 +898,48 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         tableView.reloadData()
     }
 
+    private func healthResult(for depot: CmsDepot) -> DepotHealthProbeResult? {
+        let clean = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return depotHealthByUrl[clean] ?? depotHealthByUrl[depot.url]
+    }
+
+    private func deadDepotsInSubscription() -> [CmsDepot] {
+        guard let sub = subscription else { return [] }
+        return sub.depots.filter { healthResult(for: $0)?.status.isHealthy == false }
+    }
+
+    private func depotHealthSummaryCounts() -> (probed: Int, healthy: Int, dead: Int) {
+        guard let sub = subscription else { return (0, 0, 0) }
+        var probed = 0
+        var healthy = 0
+        var dead = 0
+        for depot in sub.depots {
+            guard let res = healthResult(for: depot) else { continue }
+            probed += 1
+            if res.status.isHealthy {
+                healthy += 1
+            } else {
+                dead += 1
+            }
+        }
+        return (probed, healthy, dead)
+    }
+
     private func summarySubtitleText() -> String {
         guard let sub = subscription else { return "" }
         let activeText = sub.activeDepotName.isEmpty ? "默认仓库" : sub.activeDepotName
         let whText = sub.warehouseUrl.isEmpty ? sub.url : sub.warehouseUrl
         let statusPrefix: String
-        if isBusyGlobal, let progress = mergeProgressText, !progress.isEmpty {
+        if isProbingDepots, let progress = depotProbeProgress {
+            statusPrefix = "正在核验子仓（\(progress.completed)/\(progress.total)）· 可用 \(progress.healthyCount) · 失效 \(progress.deadCount)"
+        } else if isBusyGlobal, let progress = mergeProgressText, !progress.isEmpty {
             statusPrefix = progress
         } else if isBusyGlobal {
             statusPrefix = "正在同步多仓…"
         } else {
-            statusPrefix = "当前：\(activeText)（\(sub.siteCount) 站点 / \(sub.liveCount) 直播）"
+            let counts = depotHealthSummaryCounts()
+            let healthSuffix = counts.probed > 0 ? " · 核验：可用 \(counts.healthy) / 失效 \(counts.dead)" : ""
+            statusPrefix = "当前：\(activeText)（\(sub.siteCount) 站点 / \(sub.liveCount) 直播）\(healthSuffix)"
         }
         return "\(statusPrefix)\n\(whText)"
     }
@@ -653,7 +949,119 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         let summaryIndexPath = IndexPath(row: 0, section: 0)
         if let cell = tableView.cellForRow(at: summaryIndexPath) {
             cell.detailTextLabel?.text = summarySubtitleText()
-            cell.detailTextLabel?.textColor = isBusyGlobal ? MarcoColors.accentTint : MarcoColors.secondaryText
+            cell.detailTextLabel?.textColor = (isBusyGlobal || isProbingDepots) ? MarcoColors.accentTint : MarcoColors.secondaryText
+        }
+    }
+
+    private func refreshVisibleDepotRow(forUrl url: String) {
+        guard !isManagementMode, let visible = tableView.indexPathsForVisibleRows else { return }
+        let cleanTarget = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        for ip in visible where ip.section == 1 && ip.row < cachedFilteredDepots.count {
+            let cleanRowUrl = cachedFilteredDepots[ip.row].url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanRowUrl == cleanTarget {
+                UIView.performWithoutAnimation {
+                    tableView.reloadRows(at: [ip], with: .none)
+                }
+                return
+            }
+        }
+    }
+
+    // MARK: - Depot Health Probing & Deletion Core
+
+    @MainActor
+    private func runDepotProbeAndWait(handler: SourceHealthProbeService.DepotProbeHandler?) async {
+        guard let currentSub = subscription, !currentSub.depots.isEmpty else { return }
+        cancelActiveOperation(resetState: true)
+        let operationID = activeOperationID
+        isBusyGlobal = true
+        isProbingDepots = true
+        depotProbeProgress = DepotHealthProbeProgress(
+            completed: 0,
+            total: currentSub.depots.count,
+            healthyCount: 0,
+            deadCount: 0,
+            latestResult: nil
+        )
+        mergeProgressText = "正在核验子仓（0/\(currentSub.depots.count)）· 可用 0 · 失效 0"
+        rebuildNavBarItems()
+        tableView.reloadData()
+
+        let results = await probeService.probeDepots(
+            depots: currentSub.depots,
+            persistResults: true,
+            customHandler: handler
+        ) { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.activeOperationID == operationID else { return }
+                self.depotProbeProgress = progress
+                self.mergeProgressText = "正在核验子仓（\(progress.completed)/\(progress.total)）· 可用 \(progress.healthyCount) · 失效 \(progress.deadCount)"
+                if let latest = progress.latestResult {
+                    self.depotHealthByUrl[latest.depotUrl] = latest
+                    self.refreshVisibleDepotRow(forUrl: latest.depotUrl)
+                }
+                self.updateSummaryProgressRowInPlace()
+            }
+        }
+
+        guard activeOperationID == operationID else { return }
+        for (url, res) in results {
+            depotHealthByUrl[url] = res
+        }
+        isProbingDepots = false
+        isBusyGlobal = false
+        depotProbeProgress = nil
+        mergeProgressText = nil
+        activeTask = nil
+        rebuildNavBarItems()
+        tableView.reloadData()
+        MarcoHaptics.success()
+    }
+
+    @MainActor
+    private func performDeleteDepotsCore(
+        _ depotsToDelete: [CmsDepot]
+    ) async throws -> (entry: SubscriptionEntry, deletedCount: Int, switchedToFallback: CmsDepot?) {
+        guard let currentSub = subscription else {
+            throw MarcoError.invalidFormat("未选择多仓订阅")
+        }
+        cancelActiveOperation(resetState: true)
+        isBusyGlobal = true
+        defer {
+            if isBusyGlobal {
+                isBusyGlobal = false
+                rebuildNavBarItems()
+                tableView.reloadData()
+            }
+        }
+
+        let result = try await store.deleteDepots(depotsToDelete, from: currentSub)
+        let remainingLower = Set(
+            result.entry.depots.map { $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+        depotHealthByUrl = depotHealthByUrl.filter { key, _ in
+            remainingLower.contains(key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        }
+        subscription = result.entry
+        selectedUrls.removeAll()
+        isMultiSelectMode = false
+        isBusyGlobal = false
+        syncSubscriptionFromStore()
+        onDepotUpdated?(result.entry)
+        onManagementUpdated?()
+        MarcoHaptics.success()
+        return result
+    }
+
+    private func executeInteractiveDelete(_ depotsToDelete: [CmsDepot], failureTitle: String) {
+        guard !depotsToDelete.isEmpty else { return }
+        activeTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                _ = try await self.performDeleteDepotsCore(depotsToDelete)
+            } catch {
+                self.showMessage(title: failureTitle, message: error.localizedDescription)
+            }
         }
     }
 
@@ -677,16 +1085,13 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
     }
 
     @objc private func handleEnterMultiSelect() {
-        guard let sub = subscription, !isBusyGlobal else { return }
+        guard subscription != nil, !isBusyGlobal else { return }
         if activeTask != nil || busyDepotUrl != nil {
             cancelActiveOperation(resetState: true)
         }
         MarcoHaptics.selection()
         isMultiSelectMode = true
         selectedUrls.removeAll()
-        if let active = sub.depots.first(where: { isActiveDepot($0) }) {
-            selectedUrls.insert(active.url)
-        }
         rebuildNavBarItems()
         tableView.reloadData()
     }
@@ -701,7 +1106,9 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             selectedUrls.formUnion(targetUrls)
         }
         rebuildNavBarItems()
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        UIView.performWithoutAnimation {
+            tableView.reloadSections(IndexSet([0, 1]), with: .none)
+        }
     }
 
     @objc private func handleMergeAllDepots() {
@@ -709,6 +1116,97 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         let allDepots = sub.depots
         guard allDepots.count >= 2 else { return }
         executeDepotMerge(allDepots, isMergeAll: true)
+    }
+
+    @objc private func handleVerifyAllDepots() {
+        if isProbingDepots {
+            handleStopDepotProbe()
+            return
+        }
+        guard let sub = subscription, !sub.depots.isEmpty, !isBusyGlobal else { return }
+        MarcoHaptics.selection()
+        activeTask = Task { @MainActor [weak self] in
+            await self?.runDepotProbeAndWait(handler: nil)
+        }
+    }
+
+    @objc private func handleStopDepotProbe() {
+        guard isProbingDepots else { return }
+        MarcoHaptics.selection()
+        cancelActiveOperation(resetState: true)
+        rebuildNavBarItems()
+        tableView.reloadData()
+    }
+
+    @objc private func handleCleanDeadDepots() {
+        guard let sub = subscription, !isBusyGlobal else { return }
+        MarcoHaptics.selection()
+        let counts = depotHealthSummaryCounts()
+        guard counts.probed > 0 else {
+            let alert = UIAlertController(
+                title: "尚未核验子仓库",
+                message: "请先点击「一键核验」检测全部子仓连通状态，再一键清理失效子仓。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "立即一键核验", style: .default) { [weak self] _ in
+                self?.handleVerifyAllDepots()
+            })
+            presentAlertCleanly(alert)
+            return
+        }
+
+        let deadDepots = deadDepotsInSubscription()
+        guard !deadDepots.isEmpty else {
+            showMessage(title: "暂无失效子仓", message: "当前所有已核验的子仓库均可正常连通。")
+            return
+        }
+        guard sub.depots.count >= 2 else {
+            showMessage(title: "无法清理", message: "多仓订阅至少需保留 1 个有效子仓库。")
+            return
+        }
+
+        let willProtectActive = (deadDepots.count >= sub.depots.count)
+        let detailMessage = willProtectActive
+            ? "所有子仓均显示失效，将自动保留当前启用的子仓并清理其余 \(sub.depots.count - 1) 个子仓。"
+            : "将删除 \(deadDepots.count) 个失效子仓；若包含当前启用子仓，将自动切换至首个可用子仓。"
+
+        let alert = UIAlertController(
+            title: "一键清理失效子仓？",
+            message: detailMessage,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "确认清理", style: .destructive) { [weak self] _ in
+            self?.executeInteractiveDelete(deadDepots, failureTitle: "清理失效子仓失败")
+        })
+        presentAlertCleanly(alert)
+    }
+
+    @objc private func handleDeleteSelectedDepots() {
+        guard let sub = subscription, !isBusyGlobal else { return }
+        let chosen = sub.depots.filter { selectedUrls.contains($0.url) }
+        guard !chosen.isEmpty else { return }
+        guard sub.depots.count >= 2 else {
+            showMessage(title: "无法删除", message: "至少需保留 1 个有效子仓库。")
+            return
+        }
+        MarcoHaptics.warning()
+        let willProtectOne = (chosen.count >= sub.depots.count)
+        let message = willProtectOne
+            ? "多仓订阅至少需保留 1 个子仓，系统将保留当前启用子仓并删除其余 \(sub.depots.count - 1) 个已选子仓。"
+            : "确定从当前多仓中删除已选的 \(chosen.count) 个子仓库？若包含当前启用子仓，系统将自动切换至首个剩余子仓。"
+
+        let alert = UIAlertController(
+            title: "删除已选子仓库？",
+            message: message,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            self?.executeInteractiveDelete(chosen, failureTitle: "删除子仓库失败")
+        })
+        presentAlertCleanly(alert)
     }
 
     @objc private func handleRefreshDirectory() {
@@ -982,7 +1480,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         let filteredCount = cachedFilteredDepots.count
         if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return isMultiSelectMode
-                ? "勾选 2 个及以上子仓库合并（共 \(filteredCount) 个）"
+                ? "勾选子仓库进行合并或删除（共 \(filteredCount) 个）"
                 : "全部子仓库（共 \(filteredCount) 个）"
         }
         return "搜索结果（\(filteredCount) / \(totalDepots)）"
@@ -996,7 +1494,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
             return nil
         }
         if section == 1 {
-            return "若某个上游子仓库临时失效或超时，系统会自动跳过并保留可用线路，您可以随时切换其他子仓库、点击「一键全选合并」或使用「多选合并」。"
+            return "若某个上游子仓库临时失效或超时，可点击「一键核验」检测连通性并一键清理失效子仓，或左滑单条删除、进入「多选管理」批量合并或删除。"
         }
         return nil
     }
@@ -1014,7 +1512,9 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         }
         if section == 0 {
             let depotCount = subscription?.depots.count ?? 0
-            return depotCount >= 2 ? 2 : 1
+            if depotCount >= 2 { return 3 }
+            if depotCount == 1 { return 2 }
+            return 1
         }
         return max(cachedFilteredDepots.count, 1)
     }
@@ -1029,7 +1529,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         button.translatesAutoresizingMaskIntoConstraints = false
         button.accessibilityIdentifier = "marco.multidepot.merge_all_button"
         let title = isBusyGlobal
-            ? "正在并发合并（共 \(depotCount) 仓）…"
+            ? (isProbingDepots ? "正在核验子仓…" : "正在并发合并（共 \(depotCount) 仓）…")
             : "一键全选合并（共 \(depotCount) 仓）"
         button.setTitle(title, for: .normal)
         button.setImage(
@@ -1063,6 +1563,157 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         return cell
     }
 
+    private func makeMultiSelectActionCell() -> UITableViewCell {
+        let selectedCount = selectedUrls.count
+        let depotCount = subscription?.depots.count ?? 0
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.selectionStyle = .none
+
+        let mergeButton = UIButton(type: .system)
+        mergeButton.translatesAutoresizingMaskIntoConstraints = false
+        mergeButton.accessibilityIdentifier = "marco.multidepot.merge_all_button"
+        mergeButton.setTitle(selectedCount > 0 ? "合并已选 (\(selectedCount))" : "合并已选", for: .normal)
+        mergeButton.setImage(
+            MarcoSymbols.image("square.stack.3d.up.fill", pointSize: 13.5, weight: .semibold, hierarchicalColor: .white),
+            for: .normal
+        )
+        mergeButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        mergeButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        mergeButton.titleLabel?.minimumScaleFactor = 0.82
+        mergeButton.tintColor = .white
+        mergeButton.setTitleColor(.white, for: .normal)
+        mergeButton.setTitleColor(UIColor.white.withAlphaComponent(0.75), for: .disabled)
+        mergeButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        mergeButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        mergeButton.applyContinuousCorners(MarcoRadii.poster)
+        let mergeEnabled = !isBusyGlobal && selectedCount >= 2
+        mergeButton.isEnabled = mergeEnabled
+        mergeButton.backgroundColor = mergeEnabled
+            ? MarcoColors.accentTint
+            : MarcoColors.accentTint.withAlphaComponent(0.45)
+        mergeButton.addTarget(self, action: #selector(handleConfirmMerge), for: .touchUpInside)
+
+        let deleteButton = UIButton(type: .system)
+        deleteButton.translatesAutoresizingMaskIntoConstraints = false
+        deleteButton.accessibilityIdentifier = "marco.multidepot.delete_selected_button"
+        deleteButton.setTitle(selectedCount > 0 ? "删除已选 (\(selectedCount))" : "删除已选", for: .normal)
+        deleteButton.setImage(
+            MarcoSymbols.image("trash", pointSize: 13.5, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        deleteButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        deleteButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        deleteButton.titleLabel?.minimumScaleFactor = 0.82
+        deleteButton.tintColor = MarcoColors.destructive
+        deleteButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        deleteButton.setTitleColor(MarcoColors.destructive.withAlphaComponent(0.45), for: .disabled)
+        deleteButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        deleteButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        deleteButton.applyContinuousCorners(MarcoRadii.poster)
+        let deleteEnabled = !isBusyGlobal && selectedCount >= 1 && depotCount >= 2
+        deleteButton.isEnabled = deleteEnabled
+        deleteButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(deleteEnabled ? 0.14 : 0.07)
+        deleteButton.addTarget(self, action: #selector(handleDeleteSelectedDepots), for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [mergeButton, deleteButton])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.spacing = 10
+        row.distribution = .fillEqually
+        cell.contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+            row.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -14),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 42),
+        ])
+        return cell
+    }
+
+    private func makeHealthActionsCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.selectionStyle = .none
+
+        let deadCount = deadDepotsInSubscription().count
+        let depotCount = subscription?.depots.count ?? 0
+
+        let verifyButton = UIButton(type: .system)
+        verifyButton.translatesAutoresizingMaskIntoConstraints = false
+        verifyButton.accessibilityIdentifier = "marco.multidepot.verify_all_button"
+        if isProbingDepots {
+            verifyButton.setTitle("停止核验", for: .normal)
+            verifyButton.setImage(
+                MarcoSymbols.image("stop.circle", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+                for: .normal
+            )
+            verifyButton.tintColor = MarcoColors.destructive
+            verifyButton.setTitleColor(MarcoColors.destructive, for: .normal)
+            verifyButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
+            verifyButton.isEnabled = true
+        } else {
+            verifyButton.setTitle("一键核验", for: .normal)
+            verifyButton.setImage(
+                MarcoSymbols.image("checkmark.shield", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+                for: .normal
+            )
+            verifyButton.tintColor = MarcoColors.accentTint
+            verifyButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+            verifyButton.setTitleColor(MarcoColors.accentTint.withAlphaComponent(0.45), for: .disabled)
+            verifyButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+            verifyButton.isEnabled = !isBusyGlobal && depotCount > 0
+        }
+        verifyButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        verifyButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        verifyButton.titleLabel?.minimumScaleFactor = 0.82
+        verifyButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        verifyButton.contentEdgeInsets = UIEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
+        verifyButton.applyContinuousCorners(12)
+        verifyButton.addTarget(self, action: #selector(handleVerifyAllDepots), for: .touchUpInside)
+
+        let cleanButton = UIButton(type: .system)
+        cleanButton.translatesAutoresizingMaskIntoConstraints = false
+        cleanButton.accessibilityIdentifier = "marco.multidepot.clean_dead_button"
+        let cleanTitle = deadCount > 0 ? "清理失效 (\(deadCount))" : "一键清理失效子仓"
+        cleanButton.setTitle(cleanTitle, for: .normal)
+        cleanButton.setImage(
+            MarcoSymbols.image("trash", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        cleanButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        cleanButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        cleanButton.titleLabel?.minimumScaleFactor = 0.80
+        cleanButton.tintColor = MarcoColors.destructive
+        cleanButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        cleanButton.setTitleColor(MarcoColors.destructive.withAlphaComponent(0.45), for: .disabled)
+        cleanButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        cleanButton.contentEdgeInsets = UIEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
+        cleanButton.applyContinuousCorners(12)
+        let cleanEnabled = !isBusyGlobal && depotCount >= 2
+        cleanButton.isEnabled = cleanEnabled
+        cleanButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(cleanEnabled ? 0.12 : 0.06)
+        cleanButton.addTarget(self, action: #selector(handleCleanDeadDepots), for: .touchUpInside)
+
+        let row = UIStackView(arrangedSubviews: [verifyButton, cleanButton])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.spacing = 10
+        row.distribution = .fillEqually
+        cell.contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -14),
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 38),
+        ])
+        return cell
+    }
+
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if isManagementMode {
             return makeManagementCell(tableView: tableView, indexPath: indexPath)
@@ -1072,20 +1723,48 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         }
 
         if indexPath.section == 0 {
-            if indexPath.row == 1 && sub.depots.count >= 2 {
-                return makeMergeAllActionCell()
+            if sub.depots.count >= 2 {
+                if indexPath.row == 1 {
+                    return isMultiSelectMode ? makeMultiSelectActionCell() : makeMergeAllActionCell()
+                }
+                if indexPath.row == 2 {
+                    return makeHealthActionsCell()
+                }
+            } else if indexPath.row == 1 && sub.depots.count == 1 {
+                return makeHealthActionsCell()
             }
+
             let cell = makeSubtitleCell(
                 title: "\(sub.name) · \(sub.depots.count) 仓",
                 subtitle: summarySubtitleText()
             )
             cell.detailTextLabel?.numberOfLines = 4
-            cell.detailTextLabel?.textColor = isBusyGlobal ? MarcoColors.accentTint : MarcoColors.secondaryText
+            cell.detailTextLabel?.textColor = (isBusyGlobal || isProbingDepots) ? MarcoColors.accentTint : MarcoColors.secondaryText
             cell.selectionStyle = .none
-            if isBusyGlobal {
+            if isProbingDepots {
+                let stopBtn = UIButton(type: .system)
+                stopBtn.setTitle("停止", for: .normal)
+                stopBtn.setImage(
+                    MarcoSymbols.image("stop.circle", pointSize: 13, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+                    for: .normal
+                )
+                stopBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+                stopBtn.tintColor = MarcoColors.destructive
+                stopBtn.setTitleColor(MarcoColors.destructive, for: .normal)
+                stopBtn.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
+                stopBtn.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+                stopBtn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+                stopBtn.applyContinuousCorners(11)
+                stopBtn.sizeToFit()
+                stopBtn.accessibilityIdentifier = "marco.multidepot.probe_stop_button"
+                stopBtn.addTarget(self, action: #selector(handleStopDepotProbe), for: .touchUpInside)
+                cell.accessoryView = stopBtn
+            } else if isBusyGlobal {
                 let spinner = UIActivityIndicatorView(style: .medium)
                 spinner.startAnimating()
                 cell.accessoryView = spinner
+            } else {
+                cell.accessoryView = nil
             }
             return cell
         }
@@ -1101,32 +1780,18 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         let depot = depots[indexPath.row]
         let isActive = isActiveDepot(depot)
         let isLoadingThis = (busyDepotUrl == depot.url)
-        let cell = makeSubtitleCell(
-            title: depot.name,
-            subtitle: depot.url
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: MultiDepotRowCell.reuseIdentifier,
+            for: indexPath
+        ) as! MultiDepotRowCell
+        cell.configure(
+            depot: depot,
+            isActive: isActive,
+            isLoading: isLoadingThis,
+            isMultiSelectMode: isMultiSelectMode,
+            isSelected: selectedUrls.contains(depot.url),
+            healthResult: healthResult(for: depot)
         )
-        cell.detailTextLabel?.numberOfLines = 1
-        cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
-
-        if isLoadingThis {
-            let spinner = UIActivityIndicatorView(style: .medium)
-            spinner.startAnimating()
-            cell.accessoryView = spinner
-            cell.textLabel?.textColor = MarcoColors.accentTint
-        } else if isMultiSelectMode {
-            let checked = selectedUrls.contains(depot.url)
-            let symbol = checked ? "checkmark.circle.fill" : "circle"
-            let color = checked ? MarcoColors.accentTint : MarcoColors.tertiaryText
-            cell.imageView?.image = MarcoSymbols.image(symbol, pointSize: 20, weight: .medium, hierarchicalColor: color)
-            cell.accessoryType = .none
-        } else {
-            cell.imageView?.image = nil
-            cell.accessoryType = isActive ? .checkmark : .none
-            cell.tintColor = MarcoColors.accentTint
-            if isActive {
-                cell.textLabel?.textColor = MarcoColors.accentTint
-            }
-        }
         return cell
     }
 
@@ -1190,7 +1855,7 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
         default:
             let cell = makeSubtitleCell(
                 title: "什么是多仓与全选合并？",
-                subtitle: "• 多仓订阅包含多个独立子仓库线路，导入后可在此快速搜索与切换子仓库。\n• 开启「一键全选合并」或「多选合并」后，客户端会并发拉取所选子仓、自动跳过失效或超时线路，并按仓库名称自动分组。\n• 若当前仅有单仓订阅，也可随时导入多仓链接，或通过配置中心管理网盘账号。"
+                subtitle: "• 多仓订阅包含多个独立子仓库线路，导入后可在此快速搜索与切换子仓库。\n• 开启「一键全选合并」或「多选管理」后，客户端会并发拉取所选子仓、自动跳过失效或超时线路，并按仓库名称自动分组。\n• 点击「一键核验」可并发检测各子仓连通性与片源数量，支持一键清理失效子仓、左滑单删与多选批量删除。"
             )
             cell.imageView?.image = MarcoSymbols.image(
                 "info.circle",
@@ -1244,10 +1909,43 @@ public final class MultiDepotPickerViewController: MarcoBaseSettingsTableControl
                 selectedUrls.insert(depot.url)
             }
             rebuildNavBarItems()
-            tableView.reloadRows(at: [indexPath], with: .none)
+            UIView.performWithoutAnimation {
+                if (subscription?.depots.count ?? 0) >= 2 {
+                    tableView.reloadRows(at: [IndexPath(row: 1, section: 0), indexPath], with: .none)
+                } else {
+                    tableView.reloadRows(at: [indexPath], with: .none)
+                }
+            }
             return
         }
 
         switchToDepot(depot)
+    }
+
+    public override func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard !isManagementMode,
+              !isMultiSelectMode,
+              !isBusyGlobal,
+              indexPath.section == 1,
+              let sub = subscription,
+              sub.depots.count >= 2,
+              indexPath.row < cachedFilteredDepots.count
+        else {
+            return nil
+        }
+
+        let depot = cachedFilteredDepots[indexPath.row]
+        let deleteAction = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+            self?.executeInteractiveDelete([depot], failureTitle: "删除子仓库失败")
+            done(true)
+        }
+        deleteAction.image = UIImage(systemName: "trash")
+
+        let cfg = UISwipeActionsConfiguration(actions: [deleteAction])
+        cfg.performsFirstActionWithFullSwipe = false
+        return cfg
     }
 }

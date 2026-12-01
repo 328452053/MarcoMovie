@@ -140,7 +140,16 @@ private final class QuickJsPendingContinuation: @unchecked Sendable {
     }
 }
 
-private final class QuickJsNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class QuickJsSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let allowRedirects: Bool
+    private let allowUntrustedTls: Bool
+
+    init(allowRedirects: Bool, allowUntrustedTls: Bool) {
+        self.allowRedirects = allowRedirects
+        self.allowUntrustedTls = allowUntrustedTls
+        super.init()
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -148,7 +157,89 @@ private final class QuickJsNoRedirectDelegate: NSObject, URLSessionTaskDelegate,
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(nil)
+        completionHandler(allowRedirects ? request : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleAuthChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        handleAuthChallenge(challenge, completionHandler: completionHandler)
+    }
+
+    private func handleAuthChallenge(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if allowUntrustedTls,
+           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust,
+           ResilientHttpClient.allowsRelaxedTls(forHost: challenge.protectionSpace.host)
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+}
+
+private final class QuickJsRelaxedSessionPool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var relaxedDefaultSession: URLSession?
+    private var relaxedNoRedirectSession: URLSession?
+    private var invalidated = false
+
+    func session(followRedirects: Bool, coordinator: QuickJsAbortCoordinator) -> URLSession? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalidated else { return nil }
+        if followRedirects {
+            if let existing = relaxedDefaultSession { return existing }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpShouldSetCookies = false
+            let created = URLSession(
+                configuration: cfg,
+                delegate: QuickJsSessionDelegate(allowRedirects: true, allowUntrustedTls: true),
+                delegateQueue: nil
+            )
+            relaxedDefaultSession = created
+            coordinator.registerSession(created)
+            return created
+        } else {
+            if let existing = relaxedNoRedirectSession { return existing }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.httpShouldSetCookies = false
+            let created = URLSession(
+                configuration: cfg,
+                delegate: QuickJsSessionDelegate(allowRedirects: false, allowUntrustedTls: true),
+                delegateQueue: nil
+            )
+            relaxedNoRedirectSession = created
+            coordinator.registerSession(created)
+            return created
+        }
+    }
+
+    func invalidateAndCancel() {
+        lock.lock()
+        invalidated = true
+        let s1 = relaxedDefaultSession
+        let s2 = relaxedNoRedirectSession
+        relaxedDefaultSession = nil
+        relaxedNoRedirectSession = nil
+        lock.unlock()
+        s1?.invalidateAndCancel()
+        s2?.invalidateAndCancel()
     }
 }
 
@@ -527,9 +618,11 @@ public final class QuickJSBridge: @unchecked Sendable {
     private let internalHttpTransport: InternalJsHttpTransport
     private var ownedDefaultSession: URLSession?
     private var ownedNoRedirectSession: URLSession?
+    private let relaxedSessionPool = QuickJsRelaxedSessionPool()
     private var moduleRegistry: [String: String] = [:]
     private var originUrlString: String = ""
     private var defaultOriginHeaders: [String: String] = [:]
+    private var defaultSiteUserAgent: String = ""
     private var localModules: [String: String] = [:]
     private var assetReader: ((String) -> String?)?
     private var artifactBytes: Data?
@@ -563,7 +656,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             let defaultSession = URLSession(configuration: sessionConfig)
             let noRedirectConfig = URLSessionConfiguration.ephemeral
             noRedirectConfig.httpShouldSetCookies = false
-            let noRedirectDelegate = QuickJsNoRedirectDelegate()
+            let noRedirectDelegate = QuickJsSessionDelegate(allowRedirects: false, allowUntrustedTls: false)
             let noRedirectSession = URLSession(
                 configuration: noRedirectConfig,
                 delegate: noRedirectDelegate,
@@ -577,6 +670,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             let isPrivateSite = isPrivate
             let interruptRef = self.interruptState
             let coordinator = self.abortCoordinator
+            let relaxedPool = self.relaxedSessionPool
             self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects, opId in
                 if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
                     throw MarcoError.cancelled
@@ -606,80 +700,100 @@ public final class QuickJSBridge: @unchecked Sendable {
                     req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
                 }
                 req.httpBody = bodyData
+                let finalReq = req
 
-                let activeSession = followRedirects ? defaultSession : noRedirectSession
-                let waiter = AbortableWaiter()
-                let box = LockedResultBox<JsHttpResponse>()
-                let task = activeSession.dataTask(with: req) { data, resp, err in
-                    defer { waiter.signalOnce() }
-                    if let err = err {
-                        box.store(.failure(err))
-                        return
-                    }
-                    var payload = data ?? Data()
-                    if payload.count > QuickJSBridge.maxHttpResponseBytes {
-                        box.store(.failure(MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")))
-                        return
-                    }
-                    let http = resp as? HTTPURLResponse
-                    let statusCode = http?.statusCode ?? 200
-                    let finalUrl = http?.url?.absoluteString ?? urlString
-                    if !isPrivateSite && (200...299).contains(statusCode) {
-                        let overlayTarget = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalUrl)
-                            ? finalUrl
-                            : urlString
-                        if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayTarget) {
-                            payload = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
-                                payload,
-                                urlString: overlayTarget,
-                                isPrivate: false
-                            )
+                func executeAttempt(on activeSession: URLSession) throws -> JsHttpResponse {
+                    let waiter = AbortableWaiter()
+                    let box = LockedResultBox<JsHttpResponse>()
+                    let task = activeSession.dataTask(with: finalReq) { data, resp, err in
+                        defer { waiter.signalOnce() }
+                        if let err = err {
+                            box.store(.failure(err))
+                            return
                         }
-                    }
-                    var respHeaders: [String: String] = [:]
-                    if let all = http?.allHeaderFields {
-                        for (rk, rv) in all {
-                            respHeaders[String(describing: rk).lowercased()] = String(describing: rv)
+                        var payload = data ?? Data()
+                        if payload.count > QuickJSBridge.maxHttpResponseBytes {
+                            box.store(.failure(MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")))
+                            return
                         }
-                    }
-                    box.store(
-                        .success(
-                            JsHttpResponse(
-                                statusCode: statusCode,
-                                headers: respHeaders,
-                                body: payload,
-                                finalUrl: finalUrl
+                        let http = resp as? HTTPURLResponse
+                        let statusCode = http?.statusCode ?? 200
+                        let finalUrl = http?.url?.absoluteString ?? urlString
+                        if !isPrivateSite && (200...299).contains(statusCode) {
+                            let overlayTarget = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalUrl)
+                                ? finalUrl
+                                : urlString
+                            if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayTarget) {
+                                payload = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                                    payload,
+                                    urlString: overlayTarget,
+                                    isPrivate: false
+                                )
+                            }
+                        }
+                        var respHeaders: [String: String] = [:]
+                        if let all = http?.allHeaderFields {
+                            for (rk, rv) in all {
+                                respHeaders[String(describing: rk).lowercased()] = String(describing: rv)
+                            }
+                        }
+                        box.store(
+                            .success(
+                                JsHttpResponse(
+                                    statusCode: statusCode,
+                                    headers: respHeaders,
+                                    body: payload,
+                                    finalUrl: finalUrl
+                                )
                             )
                         )
-                    )
+                    }
+                    guard coordinator.registerTask(task, opId: opId) else {
+                        throw MarcoError.cancelled
+                    }
+                    guard coordinator.registerWaiter(waiter, opId: opId) else {
+                        coordinator.unregisterTask(task)
+                        task.cancel()
+                        throw MarcoError.cancelled
+                    }
+                    defer {
+                        coordinator.unregisterWaiter(waiter)
+                        coordinator.unregisterTask(task)
+                    }
+                    if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
+                        task.cancel()
+                        throw MarcoError.cancelled
+                    }
+                    task.resume()
+                    let waitResult = waiter.wait(timeout: .now() + timeoutSec + 0.5)
+                    if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
+                        task.cancel()
+                        throw MarcoError.cancelled
+                    }
+                    if waitResult == .timedOut {
+                        task.cancel()
+                        throw MarcoError.networkFailure("JS HTTP request timed out")
+                    }
+                    return try box.load()
                 }
-                guard coordinator.registerTask(task, opId: opId) else {
-                    throw MarcoError.cancelled
+
+                let strictSession = followRedirects ? defaultSession : noRedirectSession
+                do {
+                    return try executeAttempt(on: strictSession)
+                } catch {
+                    if !interruptRef.isAborted(),
+                       !interruptRef.isOperationCancelled(opId),
+                       ResilientHttpClient.isTlsCertificateError(error),
+                       ResilientHttpClient.allowsRelaxedTls(for: url),
+                       let relaxedSession = relaxedPool.session(
+                           followRedirects: followRedirects,
+                           coordinator: coordinator
+                       )
+                    {
+                        return try executeAttempt(on: relaxedSession)
+                    }
+                    throw error
                 }
-                guard coordinator.registerWaiter(waiter, opId: opId) else {
-                    coordinator.unregisterTask(task)
-                    task.cancel()
-                    throw MarcoError.cancelled
-                }
-                defer {
-                    coordinator.unregisterWaiter(waiter)
-                    coordinator.unregisterTask(task)
-                }
-                if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
-                    task.cancel()
-                    throw MarcoError.cancelled
-                }
-                task.resume()
-                let waitResult = waiter.wait(timeout: .now() + timeoutSec + 0.5)
-                if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
-                    task.cancel()
-                    throw MarcoError.cancelled
-                }
-                if waitResult == .timedOut {
-                    task.cancel()
-                    throw MarcoError.networkFailure("JS HTTP request timed out")
-                }
-                return try box.load()
             }
         }
 
@@ -750,6 +864,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             ownedDefaultSession = nil
             ownedNoRedirectSession?.invalidateAndCancel()
             ownedNoRedirectSession = nil
+            relaxedSessionPool.invalidateAndCancel()
             if let rt = runtime {
                 JS_SetInterruptHandler(rt, nil, nil)
                 JS_SetModuleLoaderFunc(rt, nil, nil, nil)
@@ -792,12 +907,21 @@ public final class QuickJSBridge: @unchecked Sendable {
     public func configureSourceContext(
         origin: String,
         headers: [String: String] = [:],
-        localModules: [String: String] = [:]
+        localModules: [String: String] = [:],
+        userAgent: String = ""
     ) {
         queue.sync {
             self.originUrlString = origin
             self.defaultOriginHeaders = headers
             self.localModules = localModules
+            let explicitUa = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !explicitUa.isEmpty {
+                self.defaultSiteUserAgent = explicitUa
+            } else {
+                let headerUa = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                self.defaultSiteUserAgent = headerUa
+            }
         }
     }
 
@@ -2031,6 +2155,11 @@ public final class QuickJSBridge: @unchecked Sendable {
                 for (k, v) in hObj where !(v is NSNull) {
                     headers[k] = String(describing: v)
                 }
+            }
+            let existingUaValue = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !defaultSiteUserAgent.isEmpty && existingUaValue.isEmpty {
+                headers["User-Agent"] = defaultSiteUserAgent
             }
 
             let postType = ((options["postType"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

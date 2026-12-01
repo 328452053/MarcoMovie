@@ -1257,6 +1257,30 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(required_scheme, schemes, f"Missing required netdisk URL scheme {required_scheme!r} in Info.plist")
 
+        # V9 guardrails: UHD orientation gate, SVG->PNG & Vision Chinese script verifier,
+        # SourceHealthProbeService, SitePicker verify/clean UI, Helix ClearLogo & 120Hz Hardcover resident pool
+        v9_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "SourceHealthProbeService.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V9UhdClearLogoAndSourceCompatTests.swift",
+        )
+        for v9_src in v9_required_sources:
+            self.assertTrue(v9_src.is_file(), f"Missing required V9 source file: {v9_src.relative_to(IOS_DIR)}")
+
+        self.assertIn("LogoScriptVerifier", title_logo_src, "StylizedTitleLogoService must define LogoScriptVerifier")
+        self.assertIn("rewriteTmdbLogoPathForCdn", title_logo_src, "StylizedTitleLogoService must define rewriteTmdbLogoPathForCdn for .svg -> .png")
+        poster_loader_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterImageLoader.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("isAcceptableKeyArtDimensions", poster_loader_src, "PosterImageLoader must enforce isAcceptableKeyArtDimensions")
+        site_picker_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "SitePickerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("marco.sitepicker.verify_all_button", site_picker_src, "SitePickerViewController must expose verify_all_button")
+        self.assertIn("marco.sitepicker.one_click_clean_button", site_picker_src, "SitePickerViewController must expose one_click_clean_button")
+        self.assertIn("CinemaDepthTitleView", helix_src, "StudioRibbonHelixViewController must mount CinemaDepthTitleView")
+        self.assertIn("residentPlates", curated_src, "CuratedHardcoverDeckStageView must use residentPlates pool")
+        self.assertNotIn("bindVisiblePlates()", curated_src, "CuratedHardcoverDeckStageView must abolish bindVisiblePlates() full rebind")
+
         # Reject invalid / iOS 15-only SF Symbols across UI layer (outside MarcoDesignTokens fallback map)
         banned_symbols = (
             '"sparkles.tv.fill"',

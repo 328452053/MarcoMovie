@@ -29,7 +29,7 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         "播放记录", "历史", "收藏", "更多", "全部",
     ]
 
-    private let session: URLSession
+    private let httpClient: ResilientHttpClient
     private let customTextFetcher: CspTextFetcher?
     private let customJarBytesFetcher: CspBytesFetcher?
     private let cacheLock = NSLock()
@@ -38,16 +38,15 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
     public init(
         session: URLSession? = nil,
         textFetcher: CspTextFetcher? = nil,
-        jarBytesFetcher: CspBytesFetcher? = nil
+        jarBytesFetcher: CspBytesFetcher? = nil,
+        httpClient: ResilientHttpClient? = nil
     ) {
-        if let session = session {
-            self.session = session
+        if let httpClient = httpClient {
+            self.httpClient = httpClient
+        } else if let session = session {
+            self.httpClient = ResilientHttpClient(session: session)
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 25
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.httpClient = .shared
         }
         self.customTextFetcher = textFetcher
         self.customJarBytesFetcher = jarBytesFetcher
@@ -59,8 +58,10 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !api.isEmpty else { return false }
         if JarDexAnalyzer.isPureP2POnlyApi(api) { return false }
-        let range = NSRange(api.startIndex..., in: api)
-        return supportedApiRegex.firstMatch(in: api, range: range) != nil
+        return CmsSite.cspVariantCandidates(api).contains { candidate in
+            let range = NSRange(candidate.startIndex..., in: candidate)
+            return supportedApiRegex.firstMatch(in: candidate, range: range) != nil
+        }
     }
 
     // MARK: - Origin Resolution (`site.ext` + `JarDexAnalyzer`)
@@ -872,11 +873,14 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
         if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
         }
-        let (data, response) = try await session.marcoData(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        let (data, http, _) = try await httpClient.send(
+            request,
+            retryUaFallback: true
+        )
+        if !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("HTTP \(http.statusCode)")
         }
-        let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data), contentType: contentType)
     }
 
@@ -895,8 +899,11 @@ public final class MacCmsHtmlFallbackSource: @unchecked Sendable {
             var request = URLRequest(url: parsed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
             request.httpMethod = "GET"
             for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-            let (data, response) = try await self.session.marcoData(for: request)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let (data, http, _) = try await self.httpClient.send(
+                request,
+                retryUaFallback: true
+            )
+            if !(200...299).contains(http.statusCode) {
                 throw MarcoError.networkFailure("HTTP \(http.statusCode)")
             }
             return data

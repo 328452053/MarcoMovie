@@ -24,49 +24,45 @@ public final class CspRuleEngines: @unchecked Sendable {
     // MARK: - Site Classifiers
 
     public static func isXbpqSite(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed: Set<String> = [
             "csp_xbpq", "csp_xbpqguard",
             "csp_xbpqfilter", "csp_xbpqfilterguard",
         ]
-        return allowed.contains(api)
+        return CmsSite.cspVariantCandidates(site.api).contains { allowed.contains($0) }
     }
 
     public static func isXyqSite(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed: Set<String> = [
             "csp_xyq", "csp_xyqguard",
             "csp_xyqhiker", "csp_xyqhikerguard",
             "csp_xyqbiu", "csp_xyqbiuguard",
         ]
-        return allowed.contains(api)
+        return CmsSite.cspVariantCandidates(site.api).contains { allowed.contains($0) }
     }
 
     public static func isXpathSite(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed: Set<String> = [
             "csp_xpath", "csp_xpathguard",
             "csp_xpathfilter", "csp_xpathfilterguard",
             "csp_xpathmac", "csp_xpathmacguard",
             "csp_xpathmacfilter", "csp_xpathmacfilterguard",
         ]
-        return allowed.contains(api)
+        return CmsSite.cspVariantCandidates(site.api).contains { allowed.contains($0) }
     }
 
     public static func isXbiubiuSite(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed: Set<String> = [
             "csp_xbiubiu", "csp_biubiu",
             "csp_xbiubiuguard", "csp_biubiuguard",
             "csp_xbiubiu2", "csp_xbiubiu2guard",
             "csp_biubiu2", "csp_biubiu2guard",
         ]
-        return allowed.contains(api)
+        return CmsSite.cspVariantCandidates(site.api).contains { allowed.contains($0) }
     }
 
     public static func isHikerSite(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return api == "csp_hiker" || api == "csp_hikerguard"
+        let allowed: Set<String> = ["csp_hiker", "csp_hikerguard"]
+        return CmsSite.cspVariantCandidates(site.api).contains { allowed.contains($0) }
     }
 
     public static func supports(_ site: CmsSite) -> Bool {
@@ -715,7 +711,8 @@ public final class CspRuleEngines: @unchecked Sendable {
         rule: [String: Any],
         refererOrigin: String
     ) -> [String: String] {
-        var out: [String: String] = ["User-Agent": desktopUA]
+        let siteUa = site.ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out: [String: String] = ["User-Agent": siteUa.isEmpty ? desktopUA : siteUa]
         for (k, v) in site.headers { out[k] = v }
 
         // Parse dictionary `headers` / `header` (JSON object or serialized JSON string)

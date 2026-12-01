@@ -79,6 +79,8 @@ private final class SitePickerRowCell: UITableViewCell {
     private let privateLockView = UIImageView()
     private let badgeContainer = UIView()
     private let badgeLabel = UILabel()
+    private let healthBadgeContainer = UIView()
+    private let healthBadgeLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let pinButton = UIButton(type: .system)
     private let enableSwitch = UISwitch()
@@ -137,9 +139,22 @@ private final class SitePickerRowCell: UITableViewCell {
         badgeLabel.numberOfLines = 1
         badgeContainer.addSubview(badgeLabel)
 
+        healthBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        healthBadgeContainer.applyContinuousCorners(6)
+        healthBadgeContainer.setContentHuggingPriority(.required, for: .horizontal)
+        healthBadgeContainer.setContentCompressionResistancePriority(.required, for: .horizontal)
+        healthBadgeContainer.isHidden = true
+        healthBadgeContainer.accessibilityIdentifier = "marco.sitepicker.health_badge"
+
+        healthBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        healthBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        healthBadgeLabel.numberOfLines = 1
+        healthBadgeContainer.addSubview(healthBadgeLabel)
+
         nameRow.addArrangedSubview(nameLabel)
         nameRow.addArrangedSubview(privateLockView)
         nameRow.addArrangedSubview(badgeContainer)
+        nameRow.addArrangedSubview(healthBadgeContainer)
 
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
@@ -182,6 +197,11 @@ private final class SitePickerRowCell: UITableViewCell {
             badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 6),
             badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -6),
 
+            healthBadgeLabel.topAnchor.constraint(equalTo: healthBadgeContainer.topAnchor, constant: 2.5),
+            healthBadgeLabel.bottomAnchor.constraint(equalTo: healthBadgeContainer.bottomAnchor, constant: -2.5),
+            healthBadgeLabel.leadingAnchor.constraint(equalTo: healthBadgeContainer.leadingAnchor, constant: 6),
+            healthBadgeLabel.trailingAnchor.constraint(equalTo: healthBadgeContainer.trailingAnchor, constant: -6),
+
             pinButton.trailingAnchor.constraint(equalTo: enableSwitch.leadingAnchor, constant: -2),
             pinButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             pinButton.widthAnchor.constraint(equalToConstant: 34),
@@ -197,7 +217,8 @@ private final class SitePickerRowCell: UITableViewCell {
         isSelected: Bool,
         isPinned: Bool,
         isMultiSelectMode: Bool,
-        isBatchSelected: Bool
+        isBatchSelected: Bool,
+        healthResult: SiteHealthProbeResult? = nil
     ) {
         let badge = SiteCapabilityBadge.resolve(for: site)
         nameLabel.text = site.name
@@ -208,19 +229,67 @@ private final class SitePickerRowCell: UITableViewCell {
         badgeLabel.textColor = badge.color
         badgeContainer.backgroundColor = badge.color.withAlphaComponent(0.15)
 
+        if let health = healthResult {
+            let badgeColor: UIColor
+            switch health.status {
+            case .healthy:
+                badgeColor = MarcoColors.success
+            case .slow, .empty:
+                badgeColor = MarcoColors.ratingGold
+            case .parseFailed, .unreachable:
+                badgeColor = MarcoColors.destructive
+            case .unsupported:
+                badgeColor = MarcoColors.secondaryText
+            }
+            healthBadgeLabel.text = health.status.shortBadgeText
+            healthBadgeLabel.textColor = badgeColor
+            healthBadgeContainer.backgroundColor = badgeColor.withAlphaComponent(0.15)
+            healthBadgeContainer.isHidden = false
+        } else {
+            healthBadgeLabel.text = nil
+            healthBadgeContainer.isHidden = true
+        }
+
         if !site.supported {
             subtitleLabel.text = site.unsupportedReason
             subtitleLabel.textColor = MarcoColors.destructive.withAlphaComponent(0.85)
         } else {
             var parts: [String] = []
-            if !site.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                parts.append(site.group)
+            let trimmedGroup = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedGroup.isEmpty {
+                parts.append(trimmedGroup)
             }
-            if site.searchable {
-                parts.append("可聚合搜索")
+            if let health = healthResult {
+                switch health.status {
+                case .healthy(_, let count), .slow(_, let count):
+                    if count > 0 {
+                        parts.append("\(count) 条影片")
+                    } else if site.searchable {
+                        parts.append("可聚合搜索")
+                    }
+                    subtitleLabel.text = parts.isEmpty ? "正常可用" : parts.joined(separator: " · ")
+                    subtitleLabel.textColor = MarcoColors.secondaryText
+                case .empty:
+                    parts.append("首页/搜索无内容")
+                    subtitleLabel.text = parts.joined(separator: " · ")
+                    subtitleLabel.textColor = MarcoColors.ratingGold
+                case .parseFailed(let reason), .unreachable(let reason):
+                    let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    parts.append(trimmedReason.isEmpty ? health.status.shortBadgeText : trimmedReason)
+                    subtitleLabel.text = parts.joined(separator: " · ")
+                    subtitleLabel.textColor = MarcoColors.destructive.withAlphaComponent(0.85)
+                case .unsupported(let reason):
+                    let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                    subtitleLabel.text = trimmedReason.isEmpty ? "当前端暂不支持" : trimmedReason
+                    subtitleLabel.textColor = MarcoColors.secondaryText
+                }
+            } else {
+                if site.searchable {
+                    parts.append("可聚合搜索")
+                }
+                subtitleLabel.text = parts.isEmpty ? "正常可用" : parts.joined(separator: " · ")
+                subtitleLabel.textColor = MarcoColors.secondaryText
             }
-            subtitleLabel.text = parts.isEmpty ? "正常可用" : parts.joined(separator: " · ")
-            subtitleLabel.textColor = MarcoColors.secondaryText
         }
 
         textTrailingNormalConstraint.isActive = !isMultiSelectMode
@@ -601,6 +670,7 @@ public final class SitePickerViewController: UIViewController,
 
     private let store: AppStateStore
     private let onSelected: ((CmsSite) -> Void)?
+    private let probeService: SourceHealthProbeService
 
     private var searchQuery: String = ""
     private var statusFilter: StatusFilter = .all
@@ -612,20 +682,55 @@ public final class SitePickerViewController: UIViewController,
     private var selectedRowIdentifiers = Set<String>()
     private var currentRemovedCount: Int = 0
 
+    private var healthResultsBySiteKey: [String: SiteHealthProbeResult] = [:]
+    private var hasInjectedHealthResultsForTesting: Bool = false
+    private var probeTask: Task<Void, Never>?
+    private var probeRunID: UInt64 = 0
+    private var isProbing: Bool = false
+    private var probeProgress: SiteHealthProbeProgress?
+
     private var groupTitles: [(name: String, count: Int)] = []
     private var sections: [SiteSection] = []
     private var pinnedKeySet = Set<String>()
 
     private let searchBar = UISearchBar()
     private let statusSegmentedControl = UISegmentedControl(items: ["全部", "已启用", "已停用"])
+
+    private let healthActionBar = UIView()
+    private let verifyAllButton = UIButton(type: .system)
+    private let oneClickCleanButton = UIButton(type: .system)
+    private let healthSummaryLabel = UILabel()
+    private var healthActionBarTopConstraint: NSLayoutConstraint!
+    private var healthActionBarHeightConstraint: NSLayoutConstraint!
+
+    private let probeBanner = MarcoGlassSurfaceView(style: .ultraThin, cornerRadius: 12, isInteractive: true)
+    private let probeStatusLabel = UILabel()
+    private let probeStopButton = UIButton(type: .system)
+    private let probeProgressView = UIProgressView(progressViewStyle: .default)
+    private var probeBannerTopConstraint: NSLayoutConstraint!
+    private var probeBannerHeightConstraint: NSLayoutConstraint!
+
     private let controlBar = UIView()
     private let onlyAvailableLabel = UILabel()
     private let onlyAvailableSwitch = UISwitch()
     private let controlTrailingStack = UIStackView()
     private let restoreRemovedButton = UIButton(type: .system)
     private let utilityToggleButton = UIButton(type: .system)
-    private var groupCollectionView: UICollectionView!
+    private var controlBarTopConstraint: NSLayoutConstraint!
     private var controlBarHeightConstraint: NSLayoutConstraint!
+
+    private let quickSelectBar = UIScrollView()
+    private let quickSelectStack = UIStackView()
+    private let quickSelectDeadButton = UIButton(type: .system)
+    private let quickSelectEmptyButton = UIButton(type: .system)
+    private let quickSelectRestrictedButton = UIButton(type: .system)
+    private let quickSelectSlowButton = UIButton(type: .system)
+    private let quickSelectInvertButton = UIButton(type: .system)
+    private var quickSelectBarTopConstraint: NSLayoutConstraint!
+    private var quickSelectBarHeightConstraint: NSLayoutConstraint!
+
+    private var groupCollectionView: UICollectionView!
+    private var groupCollectionTopConstraint: NSLayoutConstraint!
     private var groupCollectionHeightConstraint: NSLayoutConstraint!
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
@@ -640,6 +745,7 @@ public final class SitePickerViewController: UIViewController,
     public var isMultiSelectModeForTesting: Bool { isMultiSelectMode }
     public var isBatchBarVisibleForTesting: Bool { !batchActionBar.isHidden && batchActionBar.alpha > 0.5 }
     public var selectedBatchCountForTesting: Int { selectedRowIdentifiers.count }
+    public var currentHealthResultsForTesting: [String: SiteHealthProbeResult] { healthResultsBySiteKey }
 
     public func setMultiSelectModeForTesting(_ enabled: Bool) {
         loadViewIfNeeded()
@@ -689,9 +795,52 @@ public final class SitePickerViewController: UIViewController,
         restoreRemovedSites()
     }
 
+    public func injectHealthResultsForTesting(_ results: [String: SiteHealthProbeResult]) {
+        loadViewIfNeeded()
+        hasInjectedHealthResultsForTesting = true
+        healthResultsBySiteKey = results
+        updateHealthActionBarState()
+        updateQuickSelectBarState()
+        tableView.reloadData()
+    }
+
+    public func startProbeForTesting(handler: SourceHealthProbeService.SiteProbeHandler?) async {
+        loadViewIfNeeded()
+        await runProbeAndWait(handler: handler)
+    }
+
+    public func applyQuickSelectForTesting(_ kind: String) {
+        loadViewIfNeeded()
+        if !isMultiSelectMode {
+            setMultiSelectMode(true, animated: false)
+        }
+        applyQuickSelect(kind)
+    }
+
+    public func performOneClickCleanDeleteForTesting() -> Int {
+        loadViewIfNeeded()
+        return performOneClickCleanDelete()
+    }
+
+    public func performOneClickCleanDisableForTesting() -> Int {
+        loadViewIfNeeded()
+        return performOneClickCleanDisable()
+    }
+
+    public func enterSelectiveCleanModeForTesting() -> Int {
+        loadViewIfNeeded()
+        return enterSelectiveCleanMode(animated: false)
+    }
+
     public init(store: AppStateStore = .shared, onSelected: ((CmsSite) -> Void)? = nil) {
         self.store = store
         self.onSelected = onSelected
+        self.probeService = SourceHealthProbeService(
+            cmsClient: store.cmsClient,
+            storage: store.storage,
+            latencyTracker: store.cmsClient.latencyTracker
+        )
+        self.healthResultsBySiteKey = store.storage.siteHealthResults()
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -736,10 +885,23 @@ public final class SitePickerViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if !isProbing && !hasInjectedHealthResultsForTesting {
+            healthResultsBySiteKey = store.storage.siteHealthResults()
+            updateHealthActionBarState()
+            updateQuickSelectBarState()
+        }
         updateNavigationBarItems()
     }
 
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isProbing || probeTask != nil {
+            cancelActiveProbe(updateUI: true)
+        }
+    }
+
     deinit {
+        probeTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -826,6 +988,9 @@ public final class SitePickerViewController: UIViewController,
         statusSegmentedControl.addTarget(self, action: #selector(handleStatusFilterChanged), for: .valueChanged)
         view.addSubview(statusSegmentedControl)
 
+        setupHealthActionBar()
+        setupProbeBanner()
+
         controlBar.translatesAutoresizingMaskIntoConstraints = false
         controlBar.clipsToBounds = true
         view.addSubview(controlBar)
@@ -877,6 +1042,8 @@ public final class SitePickerViewController: UIViewController,
         controlTrailingStack.addArrangedSubview(restoreRemovedButton)
         controlTrailingStack.addArrangedSubview(utilityToggleButton)
 
+        setupQuickSelectBar()
+
         let groupFlow = UICollectionViewFlowLayout()
         groupFlow.scrollDirection = .horizontal
         groupFlow.estimatedItemSize = UICollectionViewFlowLayout.automaticSize
@@ -916,7 +1083,19 @@ public final class SitePickerViewController: UIViewController,
 
         setupBatchActionBar()
 
+        healthActionBarTopConstraint = healthActionBar.topAnchor.constraint(equalTo: statusSegmentedControl.bottomAnchor, constant: 6)
+        healthActionBarHeightConstraint = healthActionBar.heightAnchor.constraint(equalToConstant: 34)
+
+        probeBannerTopConstraint = probeBanner.topAnchor.constraint(equalTo: healthActionBar.bottomAnchor, constant: 0)
+        probeBannerHeightConstraint = probeBanner.heightAnchor.constraint(equalToConstant: 0)
+
+        controlBarTopConstraint = controlBar.topAnchor.constraint(equalTo: probeBanner.bottomAnchor, constant: 6)
         controlBarHeightConstraint = controlBar.heightAnchor.constraint(equalToConstant: 34)
+
+        quickSelectBarTopConstraint = quickSelectBar.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 0)
+        quickSelectBarHeightConstraint = quickSelectBar.heightAnchor.constraint(equalToConstant: 0)
+
+        groupCollectionTopConstraint = groupCollectionView.topAnchor.constraint(equalTo: quickSelectBar.bottomAnchor, constant: 4)
         groupCollectionHeightConstraint = groupCollectionView.heightAnchor.constraint(equalToConstant: 34)
 
         NSLayoutConstraint.activate([
@@ -929,7 +1108,17 @@ public final class SitePickerViewController: UIViewController,
             statusSegmentedControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             statusSegmentedControl.heightAnchor.constraint(equalToConstant: 30),
 
-            controlBar.topAnchor.constraint(equalTo: statusSegmentedControl.bottomAnchor, constant: 6),
+            healthActionBarTopConstraint,
+            healthActionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            healthActionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            healthActionBarHeightConstraint,
+
+            probeBannerTopConstraint,
+            probeBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            probeBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            probeBannerHeightConstraint,
+
+            controlBarTopConstraint,
             controlBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             controlBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             controlBarHeightConstraint,
@@ -944,7 +1133,12 @@ public final class SitePickerViewController: UIViewController,
             controlTrailingStack.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
             controlTrailingStack.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
-            groupCollectionView.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 4),
+            quickSelectBarTopConstraint,
+            quickSelectBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            quickSelectBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            quickSelectBarHeightConstraint,
+
+            groupCollectionTopConstraint,
             groupCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             groupCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             groupCollectionHeightConstraint,
@@ -959,6 +1153,220 @@ public final class SitePickerViewController: UIViewController,
             batchActionBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
             batchActionBar.heightAnchor.constraint(equalToConstant: 58),
         ])
+    }
+
+    private func setupHealthActionBar() {
+        healthActionBar.translatesAutoresizingMaskIntoConstraints = false
+        healthActionBar.clipsToBounds = true
+        view.addSubview(healthActionBar)
+
+        verifyAllButton.translatesAutoresizingMaskIntoConstraints = false
+        verifyAllButton.setTitle("一键核验", for: .normal)
+        verifyAllButton.setImage(
+            MarcoSymbols.image("checkmark.shield", pointSize: 12.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+            for: .normal
+        )
+        verifyAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        verifyAllButton.tintColor = MarcoColors.accentTint
+        verifyAllButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        verifyAllButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        verifyAllButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        verifyAllButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        verifyAllButton.applyContinuousCorners(11)
+        verifyAllButton.setContentHuggingPriority(.required, for: .horizontal)
+        verifyAllButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        verifyAllButton.accessibilityIdentifier = "marco.sitepicker.verify_all_button"
+        verifyAllButton.addTarget(self, action: #selector(handleVerifyAllTapped), for: .touchUpInside)
+
+        oneClickCleanButton.translatesAutoresizingMaskIntoConstraints = false
+        oneClickCleanButton.setTitle("一键清理", for: .normal)
+        oneClickCleanButton.setImage(
+            MarcoSymbols.image("trash", pointSize: 12, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        oneClickCleanButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        oneClickCleanButton.tintColor = MarcoColors.destructive
+        oneClickCleanButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        oneClickCleanButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.12)
+        oneClickCleanButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        oneClickCleanButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        oneClickCleanButton.applyContinuousCorners(11)
+        oneClickCleanButton.setContentHuggingPriority(.required, for: .horizontal)
+        oneClickCleanButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        oneClickCleanButton.accessibilityIdentifier = "marco.sitepicker.one_click_clean_button"
+        oneClickCleanButton.addTarget(self, action: #selector(handleOneClickCleanTapped), for: .touchUpInside)
+
+        healthSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        healthSummaryLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .medium, textStyle: .caption1)
+        healthSummaryLabel.textColor = MarcoColors.secondaryText
+        healthSummaryLabel.textAlignment = .right
+        healthSummaryLabel.numberOfLines = 1
+        healthSummaryLabel.lineBreakMode = .byTruncatingTail
+        healthSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        healthActionBar.addSubview(verifyAllButton)
+        healthActionBar.addSubview(oneClickCleanButton)
+        healthActionBar.addSubview(healthSummaryLabel)
+
+        NSLayoutConstraint.activate([
+            verifyAllButton.leadingAnchor.constraint(equalTo: healthActionBar.leadingAnchor),
+            verifyAllButton.centerYAnchor.constraint(equalTo: healthActionBar.centerYAnchor),
+
+            oneClickCleanButton.leadingAnchor.constraint(equalTo: verifyAllButton.trailingAnchor, constant: 8),
+            oneClickCleanButton.centerYAnchor.constraint(equalTo: healthActionBar.centerYAnchor),
+
+            healthSummaryLabel.leadingAnchor.constraint(greaterThanOrEqualTo: oneClickCleanButton.trailingAnchor, constant: 8),
+            healthSummaryLabel.trailingAnchor.constraint(equalTo: healthActionBar.trailingAnchor),
+            healthSummaryLabel.centerYAnchor.constraint(equalTo: healthActionBar.centerYAnchor),
+        ])
+    }
+
+    private func setupProbeBanner() {
+        probeBanner.translatesAutoresizingMaskIntoConstraints = false
+        probeBanner.accessibilityIdentifier = "marco.sitepicker.probe_banner"
+        probeBanner.clipsToBounds = true
+        probeBanner.isHidden = true
+        view.addSubview(probeBanner)
+
+        probeStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        probeStatusLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold, textStyle: .caption1)
+        probeStatusLabel.textColor = MarcoColors.primaryText
+        probeStatusLabel.numberOfLines = 1
+        probeStatusLabel.lineBreakMode = .byTruncatingTail
+        probeStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        probeStopButton.translatesAutoresizingMaskIntoConstraints = false
+        probeStopButton.setTitle("停止", for: .normal)
+        probeStopButton.setImage(
+            MarcoSymbols.image("stop.circle", pointSize: 12.5, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        probeStopButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        probeStopButton.tintColor = MarcoColors.destructive
+        probeStopButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        probeStopButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
+        probeStopButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        probeStopButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        probeStopButton.applyContinuousCorners(10)
+        probeStopButton.setContentHuggingPriority(.required, for: .horizontal)
+        probeStopButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        probeStopButton.accessibilityIdentifier = "marco.sitepicker.probe_stop_button"
+        probeStopButton.addTarget(self, action: #selector(handleStopProbeTapped), for: .touchUpInside)
+
+        probeProgressView.translatesAutoresizingMaskIntoConstraints = false
+        probeProgressView.progressTintColor = MarcoColors.accentTint
+        probeProgressView.trackTintColor = MarcoColors.subtleFill
+        probeProgressView.progress = 0
+
+        let content = probeBanner.contentView
+        content.addSubview(probeStatusLabel)
+        content.addSubview(probeStopButton)
+        content.addSubview(probeProgressView)
+
+        NSLayoutConstraint.activate([
+            probeStatusLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+            probeStatusLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            probeStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: probeStopButton.leadingAnchor, constant: -8),
+
+            probeStopButton.centerYAnchor.constraint(equalTo: probeStatusLabel.centerYAnchor),
+            probeStopButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+
+            probeProgressView.topAnchor.constraint(equalTo: probeStatusLabel.bottomAnchor, constant: 8),
+            probeProgressView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            probeProgressView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+        ])
+    }
+
+    private func setupQuickSelectBar() {
+        quickSelectBar.translatesAutoresizingMaskIntoConstraints = false
+        quickSelectBar.showsHorizontalScrollIndicator = false
+        quickSelectBar.alwaysBounceHorizontal = true
+        quickSelectBar.clipsToBounds = true
+        quickSelectBar.isHidden = true
+        quickSelectBar.accessibilityIdentifier = "marco.sitepicker.quick_select_bar"
+        view.addSubview(quickSelectBar)
+
+        quickSelectStack.translatesAutoresizingMaskIntoConstraints = false
+        quickSelectStack.axis = .horizontal
+        quickSelectStack.spacing = 8
+        quickSelectStack.alignment = .center
+        quickSelectBar.addSubview(quickSelectStack)
+
+        configureQuickSelectPill(
+            quickSelectDeadButton,
+            title: "选失效",
+            tintColor: MarcoColors.destructive,
+            accessibilityId: "marco.sitepicker.quick_select.dead",
+            action: #selector(handleQuickSelectDead)
+        )
+        configureQuickSelectPill(
+            quickSelectEmptyButton,
+            title: "选空源",
+            tintColor: MarcoColors.ratingGold,
+            accessibilityId: "marco.sitepicker.quick_select.empty",
+            action: #selector(handleQuickSelectEmpty)
+        )
+        configureQuickSelectPill(
+            quickSelectRestrictedButton,
+            title: "选受限",
+            tintColor: MarcoColors.secondaryText,
+            accessibilityId: "marco.sitepicker.quick_select.restricted",
+            action: #selector(handleQuickSelectRestricted)
+        )
+        configureQuickSelectPill(
+            quickSelectSlowButton,
+            title: "选慢源",
+            tintColor: MarcoColors.ratingGold,
+            accessibilityId: "marco.sitepicker.quick_select.slow",
+            action: #selector(handleQuickSelectSlow)
+        )
+        configureQuickSelectPill(
+            quickSelectInvertButton,
+            title: "反选",
+            tintColor: MarcoColors.accentTint,
+            accessibilityId: "marco.sitepicker.quick_select.invert",
+            action: #selector(handleQuickSelectInvert)
+        )
+
+        for btn in [
+            quickSelectDeadButton,
+            quickSelectEmptyButton,
+            quickSelectRestrictedButton,
+            quickSelectSlowButton,
+            quickSelectInvertButton,
+        ] {
+            quickSelectStack.addArrangedSubview(btn)
+        }
+
+        NSLayoutConstraint.activate([
+            quickSelectBar.contentLayoutGuide.topAnchor.constraint(equalTo: quickSelectBar.frameLayoutGuide.topAnchor),
+            quickSelectBar.contentLayoutGuide.heightAnchor.constraint(equalTo: quickSelectBar.frameLayoutGuide.heightAnchor),
+            quickSelectStack.leadingAnchor.constraint(equalTo: quickSelectBar.contentLayoutGuide.leadingAnchor, constant: 16),
+            quickSelectStack.trailingAnchor.constraint(equalTo: quickSelectBar.contentLayoutGuide.trailingAnchor, constant: -16),
+            quickSelectStack.centerYAnchor.constraint(equalTo: quickSelectBar.frameLayoutGuide.centerYAnchor),
+            quickSelectStack.heightAnchor.constraint(equalToConstant: 26),
+        ])
+    }
+
+    private func configureQuickSelectPill(
+        _ button: UIButton,
+        title: String,
+        tintColor: UIColor,
+        accessibilityId: String,
+        action: Selector
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(tintColor, for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        button.backgroundColor = MarcoColors.subtleFill
+        button.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        button.applyContinuousCorners(12)
+        button.applyHairlineBorder()
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.accessibilityIdentifier = accessibilityId
+        button.addTarget(self, action: action, for: .touchUpInside)
     }
 
     private func setupBatchActionBar() {
@@ -1049,6 +1457,7 @@ public final class SitePickerViewController: UIViewController,
     private func setMultiSelectMode(_ enabled: Bool, animated: Bool) {
         guard isMultiSelectMode != enabled else {
             updateBatchBarState()
+            updateQuickSelectBarState()
             updateNavigationBarItems()
             return
         }
@@ -1056,6 +1465,10 @@ public final class SitePickerViewController: UIViewController,
         if !enabled {
             selectedRowIdentifiers.removeAll()
         }
+        quickSelectBar.isHidden = !enabled
+        quickSelectBarTopConstraint.constant = enabled ? 4 : 0
+        quickSelectBarHeightConstraint.constant = enabled ? 32 : 0
+        updateQuickSelectBarState()
         updateNavigationBarItems()
         updateBatchBarState()
         tableView.reloadData()
@@ -1065,6 +1478,13 @@ public final class SitePickerViewController: UIViewController,
         tableView.verticalScrollIndicatorInsets.bottom = bottomInset
 
         let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
+        if shouldAnimate {
+            UIView.animate(withDuration: 0.24) {
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            view.layoutIfNeeded()
+        }
         if enabled {
             batchActionBar.isHidden = false
             if shouldAnimate {
@@ -1397,10 +1817,18 @@ public final class SitePickerViewController: UIViewController,
             for: .normal
         )
 
+        let hideHealthActionBar = hideEnabledControls && !isProbing
+        healthActionBar.isHidden = hideHealthActionBar
+        healthActionBarTopConstraint.constant = hideHealthActionBar ? 0 : 6
+        healthActionBarHeightConstraint.constant = hideHealthActionBar ? 0 : 34
+
         let hideControlBar = hideEnabledControls && !hasRemovedToRestore
         controlBar.isHidden = hideControlBar
+        controlBarTopConstraint.constant = hideControlBar ? 0 : 6
         controlBarHeightConstraint.constant = hideControlBar ? 0 : 34
+
         groupCollectionView.isHidden = hideEnabledControls
+        groupCollectionTopConstraint.constant = hideEnabledControls ? 0 : 4
         groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
 
         // Compute groups
@@ -1520,6 +1948,8 @@ public final class SitePickerViewController: UIViewController,
             selectedRowIdentifiers.formIntersection(validIds)
             updateBatchBarState()
         }
+        updateHealthActionBarState()
+        updateQuickSelectBarState()
         updateNavigationBarItems()
 
         groupCollectionView.reloadData()
@@ -1795,6 +2225,407 @@ public final class SitePickerViewController: UIViewController,
         tableView.reloadSections(IndexSet(integer: sectionIndex), with: .none)
     }
 
+    // MARK: - Health Probe, One-Click Clean & Quick-Select
+
+    private func currentEnabledSitesForHealthActions() -> [CmsSite] {
+        let inPrivacy = store.isPrivacySpaceUnlocked
+        let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
+        let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
+        return pools.enabled
+    }
+
+    private func currentEnabledProbeTargets() -> [CmsSite] {
+        let rawPool = currentEnabledSitesForHealthActions()
+        let activeKey = store.activeSite?.key ?? ""
+        let hasRegularSites = rawPool.contains { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
+        if showHiddenUtilitySites || !hasRegularSites {
+            return rawPool
+        }
+        return rawPool.filter { site in
+            site.key == activeKey || (!site.isPickerHiddenUtilitySite && !site.isBannerNoticeSite)
+        }
+    }
+
+    private func cleanableFailureSites() -> [CmsSite] {
+        currentEnabledSitesForHealthActions().filter { site in
+            healthResultsBySiteKey[site.key]?.status.isCleanableFailure == true
+        }
+    }
+
+    private func updateHealthActionBarState() {
+        let enabledSites = currentEnabledSitesForHealthActions()
+        var probedCount = 0
+        var healthyCount = 0
+        var issueCount = 0
+        var cleanableCount = 0
+
+        for site in enabledSites {
+            guard let res = healthResultsBySiteKey[site.key] else { continue }
+            probedCount += 1
+            if res.status.isHealthyOrSlow {
+                healthyCount += 1
+            } else {
+                issueCount += 1
+            }
+            if res.status.isCleanableFailure {
+                cleanableCount += 1
+            }
+        }
+
+        if isProbing {
+            verifyAllButton.setTitle("停止核验", for: .normal)
+            verifyAllButton.setImage(
+                MarcoSymbols.image("stop.circle", pointSize: 12.5, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+                for: .normal
+            )
+            verifyAllButton.tintColor = MarcoColors.destructive
+            verifyAllButton.setTitleColor(MarcoColors.destructive, for: .normal)
+            verifyAllButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
+            healthSummaryLabel.text = ""
+        } else {
+            verifyAllButton.setTitle("一键核验", for: .normal)
+            verifyAllButton.setImage(
+                MarcoSymbols.image("checkmark.shield", pointSize: 12.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
+                for: .normal
+            )
+            verifyAllButton.tintColor = MarcoColors.accentTint
+            verifyAllButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+            verifyAllButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+            healthSummaryLabel.text = probedCount > 0 ? "可用 \(healthyCount) · 异常 \(issueCount)" : ""
+        }
+
+        let cleanTitle = cleanableCount > 0 ? "一键清理 (\(cleanableCount))" : "一键清理"
+        oneClickCleanButton.setTitle(cleanTitle, for: .normal)
+        oneClickCleanButton.isEnabled = !isProbing
+        oneClickCleanButton.alpha = isProbing ? 0.50 : 1.0
+    }
+
+    private func updateProbeBannerState(animated: Bool) {
+        let shouldShow = isProbing
+        probeBanner.isHidden = !shouldShow
+        probeBannerTopConstraint.constant = shouldShow ? 6 : 0
+        probeBannerHeightConstraint.constant = shouldShow ? 52 : 0
+
+        if let progress = probeProgress {
+            probeStatusLabel.text = "正在核验 \(progress.completed)/\(progress.total) · 可用 \(progress.healthyCount) · 异常 \(progress.issueCount)"
+            probeProgressView.setProgress(Float(progress.fraction), animated: animated)
+        } else {
+            probeStatusLabel.text = "正在准备片源核验…"
+            probeProgressView.setProgress(0, animated: false)
+        }
+
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.22) {
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            view.layoutIfNeeded()
+        }
+    }
+
+    private func refreshVisibleRow(forSiteKey siteKey: String) {
+        guard let visiblePaths = tableView.indexPathsForVisibleRows, !visiblePaths.isEmpty else { return }
+        for ip in visiblePaths {
+            guard ip.section < sections.count, ip.row < sections[ip.section].items.count else { continue }
+            if case .enabled(let site) = sections[ip.section].items[ip.row], site.key == siteKey {
+                UIView.performWithoutAnimation {
+                    tableView.reloadRows(at: [ip], with: .none)
+                }
+                return
+            }
+        }
+    }
+
+    private func cancelActiveProbe(updateUI: Bool) {
+        probeRunID &+= 1
+        probeTask?.cancel()
+        probeTask = nil
+        isProbing = false
+        probeProgress = nil
+        if updateUI && isViewLoaded {
+            updateProbeBannerState(animated: false)
+            updateHealthActionBarState()
+            updateQuickSelectBarState()
+        }
+    }
+
+    private func startHealthProbe(handler: SourceHealthProbeService.SiteProbeHandler? = nil) {
+        if isProbing {
+            cancelActiveProbe(updateUI: true)
+            return
+        }
+        let targets = currentEnabledProbeTargets()
+        guard !targets.isEmpty else { return }
+
+        MarcoHaptics.selection()
+        probeTask?.cancel()
+        probeTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            await self.runProbeAndWait(handler: handler)
+        }
+    }
+
+    @MainActor
+    private func runProbeAndWait(handler: SourceHealthProbeService.SiteProbeHandler?) async {
+        let targets = currentEnabledProbeTargets()
+        guard !targets.isEmpty else { return }
+
+        probeRunID &+= 1
+        let currentRunID = probeRunID
+        isProbing = true
+        probeProgress = SiteHealthProbeProgress(
+            completed: 0,
+            total: targets.count,
+            healthyCount: 0,
+            issueCount: 0,
+            latestResult: nil
+        )
+        updateHealthActionBarState()
+        updateProbeBannerState(animated: viewIfLoaded?.window != nil)
+
+        let results = await probeService.probeSites(
+            sites: targets,
+            persistResults: true,
+            customHandler: handler
+        ) { [weak self] progress in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.probeRunID == currentRunID else { return }
+                self.probeProgress = progress
+                if let latest = progress.latestResult {
+                    self.healthResultsBySiteKey[latest.siteKey] = latest
+                    self.refreshVisibleRow(forSiteKey: latest.siteKey)
+                }
+                self.probeStatusLabel.text = "正在核验 \(progress.completed)/\(progress.total) · 可用 \(progress.healthyCount) · 异常 \(progress.issueCount)"
+                self.probeProgressView.setProgress(Float(progress.fraction), animated: true)
+                self.updateHealthActionBarState()
+                self.updateQuickSelectBarState()
+            }
+        }
+
+        guard probeRunID == currentRunID else { return }
+        for (key, value) in results {
+            healthResultsBySiteKey[key] = value
+        }
+        isProbing = false
+        probeTask = nil
+        probeProgress = nil
+        updateProbeBannerState(animated: viewIfLoaded?.window != nil)
+        updateHealthActionBarState()
+        updateQuickSelectBarState()
+        tableView.reloadData()
+        MarcoHaptics.success()
+    }
+
+    private func updateQuickSelectBarState() {
+        var deadCount = 0
+        var emptyCount = 0
+        var restrictedCount = 0
+        var slowCount = 0
+
+        for section in sections {
+            for item in section.items {
+                switch item {
+                case .enabled(let site):
+                    if !site.supported {
+                        restrictedCount += 1
+                    }
+                    if let status = healthResultsBySiteKey[site.key]?.status {
+                        if status.isDeadOrParseFailed { deadCount += 1 }
+                        if status.isEmpty { emptyCount += 1 }
+                        if status.isSlow { slowCount += 1 }
+                    }
+                case .disabled(let entry):
+                    if !entry.supported {
+                        restrictedCount += 1
+                    }
+                }
+            }
+        }
+
+        quickSelectDeadButton.setTitle(deadCount > 0 ? "选失效 (\(deadCount))" : "选失效", for: .normal)
+        quickSelectEmptyButton.setTitle(emptyCount > 0 ? "选空源 (\(emptyCount))" : "选空源", for: .normal)
+        quickSelectRestrictedButton.setTitle(restrictedCount > 0 ? "选受限 (\(restrictedCount))" : "选受限", for: .normal)
+        quickSelectSlowButton.setTitle(slowCount > 0 ? "选慢源 (\(slowCount))" : "选慢源", for: .normal)
+        quickSelectInvertButton.setTitle("反选", for: .normal)
+    }
+
+    private func applyQuickSelect(_ kind: String) {
+        let normalized = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "invert" {
+            let allVisible = allVisibleRowIdentifiers()
+            selectedRowIdentifiers = allVisible.subtracting(selectedRowIdentifiers)
+        } else {
+            var matched = Set<String>()
+            for section in sections {
+                for item in section.items {
+                    switch item {
+                    case .enabled(let site):
+                        let status = healthResultsBySiteKey[site.key]?.status
+                        let isMatch: Bool
+                        switch normalized {
+                        case "dead":
+                            isMatch = (status?.isDeadOrParseFailed == true)
+                        case "empty":
+                            isMatch = (status?.isEmpty == true)
+                        case "restricted":
+                            isMatch = !site.supported
+                        case "slow":
+                            isMatch = (status?.isSlow == true)
+                        default:
+                            isMatch = false
+                        }
+                        if isMatch {
+                            matched.insert(item.batchRowIdentifier)
+                        }
+                    case .disabled(let entry):
+                        if normalized == "restricted" && !entry.supported {
+                            matched.insert(item.batchRowIdentifier)
+                        }
+                    }
+                }
+            }
+            selectedRowIdentifiers.formUnion(matched)
+        }
+
+        updateBatchBarState()
+        updateQuickSelectBarState()
+        updateNavigationBarItems()
+        tableView.reloadData()
+    }
+
+    @discardableResult
+    private func performOneClickCleanDelete() -> Int {
+        let targets = cleanableFailureSites()
+        guard !targets.isEmpty else { return 0 }
+        performDelete(items: targets.map { .enabled($0) })
+        return targets.count
+    }
+
+    @discardableResult
+    private func performOneClickCleanDisable() -> Int {
+        let targets = cleanableFailureSites()
+        guard !targets.isEmpty else { return 0 }
+        let prevActiveKey = store.activeSite?.key
+        var overrides = store.storage.siteOverrides()
+        for site in targets {
+            applyDisabledOverride(for: site, into: &overrides)
+        }
+        store.storage.saveSiteOverrides(overrides)
+        selectedRowIdentifiers.removeAll()
+        store.reloadConfig()
+        if prevActiveKey != store.activeSite?.key {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: store)
+        }
+        rebuildData()
+        MarcoHaptics.success()
+        return targets.count
+    }
+
+    @discardableResult
+    private func enterSelectiveCleanMode(animated: Bool) -> Int {
+        if statusFilter == .disabled {
+            statusFilter = .all
+            statusSegmentedControl.selectedSegmentIndex = StatusFilter.all.rawValue
+            rebuildData()
+        }
+        setMultiSelectMode(true, animated: animated)
+        var candidateIds = Set<String>()
+        for section in sections {
+            for item in section.items {
+                switch item {
+                case .enabled(let site):
+                    let isAbnormal = healthResultsBySiteKey[site.key]?.status.isCleanableFailure == true
+                    if isAbnormal || !site.supported {
+                        candidateIds.insert(item.batchRowIdentifier)
+                    }
+                case .disabled(let entry):
+                    if !entry.supported {
+                        candidateIds.insert(item.batchRowIdentifier)
+                    }
+                }
+            }
+        }
+        selectedRowIdentifiers = candidateIds
+        updateBatchBarState()
+        updateQuickSelectBarState()
+        updateNavigationBarItems()
+        tableView.reloadData()
+        return selectedRowIdentifiers.count
+    }
+
+    private func presentOneClickCleanSheet() {
+        let hasProbedAny = currentEnabledSitesForHealthActions().contains { healthResultsBySiteKey[$0.key] != nil }
+        let cleanableTargets = cleanableFailureSites()
+        let cleanableCount = cleanableTargets.count
+
+        let sheet: UIAlertController
+        if hasProbedAny {
+            let message: String = cleanableCount > 0
+                ? "已检测到 \(cleanableCount) 条失效、解析异常或空源片源。删除后可随时通过顶部「恢复已删」还原。"
+                : "当前已核验片源暂无失效或空源项，您仍可进入选择性清理模式批量管理。"
+            sheet = UIAlertController(
+                title: "一键清理片源",
+                message: message,
+                preferredStyle: .actionSheet
+            )
+            if cleanableCount > 0 {
+                sheet.addAction(
+                    UIAlertAction(
+                        title: "一键删除全部失效 / 解析异常 / 空源（\(cleanableCount) 条）",
+                        style: .destructive
+                    ) { [weak self] _ in
+                        _ = self?.performOneClickCleanDelete()
+                    }
+                )
+                sheet.addAction(
+                    UIAlertAction(
+                        title: "一键停用全部失效 / 解析异常 / 空源（\(cleanableCount) 条）",
+                        style: .default
+                    ) { [weak self] _ in
+                        _ = self?.performOneClickCleanDisable()
+                    }
+                )
+            }
+            sheet.addAction(
+                UIAlertAction(title: "进入选择性清理删除", style: .default) { [weak self] _ in
+                    _ = self?.enterSelectiveCleanMode(animated: true)
+                }
+            )
+            if cleanableCount == 0 {
+                sheet.addAction(
+                    UIAlertAction(title: "重新一键核验全部片源", style: .default) { [weak self] _ in
+                        self?.startHealthProbe()
+                    }
+                )
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        } else {
+            sheet = UIAlertController(
+                title: "一键清理片源",
+                message: "尚未对片源进行健康核验，可先一键核验以识别失效、解析异常与空源，或直接进入选择性清理。",
+                preferredStyle: .actionSheet
+            )
+            sheet.addAction(
+                UIAlertAction(title: "先一键核验全部片源", style: .default) { [weak self] _ in
+                    self?.startHealthProbe()
+                }
+            )
+            sheet.addAction(
+                UIAlertAction(title: "进入选择性清理（勾选受限源）", style: .default) { [weak self] _ in
+                    _ = self?.enterSelectiveCleanMode(animated: true)
+                }
+            )
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        }
+
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = oneClickCleanButton
+            popover.sourceRect = oneClickCleanButton.bounds
+            popover.permittedArrowDirections = [.up, .down]
+        }
+        present(sheet, animated: true)
+    }
+
     // MARK: - Actions
 
     @objc private func handleClose() {
@@ -1814,6 +2645,45 @@ public final class SitePickerViewController: UIViewController,
     @objc private func handleToggleMultiSelect() {
         MarcoHaptics.selection()
         setMultiSelectMode(!isMultiSelectMode, animated: true)
+    }
+
+    @objc private func handleVerifyAllTapped() {
+        startHealthProbe()
+    }
+
+    @objc private func handleStopProbeTapped() {
+        MarcoHaptics.selection()
+        cancelActiveProbe(updateUI: true)
+    }
+
+    @objc private func handleOneClickCleanTapped() {
+        MarcoHaptics.selection()
+        presentOneClickCleanSheet()
+    }
+
+    @objc private func handleQuickSelectDead() {
+        MarcoHaptics.selection()
+        applyQuickSelect("dead")
+    }
+
+    @objc private func handleQuickSelectEmpty() {
+        MarcoHaptics.selection()
+        applyQuickSelect("empty")
+    }
+
+    @objc private func handleQuickSelectRestricted() {
+        MarcoHaptics.selection()
+        applyQuickSelect("restricted")
+    }
+
+    @objc private func handleQuickSelectSlow() {
+        MarcoHaptics.selection()
+        applyQuickSelect("slow")
+    }
+
+    @objc private func handleQuickSelectInvert() {
+        MarcoHaptics.selection()
+        applyQuickSelect("invert")
     }
 
     @objc private func handleToggleSelectAll() {
@@ -1952,7 +2822,8 @@ public final class SitePickerViewController: UIViewController,
                 isSelected: isSelected,
                 isPinned: isPinned,
                 isMultiSelectMode: isMultiSelectMode,
-                isBatchSelected: isBatchSelected
+                isBatchSelected: isBatchSelected,
+                healthResult: healthResultsBySiteKey[site.key]
             )
             cell.onTogglePin = { [weak self] in
                 self?.togglePin(for: site)

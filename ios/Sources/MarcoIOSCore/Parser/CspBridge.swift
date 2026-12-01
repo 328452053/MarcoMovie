@@ -54,7 +54,7 @@ public final class CspBridge: @unchecked Sendable {
     private static let desktopSafariUa =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.15"
 
-    private let session: URLSession
+    private let httpClient: ResilientHttpClient
     private let customFetcher: CspTextFetcher?
     private let customBytesFetcher: CspBytesFetcher?
     private let backendLock = NSLock()
@@ -65,16 +65,15 @@ public final class CspBridge: @unchecked Sendable {
     public init(
         session: URLSession? = nil,
         textFetcher: CspTextFetcher? = nil,
-        jarBytesFetcher: CspBytesFetcher? = nil
+        jarBytesFetcher: CspBytesFetcher? = nil,
+        httpClient: ResilientHttpClient? = nil
     ) {
-        if let session = session {
-            self.session = session
+        if let httpClient = httpClient {
+            self.httpClient = httpClient
+        } else if let session = session {
+            self.httpClient = ResilientHttpClient(session: session)
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 30
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.httpClient = .shared
         }
         self.customFetcher = textFetcher
         self.customBytesFetcher = jarBytesFetcher
@@ -221,11 +220,7 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     private static func normalizedBaseApi(_ site: CmsSite) -> String {
-        let lower = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.hasSuffix("guard") {
-            return String(lower.dropLast(5))
-        }
-        return lower
+        CmsSite.stripCspVariantSuffixes(site.api)
     }
 
     public static func isAppRjSite(_ site: CmsSite) -> Bool {
@@ -2444,8 +2439,11 @@ public final class CspBridge: @unchecked Sendable {
             if request.value(forHTTPHeaderField: "User-Agent") == nil {
                 request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
             }
-            let (data, response) = try await self.session.marcoData(for: request)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let (data, http, _) = try await self.httpClient.send(
+                request,
+                retryUaFallback: true
+            )
+            if !(200...299).contains(http.statusCode) {
                 throw MarcoError.networkFailure("HTTP \(http.statusCode)")
             }
             if data.count > JarDexAnalyzer.maxJarBytes {
@@ -2476,11 +2474,14 @@ public final class CspBridge: @unchecked Sendable {
         if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
         }
-        let (data, response) = try await session.marcoData(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        let (data, http, _) = try await httpClient.send(
+            request,
+            retryUaFallback: true
+        )
+        if !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("HTTP \(http.statusCode)")
         }
-        let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data), contentType: contentType)
     }
 

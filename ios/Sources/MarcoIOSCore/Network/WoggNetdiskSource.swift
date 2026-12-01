@@ -84,7 +84,10 @@ public final class WoggNetdiskSource: @unchecked Sendable {
     public static func supports(_ site: CmsSite) -> Bool {
         guard site.type == 3 else { return false }
         let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard supportedApiPattern.firstMatch(in: api, range: NSRange(api.startIndex..., in: api)) != nil else {
+        let candidates = CmsSite.cspVariantCandidates(api)
+        guard candidates.contains(where: { candidate in
+            supportedApiPattern.firstMatch(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)) != nil
+        }) else {
             return false
         }
         return !parseDomains(from: site.ext, siteKey: api).isEmpty

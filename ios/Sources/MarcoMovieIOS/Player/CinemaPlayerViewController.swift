@@ -3355,8 +3355,12 @@ public final class CinemaPlayerViewController: UIViewController,
             fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
         }
         let originalUrlObj = URL(string: currentOriginalStreamURL) ?? currentResolvedURL
+        let alreadyProxied = activeHeaderProxySessionId != nil
+            || activeRangeProxyResourceId != nil
+            || activeOfflineHlsLease != nil
         let allowProxyWash: Bool = {
-            guard let url = originalUrlObj,
+            guard !alreadyProxied,
+                  let url = originalUrlObj,
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https"
             else {

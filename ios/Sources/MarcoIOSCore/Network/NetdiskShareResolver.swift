@@ -46,7 +46,13 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         }
 
         let lowerUrl = trimmed.lowercased()
-        if lowerUrl.hasPrefix("mmquark://") || lowerUrl.hasPrefix("mmwogg://quark") || lowerUrl.hasPrefix("mmcloud://quark") || lowerUrl.contains("quark.cn/") {
+        if lowerUrl.hasPrefix("mmquark://")
+            || lowerUrl.hasPrefix("mmwogg://quark")
+            || lowerUrl.hasPrefix("mmcloud://quark")
+            || lowerUrl.contains("drive.quark.cn/")
+            || lowerUrl.contains("pan.quark.com/")
+            || lowerUrl.contains("quark.cn/")
+        {
             return "quark"
         }
         if lowerUrl.hasPrefix("mmwogg://uc") || lowerUrl.hasPrefix("mmcloud://uc") || lowerUrl.contains("drive.uc.cn/") || lowerUrl.contains("fast.uc.cn/") || lowerUrl.contains(".uc.cn/") {
@@ -90,8 +96,11 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         if lowerUrl.hasPrefix("mmtianyi://")
             || lowerUrl.hasPrefix("mmwogg://tianyi")
             || lowerUrl.hasPrefix("mmcloud://tianyi")
+            || lowerUrl.contains("h5.cloud.189.cn/")
+            || lowerUrl.contains("m.cloud.189.cn/")
             || lowerUrl.contains("cloud.189.cn/")
             || lowerUrl.contains(".189.cn/")
+            || lowerUrl.contains("189.cn/")
         {
             return "tianyi"
         }
@@ -168,6 +177,9 @@ public final class NetdiskShareResolver: @unchecked Sendable {
         }
         let sharePatterns = [
             "pan.quark.cn/s/",
+            "drive.quark.cn/s/",
+            "pan.quark.com/s/",
+            "quark.cn/s/",
             "drive.uc.cn/s/",
             "fast.uc.cn/s/",
             "pan.baidu.com/s/",
@@ -179,7 +191,10 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             "anxia.com/s/",
             "pan.xunlei.com/s/",
             "guangyapan.com/",
+            "h5.cloud.189.cn/",
+            "m.cloud.189.cn/",
             "cloud.189.cn/",
+            "189.cn/",
             "caiyun.139.com/",
             "yun.139.com/",
             "123pan.com/s/",

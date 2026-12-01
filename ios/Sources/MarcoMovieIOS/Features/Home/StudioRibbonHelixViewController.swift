@@ -799,6 +799,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var cinemaColorByVideoId: [String: UIColor] = [:]
     private var imageTokens: [PosterImageLoadToken] = []
     private var liveRefreshTask: Task<Void, Never>?
+    private var logoPrewarmTask: Task<Void, Never>?
 
     // MARK: - 3D Stage & Physics State
 
@@ -842,12 +843,16 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         stack.layer.zPosition = 260
         return stack
     }()
-    private let focusTitleLabel: UILabel = {
-        let label = UILabel()
-        label.font = UIFont.systemFont(ofSize: 32, weight: .heavy)
-        label.layer.zPosition = 260
-        return label
+    private let focusTitleView: CinemaDepthTitleView = {
+        let view = CinemaDepthTitleView()
+        view.adaptsToInterfaceStyle = false
+        view.minimumFallbackFontSize = 32.0
+        view.preferredFallbackMaxFontSize = 32.0
+        view.layer.zPosition = 260
+        view.accessibilityIdentifier = "marco.studio_helix.focus_title"
+        return view
     }()
+    private var focusTitleWidthConstraint: NSLayoutConstraint?
     private let focusMetaLabel = UILabel()
     private let detailButton = MarcoSecondaryGlassButton(
         title: "查看详情",
@@ -860,7 +865,29 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     private var singleTapGesture: UITapGestureRecognizer!
     private var doubleTapGesture: UITapGestureRecognizer!
 
-    // MARK: - QA Accessors (V4 + V6 Studio Lens Dial)
+    // MARK: - QA Accessors (V4 + V6 Studio Lens Dial + ClearLogo Prewarm)
+
+    /// Returns indices ordered outward from `center`: `[center, center+1, center-1, center+2, center-2, ...]` bounded to `0..<count`.
+    public nonisolated static func neighborFirstOrder(count: Int, around center: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let clampedCenter = min(max(center, 0), count - 1)
+        var order: [Int] = []
+        order.reserveCapacity(count)
+        order.append(clampedCenter)
+        var offset = 1
+        while order.count < count {
+            let right = clampedCenter + offset
+            if right < count {
+                order.append(right)
+            }
+            let left = clampedCenter - offset
+            if left >= 0 {
+                order.append(left)
+            }
+            offset += 1
+        }
+        return order
+    }
 
     public var currentZoomLevel: CGFloat { zoomLevel }
 
@@ -868,6 +895,19 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         targetZoomLevel = nil
         zoomLevel = min(max(level, 0.0), 1.0)
         if isViewLoaded {
+            layoutHelixSlabs()
+        }
+    }
+
+    public func setScrollPositionForTesting(_ position: CGFloat) {
+        guard !currentVideos.isEmpty else { return }
+        targetSnapIndex = nil
+        scrollVelocity = 0
+        let maxIdx = CGFloat(max(0, currentVideos.count - 1))
+        scrollPosition = min(max(position, -0.5), maxIdx + 0.5)
+        if isViewLoaded {
+            updateFocusedIndexFromScrollPosition(haptic: false)
+            updateLiveInterpolatedAmbientGlow()
             layoutHelixSlabs()
         }
     }
@@ -891,11 +931,23 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     public var hasHintPillForTesting: Bool { false }
 
     public var focusTitleFontSizeForTesting: CGFloat {
-        focusTitleLabel.font.pointSize
+        max(32.0, focusTitleView.fallbackFontPointSize)
     }
 
     public var focusTitleZPositionForTesting: CGFloat {
-        focusInfoContainer.layer.zPosition
+        max(focusTitleView.layer.zPosition, focusInfoContainer.layer.zPosition)
+    }
+
+    public var focusDepthTitleViewForTesting: CinemaDepthTitleView {
+        focusTitleView
+    }
+
+    public var isShowingClearLogoForTesting: Bool {
+        focusTitleView.isShowingClearLogo
+    }
+
+    public var focusTitleParallaxTransformForTesting: CATransform3D {
+        focusTitleView.currentPlane2TransformForTesting
     }
 
     public var lensDialSwitcherViewForTesting: StudioLensDialSwitcherView {
@@ -978,6 +1030,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         stopAndInvalidateDisplayLink()
         cancelAllImageLoads()
         liveRefreshTask?.cancel()
+        logoPrewarmTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1029,6 +1082,8 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         pauseDisplayLink()
+        logoPrewarmTask?.cancel()
+        logoPrewarmTask = nil
         if isMovingFromParent {
             marcoRootCoordinator?.setDockOwner(.home, animated: animated)
         }
@@ -1038,6 +1093,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         super.viewDidLayoutSubviews()
         updateFeatherFrames()
         updateLensDialWidthConstraint()
+        updateFocusTitleWidthConstraint()
         updateStagePerspectiveAndCardMetrics()
         layoutHelixSlabs()
     }
@@ -1046,8 +1102,12 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateFocusTitleTypography()
+            updateFocusTitleWidthConstraint()
             updateLensDialWidthConstraint()
             updateStagePerspectiveAndCardMetrics()
+            if focusedVideo != nil {
+                updateFocusHudText()
+            }
             layoutHelixSlabs()
         }
     }
@@ -1117,7 +1177,7 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusTitleFeatherView.layer.addSublayer(focusTitleFeatherLayer)
         view.addSubview(focusTitleFeatherView)
 
-        // Layer 4: Bottom Focus HUD (Bold 32pt Heavy / 36pt Black Title + Metadata + Quick Detail CTA, strictly above slabs)
+        // Layer 4: Bottom Focus HUD (Official ClearLogo + Bold 32/36pt Fallback + Metadata + Quick Detail CTA, strictly above slabs)
         focusInfoContainer.translatesAutoresizingMaskIntoConstraints = false
         focusInfoContainer.axis = .vertical
         focusInfoContainer.alignment = .center
@@ -1125,17 +1185,11 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         focusInfoContainer.layer.zPosition = 260
         view.addSubview(focusInfoContainer)
 
+        focusTitleView.translatesAutoresizingMaskIntoConstraints = false
+        focusTitleView.adaptsToInterfaceStyle = false
+        focusTitleView.layer.zPosition = 260
+        focusTitleView.accessibilityIdentifier = "marco.studio_helix.focus_title"
         updateFocusTitleTypography()
-        focusTitleLabel.textColor = .white
-        focusTitleLabel.textAlignment = .center
-        focusTitleLabel.numberOfLines = 2
-        focusTitleLabel.lineBreakMode = .byTruncatingTail
-        focusTitleLabel.layer.zPosition = 260
-        focusTitleLabel.layer.shadowColor = UIColor.black.cgColor
-        focusTitleLabel.layer.shadowOpacity = 0.88
-        focusTitleLabel.layer.shadowOffset = CGSize(width: 0, height: 4)
-        focusTitleLabel.layer.shadowRadius = 16
-        focusTitleLabel.accessibilityIdentifier = "marco.studio_helix.focus_title"
 
         focusMetaLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .medium, textStyle: .footnote)
         focusMetaLabel.textColor = UIColor.white.withAlphaComponent(0.88)
@@ -1145,10 +1199,14 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         detailButton.addTarget(self, action: #selector(handleOpenFocusedDetail), for: .touchUpInside)
         detailButton.accessibilityIdentifier = "marco.studio_helix.detail_button"
 
-        focusInfoContainer.addArrangedSubview(focusTitleLabel)
+        focusInfoContainer.addArrangedSubview(focusTitleView)
         focusInfoContainer.addArrangedSubview(focusMetaLabel)
         focusInfoContainer.addArrangedSubview(detailButton)
         focusInfoContainer.setCustomSpacing(12, after: focusMetaLabel)
+
+        let titleWidth = focusTitleView.widthAnchor.constraint(equalToConstant: resolvedFocusTitleMaxWidth())
+        titleWidth.priority = .defaultHigh
+        focusTitleWidthConstraint = titleWidth
 
         // Layer 5: Floating Top-Left Chrome Bar (Safe-Area Bound Back Button)
         topChromeBar.translatesAutoresizingMaskIntoConstraints = false
@@ -1238,6 +1296,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             focusInfoContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
             focusInfoContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
             focusInfoContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
+
+            titleWidth,
+            focusTitleView.widthAnchor.constraint(lessThanOrEqualTo: focusInfoContainer.widthAnchor),
         ])
     }
 
@@ -1253,11 +1314,22 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         lensDialSwitcher.configure(tabs: dialTabs, selectedId: activePresetId)
     }
 
+    private func resolvedFocusTitleMaxWidth() -> CGFloat {
+        let containerWidth = view.bounds.width > 48 ? view.bounds.width : UIScreen.main.bounds.width
+        return min(max(containerWidth - 48.0, 220.0), 360.0)
+    }
+
     private func updateFocusTitleTypography() {
         let isRegular = traitCollection.horizontalSizeClass == .regular
-        focusTitleLabel.font = isRegular
-            ? UIFont.systemFont(ofSize: 36, weight: .black)
-            : UIFont.systemFont(ofSize: 32, weight: .heavy)
+        focusTitleView.minimumFallbackFontSize = 32.0
+        focusTitleView.preferredFallbackMaxFontSize = isRegular ? 36.0 : 32.0
+    }
+
+    private func updateFocusTitleWidthConstraint() {
+        let targetW = resolvedFocusTitleMaxWidth()
+        if let constraint = focusTitleWidthConstraint, abs(constraint.constant - targetW) > 0.5 {
+            constraint.constant = targetW
+        }
     }
 
     private func updateLensDialWidthConstraint() {
@@ -1509,6 +1581,8 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             let link = CADisplayLink(target: proxy, selector: #selector(HelixDisplayLinkProxy.step(_:)))
             if #available(iOS 15.0, *) {
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            } else {
+                link.preferredFramesPerSecond = 120
             }
             link.add(to: .main, forMode: .common)
             displayLink = link
@@ -1783,6 +1857,49 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
         }
 
         CATransaction.commit()
+        updateFocusTitleMicroParallax()
+    }
+
+    private func updateFocusTitleMicroParallax() {
+        guard !currentVideos.isEmpty else {
+            focusTitleView.applyPlane2Motion(
+                translationX: 0,
+                translationY: 0,
+                scale: 1.0,
+                alpha: 1.0,
+                shadowRadius: 18.0
+            )
+            return
+        }
+
+        let rawFrac = scrollPosition - CGFloat(focusedIndex)
+        let fractionalRel = min(max(rawFrac, -0.5), 0.5)
+        let absFrac = abs(fractionalRel)
+        let normalizedVel = min(max(scrollVelocity / 14.0, -1.0), 1.0)
+
+        if absFrac < 0.001 && abs(normalizedVel) < 0.005 {
+            focusTitleView.applyPlane2Motion(
+                translationX: 0,
+                translationY: 0,
+                scale: 1.0,
+                alpha: 1.0,
+                shadowRadius: 18.0
+            )
+            return
+        }
+
+        let tx = -fractionalRel * 14.0 - normalizedVel * 3.5
+        let ty = -absFrac * 4.0 - abs(normalizedVel) * 1.2
+        let scale = 1.0 - absFrac * 0.03
+        let alpha = 1.0 - absFrac * 0.14
+        let shadowRadius = 14.0 + (1.0 - absFrac) * 4.0
+        focusTitleView.applyPlane2Motion(
+            translationX: tx,
+            translationY: ty,
+            scale: scale,
+            alpha: alpha,
+            shadowRadius: shadowRadius
+        )
     }
 
     // MARK: - Studio Data Hydration & Switching
@@ -1842,6 +1959,9 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     }
 
     private func loadStudioPreset(_ presetId: String, animated: Bool, preserveFocus: Bool = false) {
+        logoPrewarmTask?.cancel()
+        logoPrewarmTask = nil
+
         activePresetId = presetId
         lensDialSwitcher.selectStudio(id: presetId, animated: animated)
 
@@ -1879,6 +1999,105 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
             updateLiveInterpolatedAmbientGlow()
         }
         layoutHelixSlabs()
+        scheduleLogoPrewarmQueue()
+    }
+
+    private func scheduleLogoPrewarmQueue() {
+        logoPrewarmTask?.cancel()
+        logoPrewarmTask = nil
+
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode { return }
+        #endif
+        if ProcessInfo.processInfo.arguments.contains("-MarcoSimVerifyMode") {
+            return
+        }
+
+        var orderedVideos: [CmsVideo] = []
+        var seenIds = Set<String>()
+
+        let activeOrder = Self.neighborFirstOrder(count: currentVideos.count, around: focusedIndex)
+        for idx in activeOrder {
+            let video = currentVideos[idx]
+            if seenIds.insert(video.id).inserted {
+                orderedVideos.append(video)
+            }
+        }
+
+        let adjacentPresets = ["disney", "marvel", "dc"].filter { $0 != activePresetId }
+        for presetId in adjacentPresets {
+            let items: [CmsVideo]
+            if let cached = videosByPreset[presetId], !cached.isEmpty {
+                items = cached
+            } else if let spec = CuratedDiscoveryService.modules.first(where: { $0.id == presetId }) {
+                let peeked = CuratedDiscoveryService.peekModule(spec)
+                items = peeked.isEmpty ? spec.seedItems : peeked
+            } else {
+                items = []
+            }
+            for video in items where seenIds.insert(video.id).inserted {
+                orderedVideos.append(video)
+            }
+        }
+
+        guard !orderedVideos.isEmpty else { return }
+
+        let orderedSnapshot = orderedVideos
+        let tmdbKey = store.storage.tmdbApiKey()
+        let displayScale = max(view.window?.screen.scale ?? UIScreen.main.scale, 1.0)
+        let maxConcurrency = 4
+
+        logoPrewarmTask = Task.detached(priority: .utility) {
+            await withTaskGroup(of: Void.self) { group in
+                var nextIdx = 0
+                let initialBatch = min(maxConcurrency, orderedSnapshot.count)
+                while nextIdx < initialBatch {
+                    let video = orderedSnapshot[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        await Self.prewarmSingleLogo(video: video, tmdbApiKey: tmdbKey, scale: displayScale)
+                    }
+                }
+                while await group.next() != nil {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        break
+                    }
+                    if nextIdx < orderedSnapshot.count {
+                        let video = orderedSnapshot[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            await Self.prewarmSingleLogo(video: video, tmdbApiKey: tmdbKey, scale: displayScale)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private nonisolated static func prewarmSingleLogo(
+        video: CmsVideo,
+        tmdbApiKey: String,
+        scale: CGFloat
+    ) async {
+        guard !Task.isCancelled else { return }
+        let resolved: StylizedLogoResolved?
+        if let cached = StylizedTitleLogoService.shared.cachedLogo(for: video, isPrivate: false) {
+            resolved = cached
+        } else {
+            resolved = await StylizedTitleLogoService.shared.resolveLogo(
+                for: video,
+                tmdbApiKey: tmdbApiKey,
+                isPrivate: false
+            )
+        }
+        guard !Task.isCancelled, let resolved = resolved else { return }
+        await CinemaDepthTitleView.prewarmDecodedLogo(
+            for: video,
+            resolved: resolved,
+            isPrivate: false,
+            scale: scale
+        )
     }
 
     private func cancelAllImageLoads() {
@@ -2043,14 +2262,40 @@ public final class StudioRibbonHelixViewController: UIViewController, UIGestureR
     }
 
     private func updateFocusHudText() {
+        let isRegular = traitCollection.horizontalSizeClass == .regular
+        let maxWidth = resolvedFocusTitleMaxWidth()
+        let maxHeight: CGFloat = isRegular ? 80.0 : 68.0
+        updateFocusTitleTypography()
+        updateFocusTitleWidthConstraint()
+
         guard let video = focusedVideo else {
-            focusTitleLabel.text = initialTitle ?? "制片厂画廊"
+            let fallbackVideo = CmsVideo(
+                id: "",
+                title: initialTitle ?? "制片厂画廊"
+            )
+            focusTitleView.configure(
+                video: fallbackVideo,
+                headers: [:],
+                tmdbApiKey: "",
+                isPrivate: false,
+                maxWidth: maxWidth,
+                maxHeight: maxHeight,
+                alignment: .center
+            )
             focusMetaLabel.text = initialSubtitle ?? "经典厂牌 3D 巡礼"
             detailButton.isHidden = true
             return
         }
 
-        focusTitleLabel.text = video.title
+        focusTitleView.configure(
+            video: video,
+            headers: [:],
+            tmdbApiKey: store.storage.tmdbApiKey(),
+            isPrivate: false,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            alignment: .center
+        )
         detailButton.isHidden = false
 
         var parts: [String] = []

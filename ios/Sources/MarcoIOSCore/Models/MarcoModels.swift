@@ -912,10 +912,74 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
             && !cleanApiPath.hasSuffix(".py")
     }
 
+    /// Canonical `csp_*` base APIs whose trailing token (`v2`/`v3`/`2`/`lite`) is part of
+    /// the core protocol identifier and must NOT be stripped further.
+    private static let protectedCspBaseApis: Set<String> = [
+        "csp_appv2",
+        "csp_appv3",
+        "csp_appysv2",
+        "csp_xbiubiu2",
+        "csp_biubiu2",
+        "csp_liteapple",
+        "csp_appget2",
+        "csp_appgetv2",
+    ]
+
+    private static let cspVariantSuffixes: [String] = [
+        "guard", "ultra", "plus", "lite", "uhd", "pro", "max", "new", "vip", "4k", "v2", "v3", "hd",
+    ]
+
+    /// Iteratively strips common TVBox community variant suffixes (`Guard`, `4K`, `Pro`, `Max`,
+    /// `Plus`, `V2`, `V3`, `New`, `VIP`, `HD`, `UHD`, `Ultra`, `Lite`, with optional `_`/`-`
+    /// separators) from `csp_*` APIs while preserving canonical base identifiers such as
+    /// `csp_appv2`, `csp_appysv2`, `csp_xbiubiu2`, and `csp_liteapple`.
+    public static func stripCspVariantSuffixes(_ rawApi: String) -> String {
+        cspVariantCandidates(rawApi).last
+            ?? rawApi.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Returns ordered `csp_*` lookup candidates starting with the exact lowercased API,
+    /// followed by each progressively stripped variant down to `stripCspVariantSuffixes`.
+    public static func cspVariantCandidates(_ rawApi: String) -> [String] {
+        let exact = rawApi.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !exact.isEmpty else { return [] }
+        guard exact.hasPrefix("csp_") else { return [exact] }
+
+        var candidates: [String] = [exact]
+        var seen: Set<String> = [exact]
+        var current = exact
+
+        for _ in 0..<8 {
+            if protectedCspBaseApis.contains(current) {
+                break
+            }
+            var strippedNext: String?
+            for suffix in cspVariantSuffixes {
+                if current.hasSuffix(suffix) {
+                    var candidate = String(current.dropLast(suffix.count))
+                    while candidate.hasSuffix("_") || candidate.hasSuffix("-") {
+                        candidate.removeLast()
+                    }
+                    if candidate.count > 4 {
+                        strippedNext = candidate
+                        break
+                    }
+                }
+            }
+            guard let next = strippedNext, next != current else { break }
+            current = next
+            if seen.insert(next).inserted {
+                candidates.append(next)
+            }
+        }
+        return candidates
+    }
+
     public var isDrpySource: Bool {
         let lower = api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return api == "csp_LocalRule.js"
             || lower == "csp_drpy"
+            || Self.stripCspVariantSuffixes(lower) == "csp_drpy"
             || (type == 3 && isHttpApi && (cleanApiPath.hasSuffix("drpy2.min.js") || cleanApiPath.hasSuffix("drpy2.js")))
     }
 
@@ -959,7 +1023,12 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
 
     public var guardAdapterKey: String? {
         guard type == 3 else { return nil }
-        return Self.guardAdapterMap[api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        for candidate in Self.cspVariantCandidates(api) {
+            if let mapped = Self.guardAdapterMap[candidate] {
+                return mapped
+            }
+        }
+        return nil
     }
 
     public var isGuardPortedSource: Bool {
@@ -1412,6 +1481,9 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
         }
         let sharePatterns = [
             "pan.quark.cn/s/",
+            "drive.quark.cn/s/",
+            "pan.quark.com/s/",
+            "quark.cn/s/",
             "drive.uc.cn/s/",
             "fast.uc.cn/s/",
             "pan.baidu.com/s/",
@@ -1424,6 +1496,7 @@ public struct CmsEpisode: Codable, Hashable, Identifiable, Sendable {
             "pan.xunlei.com/s/",
             "guangyapan.com/",
             "cloud.189.cn/",
+            "189.cn/",
             "caiyun.139.com/",
             "yun.139.com/",
             "123pan.com/s/",
@@ -1508,7 +1581,7 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
         let lowerName = name.lowercased()
         let firstUrl = episodes.first?.url.lowercased() ?? ""
         if firstUrl.hasPrefix("mmquark://") || firstUrl.hasPrefix("mmwogg://quark") || firstUrl.hasPrefix("mmcloud://quark")
-            || firstUrl.contains("quark.cn")
+            || firstUrl.contains("quark.cn") || firstUrl.contains("pan.quark.com")
             || lowerName.contains("夸父") || lowerName.contains("夸克") || lowerName.contains("quark")
         {
             return "quark"
@@ -1550,7 +1623,7 @@ public struct CmsLine: Codable, Hashable, Identifiable, Sendable {
             return "guangya"
         }
         if firstUrl.hasPrefix("mmtianyi://") || firstUrl.hasPrefix("mmwogg://tianyi") || firstUrl.hasPrefix("mmcloud://tianyi")
-            || firstUrl.contains("cloud.189.cn")
+            || firstUrl.contains("cloud.189.cn") || firstUrl.contains("189.cn/")
             || lowerName.contains("天翼") || lowerName.contains("tianyi") || lowerName.contains("189云") || lowerName.contains("189网盘")
         {
             return "tianyi"

@@ -56,7 +56,7 @@ public final class NetdiskSearchSource: @unchecked Sendable {
         options: [.caseInsensitive]
     )
 
-    private let session: URLSession
+    private let httpClient: ResilientHttpClient
     private let customRequestFetcher: RequestFetcher?
     private let customJarBytesFetcher: CspBytesFetcher?
     private let cacheLock = NSLock()
@@ -65,16 +65,15 @@ public final class NetdiskSearchSource: @unchecked Sendable {
     public init(
         session: URLSession? = nil,
         requestFetcher: RequestFetcher? = nil,
-        jarBytesFetcher: CspBytesFetcher? = nil
+        jarBytesFetcher: CspBytesFetcher? = nil,
+        httpClient: ResilientHttpClient? = nil
     ) {
-        if let session = session {
-            self.session = session
+        if let httpClient = httpClient {
+            self.httpClient = httpClient
+        } else if let session = session {
+            self.httpClient = ResilientHttpClient(session: session)
         } else {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.timeoutIntervalForRequest = 15
-            cfg.timeoutIntervalForResource = 25
-            cfg.httpShouldSetCookies = false
-            self.session = URLSession(configuration: cfg)
+            self.httpClient = .shared
         }
         self.customRequestFetcher = requestFetcher
         self.customJarBytesFetcher = jarBytesFetcher
@@ -83,10 +82,12 @@ public final class NetdiskSearchSource: @unchecked Sendable {
     // MARK: - Static Classifier (Cross-Worker Contract)
 
     public static func supports(_ site: CmsSite) -> Bool {
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !api.isEmpty else { return false }
-        let range = NSRange(api.startIndex..., in: api)
-        return supportedApiRegex.firstMatch(in: api, range: range) != nil
+        let candidates = CmsSite.cspVariantCandidates(site.api)
+        guard !candidates.isEmpty else { return false }
+        return candidates.contains { candidate in
+            let range = NSRange(candidate.startIndex..., in: candidate)
+            return supportedApiRegex.firstMatch(in: candidate, range: range) != nil
+        }
     }
 
     // MARK: - Endpoint Resolution (`site.ext` + `JarDexAnalyzer`)
@@ -695,11 +696,14 @@ public final class NetdiskSearchSource: @unchecked Sendable {
         if request.value(forHTTPHeaderField: "User-Agent") == nil {
             request.setValue(Self.mobileSafariUa, forHTTPHeaderField: "User-Agent")
         }
-        let (data, response) = try await session.marcoData(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        let (data, http, _) = try await httpClient.send(
+            request,
+            retryUaFallback: true
+        )
+        if !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("HTTP \(http.statusCode)")
         }
-        let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(ConfigDecoder.gunzipIfNeeded(data), contentType: contentType)
     }
 
@@ -718,8 +722,11 @@ public final class NetdiskSearchSource: @unchecked Sendable {
             var request = URLRequest(url: parsed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
             request.httpMethod = "GET"
             for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-            let (data, response) = try await self.session.marcoData(for: request)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let (data, http, _) = try await self.httpClient.send(
+                request,
+                retryUaFallback: true
+            )
+            if !(200...299).contains(http.statusCode) {
                 throw MarcoError.networkFailure("HTTP \(http.statusCode)")
             }
             return data

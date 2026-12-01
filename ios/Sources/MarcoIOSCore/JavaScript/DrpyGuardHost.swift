@@ -474,10 +474,16 @@ public final class DrpySourceHost: @unchecked Sendable {
             storageFileUrl: stateUrl,
             isPrivate: site.isEffectivelyPrivate
         )
+        var mergedHeaders = site.headers
+        let siteUa = site.ua.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !siteUa.isEmpty, !mergedHeaders.keys.contains(where: { $0.lowercased() == "user-agent" }) {
+            mergedHeaders["User-Agent"] = siteUa
+        }
         self.bridge.configureSourceContext(
             origin: origin,
-            headers: site.headers,
-            localModules: localModules
+            headers: mergedHeaders,
+            localModules: localModules,
+            userAgent: site.ua
         )
         try loadDrpyRuntime()
     }

@@ -3185,16 +3185,28 @@ public final class VideoDetailViewController: UIViewController,
             includeText: false
         )
 
-        if let cached = PosterImageLoader.shared.cachedImage(
+        var hasHeroUhdCached = false
+        if let cachedUhd = PosterImageLoader.shared.cachedImage(
             urlString: primaryUrl,
             headers: siteHeaders,
             isPrivate: isPrivate,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 2160
+            maxPixelDimension: 2400
         ) {
-            applyHeroPosterImage(cached, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
+            hasHeroUhdCached = true
+            applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
+        } else if let cachedPreview = PosterImageLoader.shared.cachedImage(
+            urlString: primaryUrl,
+            headers: siteHeaders,
+            isPrivate: isPrivate,
+            title: displayVideo.title,
+            year: displayVideo.year,
+            preferHighRes: false,
+            maxPixelDimension: 1280
+        ) {
+            applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
         } else {
             heroPosterImageView.image = placeholder
             if currentPosterImage == nil {
@@ -3213,11 +3225,22 @@ public final class VideoDetailViewController: UIViewController,
 
         // 3. Async clean textless key-art resolution with 0.20s cross-dissolve swap
         if !isPrivate && !lookupTitle.isEmpty {
+            let explicitBackdropCandidates = [
+                activeSeriesOverride?.backdropUrl ?? "",
+                displayVideo.backdropUrl,
+            ]
+            let genuineBackdropUrl: String? = explicitBackdropCandidates
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && $0 != posterUrl }
+
             let token = PosterImageLoader.shared.loadTextlessKeyArt(
                 title: lookupTitle,
                 year: lookupYear,
                 preferPortrait: preferPortrait,
-                tmdbApiKey: tmdbApiKey
+                tmdbApiKey: tmdbApiKey,
+                maxPixelDimension: 2400,
+                videoId: displayVideo.id,
+                videoBackdropUrl: genuineBackdropUrl
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -3241,7 +3264,7 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         // 4. Fallback regular poster fetch — strictly guarded so it NEVER overwrites clean textless key-art
-        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt else { return }
+        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt, !hasHeroUhdCached else { return }
         posterToken = PosterImageLoader.shared.loadImage(
             urlString: primaryUrl,
             headers: siteHeaders,
@@ -3249,7 +3272,7 @@ public final class VideoDetailViewController: UIViewController,
             title: displayVideo.title,
             year: displayVideo.year,
             preferHighRes: true,
-            maxPixelDimension: 2160,
+            maxPixelDimension: 2400,
             priority: .heroImmediate,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,

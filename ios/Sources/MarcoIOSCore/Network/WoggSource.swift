@@ -722,8 +722,10 @@ public final class WoggSource: @unchecked Sendable {
 
     public static func supports(_ site: CmsSite) -> Bool {
         guard site.type == 3 else { return false }
-        let api = site.api.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard supportedApiRegex.firstMatch(in: api, range: NSRange(api.startIndex..., in: api)) != nil else {
+        let candidates = CmsSite.cspVariantCandidates(site.api)
+        guard candidates.contains(where: { candidate in
+            supportedApiRegex.firstMatch(in: candidate, range: NSRange(candidate.startIndex..., in: candidate)) != nil
+        }) else {
             return false
         }
         if !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

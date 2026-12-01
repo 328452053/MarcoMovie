@@ -304,10 +304,14 @@ public final class AliShareClient: @unchecked Sendable {
         // Step 2: Obtain share_token
         let shareToken = try await fetchShareToken(shareId: parsed.shareId, passcode: effectivePasscode)
 
-        // If fid was not provided (raw share URL), list and pick the largest video
+        // If fid was not provided (raw share URL), list and pick episode hint or first valid video
         if targetFid.isEmpty {
             let listing = try await listShare(shareUrl: parsed.normalizedShareUrl)
-            guard let picked = listing.files.max(by: { $0.size < $1.size }) ?? listing.files.first else {
+            guard let picked = CloudShareClient.selectPlaybackFile(
+                from: listing,
+                preferredFid: "",
+                rawUrl: shareUrl
+            ) else {
                 throw MarcoError.networkFailure("阿里云盘分享中未找到可播放视频文件")
             }
             targetFid = picked.fid

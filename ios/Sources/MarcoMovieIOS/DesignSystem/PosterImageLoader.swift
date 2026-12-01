@@ -271,7 +271,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let backfillFailureTtlSeconds: TimeInterval = 10 * 60
     private static let uhdUpgradeFailureTtlSeconds: TimeInterval = 10 * 60
     private static let textlessKeyArtMissTtlSeconds: TimeInterval = 10 * 60
-    private static let minUhdPixelWidth: Int = 720
+    private static let minUhdPixelWidth: Int = 960
 
     private static let desktopChromeUA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -317,6 +317,31 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let biliAtResizeRegex: NSRegularExpression = {
         try! NSRegularExpression(
             pattern: #"@(?:\d+[wh]|[^/?#]+\.(?:webp|jpg|jpeg|png|avif)|[^/?#]*[wh]_[^/?#]*).*$"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let tencentCoverSizeRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"/(?:220|260|350|498)$"#, options: [])
+    }()
+
+    private static let iqiyiThumbSuffixRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"_\d{3,4}_\d{3,4}(?=\.(?:jpg|jpeg|webp|png)$)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let mangoDoubleExtSuffixRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"(\.(?:jpg|jpeg|webp|png))_\d+x\d+\.(?:jpg|jpeg|webp|png)$"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let mangoSingleExtSuffixRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"_\d+x\d+(\.(?:jpg|jpeg|webp|png))$"#,
             options: [.caseInsensitive]
         )
     }()
@@ -928,8 +953,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Touch-down preheat helper triggered on `didHighlightItemAt` or focused spatial card changes.
-    /// Immediately schedules a Lane 0 (`.heroImmediate`) 1440px high-res poster load, and for non-private
-    /// items warms both official transparent ClearLogo (with off-main pre-decode) and textless key-art
+    /// Immediately schedules a Lane 0 (`.heroImmediate`) 2400px `.heroUhd` poster load, and for non-private
+    /// items warms both official transparent ClearLogo (with off-main pre-decode) and 2400px textless key-art
     /// so entering Stage 1 Detail renders instantaneously with zero placeholder lag.
     public func preheatHighlightCard(
         video: CmsVideo,
@@ -951,7 +976,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                title: cleanTitle.isEmpty ? nil : cleanTitle,
                year: optionalYear,
                preferHighRes: true,
-               maxPixelDimension: 1440
+               maxPixelDimension: 2400
            ) == nil
         {
             _ = loadImage(
@@ -961,7 +986,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 title: cleanTitle.isEmpty ? nil : cleanTitle,
                 year: optionalYear,
                 preferHighRes: true,
-                maxPixelDimension: 1440,
+                maxPixelDimension: 2400,
                 priority: .heroImmediate
             ) { _ in }
         }
@@ -969,8 +994,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard !isPrivate, !cleanTitle.isEmpty else { return }
 
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let backdropCandidate = CuratedDiscoveryService.backdropFor(video)
+        let rawBackdrop = CuratedDiscoveryService.backdropFor(video)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let backdropCandidate: String? = (!preferPortrait && !rawBackdrop.isEmpty && rawBackdrop != posterUrl)
+            ? rawBackdrop
+            : nil
 
         prefetchTextlessKeyArtAndLogo(
             title: cleanTitle,
@@ -978,7 +1006,9 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: preferPortrait,
             tmdbApiKey: trimmedTmdbKey,
             videoId: video.id,
-            videoBackdropUrl: backdropCandidate.isEmpty ? nil : backdropCandidate
+            videoBackdropUrl: backdropCandidate,
+            videoArea: video.area,
+            videoTag: video.tag
         )
 
         let displayScale = currentDisplayScale()
@@ -1156,7 +1186,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Loads clean textless key-art using parallel dual-channel racing (Domestic Zero-VPN Douban mobile
-    /// Rexxar stills vs TMDB Mirror + 1.8s Circuit-Breaker `iso_639_1 == null` w1280 key-art).
+    /// Rexxar orientation-gated pool vs TMDB Mirror `iso_639_1 == null` w1280 key-art).
     /// Returns `nil` immediately and calls `completion(cached)` synchronously when already in RAM cache.
     @discardableResult
     public func loadTextlessKeyArt(
@@ -1164,7 +1194,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferPortrait: Bool,
         tmdbApiKey: String,
-        maxPixelDimension: CGFloat = 1280,
+        maxPixelDimension: CGFloat = 2400,
         videoId: String? = nil,
         videoBackdropUrl: String? = nil,
         completion: @escaping @MainActor (UIImage?) -> Void
@@ -1201,7 +1231,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         taskToCancel?.cancel()
     }
 
-    /// Background `.utility` warm-up of both shared textless key-art AND official transparent title clearlogo
+    /// Background `.utility` warm-up of both 2400px shared textless key-art AND official transparent title clearlogo
     /// ahead of Hero paging or detail transition.
     public func prefetchTextlessKeyArtAndLogo(
         title: String,
@@ -1209,7 +1239,9 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         tmdbApiKey: String,
         videoId: String? = nil,
-        videoBackdropUrl: String? = nil
+        videoBackdropUrl: String? = nil,
+        videoArea: String = "",
+        videoTag: String = ""
     ) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return }
@@ -1229,6 +1261,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             id: videoId?.isEmpty == false ? videoId! : "prefetch_\(normKey.isEmpty ? "item" : normKey)",
             title: cleanTitle,
             year: cleanYear,
+            area: videoArea,
+            tag: videoTag,
             backdropUrl: videoBackdropUrl ?? ""
         )
         let needsLogo = StylizedTitleLogoService.shared.cachedLogo(
@@ -1250,7 +1284,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     year: optionalYear,
                     preferPortrait: preferPortrait,
                     tmdbApiKey: trimmedKey,
-                    maxPixelDimension: 1280,
+                    maxPixelDimension: 2400,
                     videoId: videoId,
                     videoBackdropUrl: videoBackdropUrl,
                     priority: .utility
@@ -1800,6 +1834,13 @@ public final class PosterImageLoader: @unchecked Sendable {
                 if primaryPath != primaryJpgPath {
                     addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: primaryPath), desktopDouban)
                 }
+                if let orig = originalUrl,
+                   orig != primaryUrl,
+                   !primaryJpgPath.contains("_ratio_poster"),
+                   !orig.path.contains("_ratio_poster")
+                {
+                    addAttempt(rewriteURL(orig, scheme: "https", host: primaryNode), desktopDouban)
+                }
             }
 
             return attempts
@@ -1883,6 +1924,9 @@ public final class PosterImageLoader: @unchecked Sendable {
                 "Accept": modernAccept,
             ])
             addAttempt(rewriteURL(primaryUrl, scheme: "https"), qqHeaders)
+            if let orig = originalUrl, orig != primaryUrl {
+                addAttempt(rewriteURL(orig, scheme: "https"), qqHeaders)
+            }
             return attempts
         }
 
@@ -1943,6 +1987,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             addAttempt(orig, mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": mobileSafariUA,
                 "Referer": originReferer,
+                "Accept": genericAccept,
+            ]))
+            addAttempt(orig, mergeHeaders(base: preservedAuth, override: [
+                "User-Agent": tvBoxUA,
                 "Accept": genericAccept,
             ]))
         }
@@ -2551,13 +2599,13 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: preferPortrait
         )
 
-        // 1. Indexed disk cache hit (already downloaded clean key-art bytes)
+        // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against strict orientation/UHD gate)
         let diskKey = Self.textlessDiskCacheKey(cacheKey)
         if let diskImage = await readDiskImage(
             cacheKey: diskKey,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
-        ) {
+        ), Self.isAcceptableKeyArtDimensions(diskImage, preferPortrait: preferPortrait) {
             return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
         }
         if let yKey = yearlessKey, yKey != cacheKey {
@@ -2566,7 +2614,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 cacheKey: yearlessDiskKey,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale
-            ) {
+            ), Self.isAcceptableKeyArtDimensions(diskImage, preferPortrait: preferPortrait) {
                 return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
             }
         }
@@ -2577,6 +2625,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let knownUrl = readCachedTextlessUrlSync(cacheKey: cacheKey, yearlessKey: yearlessKey) {
             if let redownloaded = await downloadKnownTextlessUrl(
                 knownUrl,
+                preferPortrait: preferPortrait,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale
             ) {
@@ -2591,26 +2640,32 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        // 2b. Clean non-poster curated backdrop fast-path (skips Rexxar & TMDB queries when already known)
+        // 2b. Curated/explicit backdrop fast-path — strictly orientation & UHD gated AFTER decoding.
+        // Never auto-inject horizontal `CuratedDiscoveryService.backdropFor(...)` when `preferPortrait == true`.
         var candidateBackdrop = (videoBackdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if candidateBackdrop.isEmpty, let vid = videoId?.trimmingCharacters(in: .whitespacesAndNewlines), !vid.isEmpty {
+        if !preferPortrait,
+           candidateBackdrop.isEmpty,
+           let vid = videoId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !vid.isEmpty
+        {
             let synthetic = CmsVideo(id: vid, title: title)
             candidateBackdrop = CuratedDiscoveryService.backdropFor(synthetic)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if Self.isCleanNonPosterStillUrl(candidateBackdrop) {
-            if let directStill = await downloadKnownTextlessUrl(
+        if !candidateBackdrop.isEmpty && Self.isCleanNonPosterStillUrl(candidateBackdrop) {
+            if let directKeyArt = await downloadKnownTextlessUrl(
                 candidateBackdrop,
+                preferPortrait: preferPortrait,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale
             ) {
-                return directStill
+                return directKeyArt
             }
         }
 
         guard !Task.isCancelled else { return nil }
 
-        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Mobile Rexxar Stills vs TMDB Mirror/Circuit-Breaker
+        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Mobile Rexxar pool vs TMDB Mirror/Circuit-Breaker
         let canUseTmdb = !tmdbApiKey.isEmpty
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
@@ -2621,6 +2676,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchDoubanCleanStillKeyArt(
                     title: title,
                     year: year,
+                    preferPortrait: preferPortrait,
                     videoId: videoId,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
@@ -2653,6 +2709,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private func downloadKnownTextlessUrl(
         _ rawUrl: String,
+        preferPortrait: Bool,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
@@ -2675,7 +2732,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                       maxPixelDimension: maxPixelDimension,
                       scale: displayScale
                   ),
-                  Self.isAcceptableKeyArtDimensions(image)
+                  Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
             else {
                 return nil
             }
@@ -2695,7 +2752,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                   maxPixelDimension: maxPixelDimension,
                   displayScale: displayScale
               ),
-              Self.isAcceptableKeyArtDimensions(fetched.image)
+              Self.isAcceptableKeyArtDimensions(fetched.image, preferPortrait: preferPortrait)
         else {
             return nil
         }
@@ -2722,48 +2779,69 @@ public final class PosterImageLoader: @unchecked Sendable {
         return upgradeUrlToHd(trimmed, preferHighRes: true)
     }
 
-    private static func extractDoubanRexxarStillUrls(from jsonObject: Any) -> [String] {
+    private static func extractDoubanRexxarPhotoUrls(
+        from jsonObject: Any,
+        preferPortrait: Bool
+    ) -> [String] {
         guard let dict = jsonObject as? [String: Any],
               let photos = dict["photos"] as? [[String: Any]]
         else {
             return []
         }
         var seen = Set<String>()
-        var urls: [String] = []
-        for photo in photos {
-            var candidates: [String] = []
+        var scored: [(url: String, area: Int, index: Int)] = []
+
+        for (idx, photo) in photos.enumerated() {
+            var tierCandidates: [(url: String, w: Int, h: Int)] = []
             if let imgObj = photo["image"] as? [String: Any] {
-                if let large = imgObj["large"] as? [String: Any], let u = large["url"] as? String {
-                    candidates.append(u)
-                }
-                if let normal = imgObj["normal"] as? [String: Any], let u = normal["url"] as? String {
-                    candidates.append(u)
+                for key in ["large", "raw", "normal"] {
+                    if let tier = imgObj[key] as? [String: Any],
+                       let u = tier["url"] as? String
+                    {
+                        let w = (tier["width"] as? NSNumber)?.intValue ?? 0
+                        let h = (tier["height"] as? NSNumber)?.intValue ?? 0
+                        tierCandidates.append((u, w, h))
+                    }
                 }
             }
             if let directImg = photo["image"] as? String {
-                candidates.append(directImg)
+                tierCandidates.append((directImg, 0, 0))
             }
             if let directUrl = photo["url"] as? String {
-                candidates.append(directUrl)
+                tierCandidates.append((directUrl, 0, 0))
             }
 
-            for raw in candidates {
-                guard let normalized = normalizeDoubanRexxarStillUrl(raw),
+            for cand in tierCandidates {
+                if cand.w > 0 && cand.h > 0 {
+                    if preferPortrait {
+                        guard cand.h >= Int(Double(cand.w) * 1.15) else { continue }
+                    } else {
+                        guard cand.w >= Int(Double(cand.h) * 1.18) else { continue }
+                    }
+                }
+                guard let normalized = normalizeDoubanRexxarStillUrl(cand.url),
                       seen.insert(normalized).inserted
                 else {
                     continue
                 }
-                urls.append(normalized)
+                scored.append((normalized, cand.w * cand.h, idx))
                 break
             }
-            if urls.count >= 6 { break }
         }
-        return urls
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.area != rhs.area { return lhs.area > rhs.area }
+                return lhs.index < rhs.index
+            }
+            .prefix(8)
+            .map(\.url)
     }
 
     private func fetchDoubanCleanStillKeyArt(
         title: String,
         year: String?,
+        preferPortrait: Bool,
         videoId: String? = nil,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
@@ -2781,40 +2859,56 @@ public final class PosterImageLoader: @unchecked Sendable {
             return nil
         }
 
-        // 2. Query mobile Rexxar JSON API (`movie` then `tv`) instead of HTML scraping
-        var stillUrls: [String] = []
+        // 2. Query mobile Rexxar JSON API with strict orientation pool selection:
+        //    - Portrait (`preferPortrait == true`): strictly `type=R` (official posters), NEVER `type=S` stills!
+        //    - Landscape (`preferPortrait == false`): `type=W` (official wallpapers) + `type=S` (stills).
+        let photoTypes: [String] = preferPortrait ? ["R"] : ["W", "S"]
+        var candidateUrls: [String] = []
+        var seenUrls = Set<String>()
+
         for mediaKind in ["movie", "tv"] {
             if Task.isCancelled { return nil }
-            guard let apiUrl = URL(string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)/photos?type=S&count=6") else {
-                continue
-            }
-            var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
-            req.httpMethod = "GET"
-            req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
-            req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
-            req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
-            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            var matchedThisKind = false
+            for photoType in photoTypes {
+                if Task.isCancelled { return nil }
+                guard let apiUrl = URL(
+                    string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)/photos?type=\(photoType)&count=12"
+                ) else {
+                    continue
+                }
+                var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
+                req.httpMethod = "GET"
+                req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
+                req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
+                req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
 
-            guard let (data, response) = try? await standardSession.marcoData(for: req),
-                  !Task.isCancelled,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  !data.isEmpty,
-                  let jsonObj = try? JSONSerialization.jsonObject(with: data)
-            else {
-                continue
+                guard let (data, response) = try? await standardSession.marcoData(for: req),
+                      !Task.isCancelled,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !data.isEmpty,
+                      let jsonObj = try? JSONSerialization.jsonObject(with: data)
+                else {
+                    continue
+                }
+                let extracted = Self.extractDoubanRexxarPhotoUrls(from: jsonObj, preferPortrait: preferPortrait)
+                if !extracted.isEmpty {
+                    matchedThisKind = true
+                    for u in extracted where seenUrls.insert(u).inserted {
+                        candidateUrls.append(u)
+                    }
+                }
             }
-            let extracted = Self.extractDoubanRexxarStillUrls(from: jsonObj)
-            if !extracted.isEmpty {
-                stillUrls = extracted
+            if matchedThisKind && !candidateUrls.isEmpty {
                 break
             }
         }
 
-        let topCandidates = Array(stillUrls.prefix(3))
+        let topCandidates = Array(candidateUrls.prefix(6))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
-        // 3. Parallel-race the top 3 clean stills with a strict 2.0s timeout
+        // 3. Parallel-race top orientation-filtered candidates with strict decoded UHD pixel validation
         return await withTaskGroup(of: StillRaceOutcome.self) { group in
             for urlString in topCandidates {
                 group.addTask { [weak self] in
@@ -2824,7 +2918,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     else {
                         return .failed
                     }
-                    var imgRequest = URLRequest(url: imgUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 2.0)
+                    var imgRequest = URLRequest(url: imgUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 2.5)
                     imgRequest.httpMethod = "GET"
                     imgRequest.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
                     imgRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
@@ -2841,7 +2935,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                               maxPixelDimension: maxPixelDimension,
                               scale: displayScale
                           ),
-                          Self.isAcceptableKeyArtDimensions(image)
+                          Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
                     else {
                         return .failed
                     }
@@ -2850,7 +2944,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             }
 
             group.addTask {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
                 return .timedOut
             }
 
@@ -2912,7 +3006,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                   maxPixelDimension: maxPixelDimension,
                   scale: displayScale
               ),
-              Self.isAcceptableKeyArtDimensions(image)
+              Self.isAcceptableKeyArtDimensions(image, preferPortrait: preferPortrait)
         else {
             return nil
         }
@@ -2924,10 +3018,196 @@ public final class PosterImageLoader: @unchecked Sendable {
         return TextlessKeyArtResult(image: image, data: data, resolvedUrl: normalizedUrl)
     }
 
-    private static func isAcceptableKeyArtDimensions(_ image: UIImage) -> Bool {
+    /// Strict orientation and minimum UHD pixel gate for Hero/Detail key-art candidates:
+    /// - Portrait (`preferPortrait == true`): `height >= width * 1.15 && width >= 900 && height >= 1300`
+    /// - Landscape (`preferPortrait == false`): `width >= height * 1.18 && width >= 1200 && height >= 650`
+    public static func isAcceptableKeyArtDimensions(
+        width: Int,
+        height: Int,
+        preferPortrait: Bool
+    ) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        if preferPortrait {
+            return height >= Int(Double(width) * 1.15)
+                && width >= 900
+                && height >= 1300
+        } else {
+            return width >= Int(Double(height) * 1.18)
+                && width >= 1200
+                && height >= 650
+        }
+    }
+
+    private static func isAcceptableKeyArtDimensions(
+        _ image: UIImage,
+        preferPortrait: Bool
+    ) -> Bool {
         let pxW = decodedPixelWidth(of: image)
         let pxH = decodedPixelHeight(of: image)
-        return max(pxW, pxH) >= 480 && min(pxW, pxH) >= 200
+        return isAcceptableKeyArtDimensions(
+            width: pxW,
+            height: pxH,
+            preferPortrait: preferPortrait
+        )
+    }
+
+    /// Deterministic parser for `m.douban.com/rexxar/api/v2/search/subjects` & `search/weixin` JSON payloads.
+    public static func parseDoubanRexxarSearchResult(
+        data: Data,
+        targetTitle: String,
+        year: String? = nil,
+        preferHighRes: Bool = true
+    ) -> (subjectId: String?, posterUrl: String?) {
+        guard !data.isEmpty,
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return (nil, nil)
+        }
+
+        var rawItems: [[String: Any]] = []
+        if let subjectsDict = root["subjects"] as? [String: Any],
+           let items = subjectsDict["items"] as? [[String: Any]]
+        {
+            rawItems.append(contentsOf: items)
+        } else if let subjectsArray = root["subjects"] as? [[String: Any]] {
+            rawItems.append(contentsOf: subjectsArray)
+        }
+        if let topItems = root["items"] as? [[String: Any]] {
+            rawItems.append(contentsOf: topItems)
+        }
+        guard !rawItems.isEmpty else { return (nil, nil) }
+
+        let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        var bestScore = 0
+        var bestSubjectId: String?
+        var bestImg: String?
+
+        for entry in rawItems {
+            let target = (entry["target"] as? [String: Any]) ?? entry
+            let layout = ((entry["layout"] as? String) ?? "").lowercased()
+            let targetType = ((entry["target_type"] as? String)
+                ?? (target["type"] as? String)
+                ?? (entry["type"] as? String)
+                ?? "").lowercased()
+            if !targetType.isEmpty && targetType != "movie" && targetType != "tv" && layout != "subject" {
+                continue
+            }
+
+            let subjectId = extractDoubanSubjectId(from: target) ?? extractDoubanSubjectId(from: entry)
+            let candTitle = (target["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let candSub = ((target["sub_title"] as? String) ?? (target["card_subtitle"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candTitle.isEmpty || !candSub.isEmpty else { continue }
+
+            let tScore = candTitle.isEmpty
+                ? 0
+                : CuratedDiscoveryService.titleMatchScore(targetTitle: targetTitle, candidateTitle: candTitle)
+            let sScore = candSub.isEmpty
+                ? 0
+                : CuratedDiscoveryService.titleMatchScore(targetTitle: targetTitle, candidateTitle: candSub)
+            var score = max(tScore, sScore)
+            guard score >= 60 else { continue }
+
+            var candYearStr = (target["year"] as? String) ?? (target["year"] as? NSNumber)?.stringValue ?? ""
+            if candYearStr.isEmpty && !candSub.isEmpty {
+                let parts = candSub.components(separatedBy: CharacterSet.decimalDigits.inverted)
+                if let fourDigit = parts.first(where: { $0.count == 4 && (Int($0) ?? 0) >= 1900 && (Int($0) ?? 0) <= 2099 }) {
+                    candYearStr = fourDigit
+                }
+            }
+            if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
+                if ty == cy {
+                    score += 25
+                } else if abs(ty - cy) > 2 {
+                    score -= 15
+                }
+            }
+            if targetType == "movie" || targetType == "tv" {
+                score += 5
+            }
+
+            var rawImg = (target["cover_url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if rawImg.isEmpty, let picDict = target["pic"] as? [String: Any] {
+                rawImg = ((picDict["large"] as? String) ?? (picDict["normal"] as? String) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if rawImg.isEmpty {
+                rawImg = (target["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+            let lowerImg = rawImg.lowercased()
+            if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
+                rawImg = ""
+            }
+
+            if score > bestScore {
+                bestScore = score
+                bestSubjectId = subjectId
+                bestImg = rawImg.isEmpty ? nil : rawImg
+            }
+        }
+
+        guard bestScore >= 60 else { return (nil, nil) }
+        let upgradedImg = bestImg.map { Self.upgradeUrlToHd($0, preferHighRes: preferHighRes) }
+        return (bestSubjectId, upgradedImg)
+    }
+
+    private func queryDoubanRexxarSearch(
+        title: String,
+        year: String?,
+        preferHighRes: Bool
+    ) async -> (subjectId: String?, posterUrl: String?) {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        guard let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
+              !encoded.isEmpty
+        else {
+            return (nil, nil)
+        }
+
+        let endpointStrings: [String] = [
+            "https://m.douban.com/rexxar/api/v2/search/subjects?q=\(encoded)&type=movie&count=8",
+            "https://m.douban.com/rexxar/api/v2/search/subjects?q=\(encoded)&count=8",
+            "https://m.douban.com/rexxar/api/v2/search/weixin?q=\(encoded)",
+        ]
+
+        for endpoint in endpointStrings {
+            if Task.isCancelled { return (nil, nil) }
+            guard let url = URL(string: endpoint) else { continue }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            request.httpMethod = "GET"
+            request.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
+            request.setValue("https://m.douban.com/search/", forHTTPHeaderField: "Referer")
+            request.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            guard let (data, response) = try? await standardSession.marcoData(for: request),
+                  !Task.isCancelled,
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty
+            else {
+                continue
+            }
+
+            let parsed = Self.parseDoubanRexxarSearchResult(
+                data: data,
+                targetTitle: title,
+                year: year,
+                preferHighRes: preferHighRes
+            )
+            if let sid = parsed.subjectId,
+               !sid.isEmpty,
+               let subjectKey = Self.doubanSubjectCacheKey(title: title, year: year)
+            {
+                textlessLock.lock()
+                doubanSubjectIdCache[subjectKey] = sid
+                textlessLock.unlock()
+            }
+            if parsed.subjectId != nil || parsed.posterUrl != nil {
+                return parsed
+            }
+        }
+        return (nil, nil)
     }
 
     private func resolveDoubanSubjectId(title: String, year: String?) async -> String? {
@@ -2943,70 +3223,72 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&+=?#/")
-        guard let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
-              !encoded.isEmpty,
-              let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
-        else {
-            return nil
-        }
+        if let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
+           !encoded.isEmpty,
+           let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
+        {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            request.httpMethod = "GET"
+            request.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
+            request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        request.httpMethod = "GET"
-        request.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await standardSession.marcoData(for: request),
+               !Task.isCancelled,
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+            {
+                let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+                var bestScore = 0
+                var bestSubjectId: String?
 
-        guard let (data, response) = try? await standardSession.marcoData(for: request),
-              !Task.isCancelled,
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
-        else {
-            return nil
-        }
+                for item in list {
+                    guard let subjectId = Self.extractDoubanSubjectId(from: item) else { continue }
+                    let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
-        var bestScore = 0
-        var bestSubjectId: String?
+                    let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candTitle)
+                    let sScore = candSub.isEmpty
+                        ? 0
+                        : CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candSub)
+                    var score = max(tScore, sScore)
+                    guard score >= 60 else { continue }
 
-        for item in list {
-            guard let subjectId = Self.extractDoubanSubjectId(from: item) else { continue }
-            let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let candYearStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
+                    if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
+                        if ty == cy {
+                            score += 25
+                        } else if abs(ty - cy) > 2 {
+                            score -= 15
+                        }
+                    }
+                    let itemType = ((item["type"] as? String) ?? "").lowercased()
+                    if itemType == "movie" || itemType == "tv" {
+                        score += 5
+                    }
 
-            let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candTitle)
-            let sScore = candSub.isEmpty
-                ? 0
-                : CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candSub)
-            var score = max(tScore, sScore)
-            guard score >= 60 else { continue }
+                    if score > bestScore {
+                        bestScore = score
+                        bestSubjectId = subjectId
+                    }
+                }
 
-            let candYearStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
-            if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
-                if ty == cy {
-                    score += 25
-                } else if abs(ty - cy) > 2 {
-                    score -= 15
+                if bestScore >= 60, let winnerId = bestSubjectId {
+                    if let key = subjectKey {
+                        textlessLock.lock()
+                        doubanSubjectIdCache[key] = winnerId
+                        textlessLock.unlock()
+                    }
+                    return winnerId
                 }
             }
-            let itemType = ((item["type"] as? String) ?? "").lowercased()
-            if itemType == "movie" || itemType == "tv" {
-                score += 5
-            }
-
-            if score > bestScore {
-                bestScore = score
-                bestSubjectId = subjectId
-            }
         }
 
-        guard bestScore >= 60, let winnerId = bestSubjectId else { return nil }
-        if let key = subjectKey {
-            textlessLock.lock()
-            doubanSubjectIdCache[key] = winnerId
-            textlessLock.unlock()
-        }
-        return winnerId
+        // Dual-channel high-availability fallback: mobile Rexxar search API
+        if Task.isCancelled { return nil }
+        let rexxar = await queryDoubanRexxarSearch(title: title, year: year, preferHighRes: true)
+        return rexxar.subjectId
     }
 
     private static func extractDoubanSubjectId(from item: [String: Any]) -> String? {
@@ -3113,81 +3395,86 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferHighRes: Bool = false
     ) async -> String? {
-        guard let encoded = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              !encoded.isEmpty,
-              let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
-        else {
-            return nil
-        }
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        if let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
+           !encoded.isEmpty,
+           let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
+        {
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            request.httpMethod = "GET"
+            request.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+            request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        request.httpMethod = "GET"
-        request.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await standardSession.marcoData(for: request),
+               !Task.isCancelled,
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+            {
+                let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+                var bestScore = 0
+                var bestImg: String?
+                var bestSubjectId: String?
 
-        guard let (data, response) = try? await standardSession.marcoData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
-        else {
-            return nil
-        }
+                for item in list {
+                    let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawImg = (item["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !rawImg.isEmpty else { continue }
+                    let lowerImg = rawImg.lowercased()
+                    if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
+                        continue
+                    }
 
-        let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
-        var bestScore = 0
-        var bestImg: String?
-        var bestSubjectId: String?
+                    let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candTitle)
+                    let sScore = candSub.isEmpty
+                        ? 0
+                        : CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candSub)
+                    var score = max(tScore, sScore)
+                    guard score >= 60 else { continue }
 
-        for item in list {
-            let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawImg = (item["img"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !rawImg.isEmpty else { continue }
-            let lowerImg = rawImg.lowercased()
-            if lowerImg.contains("movie_default") || lowerImg.contains("tv_default") || lowerImg.contains("/icon/u") {
-                continue
-            }
+                    let candYearStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
+                    if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
+                        if ty == cy {
+                            score += 25
+                        } else if abs(ty - cy) > 2 {
+                            score -= 15
+                        }
+                    }
+                    let itemType = ((item["type"] as? String) ?? "").lowercased()
+                    if itemType == "movie" || itemType == "tv" {
+                        score += 5
+                    }
 
-            let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candTitle)
-            let sScore = candSub.isEmpty
-                ? 0
-                : CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candSub)
-            var score = max(tScore, sScore)
-            guard score >= 60 else { continue }
+                    if score > bestScore {
+                        bestScore = score
+                        bestImg = rawImg
+                        bestSubjectId = Self.extractDoubanSubjectId(from: item)
+                    }
+                }
 
-            let candYearStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
-            if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
-                if ty == cy {
-                    score += 25
-                } else if abs(ty - cy) > 2 {
-                    score -= 15
+                if bestScore >= 60,
+                   let winnerSubjectId = bestSubjectId,
+                   !winnerSubjectId.isEmpty,
+                   let subjectKey = Self.doubanSubjectCacheKey(title: title, year: year)
+                {
+                    textlessLock.lock()
+                    doubanSubjectIdCache[subjectKey] = winnerSubjectId
+                    textlessLock.unlock()
+                }
+
+                if bestScore >= 60, let winner = bestImg {
+                    return Self.upgradeUrlToHd(winner, preferHighRes: preferHighRes)
                 }
             }
-            let itemType = ((item["type"] as? String) ?? "").lowercased()
-            if itemType == "movie" || itemType == "tv" {
-                score += 5
-            }
-
-            if score > bestScore {
-                bestScore = score
-                bestImg = rawImg
-                bestSubjectId = Self.extractDoubanSubjectId(from: item)
-            }
         }
 
-        if bestScore >= 60,
-           let winnerSubjectId = bestSubjectId,
-           !winnerSubjectId.isEmpty,
-           let subjectKey = Self.doubanSubjectCacheKey(title: title, year: year)
-        {
-            textlessLock.lock()
-            doubanSubjectIdCache[subjectKey] = winnerSubjectId
-            textlessLock.unlock()
-        }
-
-        guard bestScore >= 60, let winner = bestImg else { return nil }
-        return Self.upgradeUrlToHd(winner, preferHighRes: preferHighRes)
+        // Dual-channel high-availability fallback: mobile Rexxar search API
+        if Task.isCancelled { return nil }
+        let rexxar = await queryDoubanRexxarSearch(title: title, year: year, preferHighRes: preferHighRes)
+        return rexxar.posterUrl
     }
 
     // MARK: - Emby / Jellyfin / Plex / WebDAV / AList Scoped Auth & Self-Signed TLS Matching
@@ -3199,6 +3486,12 @@ public final class PosterImageLoader: @unchecked Sendable {
         "bing.net",
         "bgm.tv",
         "douban.com",
+        "qpic.cn",
+        "iqiyipic.com",
+        "mgtv.com",
+        "hunantv.com",
+        "ykimg.com",
+        "alicdn.com",
     ]
 
     private static func isKnownPublicImageHost(_ host: String) -> Bool {
@@ -3385,7 +3678,15 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
-    private static func upgradeUrlToHd(_ rawUrl: String, preferHighRes: Bool) -> String {
+    /// Exposes `upgradeUrlToHd(_:preferHighRes:)` for unit and simulator tests.
+    public static func upgradeUrlToHdForTesting(
+        _ rawUrl: String,
+        preferHighRes: Bool = true
+    ) -> String {
+        upgradeUrlToHd(rawUrl, preferHighRes: preferHighRes)
+    }
+
+    public static func upgradeUrlToHd(_ rawUrl: String, preferHighRes: Bool) -> String {
         var u = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty else { return "" }
         if u.hasPrefix("//") { u = "https:" + u }
@@ -3425,8 +3726,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             )
         }
 
-        // Douban CDN (`*.doubanio.com`): direct `/view/photo/l_ratio_poster/public/*.jpg` for HD (~30ms zero-403),
-        // keeping `s_ratio_poster` -> `m_ratio_poster` for standard cards.
+        // Douban CDN (`*.doubanio.com`):
+        // - Poster paths (`s_ratio_poster`/`m_ratio_poster`) upgrade cleanly to `l_ratio_poster` (HD) or `m_ratio_poster` (cards).
+        // - Non-poster still/photo paths (`/view/photo/s|m|sqxs/public/`) upgrade cleanly to `/view/photo/l/public/`,
+        //   preserving `/view/photo/l/public/` and `/view/photo/raw/public/` intact (never corrupting stills into `/l_ratio_poster/`).
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
             comps.scheme = "https"
             if host == "img9.doubanio.com" {
@@ -3452,15 +3755,13 @@ public final class PosterImageLoader: @unchecked Sendable {
                 p = p
                     .replacingOccurrences(of: "/view/photo/s_ratio_poster/", with: "/view/photo/l_ratio_poster/")
                     .replacingOccurrences(of: "/view/photo/m_ratio_poster/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/raw/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/l/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/spic/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/mpic/", with: "/view/photo/l_ratio_poster/")
-                    .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l_ratio_poster/")
                     .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
                     .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/spic/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/mpic/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/s/public/", with: "/view/photo/l/public/")
+                    .replacingOccurrences(of: "/view/photo/m/public/", with: "/view/photo/l/public/")
+                    .replacingOccurrences(of: "/view/photo/sqxs/public/", with: "/view/photo/l/public/")
                     .replacingOccurrences(of: "/view/subject/s/", with: "/view/subject/l/")
                     .replacingOccurrences(of: "/view/subject/m/", with: "/view/subject/l/")
                 if p.contains("/l_ratio_poster/"), p.lowercased().hasSuffix(".webp") {
@@ -3498,6 +3799,68 @@ public final class PosterImageLoader: @unchecked Sendable {
             comps.scheme = "https"
             if (comps.query ?? "").lowercased().contains("x-bce-process=") || host == "bkimg.cdn.bcebos.com" {
                 comps.query = nil
+            }
+            return comps.url?.absoluteString ?? u
+        }
+
+        // Tencent Video (`puui.qpic.cn` or `vcover_vt_pic`): replace trailing `/220|/260|/350|/498` with `/0`
+        if host.contains("puui.qpic.cn") || comps.path.lowercased().contains("vcover_vt_pic") {
+            comps.scheme = "https"
+            let p = comps.path
+            comps.path = tencentCoverSizeRegex.stringByReplacingMatches(
+                in: p,
+                range: NSRange(p.startIndex..., in: p),
+                withTemplate: "/0"
+            )
+            return comps.url?.absoluteString ?? u
+        }
+
+        // iQIYI (`iqiyipic.com`): strip `_260_360` / `_195_260` / `_390_520` / `_\d{3,4}_\d{3,4}` thumbnail suffixes
+        if host.contains("iqiyipic.com") {
+            comps.scheme = "https"
+            let p = comps.path
+            comps.path = iqiyiThumbSuffixRegex.stringByReplacingMatches(
+                in: p,
+                range: NSRange(p.startIndex..., in: p),
+                withTemplate: ""
+            )
+            return comps.url?.absoluteString ?? u
+        }
+
+        // MangoTV (`mgtv.com` / `hunantv.com`): strip `.jpg_220x308.jpg` -> `.jpg` and `_220x308.jpg` -> `.jpg`
+        if host.contains("mgtv.com") || host.contains("hunantv.com") {
+            comps.scheme = "https"
+            var p = comps.path
+            let afterDouble = mangoDoubleExtSuffixRegex.stringByReplacingMatches(
+                in: p,
+                range: NSRange(p.startIndex..., in: p),
+                withTemplate: "$1"
+            )
+            if afterDouble != p {
+                p = afterDouble
+            } else {
+                p = mangoSingleExtSuffixRegex.stringByReplacingMatches(
+                    in: p,
+                    range: NSRange(p.startIndex..., in: p),
+                    withTemplate: "$1"
+                )
+            }
+            comps.path = p
+            return comps.url?.absoluteString ?? u
+        }
+
+        // Youku / Alibaba CDN (`ykimg.com` / `alicdn.com`): strip `x-oss-process=image/resize...` query param
+        if host.contains("ykimg.com") || host.contains("alicdn.com") {
+            comps.scheme = "https"
+            if let items = comps.queryItems, !items.isEmpty {
+                let filtered = items.filter { item in
+                    let nameLower = item.name.lowercased()
+                    let valLower = (item.value ?? "").lowercased()
+                    return !(nameLower == "x-oss-process" && valLower.contains("image/resize"))
+                }
+                if filtered.count != items.count {
+                    comps.queryItems = filtered.isEmpty ? nil : filtered
+                }
             }
             return comps.url?.absoluteString ?? u
         }

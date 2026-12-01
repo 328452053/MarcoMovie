@@ -167,9 +167,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
         }
 
         let cleaned = (try? CloudShareUrlNormalizer.normalizeCloudShareUrl(trimmed)) ?? trimmed
+        let quarkHosts: Set<String> = ["pan.quark.cn", "drive.quark.cn", "pan.quark.com", "quark.cn"]
         guard let comps = URLComponents(string: cleaned),
               let host = comps.host?.lowercased(),
-              host == "pan.quark.cn"
+              quarkHosts.contains(host)
         else {
             return nil
         }
@@ -427,10 +428,19 @@ public final class QuarkDriveClient: @unchecked Sendable {
             )
         }
 
-        guard let selected = (!effectiveFid.isEmpty
-            ? walk.files.first(where: { $0.fid == effectiveFid })
-            : walk.files.max(by: { $0.size < $1.size })) ?? walk.files.first
-        else {
+        let syntheticListing = CloudShareListResult(
+            provider: "quark",
+            normalizedShareUrl: parsed.normalizedShareUrl,
+            shareTitle: walk.shareTitle,
+            files: walk.files,
+            subtitles: walk.subtitles,
+            warnings: []
+        )
+        guard let selected = CloudShareClient.selectPlaybackFile(
+            from: syntheticListing,
+            preferredFid: effectiveFid,
+            rawUrl: shareUrl
+        ) else {
             throw MarcoError.networkFailure("原夸克分享中已找不到此视频")
         }
         guard !selected.shareFidToken.isEmpty else {
