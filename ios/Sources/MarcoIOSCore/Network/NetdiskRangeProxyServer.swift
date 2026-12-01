@@ -1491,7 +1491,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             }
             if let sep = buffer.range(of: Data([0x0D, 0x0A, 0x0D, 0x0A])) {
                 let headerSlice = buffer.subdata(in: 0..<sep.lowerBound)
-                self.dispatchRequest(headerData: headerSlice, connection: connection)
+                self.dispatchRequest(headerData: headerSlice, connection: connection, clientHalfClosed: isComplete)
             } else if isComplete {
                 connection.cancel()
             } else {
@@ -1525,7 +1525,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         return .valid(start: start, end: min(requestedEnd, totalSize - 1))
     }
 
-    private func dispatchRequest(headerData: Data, connection: NWConnection) {
+    private func dispatchRequest(headerData: Data, connection: NWConnection, clientHalfClosed: Bool = false) {
         let text = String(decoding: headerData, as: UTF8.self)
         let lines = text.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
@@ -1603,8 +1603,10 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             default: break
             }
         }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, error in
-            if error != nil { serveTask.cancel() }
+        if !clientHalfClosed {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
+                if error != nil && !isComplete { serveTask.cancel() }
+            }
         }
     }
 

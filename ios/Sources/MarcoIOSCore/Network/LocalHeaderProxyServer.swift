@@ -1638,7 +1638,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             }
             if let headerEnd = buffer.range(of: Data([0x0D, 0x0A, 0x0D, 0x0A])) {
                 let headerData = buffer.subdata(in: 0..<headerEnd.lowerBound)
-                self.processRequestHeader(headerData, connection: connection)
+                self.processRequestHeader(headerData, connection: connection, clientHalfClosed: isComplete)
             } else if isComplete {
                 connection.cancel()
             } else {
@@ -1647,7 +1647,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
     }
 
-    private func processRequestHeader(_ headerData: Data, connection: NWConnection) {
+    private func processRequestHeader(_ headerData: Data, connection: NWConnection, clientHalfClosed: Bool = false) {
         let headerText = String(decoding: headerData, as: UTF8.self)
         let lines = headerText.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
@@ -1812,9 +1812,11 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 break
             }
         }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, error in
-            if error != nil {
-                requestTask.cancel()
+        if !clientHalfClosed {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
+                if error != nil && !isComplete {
+                    requestTask.cancel()
+                }
             }
         }
     }

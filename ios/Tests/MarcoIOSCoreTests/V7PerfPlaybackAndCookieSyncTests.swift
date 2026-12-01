@@ -2,6 +2,9 @@
 // Marco Movie iOS Core — V7 Performance, Playback Proxy Resilience,
 // 11-Netdisk Compound Sync, Runtime Abort/Sandbox & TMDB Resilience Tests
 
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import Network
 import XCTest
@@ -213,132 +216,115 @@ private struct V7HalfCloseHttpResponse: Sendable {
 
 private func v7SendHalfClosedLoopbackRequest(
     port: UInt16,
-    path: String
+    path: String,
+    delayedFinMs: UInt32 = 0
 ) async throws -> V7HalfCloseHttpResponse {
-    guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-        throw MarcoError.invalidFormat("Invalid loopback port \(port)")
-    }
-    let queue = DispatchQueue(label: "com.pilipala.marcomovie.test.v7halfclose")
-    let connection = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
-    defer { connection.cancel() }
-
-    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-        let once = MarcoOnceFlag()
-        connection.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                if once.tryClaim() {
-                    cont.resume(returning: ())
-                }
-            case .failed(let err):
-                if once.tryClaim() {
-                    cont.resume(throwing: err)
-                }
-            case .cancelled:
-                if once.tryClaim() {
-                    cont.resume(throwing: CancellationError())
-                }
-            default:
-                break
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<V7HalfCloseHttpResponse, Error>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+            #if canImport(Darwin)
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else {
+                cont.resume(throwing: MarcoError.networkFailure("socket() failed: \(errno)"))
+                return
             }
-        }
-        connection.start(queue: queue)
-    }
+            defer { Darwin.close(fd) }
 
-    let requestPath = path.hasPrefix("/") ? path : "/\(path)"
-    let rawRequest = "GET \(requestPath) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
-    let requestData = Data(rawRequest.utf8)
+            var timeout = timeval(tv_sec: 5, tv_usec: 0)
+            _ = Darwin.setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                &timeout,
+                socklen_t(MemoryLayout<timeval>.size)
+            )
+            _ = Darwin.setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_SNDTIMEO,
+                &timeout,
+                socklen_t(MemoryLayout<timeval>.size)
+            )
 
-    // Half-close the TCP write side immediately (`contentContext: .finalMessage, isComplete: true`)
-    // while keeping our read side open for the full proxied HTTP response.
-    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-        let once = MarcoOnceFlag()
-        connection.send(
-            content: requestData,
-            contentContext: .finalMessage,
-            isComplete: true,
-            completion: .contentProcessed { error in
-                guard once.tryClaim() else { return }
-                if let error = error {
-                    cont.resume(throwing: error)
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr = in_addr(s_addr: UInt32(0x7F000001).bigEndian)
+
+            let connectRc = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard connectRc == 0 else {
+                cont.resume(throwing: MarcoError.networkFailure("connect() failed: \(errno)"))
+                return
+            }
+
+            let requestPath = path.hasPrefix("/") ? path : "/\(path)"
+            let rawRequest = "GET \(requestPath) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\n\r\n"
+            let requestData = Data(rawRequest.utf8)
+
+            let sendOk: Bool = requestData.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return false }
+                var totalSent = 0
+                while totalSent < rawBuf.count {
+                    let n = Darwin.send(fd, base.advanced(by: totalSent), rawBuf.count - totalSent, 0)
+                    if n <= 0 { return false }
+                    totalSent += n
+                }
+                return true
+            }
+            guard sendOk else {
+                cont.resume(throwing: MarcoError.networkFailure("send() failed: \(errno)"))
+                return
+            }
+
+            if delayedFinMs > 0 {
+                Darwin.usleep(useconds_t(delayedFinMs * 1000))
+            }
+            // True kernel TCP write-side half-close (FIN) while keeping read side open
+            _ = Darwin.shutdown(fd, SHUT_WR)
+
+            var accumulated = Data()
+            var readBuf = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                let n = Darwin.recv(fd, &readBuf, readBuf.count, 0)
+                if n > 0 {
+                    accumulated.append(contentsOf: readBuf[0..<n])
+                } else if n == 0 {
+                    break
                 } else {
-                    cont.resume(returning: ())
+                    if errno == EINTR { continue }
+                    if !accumulated.isEmpty { break }
+                    cont.resume(throwing: MarcoError.networkFailure("recv() failed: \(errno)"))
+                    return
                 }
             }
-        )
-    }
 
-    var accumulated = Data()
-    let headerDelimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
-
-    while true {
-        let step: V7TcpReadStep
-        do {
-            step = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<V7TcpReadStep, Error>) in
-                let once = MarcoOnceFlag()
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
-                    guard once.tryClaim() else { return }
-                    if let data = data, !data.isEmpty {
-                        cont.resume(returning: V7TcpReadStep(chunk: data, isComplete: isComplete))
-                    } else if isComplete {
-                        cont.resume(returning: V7TcpReadStep(chunk: nil, isComplete: true))
-                    } else if let error = error {
-                        cont.resume(throwing: error)
-                    } else {
-                        cont.resume(returning: V7TcpReadStep(chunk: nil, isComplete: true))
-                    }
-                }
+            let headerDelimiter = Data([0x0D, 0x0A, 0x0D, 0x0A])
+            guard let sep = accumulated.range(of: headerDelimiter) else {
+                cont.resume(throwing: MarcoError.networkFailure("Missing HTTP header separator in loopback response (bytes=\(accumulated.count))"))
+                return
             }
-        } catch {
-            if !accumulated.isEmpty {
-                break
+            let headerText = String(decoding: accumulated.subdata(in: 0..<sep.lowerBound), as: UTF8.self)
+            let lines = headerText.components(separatedBy: "\r\n")
+            let statusParts = (lines.first ?? "").split(separator: " ", maxSplits: 2)
+            let statusCode = statusParts.count >= 2 ? (Int(statusParts[1]) ?? 0) : 0
+            var parsedHeaders: [String: String] = [:]
+            for line in lines.dropFirst() {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                parsedHeaders[key] = val
             }
-            throw error
-        }
-
-        if let chunk = step.chunk, !chunk.isEmpty {
-            accumulated.append(chunk)
-        }
-        if step.isComplete {
-            break
-        }
-        if let sep = accumulated.range(of: headerDelimiter) {
-            let headerSlice = accumulated.subdata(in: 0..<sep.lowerBound)
-            let headerText = String(decoding: headerSlice, as: UTF8.self)
-            var declaredLen: Int?
-            for line in headerText.components(separatedBy: "\r\n").dropFirst() {
-                if let colon = line.firstIndex(of: ":") {
-                    let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                    if k == "content-length" {
-                        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                        declaredLen = Int(v)
-                        break
-                    }
-                }
-            }
-            let bodyReceived = accumulated.count - sep.upperBound
-            if let expectedLen = declaredLen, bodyReceived >= expectedLen {
-                break
-            }
+            let body = accumulated.subdata(in: sep.upperBound..<accumulated.endIndex)
+            cont.resume(returning: V7HalfCloseHttpResponse(statusCode: statusCode, headers: parsedHeaders, body: body))
+            #else
+            cont.resume(throwing: MarcoError.networkFailure("Darwin sockets unavailable"))
+            #endif
         }
     }
-
-    guard let sep = accumulated.range(of: headerDelimiter) else {
-        throw MarcoError.networkFailure("Missing HTTP header separator in loopback response")
-    }
-    let headerText = String(decoding: accumulated.subdata(in: 0..<sep.lowerBound), as: UTF8.self)
-    let lines = headerText.components(separatedBy: "\r\n")
-    let statusParts = (lines.first ?? "").split(separator: " ", maxSplits: 2)
-    let statusCode = statusParts.count >= 2 ? (Int(statusParts[1]) ?? 0) : 0
-    var parsedHeaders: [String: String] = [:]
-    for line in lines.dropFirst() {
-        guard let colon = line.firstIndex(of: ":") else { continue }
-        let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-        let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        parsedHeaders[key] = val
-    }
-    let body = accumulated.subdata(in: sep.upperBound..<accumulated.endIndex)
-    return V7HalfCloseHttpResponse(statusCode: statusCode, headers: parsedHeaders, body: body)
 }
 
 // MARK: - V7 Core Performance, Playback & Cookie Sync Test Suite
@@ -865,15 +851,26 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertNil(forwarded["Cookie"], "Cross-domain redirect must still strip Cookie")
         XCTAssertNil(forwarded["Authorization"], "Cross-domain redirect must still strip Authorization")
 
-        // Raw TCP half-closed client write side must still receive intact stripped TS segment
+        // Raw TCP half-closed client write side (immediate & delayed mid-flight FIN) must still receive intact stripped TS segment
         let halfClosedResp = try await v7SendHalfClosedLoopbackRequest(
             port: proxy.port,
-            path: proxyUrl.path
+            path: proxyUrl.path,
+            delayedFinMs: 0
         )
         XCTAssertEqual(halfClosedResp.statusCode, 200)
         XCTAssertEqual(halfClosedResp.headers["content-type"], "video/mp2t")
         XCTAssertEqual(halfClosedResp.body.first, 0x47)
         XCTAssertEqual(halfClosedResp.body, tsPayload)
+
+        let delayedFinResp = try await v7SendHalfClosedLoopbackRequest(
+            port: proxy.port,
+            path: proxyUrl.path,
+            delayedFinMs: 10
+        )
+        XCTAssertEqual(delayedFinResp.statusCode, 200)
+        XCTAssertEqual(delayedFinResp.headers["content-type"], "video/mp2t")
+        XCTAssertEqual(delayedFinResp.body.first, 0x47)
+        XCTAssertEqual(delayedFinResp.body, tsPayload)
     }
 
     // MARK: - 3. PlayerProfiles libmpv Resilience Options & Fast Startup Buffer
@@ -1340,7 +1337,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
               "api": "https://pub.marco.test/api.php/provide/vod",
               "headers": {
                 "Referer": "https://pub.marco.test/",
-                "X-Site-Tag": "alpha-v7"
+                "Origin": "https://pub.marco.test",
+                "User-Agent": "MarcoPubUA/7.0"
               }
             }
           ]
@@ -1355,7 +1353,8 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
               "type": 1,
               "api": "https://priv.marco.test/api.php/provide/vod",
               "headers": {
-                "X-Private-Tag": "beta-v7"
+                "Referer": "https://priv.marco.test/",
+                "User-Agent": "MarcoPrivUA/7.0"
               }
             }
           ]
@@ -1388,10 +1387,25 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         XCTAssertTrue(cfg1.privateSiteKeySet.contains(privSite.key))
         XCTAssertFalse(cfg1.publicSiteKeySet.contains(privSite.key))
         XCTAssertEqual(cfg1.headers(forSiteKey: pubSite.key)["Referer"], "https://pub.marco.test/")
-        XCTAssertEqual(cfg1.headers(forSiteKey: pubSite.key)["X-Site-Tag"], "alpha-v7")
-        XCTAssertEqual(cfg1.headers(forSiteKey: privSite.key)["X-Private-Tag"], "beta-v7")
+        XCTAssertEqual(cfg1.headers(forSiteKey: pubSite.key)["Origin"], "https://pub.marco.test")
+        XCTAssertEqual(cfg1.headers(forSiteKey: pubSite.key)["User-Agent"], "MarcoPubUA/7.0")
+        XCTAssertEqual(cfg1.headers(forSiteKey: privSite.key)["Referer"], "https://priv.marco.test/")
+        XCTAssertEqual(cfg1.headers(forSiteKey: privSite.key)["User-Agent"], "MarcoPrivUA/7.0")
         XCTAssertTrue(cfg1.headers(forSiteKey: "unknown_missing_site").isEmpty)
         XCTAssertFalse(cfg1.publicSiteKeySet.contains("cloudlib_quark"))
+
+        let customHeaderConfig = CmsConfig(
+            sites: [
+                CmsSite(
+                    key: "direct_custom_hdr",
+                    name: "自定义头站点",
+                    type: 1,
+                    api: "https://pub.marco.test/api",
+                    headers: ["X-Site-Tag": "alpha-v7", "Referer": "https://pub.marco.test/"]
+                )
+            ]
+        )
+        XCTAssertEqual(customHeaderConfig.headers(forSiteKey: "direct_custom_hdr")["X-Site-Tag"], "alpha-v7")
 
         // 6C. setNetdiskCredential updates Keychain cache immediately AND invalidates mergedConfig()
         let readsBeforeSet = countingKeychain.snapshotReadCount()

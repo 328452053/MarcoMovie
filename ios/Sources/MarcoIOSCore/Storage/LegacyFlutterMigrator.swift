@@ -951,6 +951,7 @@ public enum LegacyFlutterMigrator {
             }
         }
 
+        storage.flushPendingDiskWrites()
         defaults.set(true, forKey: migrationFlagKey)
         return report
     }
