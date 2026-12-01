@@ -1089,6 +1089,172 @@ struct MarcoDanmakuPreferencesPane: View {
 // MARK: - 4. 订阅与片源 (Subscriptions & Sources)
 
 @MainActor
+private struct MarcoSourcesConnectivitySummaryRow: View {
+  @ObservedObject var store: MarcoAppStore
+  @ObservedObject var probeStore: MarcoSiteProbeStore
+  let onOpenDetails: () -> Void
+
+  private var displayTotal: Int {
+    probeStore.total > 0 ? probeStore.total : store.sites.count
+  }
+
+  private var elapsedLabel: String {
+    guard probeStore.elapsedMs > 0 else { return "" }
+    return String(format: " · %.1fs", Double(probeStore.elapsedMs) / 1000.0)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack(alignment: .center, spacing: 10) {
+        if probeStore.isProbing {
+          ProgressView()
+            .controlSize(.small)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("正在核验片源联通性（\(probeStore.completed)/\(displayTotal)）")
+              .font(.system(size: 12.5, weight: .semibold))
+              .monospacedDigit()
+            Text("联通 \(probeStore.reachableCount) / 失联 \(probeStore.unreachableCount)\(elapsedLabel)")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+              .monospacedDigit()
+          }
+        } else if !probeStore.results.isEmpty {
+          Image(systemName: probeStore.unreachableCount > 0 ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(probeStore.unreachableCount > 0 ? Color.red : Color.green)
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+              Text("片源联通核验结果")
+                .font(.system(size: 12.5, weight: .semibold))
+              Text("联通 \(probeStore.reachableCount) / 失联 \(probeStore.unreachableCount)\(elapsedLabel)")
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(probeStore.unreachableCount > 0 ? Color.red : Color.green)
+                .monospacedDigit()
+            }
+            if !probeStore.lastCleanupMessage.isEmpty {
+              Text(probeStore.lastCleanupMessage)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+          }
+        } else {
+          Image(systemName: "antenna.radiowaves.left.and.right")
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(Color.cyan)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("片源联通性核验")
+              .font(.system(size: 12.5, weight: .semibold))
+            Text(
+              probeStore.lastCleanupMessage.isEmpty
+                ? "并发检测当前 \(store.sites.count) 个片源是否可联通，快速清理失效源"
+                : probeStore.lastCleanupMessage
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+          }
+        }
+
+        Spacer(minLength: 8)
+
+        if probeStore.isProbing {
+          Button("停止") {
+            Task { await store.cancelSitesConnectivityProbe() }
+          }
+          .controlSize(.small)
+        }
+
+        Button("查看详情…") {
+          onOpenDetails()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(store.sites.isEmpty)
+
+        if probeStore.unreachableCount > 0 {
+          Button {
+            let keys = probeStore.unreachableResults.map(\.siteKey)
+            Task { await store.removeUnreachableSites(siteKeys: keys) }
+          } label: {
+            if probeStore.isCleaning {
+              ProgressView().controlSize(.mini)
+            } else {
+              Label("一键清理 \(probeStore.unreachableCount) 个失联源", systemImage: "trash")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.red)
+          .controlSize(.small)
+          .disabled(probeStore.isCleaning)
+        }
+      }
+
+      if probeStore.isProbing {
+        GeometryReader { geo in
+          ZStack(alignment: .leading) {
+            Capsule()
+              .fill(Color.primary.opacity(0.10))
+            Capsule()
+              .fill(
+                LinearGradient(
+                  colors: [Color.cyan, Color.accentColor],
+                  startPoint: .leading,
+                  endPoint: .trailing
+                )
+              )
+              .frame(width: max(10, geo.size.width * CGFloat(probeStore.progressFraction)))
+              .animation(.easeOut(duration: 0.22), value: probeStore.progressFraction)
+          }
+        }
+        .frame(height: 4)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(
+          probeStore.unreachableCount > 0
+            ? Color.red.opacity(0.075)
+            : Color.primary.opacity(0.035)
+        )
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .strokeBorder(
+          probeStore.unreachableCount > 0
+            ? Color.red.opacity(0.24)
+            : Color.primary.opacity(0.08),
+          lineWidth: 0.8
+        )
+    )
+  }
+}
+
+@MainActor
+private struct MarcoSourcesVerifyToolbarButton: View {
+  let store: MarcoAppStore
+  @ObservedObject var probeStore: MarcoSiteProbeStore
+  let hasSites: Bool
+
+  var body: some View {
+    Button {
+      Task { await store.startSitesConnectivityProbe() }
+    } label: {
+      if probeStore.isProbing {
+        HStack(spacing: 5) {
+          ProgressView().controlSize(.mini)
+          Text("核验中…")
+        }
+      } else {
+        Text("一键核验联通性")
+      }
+    }
+    .buttonStyle(.bordered)
+    .disabled(!hasSites || probeStore.isProbing)
+  }
+}
+
+@MainActor
 struct MarcoSourcesPreferencesPane: View {
   @ObservedObject var store: MarcoAppStore
   @State private var gatewayEnabled = false
@@ -1100,6 +1266,7 @@ struct MarcoSourcesPreferencesPane: View {
   @State private var showLocalImportSheet = false
   @State private var showLocalEmbySheet = false
   @State private var showLocalMultiDepotSheet = false
+  @State private var showLocalConnectivitySheet = false
   @State private var localMultiDepotSubId: String?
   @State private var spiderPackUrl = ""
   @State private var isImportingSpiderPack = false
@@ -1111,6 +1278,17 @@ struct MarcoSourcesPreferencesPane: View {
     Form {
       Section("配置订阅源（共 \(store.subscriptions.count) 项 · \(store.sites.count) 个片源）") {
         HStack(spacing: 8) {
+          Button("导入配置源…") {
+            showLocalImportSheet = true
+          }
+          .buttonStyle(.borderedProminent)
+
+          MarcoSourcesVerifyToolbarButton(
+            store: store,
+            probeStore: store.siteProbeStore,
+            hasSites: !store.sites.isEmpty
+          )
+
           Button("全部安全刷新") {
             isRefreshingAll = true
             Task {
@@ -1118,18 +1296,15 @@ struct MarcoSourcesPreferencesPane: View {
               isRefreshingAll = false
             }
           }
+          .buttonStyle(.bordered)
           .disabled(isRefreshingAll || store.subscriptions.isEmpty)
-
-          Button("导入配置源…") {
-            showLocalImportSheet = true
-          }
 
           Button("连接 Emby…") {
             showLocalEmbySheet = true
           }
 
           if !store.depots.isEmpty {
-            Button("多仓管理 (\(store.depots.count))…") {
+            Button("多仓 (\(store.depots.count))…") {
               localMultiDepotSubId = nil
               showLocalMultiDepotSheet = true
             }
@@ -1141,6 +1316,15 @@ struct MarcoSourcesPreferencesPane: View {
             Task { await store.restoreAllRemovedSites() }
           }
           .disabled(store.removedSiteKeys.isEmpty)
+        }
+
+        if !store.sites.isEmpty {
+          MarcoSourcesConnectivitySummaryRow(
+            store: store,
+            probeStore: store.siteProbeStore
+          ) {
+            showLocalConnectivitySheet = true
+          }
         }
 
         if store.subscriptions.isEmpty {
@@ -1392,6 +1576,9 @@ struct MarcoSourcesPreferencesPane: View {
     }
     .sheet(isPresented: $showLocalMultiDepotSheet) {
       MarcoMultiDepotSheet(store: store, explicitSubscriptionId: localMultiDepotSubId)
+    }
+    .sheet(isPresented: $showLocalConnectivitySheet) {
+      MarcoSiteConnectivityAuditSheet(store: store)
     }
   }
 

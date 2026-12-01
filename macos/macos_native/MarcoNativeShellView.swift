@@ -694,14 +694,14 @@ struct MarcoCinemaTopBar: View {
               Capsule()
                 .fill(
                   useLightInk
-                    ? Color.white.opacity(0.20)
-                    : Color.black.opacity(0.10)
+                    ? Color.white.opacity(0.24)
+                    : Color.black.opacity(0.11)
                 )
                 .overlay(
                   Capsule()
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                    .strokeBorder(Color.white.opacity(0.34), lineWidth: 0.85)
                 )
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                .shadow(color: .black.opacity(0.20), radius: 6, y: 2)
                 .matchedGeometryEffect(id: "marcoActiveTopPill", in: topTabNamespace)
             }
           }
@@ -717,8 +717,8 @@ struct MarcoCinemaTopBar: View {
         .strokeBorder(
           LinearGradient(
             colors: [
-              Color.white.opacity(0.24),
-              Color.white.opacity(0.08),
+              Color.white.opacity(0.26),
+              Color.white.opacity(0.09),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -726,16 +726,16 @@ struct MarcoCinemaTopBar: View {
           lineWidth: 0.9
         )
     )
-    .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+    .shadow(color: .black.opacity(0.24), radius: 14, y: 6)
     .animation(.spring(response: 0.28, dampingFraction: 0.82), value: activeTopTab)
     .animation(.spring(response: 0.28, dampingFraction: 0.82), value: store.presentedDetailTarget != nil)
   }
 
   private func tabLabelColor(isSelected: Bool) -> Color {
     if useLightInk {
-      return isSelected ? .white : Color.white.opacity(0.72)
+      return isSelected ? .white : Color.white.opacity(0.68)
     }
-    return isSelected ? .primary : .secondary
+    return isSelected ? .primary : Color.secondary.opacity(0.84)
   }
 
   private func selectTopTab(_ tab: MarcoPrimaryTopTab) {
@@ -823,25 +823,25 @@ struct MarcoCinemaTopBar: View {
         } else {
           Image(systemName: "shippingbox.fill")
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color.cyan)
+            .foregroundStyle(Color.cyan.opacity(0.90))
         }
         Text("多仓")
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.94) : Color.primary)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.84) : Color.primary.opacity(0.86))
           .lineLimit(1)
           .fixedSize()
         Image(systemName: "chevron.down")
-          .font(.system(size: 9.5, weight: .bold))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.58) : Color.secondary)
+          .font(.system(size: 9, weight: .bold))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.48) : Color.secondary.opacity(0.76))
       }
-      .padding(.horizontal, 13)
-      .frame(height: 36)
+      .padding(.horizontal, 12)
+      .frame(height: 35)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
           .strokeBorder(
-            Color.white.opacity(showDepotPopover ? 0.38 : 0.16),
-            lineWidth: 0.85
+            Color.white.opacity(showDepotPopover ? 0.32 : 0.11),
+            lineWidth: 0.8
           )
       )
     }
@@ -859,31 +859,31 @@ struct MarcoCinemaTopBar: View {
     Button {
       showSitePopover.toggle()
     } label: {
-      HStack(spacing: 6.5) {
+      HStack(spacing: 6) {
         Circle()
           .fill(
             store.activeSite == nil
               ? Color.gray.opacity(0.6)
               : (store.activeSite?.supported == true ? Color.green : Color.orange)
           )
-          .frame(width: 7, height: 7)
+          .frame(width: 6.5, height: 6.5)
         Text("换源")
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.94) : Color.primary)
+          .font(.system(size: 12.5, weight: .medium))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.84) : Color.primary.opacity(0.86))
           .lineLimit(1)
           .fixedSize()
         Image(systemName: "chevron.down")
-          .font(.system(size: 9.5, weight: .bold))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.58) : Color.secondary)
+          .font(.system(size: 9, weight: .bold))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.48) : Color.secondary.opacity(0.76))
       }
-      .padding(.horizontal, 13)
-      .frame(height: 36)
+      .padding(.horizontal, 12)
+      .frame(height: 35)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
           .strokeBorder(
-            Color.white.opacity(showSitePopover ? 0.38 : 0.16),
-            lineWidth: 0.85
+            Color.white.opacity(showSitePopover ? 0.32 : 0.11),
+            lineWidth: 0.8
           )
       )
     }
@@ -981,7 +981,7 @@ struct MarcoSourcePickerPopover: View {
     VStack(spacing: 0) {
       // Header + Search + Filter Pills
       VStack(alignment: .leading, spacing: 12) {
-        HStack {
+        HStack(spacing: 8) {
           VStack(alignment: .leading, spacing: 2) {
             Text("切换浏览片源")
               .font(.system(size: 15, weight: .bold))
@@ -991,6 +991,31 @@ struct MarcoSourcePickerPopover: View {
               .lineLimit(1)
           }
           Spacer()
+          Button {
+            onDismiss()
+            store.showSiteConnectivitySheet = true
+            if store.siteProbeStore.results.isEmpty
+                && !store.siteProbeStore.isProbing
+                && !store.sites.isEmpty {
+              Task { await store.startSitesConnectivityProbe() }
+            }
+          } label: {
+            HStack(spacing: 4) {
+              Image(systemName: "antenna.radiowaves.left.and.right")
+                .font(.system(size: 10.5, weight: .semibold))
+              Text("核验片源")
+                .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(Color.cyan)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Color.cyan.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.32), lineWidth: 0.7))
+          }
+          .buttonStyle(.plain)
+          .disabled(store.sites.isEmpty)
+          .help("并发核验全部片源联通性并一键清理失联源")
+
           Text("\(filteredSites.count) 项")
             .font(.system(size: 11, weight: .semibold, design: .rounded))
             .foregroundStyle(.secondary)
@@ -1555,15 +1580,15 @@ private struct MarcoTopBarIconOrbLabel: View {
   var body: some View {
     ZStack(alignment: .topTrailing) {
       Image(systemName: symbol)
-        .font(.system(size: 14, weight: .semibold))
-        .foregroundStyle(brightForeground ? Color.white.opacity(0.94) : Color.primary)
-        .frame(width: 36, height: 36)
+        .font(.system(size: 13.5, weight: .semibold))
+        .foregroundStyle(brightForeground ? Color.white.opacity(isHovered ? 0.96 : 0.82) : Color.primary.opacity(isHovered ? 0.96 : 0.82))
+        .frame(width: 35, height: 35)
         .background(.ultraThinMaterial, in: Circle())
         .overlay(
           Circle()
             .strokeBorder(
-              Color.white.opacity(isHovered ? 0.38 : 0.15),
-              lineWidth: 0.85
+              Color.white.opacity(isHovered ? 0.32 : 0.11),
+              lineWidth: 0.8
             )
         )
         .scaleEffect(isHovered ? 1.05 : 1.0)
@@ -1958,6 +1983,9 @@ private struct MarcoRootSheetsModifier: ViewModifier {
       .sheet(isPresented: $store.showSubscriptionManagerSheet) {
         MarcoSubscriptionManagerSheet(store: store)
       }
+      .sheet(isPresented: $store.showSiteConnectivitySheet) {
+        MarcoSiteConnectivityAuditSheet(store: store)
+      }
       .sheet(isPresented: $store.showMultiDepotSheet) {
         MarcoMultiDepotSheet(store: store)
       }
@@ -2206,7 +2234,8 @@ struct MarcoPosterImageView: View {
 
       // 3. Scroll-aware cache-miss deferral: during fast flick scrolling, briefly sleep 55ms
       // so offscreen-bound cards scrolled past are cancelled by SwiftUI before decoding.
-      if MarcoScrollActivityMonitor.shared.isScrolling {
+      // Hero-tier artwork (effectiveTier == .hero) always decodes immediately without scroll deferral.
+      if tier != .hero && MarcoScrollActivityMonitor.shared.isScrolling {
         do {
           try await Task.sleep(nanoseconds: 55_000_000)
         } catch {
@@ -2214,7 +2243,7 @@ struct MarcoPosterImageView: View {
         }
         guard !Task.isCancelled else { return }
 
-        if tier != .hero && MarcoScrollActivityMonitor.shared.isScrolling {
+        if MarcoScrollActivityMonitor.shared.isScrolling {
           do {
             try await Task.sleep(nanoseconds: 55_000_000)
           } catch {
@@ -2244,7 +2273,7 @@ struct MarcoPosterImageView: View {
       }
 
       // 4. Load off-main via disk cache / network / ImageIO thumbnail decode
-      // Note: NEVER nil out loadedImage when the same URL/video re-enters viewport!
+      // Note: NEVER nil out loadedImage when upgrading Hero/Detail artwork or re-entering viewport!
       let fetched = await MarcoPosterImageCache.shared.load(
         urlString: urlString,
         headers: headers,
@@ -2264,7 +2293,7 @@ struct MarcoPosterImageView: View {
         if onDominantColor != nil {
           await deliverDominantColorIfNeeded(key: key, image: img)
         }
-      } else if loadedKey != key {
+      } else if loadedKey != key && !(tier == .hero && loadedImage != nil) {
         loadedImage = nil
         loadedKey = ""
       }
@@ -2827,14 +2856,14 @@ struct MarcoVideoCardView: View {
 
       VStack(alignment: .leading, spacing: 3) {
         Text(video.title)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.92))
+          .font(.system(size: 13.5, weight: .semibold))
+          .foregroundStyle(.primary)
           .lineLimit(1)
 
         if !subtitleText.isEmpty {
           Text(subtitleText)
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary.opacity(0.82))
             .lineLimit(1)
         }
       }

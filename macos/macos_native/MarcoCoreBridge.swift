@@ -585,6 +585,24 @@ final class MarcoPosterImageCache {
     return nil
   }
 
+  private nonisolated static let imageSession: URLSession = {
+    let config = URLSessionConfiguration.default
+    config.httpMaximumConnectionsPerHost = 12
+    config.timeoutIntervalForRequest = 10
+    config.timeoutIntervalForResource = 20
+    config.requestCachePolicy = .returnCacheDataElseLoad
+    return URLSession(configuration: config)
+  }()
+
+  private nonisolated static func isLikelyDirectLandscapeUrl(_ rawUrl: String) -> Bool {
+    let lower = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !lower.isEmpty else { return false }
+    if lower.contains("image.tmdb.org") || lower.contains("/t/p/w1280/") || lower.contains("/t/p/w780/") || lower.contains("/t/p/original/") {
+      return true
+    }
+    return lower.contains("backdrop") || lower.contains("fanart") || lower.contains("landscape")
+  }
+
   /// Synchronous O(1) memory lookup with full poster context and optional smaller-tier instant preview.
   func cachedImageSync(
     rawUrl: String,
@@ -602,6 +620,14 @@ final class MarcoPosterImageCache {
     if !slot.isEmpty {
       for candidate in resolvedTier.largerOrEqualTiers {
         if let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: slot, tier: candidate.rawValue)) {
+          return hit
+        }
+      }
+    }
+    if isLandscape && !norm.isEmpty {
+      let directBackdropKey = "backdrop_url|\(norm)"
+      for candidate in resolvedTier.largerOrEqualTiers {
+        if let hit = memoryLRU.get(MarcoPosterLRUKey(normalizedUrl: directBackdropKey, tier: candidate.rawValue)) {
           return hit
         }
       }
@@ -1064,7 +1090,7 @@ final class MarcoPosterImageCache {
     url: URL,
     headers: [String: String]
   ) async -> Data? {
-    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8)
+    var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
     request.setValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
       forHTTPHeaderField: "User-Agent"
@@ -1074,7 +1100,7 @@ final class MarcoPosterImageCache {
       request.setValue(v, forHTTPHeaderField: k)
     }
     do {
-      let (data, response) = try await URLSession.shared.data(for: request)
+      let (data, response) = try await Self.imageSession.data(for: request)
       if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
         return nil
       }
@@ -1143,6 +1169,9 @@ final class MarcoPosterImageCache {
     )
     if !slotKey.isEmpty {
       memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: slotKey, tier: tier.rawValue))
+    }
+    if isLandscape && !normalizedUrl.isEmpty && image.size.width > image.size.height * 1.15 {
+      memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: "backdrop_url|\(normalizedUrl)", tier: tier.rawValue))
     }
     if !isLandscape && !normalizedUrl.isEmpty && normalizedUrl != slotKey {
       memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: normalizedUrl, tier: tier.rawValue))
@@ -1304,6 +1333,29 @@ final class MarcoPosterImageCache {
       guard let self = self else { return nil }
 
       if isLandscape {
+        if directReq != nil, Self.isLikelyDirectLandscapeUrl(trimmedUrl),
+           let (directLandscape, resolved) = await self.fetchDirectDecoded(
+             req: directReq,
+             maxPixels: maxPixels,
+             diskKey: diskKey,
+             normUrl: normUrl,
+             isLandscape: true
+           ),
+           Double(directLandscape.width) > Double(directLandscape.height) * 1.15 {
+          return self.commitDecodedPoster(
+            directLandscape,
+            slotKey: slot,
+            normalizedUrl: normUrl,
+            rawUrl: trimmedUrl,
+            resolvedUrl: resolved,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: trimmedTitle,
+            cacheKey: key,
+            tier: resolvedTier,
+            isLandscape: true
+          )
+        }
         if let landscapePayload = await self.fetchCoreDecoded(
           urlString: trimmedUrl,
           title: trimmedTitle,
@@ -1465,19 +1517,36 @@ final class MarcoPosterImageCache {
 
     if !cleanBackdrop.isEmpty {
       let backdropNorm = Self.normalizeUrlKey(cleanBackdrop)
-      let landscapeSlot = primarySlotKey(
-        rawUrl: cleanPoster.isEmpty ? cleanBackdrop : cleanPoster,
+      let backdropSlot = primarySlotKey(
+        rawUrl: cleanBackdrop,
         title: cleanTitle,
         year: cleanYear,
         isLandscape: true
       )
-      if cachedImageSync(rawUrl: cleanBackdrop, tier: .hero) == nil {
-        Task(priority: .utility) { @MainActor [weak self] in
+      let posterLinkedSlot = cleanPoster.isEmpty
+        ? backdropSlot
+        : primarySlotKey(
+            rawUrl: cleanPoster,
+            title: cleanTitle,
+            year: cleanYear,
+            isLandscape: true
+          )
+      let alreadyWarm = cachedImageSync(
+        rawUrl: cleanBackdrop,
+        title: cleanTitle,
+        year: cleanYear,
+        preferHd: true,
+        isLandscape: true,
+        tier: .hero,
+        allowSmallerFallback: false
+      ) != nil
+      if !alreadyWarm {
+        Task(priority: .userInitiated) { @MainActor [weak self] in
           guard let self = self,
                 let req = self.sanitizeAndUpgradeRequest(rawUrl: cleanBackdrop, extraHeaders: [:]) else {
             return
           }
-          let diskKey = landscapeSlot.isEmpty ? backdropNorm : landscapeSlot
+          let diskKey = backdropSlot.isEmpty ? backdropNorm : backdropSlot
           guard let (payload, resolved) = await self.fetchDirectDecoded(
             req: req,
             maxPixels: MarcoPosterDecodeTier.hero.rawValue,
@@ -1487,8 +1556,16 @@ final class MarcoPosterImageCache {
           ) else {
             return
           }
+          let candidateImage = NSImage(
+            cgImage: payload.cgImage,
+            size: NSSize(width: payload.width, height: payload.height)
+          )
+          // Strictly validate true widescreen aspect ratio before committing into the Hero landscape slot.
+          guard candidateImage.size.width > candidateImage.size.height * 1.15 else {
+            return
+          }
           let cacheKey = self.cacheKey(
-            urlString: cleanPoster.isEmpty ? cleanBackdrop : cleanPoster,
+            urlString: cleanBackdrop,
             title: cleanTitle,
             year: cleanYear,
             preferHd: true,
@@ -1497,7 +1574,7 @@ final class MarcoPosterImageCache {
           )
           let image = self.commitDecodedPoster(
             payload,
-            slotKey: landscapeSlot,
+            slotKey: backdropSlot,
             normalizedUrl: backdropNorm,
             rawUrl: cleanBackdrop,
             resolvedUrl: resolved,
@@ -1508,7 +1585,11 @@ final class MarcoPosterImageCache {
             tier: .hero,
             isLandscape: true
           )
+          if !posterLinkedSlot.isEmpty && posterLinkedSlot != backdropSlot {
+            self.memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: posterLinkedSlot, tier: MarcoPosterDecodeTier.hero.rawValue))
+          }
           if !backdropNorm.isEmpty {
+            self.memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: "backdrop_url|\(backdropNorm)", tier: MarcoPosterDecodeTier.hero.rawValue))
             self.memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: backdropNorm, tier: MarcoPosterDecodeTier.hero.rawValue))
           }
         }
@@ -2276,6 +2357,150 @@ final class MarcoSearchStore: ObservableObject {
   }
 }
 
+// MARK: - Decoupled Site Connectivity Probe Store (Zero Discover/RootShell Redraws)
+
+private struct MarcoBridgeRemoveSitesBatchRes: Decodable {
+  let removedCount: Int
+  let selectedSiteKey: String
+  let sites: [MarcoSite]
+  let removedSiteKeys: [String]
+
+  enum CodingKeys: String, CodingKey {
+    case removedCount, selectedSiteKey, sites, removedSiteKeys
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.removedCount = c.decodeInt(.removedCount)
+    self.selectedSiteKey = c.decodeString(.selectedSiteKey)
+    self.sites = (try? c.decodeIfPresent([MarcoSite].self, forKey: .sites)) ?? []
+    self.removedSiteKeys = (try? c.decodeIfPresent([String].self, forKey: .removedSiteKeys)) ?? []
+  }
+}
+
+@MainActor
+final class MarcoSiteProbeStore: ObservableObject {
+  @Published var isProbing: Bool = false
+  @Published var isCleaning: Bool = false
+  @Published var completed: Int = 0
+  @Published var total: Int = 0
+  @Published var reachableCount: Int = 0
+  @Published var unreachableCount: Int = 0
+  @Published var elapsedMs: Int = 0
+  @Published var results: [MarcoSiteConnectivityResult] = []
+  @Published var lastCleanupMessage: String = ""
+
+  var activeProbeId: String?
+
+  var unreachableResults: [MarcoSiteConnectivityResult] {
+    results.filter { !$0.reachable }
+  }
+
+  var reachableResults: [MarcoSiteConnectivityResult] {
+    results.filter { $0.reachable }
+  }
+
+  var progressFraction: Double {
+    guard total > 0 else { return 0 }
+    return min(1.0, max(0.0, Double(completed) / Double(total)))
+  }
+
+  func resetForNewProbe(probeId: String, estimatedTotal: Int) {
+    activeProbeId = probeId
+    isProbing = true
+    completed = 0
+    total = max(0, estimatedTotal)
+    reachableCount = 0
+    unreachableCount = 0
+    elapsedMs = 0
+    results = []
+    lastCleanupMessage = ""
+  }
+
+  func applyProgress(
+    probeId: String,
+    completed: Int,
+    total: Int,
+    reachableCount: Int,
+    unreachableCount: Int,
+    elapsedMs: Int,
+    latest: MarcoSiteConnectivityResult?
+  ) {
+    guard probeId == activeProbeId else { return }
+    if completed >= self.completed {
+      self.completed = completed
+    }
+    if total > 0 {
+      self.total = total
+    }
+    self.reachableCount = max(0, reachableCount)
+    self.unreachableCount = max(0, unreachableCount)
+    if elapsedMs >= 0 {
+      self.elapsedMs = elapsedMs
+    }
+    if let latest = latest, !latest.siteKey.isEmpty {
+      if let idx = results.firstIndex(where: { $0.siteKey == latest.siteKey }) {
+        results[idx] = latest
+      } else {
+        results.append(latest)
+      }
+    }
+  }
+
+  func applyDone(
+    probeId: String,
+    total: Int,
+    reachableCount: Int,
+    unreachableCount: Int,
+    elapsedMs: Int,
+    results finalResults: [MarcoSiteConnectivityResult]
+  ) {
+    guard probeId == activeProbeId else { return }
+    let merged = finalResults.isEmpty ? self.results : finalResults
+    let sorted = merged.sorted { lhs, rhs in
+      if lhs.reachable != rhs.reachable {
+        return !lhs.reachable
+      }
+      if lhs.reachable && lhs.latencyMs != rhs.latencyMs {
+        return lhs.latencyMs < rhs.latencyMs
+      }
+      return lhs.siteName.localizedCaseInsensitiveCompare(rhs.siteName) == .orderedAscending
+    }
+    self.results = sorted
+    let effectiveTotal = max(total, sorted.count)
+    self.total = effectiveTotal
+    self.completed = max(self.completed, effectiveTotal)
+    if !sorted.isEmpty {
+      self.reachableCount = sorted.filter(\.reachable).count
+      self.unreachableCount = sorted.filter { !$0.reachable }.count
+    } else {
+      self.reachableCount = max(0, reachableCount)
+      self.unreachableCount = max(0, unreachableCount)
+    }
+    if elapsedMs >= 0 {
+      self.elapsedMs = elapsedMs
+    }
+    self.isProbing = false
+  }
+
+  func markCancelled() -> String? {
+    let pid = activeProbeId
+    activeProbeId = nil
+    isProbing = false
+    return pid
+  }
+
+  func removeCleanedSiteKeys(_ cleanedKeys: Set<String>, message: String) {
+    guard !cleanedKeys.isEmpty else { return }
+    results.removeAll { cleanedKeys.contains($0.siteKey) }
+    reachableCount = results.filter(\.reachable).count
+    unreachableCount = results.filter { !$0.reachable }.count
+    total = results.count
+    completed = min(completed, results.count)
+    lastCleanupMessage = message
+  }
+}
+
 // MARK: - Unified App Store
 
 @MainActor
@@ -2284,6 +2509,7 @@ final class MarcoAppStore: ObservableObject {
 
   let bridge: MarcoCoreBridge
   let searchStore = MarcoSearchStore()
+  let siteProbeStore = MarcoSiteProbeStore()
   weak var mainWindow: MainFlutterWindow?
 
   // Bootstrap & Meta
@@ -2308,6 +2534,7 @@ final class MarcoAppStore: ObservableObject {
   @Published var showImportConfigSheet = false
   @Published var showEmbyConnectSheet = false
   @Published var showSubscriptionManagerSheet = false
+  @Published var showSiteConnectivitySheet = false
   @Published var showMultiDepotSheet = false
   @Published var multiDepotTargetSubId: String? = nil
   @Published var showNetdiskSheet = false
@@ -2581,6 +2808,57 @@ final class MarcoAppStore: ObservableObject {
           showToast("直播源测速完成")
         }
       }
+    case "sitesProbeProgress":
+      guard let pid = payload["probeId"] as? String, pid == siteProbeStore.activeProbeId else { return }
+      let completed = (payload["completed"] as? NSNumber)?.intValue ?? 0
+      let total = (payload["total"] as? NSNumber)?.intValue ?? 0
+      let reachableCount = (payload["reachableCount"] as? NSNumber)?.intValue ?? 0
+      let unreachableCount = (payload["unreachableCount"] as? NSNumber)?.intValue ?? 0
+      let elapsedMs = (payload["elapsedMs"] as? NSNumber)?.intValue ?? 0
+      var latestItem: MarcoSiteConnectivityResult? = nil
+      if let rawLatest = payload["latest"],
+         JSONSerialization.isValidJSONObject(rawLatest),
+         let data = try? JSONSerialization.data(withJSONObject: rawLatest),
+         let decoded = try? JSONDecoder().decode(MarcoSiteConnectivityResult.self, from: data) {
+        latestItem = decoded
+      }
+      siteProbeStore.applyProgress(
+        probeId: pid,
+        completed: completed,
+        total: total,
+        reachableCount: reachableCount,
+        unreachableCount: unreachableCount,
+        elapsedMs: elapsedMs,
+        latest: latestItem
+      )
+    case "sitesProbeDone":
+      guard let pid = payload["probeId"] as? String, pid == siteProbeStore.activeProbeId else { return }
+      let total = (payload["total"] as? NSNumber)?.intValue ?? 0
+      let reachableCount = (payload["reachableCount"] as? NSNumber)?.intValue ?? 0
+      let unreachableCount = (payload["unreachableCount"] as? NSNumber)?.intValue ?? 0
+      let elapsedMs = (payload["elapsedMs"] as? NSNumber)?.intValue ?? 0
+      var decodedResults: [MarcoSiteConnectivityResult] = []
+      if let rawResults = payload["results"],
+         JSONSerialization.isValidJSONObject(rawResults),
+         let data = try? JSONSerialization.data(withJSONObject: rawResults),
+         let decoded = try? JSONDecoder().decode([MarcoSiteConnectivityResult].self, from: data) {
+        decodedResults = decoded
+      }
+      siteProbeStore.applyDone(
+        probeId: pid,
+        total: total,
+        reachableCount: reachableCount,
+        unreachableCount: unreachableCount,
+        elapsedMs: elapsedMs,
+        results: decodedResults
+      )
+      if let err = payload["error"] as? String, !err.isEmpty {
+        showToast("片源联通核验失败：\(err)", isError: true)
+      } else if siteProbeStore.unreachableCount > 0 {
+        showToast("片源核验完成：联通 \(siteProbeStore.reachableCount) · 失联 \(siteProbeStore.unreachableCount)")
+      } else if siteProbeStore.total > 0 {
+        showToast("片源核验完成：全部 \(siteProbeStore.reachableCount) 个片源联通正常")
+      }
     case "refreshProgress":
       if let msg = payload["message"] as? String, !msg.isEmpty {
         showToast(msg)
@@ -2627,17 +2905,25 @@ final class MarcoAppStore: ObservableObject {
       }
 
       let evPoster = ((payload["poster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let evBackdrop = ((payload["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evLandscapePoster = ((payload["landscapePoster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evBackdropRaw = ((payload["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let bestLandscape = !evLandscapePoster.isEmpty ? evLandscapePoster : evBackdropRaw
       let evOverview = ((payload["overview"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if !evPoster.isEmpty || !evBackdrop.isEmpty || !evOverview.isEmpty {
-        let effectivePoster = !evPoster.isEmpty ? evPoster : evBackdrop
+      if !evPoster.isEmpty || !bestLandscape.isEmpty || !evOverview.isEmpty {
         if let cur = detailPayload {
-          let nextPoster: String? = !effectivePoster.isEmpty ? effectivePoster : nil
+          let nextPoster: String? = !evPoster.isEmpty
+            ? evPoster
+            : (cur.video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !bestLandscape.isEmpty ? bestLandscape : nil)
+          let nextBackdrop: String? = (!bestLandscape.isEmpty && bestLandscape != cur.video.backdrop) ? bestLandscape : nil
           let nextDesc: String? = (!evOverview.isEmpty && (cur.video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || evOverview.count > cur.video.description.count))
             ? evOverview
             : nil
-          if nextPoster != nil || nextDesc != nil {
-            let upgradedVideo = cur.video.replacingArtwork(poster: nextPoster, description: nextDesc)
+          if (nextPoster != nil && nextPoster != cur.video.poster) || nextBackdrop != nil || nextDesc != nil {
+            let upgradedVideo = cur.video.replacingArtwork(
+              poster: nextPoster,
+              backdrop: nextBackdrop,
+              description: nextDesc
+            )
             detailPayload = MarcoDetailPayload(
               siteKey: cur.siteKey,
               siteName: cur.siteName,
@@ -2652,29 +2938,37 @@ final class MarcoAppStore: ObservableObject {
             detailSeedVideo = upgradedVideo
           }
         } else if let seed = detailSeedVideo {
-          let nextPoster: String? = !effectivePoster.isEmpty ? effectivePoster : nil
+          let nextPoster: String? = !evPoster.isEmpty
+            ? evPoster
+            : (seed.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !bestLandscape.isEmpty ? bestLandscape : nil)
+          let nextBackdrop: String? = (!bestLandscape.isEmpty && bestLandscape != seed.backdrop) ? bestLandscape : nil
           let nextDesc: String? = (!evOverview.isEmpty && seed.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             ? evOverview
             : nil
-          if nextPoster != nil || nextDesc != nil {
-            detailSeedVideo = seed.replacingArtwork(poster: nextPoster, description: nextDesc)
+          if (nextPoster != nil && nextPoster != seed.poster) || nextBackdrop != nil || nextDesc != nil {
+            detailSeedVideo = seed.replacingArtwork(
+              poster: nextPoster,
+              backdrop: nextBackdrop,
+              description: nextDesc
+            )
           }
         }
-        if !effectivePoster.isEmpty || !evBackdrop.isEmpty {
+        if !evPoster.isEmpty || !bestLandscape.isEmpty {
           MarcoPosterImageCache.shared.prewarmTmdbArtwork(
-            posterUrl: effectivePoster,
-            backdropUrl: evBackdrop,
+            posterUrl: evPoster,
+            backdropUrl: bestLandscape,
             title: currentTitle.isEmpty ? evTitle : currentTitle,
             year: detailPayload?.video.year ?? detailSeedVideo?.year ?? "",
             videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
             siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey
           )
-          if !effectivePoster.isEmpty {
+          let ambientUrl = !bestLandscape.isEmpty ? bestLandscape : evPoster
+          if !ambientUrl.isEmpty {
             MarcoAmbientBackdropStore.shared.focusPoster(
               siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey,
               videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
               title: currentTitle.isEmpty ? evTitle : currentTitle,
-              rawUrl: effectivePoster
+              rawUrl: ambientUrl
             )
           }
         }
@@ -2717,8 +3011,10 @@ final class MarcoAppStore: ObservableObject {
       let videoId = ((item["videoId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let rawTitle = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let poster = ((item["poster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let landscapePoster = ((item["landscapePoster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let backdrop = ((item["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !poster.isEmpty || !backdrop.isEmpty else { continue }
+      let bestLandscape = !landscapePoster.isEmpty ? landscapePoster : backdrop
+      guard !poster.isEmpty || !bestLandscape.isEmpty else { continue }
       parsed.append(
         PosterUpgrade(
           siteKey: siteKey,
@@ -2726,15 +3022,20 @@ final class MarcoAppStore: ObservableObject {
           titleKey: rawTitle.lowercased(),
           rawTitle: rawTitle,
           poster: poster,
-          backdrop: backdrop
+          backdrop: bestLandscape
         )
       )
     }
     guard !parsed.isEmpty else { return }
 
+    var matchedYears: [String: String] = [:]
+
     func upgradeVideo(_ video: MarcoVideo) -> (MarcoVideo, Bool) {
       guard let hit = parsed.first(where: { $0.matches(video) }) else {
         return (video, false)
+      }
+      if !video.year.isEmpty {
+        matchedYears["\(hit.siteKey)|\(hit.videoId)|\(hit.titleKey)"] = video.year
       }
       let nextPoster: String
       if !hit.poster.isEmpty {
@@ -2744,10 +3045,19 @@ final class MarcoAppStore: ObservableObject {
       } else {
         nextPoster = video.poster
       }
-      guard !nextPoster.isEmpty && nextPoster != video.poster else {
+      let nextBackdrop: String = !hit.backdrop.isEmpty ? hit.backdrop : video.backdrop
+      let posterChanged = !nextPoster.isEmpty && nextPoster != video.poster
+      let backdropChanged = !nextBackdrop.isEmpty && nextBackdrop != video.backdrop
+      guard posterChanged || backdropChanged else {
         return (video, false)
       }
-      return (video.replacingArtwork(poster: nextPoster), true)
+      return (
+        video.replacingArtwork(
+          poster: posterChanged ? nextPoster : nil,
+          backdrop: backdropChanged ? nextBackdrop : nil
+        ),
+        true
+      )
     }
 
     var homeChanged = false
@@ -2818,11 +3128,12 @@ final class MarcoAppStore: ObservableObject {
     }
 
     for hit in parsed.prefix(12) {
+      let year = matchedYears["\(hit.siteKey)|\(hit.videoId)|\(hit.titleKey)"] ?? ""
       MarcoPosterImageCache.shared.prewarmTmdbArtwork(
         posterUrl: hit.poster,
         backdropUrl: hit.backdrop,
         title: hit.rawTitle,
-        year: "",
+        year: year,
         videoId: hit.videoId,
         siteKey: hit.siteKey
       )
@@ -3204,7 +3515,7 @@ final class MarcoAppStore: ObservableObject {
       siteKey: target.siteKey,
       videoId: target.videoId,
       title: target.title,
-      rawUrl: target.poster
+      rawUrl: seedVideo.preferredLandscapeUrl
     )
     Task { await loadDetail(for: target) }
   }
@@ -3220,6 +3531,7 @@ final class MarcoAppStore: ObservableObject {
       siteName: resolvedSiteName,
       title: video.title,
       poster: video.poster,
+      backdrop: video.backdrop,
       posterHeaders: video.posterHeaders,
       remarks: video.remarks,
       year: video.year,
@@ -3365,16 +3677,35 @@ final class MarcoAppStore: ObservableObject {
         ]
       )
       guard gen == detailLoadGen, presentedDetailTarget?.id == target.id else { return }
-      detailPayload = payload
-      detailSeedVideo = payload.video
+      let preservedBackdrop = payload.video.backdrop.isEmpty ? (detailSeedVideo?.backdrop ?? "") : payload.video.backdrop
+      let effectivePayload: MarcoDetailPayload
+      if !preservedBackdrop.isEmpty && preservedBackdrop != payload.video.backdrop {
+        effectivePayload = MarcoDetailPayload(
+          siteKey: payload.siteKey,
+          siteName: payload.siteName,
+          video: payload.video.replacingArtwork(backdrop: preservedBackdrop),
+          isFavorite: payload.isFavorite,
+          history: payload.history,
+          skipIntroSec: payload.skipIntroSec,
+          skipOutroSec: payload.skipOutroSec,
+          scrapeOverride: payload.scrapeOverride,
+          recommendedLineIndex: payload.recommendedLineIndex
+        )
+      } else {
+        effectivePayload = payload
+      }
+      detailPayload = effectivePayload
+      detailSeedVideo = effectivePayload.video
       isLoadingDetail = false
-      let resolvedPoster = payload.video.poster.isEmpty ? target.poster : payload.video.poster
-      if !resolvedPoster.isEmpty {
+      let resolvedAmbientUrl = effectivePayload.video.preferredLandscapeUrl.isEmpty
+        ? target.poster
+        : effectivePayload.video.preferredLandscapeUrl
+      if !resolvedAmbientUrl.isEmpty {
         MarcoAmbientBackdropStore.shared.focusPoster(
-          siteKey: payload.siteKey.isEmpty ? target.siteKey : payload.siteKey,
-          videoId: payload.video.id.isEmpty ? target.videoId : payload.video.id,
-          title: payload.video.title.isEmpty ? target.title : payload.video.title,
-          rawUrl: resolvedPoster
+          siteKey: effectivePayload.siteKey.isEmpty ? target.siteKey : effectivePayload.siteKey,
+          videoId: effectivePayload.video.id.isEmpty ? target.videoId : effectivePayload.video.id,
+          title: effectivePayload.video.title.isEmpty ? target.title : effectivePayload.video.title,
+          rawUrl: resolvedAmbientUrl
         )
       }
 
@@ -4012,7 +4343,96 @@ final class MarcoAppStore: ObservableObject {
   func restoreAllRemovedSites() async {
     if let snapshot: MarcoAppSnapshot = try? await bridge.call("resetRemovedSites") {
       applySnapshot(snapshot)
+      siteProbeStore.lastCleanupMessage = ""
       showToast("已恢复全部隐藏片源")
+    }
+  }
+
+  // MARK: - Site Connectivity Probe & One-Click Cleanup
+
+  func startSitesConnectivityProbe(siteKeys: [String]? = nil, timeoutMs: Int = 5000) async {
+    if siteProbeStore.isProbing {
+      await cancelSitesConnectivityProbe()
+    }
+    let candidateKeys: [String]? = siteKeys.map { keys in
+      keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+    let estimatedTotal = candidateKeys?.count ?? sites.count
+    guard estimatedTotal > 0 else {
+      showToast("当前暂无可核验的片源")
+      return
+    }
+    let probeId = UUID().uuidString
+    siteProbeStore.resetForNewProbe(probeId: probeId, estimatedTotal: estimatedTotal)
+
+    var params: [String: Any] = [
+      "probeId": probeId,
+      "timeoutMs": max(1500, min(15000, timeoutMs)),
+    ]
+    if let keys = candidateKeys, !keys.isEmpty {
+      params["siteKeys"] = keys
+    }
+
+    do {
+      let resp = try await bridge.callDictionary("probeSitesConnectivity", params: params)
+      if siteProbeStore.activeProbeId == probeId,
+         let total = (resp["total"] as? NSNumber)?.intValue,
+         total > 0 {
+        siteProbeStore.total = total
+      }
+    } catch {
+      if siteProbeStore.activeProbeId == probeId {
+        siteProbeStore.isProbing = false
+      }
+      showToast("启动片源联通核验失败：\(error.localizedDescription)", isError: true)
+    }
+  }
+
+  func cancelSitesConnectivityProbe() async {
+    guard let pid = siteProbeStore.markCancelled(), !pid.isEmpty else { return }
+    try? await bridge.callVoid("cancelSitesProbe", params: ["probeId": pid])
+  }
+
+  @discardableResult
+  func removeUnreachableSites(siteKeys: [String]) async -> Int {
+    let uniqueKeys: [String] = {
+      var seen = Set<String>()
+      var out: [String] = []
+      for raw in siteKeys {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && seen.insert(trimmed).inserted {
+          out.append(trimmed)
+        }
+      }
+      return out
+    }()
+    guard !uniqueKeys.isEmpty, !siteProbeStore.isCleaning else { return 0 }
+    if siteProbeStore.isProbing {
+      await cancelSitesConnectivityProbe()
+    }
+    siteProbeStore.isCleaning = true
+    defer { siteProbeStore.isCleaning = false }
+
+    let previousSelectedKey = selectedSiteKey
+    do {
+      let res: MarcoBridgeRemoveSitesBatchRes = try await bridge.call(
+        "removeSitesBatch",
+        params: ["siteKeys": uniqueKeys]
+      )
+      sites = res.sites
+      removedSiteKeys = res.removedSiteKeys
+      selectedSiteKey = res.selectedSiteKey
+      let cleanedCount = res.removedCount > 0 ? res.removedCount : uniqueKeys.count
+      let msg = "已一键清理 \(cleanedCount) 个无法联通片源"
+      siteProbeStore.removeCleanedSiteKeys(Set(uniqueKeys), message: msg)
+      showToast(msg)
+      if selectedSiteKey != previousSelectedKey {
+        Task { await loadHome(forceRefresh: false) }
+      }
+      return cleanedCount
+    } catch {
+      showToast("清理失联片源失败：\(error.localizedDescription)", isError: true)
+      return 0
     }
   }
 

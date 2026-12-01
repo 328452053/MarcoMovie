@@ -26,6 +26,8 @@ private struct MarcoHeroShowcaseEntry: Identifiable, Equatable {
 
   static func == (lhs: MarcoHeroShowcaseEntry, rhs: MarcoHeroShowcaseEntry) -> Bool {
     lhs.id == rhs.id
+      && lhs.video.backdrop == rhs.video.backdrop
+      && lhs.video.poster == rhs.video.poster
   }
 }
 
@@ -184,12 +186,14 @@ struct MarcoDiscoverView: View {
   private var discoverDataSignature: String {
     let homeFirst = store.homeVideos.first?.id ?? ""
     let homeLast = store.homeVideos.last?.id ?? ""
+    let homeBackdrops = store.homeVideos.prefix(6).map(\.backdrop).joined(separator: ",")
     let curatedFirstMod = store.curatedModules.first?.id ?? ""
     let curatedFirstVid = store.curatedModules.first?.videos.first?.id ?? ""
     let curatedLastMod = store.curatedModules.last?.id ?? ""
+    let curatedBackdrops = store.curatedModules.prefix(4).compactMap { $0.videos.first?.backdrop }.joined(separator: ",")
     let curatedVideoCount = store.curatedModules.reduce(0) { $0 + $1.videos.count }
     let catFirst = store.homeCategories.first?.id ?? ""
-    return "\(store.selectedSiteKey)|h:\(store.homeVideos.count):\(homeFirst):\(homeLast)|c:\(store.curatedModules.count):\(curatedVideoCount):\(curatedFirstMod):\(curatedFirstVid):\(curatedLastMod)|cat:\(store.homeCategories.count):\(catFirst)|cur:\(store.settings.showCuratedDiscovery)"
+    return "\(store.selectedSiteKey)|h:\(store.homeVideos.count):\(homeFirst):\(homeLast):\(homeBackdrops)|c:\(store.curatedModules.count):\(curatedVideoCount):\(curatedFirstMod):\(curatedFirstVid):\(curatedLastMod):\(curatedBackdrops)|cat:\(store.homeCategories.count):\(catFirst)|cur:\(store.settings.showCuratedDiscovery)"
   }
 
   private func recomputeDiscoverCachesIfNeeded() {
@@ -559,7 +563,7 @@ struct MarcoDiscoverView: View {
     let showcase = cachedShowcaseEntries
 
     return ScrollView(.vertical, showsIndicators: false) {
-      LazyVStack(alignment: .leading, spacing: 30) {
+      LazyVStack(alignment: .leading, spacing: 38) {
         if store.settings.showHeroBanner, !showcase.isEmpty {
           MarcoImmersiveHeroStage(
             store: store,
@@ -608,7 +612,7 @@ struct MarcoDiscoverView: View {
 
         activeSourceCatalogSection
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 8)
+          .padding(.top, 4)
       }
       .padding(.bottom, 54)
       .background(alignment: .top) {
@@ -623,13 +627,24 @@ struct MarcoDiscoverView: View {
 
   private var activeSourceCatalogSection: some View {
     let isDark = colorScheme == .dark
-    return VStack(alignment: .leading, spacing: 18) {
+    return VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .center, spacing: 12) {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 8) {
             Text(store.activeSite.map { "\($0.name) · 最新片库" } ?? "最新片库")
-              .font(.system(size: 20, weight: .bold))
+              .font(.system(size: 22, weight: .bold))
+              .tracking(-0.3)
               .foregroundStyle(.primary)
+
+            if !store.homeVideos.isEmpty {
+              Text("\(store.homeVideos.count) 部")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+                .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.7))
+            }
 
             if store.isLoadingHome {
               ProgressView()
@@ -637,8 +652,8 @@ struct MarcoDiscoverView: View {
             }
           }
           Text("来自当前激活片源的实时更新目录")
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+            .font(.system(size: 12.5))
+            .foregroundStyle(.secondary.opacity(0.86))
         }
 
         Spacer()
@@ -647,15 +662,15 @@ struct MarcoDiscoverView: View {
           Button {
             store.selectedSection = .categories
           } label: {
-            HStack(spacing: 5) {
-              Text("浏览全部分类")
-                .font(.system(size: 12, weight: .semibold))
-              Image(systemName: "arrow.right")
-                .font(.system(size: 10.5, weight: .bold))
+            HStack(spacing: 4) {
+              Text("查看全部")
+                .font(.system(size: 12.5, weight: .semibold))
+              Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .bold))
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .foregroundStyle(.primary.opacity(0.88))
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6.5)
             .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
             .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
           }
@@ -849,10 +864,10 @@ private struct MarcoImmersiveHeroStage: View {
 
   var body: some View {
     ZStack(alignment: .bottomLeading) {
-      // Full-bleed y=0 HD Hero artwork flowing seamlessly under the translucent top bar
+      // Full-bleed y=0 HD 16:9 Hero artwork flowing seamlessly under the translucent top bar
       MarcoPosterImageView(
-        urlString: current.video.poster,
-        headers: current.video.posterHeaders,
+        urlString: current.video.preferredLandscapeUrl,
+        headers: current.video.backdrop.isEmpty ? current.video.posterHeaders : [:],
         title: current.video.title,
         year: current.video.year,
         videoId: current.video.id,
@@ -891,7 +906,7 @@ private struct MarcoImmersiveHeroStage: View {
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
       .padding(.top, 132)
-      .padding(.bottom, 52)
+      .padding(.bottom, 54)
     }
     .frame(maxWidth: .infinity)
     .frame(height: heroHeight)
@@ -900,6 +915,9 @@ private struct MarcoImmersiveHeroStage: View {
       focusHeroAmbient()
     }
     .onChange(of: current.id) { _, _ in
+      focusHeroAmbient()
+    }
+    .onChange(of: current.video.backdrop) { _, _ in
       focusHeroAmbient()
     }
     .onChange(of: store.selectedSection) { _, next in
@@ -933,44 +951,45 @@ private struct MarcoImmersiveHeroStage: View {
       siteKey: current.video.siteKey,
       videoId: current.video.id,
       title: current.video.title,
-      rawUrl: current.video.poster
+      rawUrl: current.video.preferredLandscapeUrl
     )
   }
 
   private var editorialLockupColumn: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 13) {
       heroBadgesRow
 
       Text(current.video.title)
-        .font(.system(size: 42, weight: .heavy))
+        .font(.system(size: 46, weight: .heavy))
+        .tracking(-0.8)
         .foregroundStyle(.white)
         .lineLimit(2)
-        .shadow(color: .black.opacity(0.58), radius: 16, y: 6)
+        .shadow(color: .black.opacity(0.64), radius: 18, y: 7)
 
       if !metadataTokens.isEmpty {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
           ForEach(Array(metadataTokens.enumerated()), id: \.offset) { idx, token in
             if idx > 0 {
-              Circle()
-                .fill(Color.white.opacity(0.45))
-                .frame(width: 3.5, height: 3.5)
+              Text("·")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.46))
             }
             Text(token)
-              .font(.system(size: 13, weight: .medium))
+              .font(.system(size: 13, weight: .semibold))
               .foregroundStyle(Color.white.opacity(0.90))
           }
         }
       }
 
       Text(synopsisLine)
-        .font(.system(size: 13.5))
-        .lineSpacing(3.5)
+        .font(.system(size: 14, weight: .regular))
+        .lineSpacing(4)
         .foregroundStyle(Color.white.opacity(0.80))
         .lineLimit(2)
         .frame(maxWidth: 560, alignment: .leading)
 
       heroActionButtonsRow
-        .padding(.top, 4)
+        .padding(.top, 6)
     }
   }
 
@@ -979,14 +998,15 @@ private struct MarcoImmersiveHeroStage: View {
       HStack(spacing: 5) {
         Image(systemName: "sparkles")
           .font(.system(size: 10, weight: .bold))
-        Text(current.badgeLabel)
+        Text(current.badgeLabel.uppercased())
           .font(.system(size: 11, weight: .bold))
+          .tracking(0.5)
       }
-      .foregroundStyle(.white)
-      .padding(.horizontal, 10)
+      .foregroundStyle(Color.cyan.opacity(0.96))
+      .padding(.horizontal, 10.5)
       .padding(.vertical, 4.5)
-      .background(Color.white.opacity(0.18), in: Capsule())
-      .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8))
+      .background(Color.cyan.opacity(0.18), in: Capsule())
+      .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.38), lineWidth: 0.8))
 
       if let db = current.video.doubanScore, db > 0 {
         HStack(spacing: 4) {
@@ -1015,7 +1035,7 @@ private struct MarcoImmersiveHeroStage: View {
   }
 
   private var heroActionButtonsRow: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: 11) {
       Button {
         store.openDetail(video: current.video, resolveCurated: current.resolveCurated)
       } label: {
@@ -1023,13 +1043,13 @@ private struct MarcoImmersiveHeroStage: View {
           Image(systemName: "play.fill")
             .font(.system(size: 13, weight: .bold))
           Text("立即播放")
-            .font(.system(size: 14, weight: .bold))
+            .font(.system(size: 14.5, weight: .bold))
         }
         .foregroundStyle(.black)
-        .padding(.horizontal, 26)
+        .padding(.horizontal, 28)
         .frame(height: 44)
         .background(Color.white, in: Capsule())
-        .shadow(color: .white.opacity(playBtnHovered ? 0.32 : 0.14), radius: playBtnHovered ? 16 : 8, y: 4)
+        .shadow(color: .white.opacity(playBtnHovered ? 0.34 : 0.16), radius: playBtnHovered ? 16 : 8, y: 4)
         .scaleEffect(playBtnHovered ? 1.04 : 1.0)
       }
       .buttonStyle(.plain)
@@ -1043,19 +1063,20 @@ private struct MarcoImmersiveHeroStage: View {
           HStack(spacing: 6) {
             Image(systemName: isFavorited ? "star.fill" : "star")
               .font(.system(size: 12.5, weight: .semibold))
-              .foregroundStyle(isFavorited ? Color.yellow : Color.white)
+              .foregroundStyle(isFavorited ? Color.yellow : Color.white.opacity(0.88))
             Text(isFavorited ? "已收藏" : "收藏")
               .font(.system(size: 13.5, weight: .semibold))
-              .foregroundStyle(.white)
+              .foregroundStyle(.white.opacity(0.90))
           }
           .padding(.horizontal, 18)
           .frame(height: 44)
+          .background(Color.white.opacity(favBtnHovered ? 0.16 : 0.10), in: Capsule())
           .background(.ultraThinMaterial, in: Capsule())
           .overlay(
             Capsule()
-              .strokeBorder(Color.white.opacity(favBtnHovered ? 0.42 : 0.22), lineWidth: 0.9)
+              .strokeBorder(Color.white.opacity(favBtnHovered ? 0.34 : 0.16), lineWidth: 0.85)
           )
-          .scaleEffect(favBtnHovered ? 1.04 : 1.0)
+          .scaleEffect(favBtnHovered ? 1.03 : 1.0)
         }
         .buttonStyle(.plain)
         .onHover { favBtnHovered = $0 }
@@ -1073,15 +1094,16 @@ private struct MarcoImmersiveHeroStage: View {
           Text("全网搜源")
             .font(.system(size: 13, weight: .semibold))
         }
-        .foregroundStyle(.white.opacity(0.92))
+        .foregroundStyle(.white.opacity(0.86))
         .padding(.horizontal, 16)
         .frame(height: 44)
+        .background(Color.white.opacity(searchBtnHovered ? 0.16 : 0.09), in: Capsule())
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
           Capsule()
-            .strokeBorder(Color.white.opacity(searchBtnHovered ? 0.42 : 0.20), lineWidth: 0.9)
+            .strokeBorder(Color.white.opacity(searchBtnHovered ? 0.34 : 0.15), lineWidth: 0.85)
         )
-        .scaleEffect(searchBtnHovered ? 1.04 : 1.0)
+        .scaleEffect(searchBtnHovered ? 1.03 : 1.0)
       }
       .buttonStyle(.plain)
       .onHover { searchBtnHovered = $0 }
@@ -1146,12 +1168,13 @@ private struct MarcoImmersiveHeroStage: View {
           .frame(width: isSelected ? 114 : 76, height: isSelected ? 66 : 50)
           .background {
             MarcoPosterImageView(
-              urlString: entry.video.poster,
-              headers: entry.video.posterHeaders,
+              urlString: entry.video.preferredLandscapeUrl,
+              headers: entry.video.backdrop.isEmpty ? entry.video.posterHeaders : [:],
               title: entry.video.title,
               year: entry.video.year,
               videoId: entry.video.id,
               siteKey: entry.video.siteKey,
+              isLandscape: !entry.video.backdrop.isEmpty,
               cornerRadius: 10,
               decodeTier: .card
             )
@@ -1203,13 +1226,14 @@ private struct MarcoCollectionPortalsSection: View {
               )
             )
           Text("专题合集")
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.3)
             .foregroundStyle(.primary)
         }
 
         Text("精选影单策展 · 点击进入沉浸片单")
           .font(.system(size: 12.5))
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.secondary.opacity(0.86))
           .lineLimit(1)
 
         Spacer()
@@ -1812,10 +1836,11 @@ private struct MarcoSpotlightLandscapeShelf: View {
   var body: some View {
     let indexedVideos = marcoDiscoverIndexedVideos(module.videos, prefix: "spotlight:\(module.id)")
     ScrollViewReader { reader in
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .center, spacing: 10) {
           Text(module.title)
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.3)
             .foregroundStyle(.primary)
 
           if !module.badgeText.isEmpty {
@@ -1840,7 +1865,7 @@ private struct MarcoSpotlightLandscapeShelf: View {
           if !module.subtitle.isEmpty {
             Text(module.subtitle)
               .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
+              .foregroundStyle(.secondary.opacity(0.86))
               .lineLimit(1)
           }
 
@@ -1880,7 +1905,7 @@ private struct MarcoSpotlightLandscapeShelf: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.vertical, 18)
+          .padding(.vertical, 14)
         }
         .scrollClipDisabled()
       }
@@ -1934,8 +1959,8 @@ private struct MarcoSpotlightLandscapeCard: View {
   var body: some View {
     ZStack(alignment: .bottomLeading) {
       MarcoPosterImageView(
-        urlString: video.poster,
-        headers: video.posterHeaders,
+        urlString: video.preferredLandscapeUrl,
+        headers: video.backdrop.isEmpty ? video.posterHeaders : [:],
         title: video.title,
         year: video.year,
         videoId: video.id,
@@ -2119,7 +2144,7 @@ private struct MarcoTop10RankingShelf: View {
   var body: some View {
     let indexedRanked = marcoDiscoverIndexedVideos(rankedVideos, prefix: "top10:\(module.id)")
     ScrollViewReader { reader in
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .center, spacing: 10) {
           HStack(spacing: 5) {
             Image(systemName: "trophy.fill")
@@ -2148,13 +2173,14 @@ private struct MarcoTop10RankingShelf: View {
           )
 
           Text(module.title)
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.3)
             .foregroundStyle(.primary)
 
           if !module.subtitle.isEmpty {
             Text(module.subtitle)
               .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
+              .foregroundStyle(.secondary.opacity(0.86))
               .lineLimit(1)
           }
 
@@ -2194,7 +2220,7 @@ private struct MarcoTop10RankingShelf: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.vertical, 18)
+          .padding(.vertical, 14)
         }
         .scrollClipDisabled()
       }
@@ -2333,14 +2359,14 @@ private struct MarcoTop10RankingCard: View {
 
       VStack(alignment: .leading, spacing: 3) {
         Text(video.title)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(isHovered ? Color.primary : Color.primary.opacity(0.92))
+          .font(.system(size: 13.5, weight: .semibold))
+          .foregroundStyle(.primary)
           .lineLimit(1)
 
         if !subtitleText.isEmpty {
           Text(subtitleText)
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary.opacity(0.82))
             .lineLimit(1)
         }
       }
@@ -2486,10 +2512,11 @@ private struct MarcoCuratedShelfView: View {
   var body: some View {
     let indexedVideos = marcoDiscoverIndexedVideos(module.videos, prefix: "curated:\(module.id)")
     ScrollViewReader { reader in
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .center, spacing: 10) {
           Text(module.title)
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.3)
             .foregroundStyle(.primary)
 
           if !module.badgeText.isEmpty {
@@ -2514,7 +2541,7 @@ private struct MarcoCuratedShelfView: View {
           if !module.subtitle.isEmpty {
             Text(module.subtitle)
               .font(.system(size: 12.5))
-              .foregroundStyle(.secondary)
+              .foregroundStyle(.secondary.opacity(0.86))
               .lineLimit(1)
           }
 
@@ -2554,7 +2581,7 @@ private struct MarcoCuratedShelfView: View {
             }
           }
           .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.vertical, 18)
+          .padding(.vertical, 14)
         }
         .scrollClipDisabled()
       }
@@ -2571,15 +2598,24 @@ private struct MarcoContinueWatchingShelf: View {
 
   var body: some View {
     let isDark = colorScheme == .dark
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: 6) {
       HStack(alignment: .center) {
         HStack(spacing: 8) {
           Image(systemName: "play.circle.fill")
             .font(.system(size: 18, weight: .semibold))
             .foregroundStyle(Color.cyan)
           Text("继续观看")
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 22, weight: .bold))
+            .tracking(-0.3)
             .foregroundStyle(.primary)
+
+          Text("\(store.history.count)")
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.7))
         }
 
         Spacer()
@@ -2588,13 +2624,13 @@ private struct MarcoContinueWatchingShelf: View {
           store.selectedSection = .history
         } label: {
           HStack(spacing: 4) {
-            Text("全部记录")
-              .font(.system(size: 12, weight: .semibold))
+            Text("查看全部")
+              .font(.system(size: 12.5, weight: .semibold))
             Image(systemName: "chevron.right")
               .font(.system(size: 10, weight: .bold))
           }
-          .foregroundStyle(.secondary)
-          .padding(.horizontal, 12)
+          .foregroundStyle(.primary.opacity(0.84))
+          .padding(.horizontal, 12.5)
           .padding(.vertical, 6)
           .background(marcoDiscoverGlassFill(isDark: isDark), in: Capsule())
           .overlay(Capsule().strokeBorder(marcoDiscoverGlassBorder(isDark: isDark), lineWidth: 0.8))
@@ -2614,7 +2650,7 @@ private struct MarcoContinueWatchingShelf: View {
           }
         }
         .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-        .padding(.vertical, 16)
+        .padding(.vertical, 14)
       }
       .scrollClipDisabled()
     }

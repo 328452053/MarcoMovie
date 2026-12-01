@@ -532,12 +532,17 @@ private struct MarcoPlayerFpsBadgeView: View {
   var body: some View {
     if !timeline.fpsText.isEmpty {
       Text(timeline.fpsText)
-        .font(.system(size: 10, weight: .semibold, design: .rounded))
+        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
         .foregroundStyle(Color.white.opacity(0.88))
+        .shadow(color: Color.black.opacity(0.55), radius: 2, y: 1)
         .lineLimit(1)
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 1.5)
-        .background(Color.white.opacity(0.12), in: Capsule())
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.black.opacity(0.36), in: Capsule())
+        .overlay(
+          Capsule()
+            .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+        )
     }
   }
 }
@@ -1345,6 +1350,7 @@ struct MarcoNativePlayerView: View {
   @StateObject private var controller = MarcoPlayerController()
   @StateObject private var danmakuEngine = MarcoDanmakuEngine()
   @StateObject private var keyMonitor = MarcoKeyMonitorHolder()
+  @StateObject private var topInsetObserver = MarcoWindowTopInsetObserver()
 
   @State private var episodeIndex: Int
   @State private var liveChannelIndex: Int
@@ -1601,8 +1607,13 @@ struct MarcoNativePlayerView: View {
       HStack {
         Spacer()
         MarcoPlayerAlwaysOnClockView()
-          .padding(.top, controller.hudVisible ? 74 : (isFullScreen ? 18 : 26))
-          .padding(.trailing, controller.isEpisodesDrawerOpen ? 316 : 20)
+          .padding(
+            .top,
+            controller.hudVisible
+              ? (topInsetObserver.topBarTopPadding + 52)
+              : max(topInsetObserver.topBarTopPadding - 6, 20)
+          )
+          .padding(.trailing, controller.isEpisodesDrawerOpen ? 318 : 26)
       }
       Spacer()
     }
@@ -1613,8 +1624,8 @@ struct MarcoNativePlayerView: View {
     VStack(spacing: 0) {
       if controller.hudVisible {
         topFloatingHudBar
-          .padding(.horizontal, 18)
-          .padding(.top, isFullScreen ? 16 : 12)
+          .padding(.top, topInsetObserver.topBarTopPadding)
+          .padding(.horizontal, 26)
           .padding(.trailing, controller.isEpisodesDrawerOpen ? 304 : 0)
           .transition(.move(edge: .top).combined(with: .opacity))
       }
@@ -1687,6 +1698,7 @@ struct MarcoNativePlayerView: View {
         setupControllerAndMonitors()
       }
       .onDisappear {
+        topInsetObserver.detach()
         performFinalTeardown()
       }
       .task(id: playbackTaskKey) {
@@ -1809,11 +1821,15 @@ struct MarcoNativePlayerView: View {
   private var hudGradientScrims: some View {
     VStack(spacing: 0) {
       LinearGradient(
-        colors: [Color.black.opacity(0.62), Color.clear],
+        stops: [
+          .init(color: Color.black.opacity(0.72), location: 0.0),
+          .init(color: Color.black.opacity(0.36), location: 0.52),
+          .init(color: Color.clear, location: 1.0),
+        ],
         startPoint: .top,
         endPoint: .bottom
       )
-      .frame(height: 112)
+      .frame(height: max(150, topInsetObserver.topBarTopPadding + 104))
 
       Spacer(minLength: 0)
 
@@ -1857,7 +1873,7 @@ struct MarcoNativePlayerView: View {
               .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
           )
           .shadow(color: Color.black.opacity(0.36), radius: 14, y: 4)
-          .padding(.top, 92)
+          .padding(.top, max(96, topInsetObserver.topBarTopPadding + 62))
 
           Spacer(minLength: 0)
         }
@@ -1964,11 +1980,11 @@ struct MarcoNativePlayerView: View {
     .shadow(color: Color.black.opacity(0.38), radius: 14, y: 4)
   }
 
-  // MARK: - Top Floating Bar (.ultraThinMaterial)
+  // MARK: - Top Floating HUD (Frameless 3-Tier Cinema Hierarchy)
 
   private var topFloatingHudBar: some View {
-    HStack(spacing: 12) {
-      // Back Button
+    HStack(alignment: .top, spacing: 14) {
+      // Tier 3: Standalone Left Back Capsule
       Button {
         closePlayer()
       } label: {
@@ -1976,82 +1992,88 @@ struct MarcoNativePlayerView: View {
           Image(systemName: "chevron.left")
             .font(.system(size: 13, weight: .bold))
           Text("返回")
-            .font(.system(size: 12.5, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold))
         }
-        .foregroundStyle(Color.white)
-        .padding(.horizontal, 11)
-        .padding(.vertical, 6)
-        .background(Color.white.opacity(0.12), in: Capsule())
+        .foregroundStyle(Color.white.opacity(0.95))
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(topHudCapsuleBackground(isActive: false, rimOpacity: 0.22))
       }
       .buttonStyle(.plain)
+      .fixedSize()
       .help("退出播放器 (Esc)")
 
-      // Title + Episode + Line + Spec Pills
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 7) {
+      // Tier 1 & Tier 2: Direct Frameless Title + Episode + Line + Spec Badges
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
           Text(currentDisplayTitle)
-            .font(.system(size: 14, weight: .bold))
+            .font(.system(size: 19, weight: .bold))
             .foregroundStyle(Color.white)
+            .shadow(color: Color.black.opacity(0.75), radius: 8, y: 2)
             .lineLimit(1)
 
           if !currentEpisodeDisplayName.isEmpty {
             Text(currentEpisodeDisplayName)
-              .font(.system(size: 12, weight: .medium))
+              .font(.system(size: 14, weight: .medium))
               .foregroundStyle(Color.white.opacity(0.84))
+              .shadow(color: Color.black.opacity(0.68), radius: 6, y: 1.5)
               .lineLimit(1)
           }
 
           if !currentLineDisplayName.isEmpty {
             Text(currentLineDisplayName)
-              .font(.system(size: 10.5, weight: .medium))
-              .foregroundStyle(Color.white.opacity(0.72))
-              .padding(.horizontal, 6)
-              .padding(.vertical, 1.5)
-              .background(Color.white.opacity(0.12), in: Capsule())
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(Color.white.opacity(0.84))
+              .shadow(color: Color.black.opacity(0.55), radius: 2, y: 1)
               .lineLimit(1)
+              .padding(.horizontal, 7.5)
+              .padding(.vertical, 2.5)
+              .background(Color.black.opacity(0.34), in: Capsule())
+              .overlay(
+                Capsule()
+                  .stroke(Color.white.opacity(0.16), lineWidth: 0.75)
+              )
           }
         }
 
         specBadgesRow
       }
+      .padding(.top, 2)
 
-      Spacer(minLength: 8)
+      Spacer(minLength: 12)
 
-      // Quick Right Action Buttons
-      HStack(spacing: 8) {
+      // Tier 3: Standalone Independent Floating Action Buttons
+      HStack(spacing: 9) {
         if !isCurrentLive {
-          // Danmaku quick toggle
+          // Independent 36x36 Danmaku Toggle Circle
           Button {
             toggleDanmakuEnabled()
           } label: {
             Image(systemName: danmakuEngine.settings.enabled ? "text.bubble.fill" : "text.bubble")
-              .font(.system(size: 13.5, weight: .semibold))
-              .foregroundStyle(danmakuEngine.settings.enabled ? Color.accentColor : Color.white.opacity(0.82))
-              .frame(width: 30, height: 28)
-              .background(
-                danmakuEngine.settings.enabled ? Color.accentColor.opacity(0.20) : Color.white.opacity(0.10),
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-              )
+              .font(.system(size: 14, weight: .semibold))
+              .foregroundStyle(danmakuEngine.settings.enabled ? Color.white : Color.white.opacity(0.88))
+              .frame(width: 36, height: 36)
+              .background(topHudCircleBackground(isActive: danmakuEngine.settings.enabled))
           }
           .buttonStyle(.plain)
           .help("开关弹幕 (D)")
 
-          // Quick Danmu Settings Popover
+          // Independent 36pt Danmaku Settings Capsule Popover
           Button {
             controller.isDanmuPopoverOpen.toggle()
           } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
               Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
               if danmakuEngine.filteredCount > 0 {
                 Text("\(danmakuEngine.filteredCount)")
-                  .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                  .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
               }
             }
-            .foregroundStyle(Color.white.opacity(0.9))
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(controller.isDanmuPopoverOpen ? Color.white : Color.white.opacity(0.90))
+            .padding(.horizontal, danmakuEngine.filteredCount > 0 ? 12 : 11)
+            .frame(minWidth: 36, minHeight: 36, maxHeight: 36)
+            .background(topHudCapsuleBackground(isActive: controller.isDanmuPopoverOpen))
           }
           .buttonStyle(.plain)
           .help("弹幕外观、偏移与片源匹配设置")
@@ -2073,6 +2095,7 @@ struct MarcoNativePlayerView: View {
             )
           }
         } else if currentLiveStreams.count > 1 {
+          // Independent 36pt Live Stream Route Selector Capsule
           Menu {
             ForEach(Array(currentLiveStreams.enumerated()), id: \.offset) { idx, stream in
               Button {
@@ -2087,46 +2110,43 @@ struct MarcoNativePlayerView: View {
               }
             }
           } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
               Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12, weight: .semibold))
               Text("线路 \(liveStreamIndex + 1)/\(currentLiveStreams.count)")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
             }
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .foregroundStyle(Color.white.opacity(0.92))
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(topHudCapsuleBackground(isActive: false))
           }
           .menuStyle(.borderlessButton)
           .fixedSize()
         }
 
-        // Episodes / Live Channels Drawer Toggle
+        // Independent 36pt Episodes / Live Channels Drawer Capsule
         if canSwitchItems || (!isCurrentLive && !request.episodes.isEmpty) || (isCurrentLive && !request.liveChannels.isEmpty) {
           Button {
             controller.isEpisodesDrawerOpen.toggle()
             revealHudAndScheduleAutoHide()
           } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
               Image(systemName: isCurrentLive ? "list.bullet.below.rectangle" : "list.bullet.rectangle")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
               Text(isCurrentLive ? "频道" : "选集")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.5, weight: .semibold))
             }
-            .foregroundStyle(controller.isEpisodesDrawerOpen ? Color.accentColor : Color.white.opacity(0.92))
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(
-              controller.isEpisodesDrawerOpen ? Color.accentColor.opacity(0.22) : Color.white.opacity(0.10),
-              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
+            .foregroundStyle(controller.isEpisodesDrawerOpen ? Color.white : Color.white.opacity(0.92))
+            .padding(.horizontal, 13)
+            .frame(height: 36)
+            .background(topHudCapsuleBackground(isActive: controller.isEpisodesDrawerOpen))
           }
           .buttonStyle(.plain)
           .help(isCurrentLive ? "展开/收起直播频道列表" : "展开/收起选集列表")
         }
 
-        // Fullscreen Toggle
+        // Independent 36x36 Fullscreen Toggle Circle
         Button {
           toggleWindowFullScreen()
         } label: {
@@ -2135,23 +2155,16 @@ struct MarcoNativePlayerView: View {
               ? "arrow.down.right.and.arrow.up.left"
               : "arrow.up.left.and.arrow.down.right"
           )
-          .font(.system(size: 12.5, weight: .semibold))
+          .font(.system(size: 13.5, weight: .semibold))
           .foregroundStyle(Color.white.opacity(0.92))
-          .frame(width: 30, height: 28)
-          .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+          .frame(width: 36, height: 36)
+          .background(topHudCircleBackground(isActive: false))
         }
         .buttonStyle(.plain)
         .help(isFullScreen ? "退出全屏 (F)" : "进入全屏 (F)")
       }
+      .fixedSize()
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 10)
-    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 15, style: .continuous)
-        .stroke(Color.white.opacity(0.15), lineWidth: 0.8)
-    )
-    .shadow(color: Color.black.opacity(0.36), radius: 16, y: 4)
     .onHover { hovering in
       isHoveringTopHud = hovering
       if hovering {
@@ -2162,60 +2175,233 @@ struct MarcoNativePlayerView: View {
     }
   }
 
+  private func topHudCircleBackground(isActive: Bool = false) -> some View {
+    Circle()
+      .fill(.ultraThinMaterial)
+      .overlay(
+        Circle()
+          .fill(isActive ? Color.accentColor.opacity(0.28) : Color.clear)
+      )
+      .overlay(
+        Circle()
+          .stroke(
+            isActive ? Color.accentColor.opacity(0.62) : Color.white.opacity(0.20),
+            lineWidth: 0.85
+          )
+      )
+      .shadow(color: Color.black.opacity(0.30), radius: 10, y: 3)
+  }
+
+  private func topHudCapsuleBackground(isActive: Bool = false, rimOpacity: Double = 0.20) -> some View {
+    Capsule()
+      .fill(.ultraThinMaterial)
+      .overlay(
+        Capsule()
+          .fill(isActive ? Color.accentColor.opacity(0.28) : Color.clear)
+      )
+      .overlay(
+        Capsule()
+          .stroke(
+            isActive ? Color.accentColor.opacity(0.62) : Color.white.opacity(rimOpacity),
+            lineWidth: 0.85
+          )
+      )
+      .shadow(color: Color.black.opacity(0.30), radius: 10, y: 3)
+  }
+
+  private var isUltraHdResolution: Bool {
+    controller.videoWidth >= 3800 || controller.videoHeight >= 2000
+  }
+
+  private var activeAudioCodecBadge: String {
+    let selected = controller.audioTracks.first { track in
+      track.id == controller.activeAudioTrackId || track.isSelected
+    } ?? controller.audioTracks.first
+    let raw = (selected?.codec ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !raw.isEmpty else { return "" }
+    if raw.contains("TRUEHD") { return "TrueHD" }
+    if raw.contains("EAC3") || raw.contains("EC-3") { return "杜比数字+" }
+    if raw.contains("AC3") { return "杜比 AC3" }
+    if raw.contains("DTS") { return "DTS" }
+    return raw
+  }
+
+  private var filteredResolutionSpecBadges: [String] {
+    let rawBadges = controller.currentResolution?.specBadges ?? []
+    guard !rawBadges.isEmpty else { return [] }
+    let hasRes = controller.videoWidth > 0 && controller.videoHeight > 0
+    let codecUpper = controller.videoCodec.uppercased()
+    let hdrUpper = controller.hdrBadge.uppercased()
+    let audioUpper = activeAudioCodecBadge.uppercased()
+
+    var seen = Set<String>()
+    var result: [String] = []
+    for item in rawBadges {
+      let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      let upper = trimmed.uppercased()
+      if !seen.insert(upper).inserted { continue }
+      if hasRes && isUltraHdResolution && (upper == "4K" || upper == "2160P" || upper == "UHD") {
+        continue
+      }
+      if hasRes && !isUltraHdResolution && controller.videoHeight >= 1000 && controller.videoHeight < 1400
+          && (upper == "1080P" || upper == "FHD") {
+        continue
+      }
+      if !hdrUpper.isEmpty && (upper.contains("HDR") || upper.contains("杜比视界") || upper == "DV" || upper == "HLG") {
+        continue
+      }
+      if !codecUpper.isEmpty
+          && (upper == codecUpper
+            || (codecUpper.contains("265") && upper == "HEVC")
+            || (codecUpper.contains("HEVC") && upper.contains("265"))) {
+        continue
+      }
+      if !audioUpper.isEmpty && (audioUpper.contains(upper) || upper.contains(audioUpper)) {
+        continue
+      }
+      result.append(trimmed)
+      if result.count >= 4 { break }
+    }
+    return result
+  }
+
+  private func isStandoutSpecBadge(_ label: String) -> Bool {
+    let upper = label.uppercased()
+    return upper.contains("4K")
+      || upper.contains("2160")
+      || upper.contains("HDR")
+      || upper.contains("杜比")
+      || upper.contains("DOLBY")
+      || upper.contains("ATMOS")
+      || upper.contains("TRUEHD")
+      || upper == "DV"
+      || upper.contains("REMUX")
+      || upper.contains("原盘")
+      || upper.contains("全景声")
+  }
+
   private var specBadgesRow: some View {
-    HStack(spacing: 5) {
+    HStack(spacing: 6) {
       if isCurrentLive {
         HStack(spacing: 4) {
           Circle()
             .fill(Color.red)
             .frame(width: 6, height: 6)
           Text("直播")
-            .font(.system(size: 10, weight: .bold))
+            .font(.system(size: 10.5, weight: .bold))
         }
         .foregroundStyle(Color.white)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 1.5)
-        .background(Color.red.opacity(0.32), in: Capsule())
+        .shadow(color: Color.black.opacity(0.55), radius: 2, y: 1)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background {
+          Capsule()
+            .fill(Color.black.opacity(0.36))
+            .overlay(Capsule().fill(Color.red.opacity(0.30)))
+        }
+        .overlay(
+          Capsule()
+            .stroke(Color.red.opacity(0.48), lineWidth: 0.75)
+        )
       }
 
       if controller.videoWidth > 0 && controller.videoHeight > 0 {
-        specPill("\(controller.videoWidth)×\(controller.videoHeight)", tint: Color.white.opacity(0.14))
+        if isUltraHdResolution {
+          specPill(
+            "4K · \(controller.videoWidth)×\(controller.videoHeight)",
+            accentTint: Color.cyan.opacity(0.24),
+            accentBorder: Color.cyan.opacity(0.46),
+            textColor: Color.white
+          )
+        } else {
+          specPill("\(controller.videoWidth)×\(controller.videoHeight)")
+        }
       }
 
       if !controller.videoCodec.isEmpty {
-        specPill(controller.videoCodec, tint: Color.white.opacity(0.12))
-      }
-
-      if !controller.hdrBadge.isEmpty {
-        specPill(controller.hdrBadge, tint: Color.orange.opacity(0.34), textColor: Color.orange.opacity(0.98))
+        specPill(controller.videoCodec)
       }
 
       MarcoPlayerFpsBadgeView(timeline: controller.timelineState)
 
-      specPill(controller.backendKind.rawValue, tint: Color.blue.opacity(0.24))
+      if !controller.hdrBadge.isEmpty {
+        specPill(
+          controller.hdrBadge,
+          accentTint: Color.orange.opacity(0.28),
+          accentBorder: Color.orange.opacity(0.50),
+          textColor: Color.orange.opacity(0.98)
+        )
+      }
+
+      if !activeAudioCodecBadge.isEmpty {
+        let isStandoutAudio = isStandoutSpecBadge(activeAudioCodecBadge)
+        specPill(
+          activeAudioCodecBadge,
+          accentTint: isStandoutAudio ? Color.indigo.opacity(0.30) : nil,
+          accentBorder: isStandoutAudio ? Color.indigo.opacity(0.54) : nil,
+          textColor: isStandoutAudio ? Color.white : Color.white.opacity(0.88)
+        )
+      }
+
+      specPill(controller.backendKind.rawValue, textColor: Color.white.opacity(0.82))
+
+      ForEach(filteredResolutionSpecBadges, id: \.self) { badge in
+        let isStandout = isStandoutSpecBadge(badge)
+        specPill(
+          badge,
+          accentTint: isStandout ? Color.orange.opacity(0.24) : nil,
+          accentBorder: isStandout ? Color.orange.opacity(0.46) : nil,
+          textColor: isStandout ? Color.orange.opacity(0.98) : Color.white.opacity(0.86)
+        )
+      }
 
       if controller.removedAdSegments > 0 {
         specPill(
           "已过滤 \(controller.removedAdSegments) 段广告",
-          tint: Color.green.opacity(0.26),
-          textColor: Color.green.opacity(0.95)
+          accentTint: Color.green.opacity(0.24),
+          accentBorder: Color.green.opacity(0.44),
+          textColor: Color.green.opacity(0.96)
         )
       }
 
       if let sleepLabel = controller.sleepTimerLabel, !sleepLabel.isEmpty {
-        specPill("定时：\(sleepLabel)", tint: Color.purple.opacity(0.28))
+        specPill(
+          "定时：\(sleepLabel)",
+          accentTint: Color.purple.opacity(0.26),
+          accentBorder: Color.purple.opacity(0.46),
+          textColor: Color.white.opacity(0.94)
+        )
       }
     }
   }
 
-  private func specPill(_ text: String, tint: Color, textColor: Color = Color.white.opacity(0.88)) -> some View {
+  private func specPill(
+    _ text: String,
+    accentTint: Color? = nil,
+    accentBorder: Color? = nil,
+    textColor: Color = Color.white.opacity(0.88)
+  ) -> some View {
     Text(text)
-      .font(.system(size: 10, weight: .semibold, design: .rounded))
+      .font(.system(size: 10.5, weight: .semibold, design: .rounded))
       .foregroundStyle(textColor)
+      .shadow(color: Color.black.opacity(0.55), radius: 2, y: 1)
       .lineLimit(1)
-      .padding(.horizontal, 6.5)
-      .padding(.vertical, 1.5)
-      .background(tint, in: Capsule())
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2.5)
+      .background {
+        Capsule()
+          .fill(Color.black.opacity(0.36))
+          .overlay {
+            if let accentTint = accentTint {
+              Capsule().fill(accentTint)
+            }
+          }
+      }
+      .overlay(
+        Capsule()
+          .stroke(accentBorder ?? Color.white.opacity(0.14), lineWidth: 0.75)
+      )
   }
 
   // MARK: - Bottom Floating HUD Capsule (.ultraThinMaterial)
@@ -2767,6 +2953,7 @@ struct MarcoNativePlayerView: View {
       danmakuEngine.notifyClockDiscontinuity()
     }
 
+    topInsetObserver.attach(to: activePlayerWindow ?? store.mainWindow)
     installKeyboardMonitor()
     revealHudAndScheduleAutoHide()
   }
@@ -3211,6 +3398,7 @@ struct MarcoNativePlayerView: View {
     danmuSettingsSaveTask?.cancel()
     danmuSettingsSaveTask = nil
 
+    topInsetObserver.detach()
     keyMonitor.uninstall()
     NSCursor.setHiddenUntilMouseMoves(false)
 
@@ -3305,7 +3493,10 @@ struct MarcoNativePlayerView: View {
   }
 
   private func syncFullScreenFlag() {
-    isFullScreen = activePlayerWindow?.styleMask.contains(.fullScreen) == true
+    let win = activePlayerWindow ?? store.mainWindow
+    isFullScreen = win?.styleMask.contains(.fullScreen) == true
+    guard !didTeardown else { return }
+    topInsetObserver.attach(to: win)
   }
 
   private func handleScrollWheelVolume(delta: Double) {

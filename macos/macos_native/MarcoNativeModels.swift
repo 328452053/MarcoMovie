@@ -531,6 +531,7 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
   let siteName: String
   let title: String
   let poster: String
+  let backdrop: String
   let posterHeaders: [String: String]
   let remarks: String
   let year: String
@@ -544,12 +545,22 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
   let sourceWarnings: [String]
   let badges: [String]
 
+  private enum ExtraCodingKeys: String, CodingKey {
+    case landscapePoster
+  }
+
+  var preferredLandscapeUrl: String {
+    let b = backdrop.trimmingCharacters(in: .whitespacesAndNewlines)
+    return b.isEmpty ? poster : b
+  }
+
   init(
     id: String = "",
     siteKey: String = "",
     siteName: String = "",
     title: String = "",
     poster: String = "",
+    backdrop: String = "",
     posterHeaders: [String: String] = [:],
     remarks: String = "",
     year: String = "",
@@ -568,6 +579,7 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     self.siteName = siteName
     self.title = title
     self.poster = poster
+    self.backdrop = backdrop
     self.posterHeaders = posterHeaders
     self.remarks = remarks
     self.year = year
@@ -589,6 +601,14 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
     self.siteName = c.decodeString(.siteName)
     self.title = c.decodeString(.title)
     self.poster = c.decodeString(.poster)
+    let rawBackdrop = c.decodeString(.backdrop).trimmingCharacters(in: .whitespacesAndNewlines)
+    if !rawBackdrop.isEmpty {
+      self.backdrop = rawBackdrop
+    } else if let extra = try? decoder.container(keyedBy: ExtraCodingKeys.self) {
+      self.backdrop = extra.decodeString(.landscapePoster).trimmingCharacters(in: .whitespacesAndNewlines)
+    } else {
+      self.backdrop = ""
+    }
     self.posterHeaders = (try? c.decodeIfPresent([String: String].self, forKey: .posterHeaders)) ?? [:]
     self.remarks = c.decodeString(.remarks)
     self.year = c.decodeString(.year)
@@ -605,6 +625,7 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
 
   func replacingArtwork(
     poster newPoster: String? = nil,
+    backdrop newBackdrop: String? = nil,
     description newDescription: String? = nil
   ) -> MarcoVideo {
     MarcoVideo(
@@ -613,6 +634,7 @@ struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
       siteName: siteName,
       title: title,
       poster: newPoster ?? poster,
+      backdrop: newBackdrop ?? backdrop,
       posterHeaders: newPoster != nil ? [:] : posterHeaders,
       remarks: remarks,
       year: year,
@@ -2214,6 +2236,77 @@ struct MarcoSearchResultBatch: Identifiable, Sendable {
   let siteKey: String
   let siteName: String
   let videos: [MarcoVideo]
+}
+
+struct MarcoSiteConnectivityResult: Codable, Identifiable, Hashable, Sendable {
+  let siteKey: String
+  let siteName: String
+  let subscriptionId: String
+  let api: String
+  let reachable: Bool
+  let latencyMs: Int
+  let statusCode: Int?
+  let reason: String
+  let category: String
+
+  var id: String { siteKey }
+
+  var conciseFailureReason: String {
+    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      return trimmed
+    }
+    if let code = statusCode, code >= 400 {
+      return "HTTP \(code)"
+    }
+    return "无法联通"
+  }
+
+  init(
+    siteKey: String = "",
+    siteName: String = "",
+    subscriptionId: String = "",
+    api: String = "",
+    reachable: Bool = false,
+    latencyMs: Int = 0,
+    statusCode: Int? = nil,
+    reason: String = "",
+    category: String = ""
+  ) {
+    self.siteKey = siteKey
+    self.siteName = siteName
+    self.subscriptionId = subscriptionId
+    self.api = api
+    self.reachable = reachable
+    self.latencyMs = latencyMs
+    self.statusCode = statusCode
+    self.reason = reason
+    self.category = category
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.siteKey = c.decodeString(.siteKey)
+    let fallbackName = self.siteKey
+    self.siteName = c.decodeString(.siteName, default: fallbackName)
+    self.subscriptionId = c.decodeString(.subscriptionId)
+    self.api = c.decodeString(.api)
+    self.reachable = c.decodeBool(.reachable)
+    self.latencyMs = c.decodeInt(.latencyMs)
+    if let code = try? c.decodeIfPresent(Int.self, forKey: .statusCode) {
+      self.statusCode = code
+    } else if let dbl = try? c.decodeIfPresent(Double.self, forKey: .statusCode),
+              dbl.isFinite && dbl >= 0 && dbl < 1000 {
+      self.statusCode = Int(dbl)
+    } else if let str = try? c.decodeIfPresent(String.self, forKey: .statusCode),
+              let parsed = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) {
+      self.statusCode = parsed
+    } else {
+      self.statusCode = nil
+    }
+    self.reason = c.decodeString(.reason)
+    self.category = c.decodeString(.category)
+  }
 }
 
 struct MarcoDisplayRefreshInfo {

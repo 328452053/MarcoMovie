@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -239,12 +240,15 @@ void main() {
         ),
       );
       expect(v3Match, isNotNull);
-      expect(recordedRequests.length, 1);
-      expect(recordedRequests.first.path, '/3/search/multi');
-      expect(recordedRequests.first.query['api_key'], v3Key);
-      expect(recordedRequests.first.query['language'], 'zh-CN');
-      expect(recordedRequests.first.query['include_adult'], 'false');
-      expect(recordedRequests.first.authHeader, isNull);
+      expect(recordedRequests.length, 2);
+      expect(recordedRequests[0].path, '/3/search/multi');
+      expect(recordedRequests[1].path, '/3/tv/91834/images');
+      expect(recordedRequests[0].query['language'], 'zh-CN');
+      expect(recordedRequests[0].query['include_adult'], 'false');
+      for (final req in recordedRequests) {
+        expect(req.query['api_key'], v3Key);
+        expect(req.authHeader, isNull);
+      }
 
       await service.clearCache();
       recordedRequests.clear();
@@ -260,15 +264,18 @@ void main() {
         ),
       );
       expect(v4Match, isNotNull);
-      expect(recordedRequests.length, 1);
-      expect(recordedRequests.first.query.containsKey('api_key'), isFalse);
-      expect(recordedRequests.first.authHeader, 'Bearer $jwtToken');
+      expect(recordedRequests.length, 2);
+      for (final req in recordedRequests) {
+        expect(req.query.containsKey('api_key'), isFalse);
+        expect(req.authHeader, 'Bearer $jwtToken');
+      }
 
       await service.clearCache();
       recordedRequests.clear();
 
       final prefixedMatch = await service.resolveArtwork(
         '庆余年',
+        fetchLandscapePoster: false,
         config: TmdbConfig(
           apiKey: 'Bearer my_prefixed_token',
           apiBaseUrl: base,
@@ -276,6 +283,7 @@ void main() {
         ),
       );
       expect(prefixedMatch, isNotNull);
+      expect(recordedRequests.length, 1);
       expect(recordedRequests.first.query.containsKey('api_key'), isFalse);
       expect(recordedRequests.first.authHeader, 'Bearer my_prefixed_token');
     });
@@ -599,7 +607,7 @@ void main() {
         ),
       );
 
-      expect(totalRequests, 1);
+      expect(totalRequests, 2);
       expect(service.cacheEntryCount, 1);
       for (final match in concurrentResults) {
         expect(match, isNotNull);
@@ -612,7 +620,7 @@ void main() {
         '庆余年 第二季',
         config: cfg.copyWith(imageBaseUrl: 'https://new-cdn.test'),
       );
-      expect(totalRequests, 1);
+      expect(totalRequests, 2);
       expect(proxyHit!.posterUrl, startsWith('https://new-cdn.test/t/p/w500/'));
 
       await service.flushCache();
@@ -625,7 +633,7 @@ void main() {
         '庆余年 第二季',
         config: cfg,
       );
-      expect(totalRequests, 1);
+      expect(totalRequests, 2);
       expect(diskHit, isNotNull);
       expect(diskHit!.title, '庆余年');
       expect(service2.cacheEntryCount, 1);
@@ -900,6 +908,546 @@ void main() {
       expect(movieOnly.first.subjectId, 'movie:438631');
       expect(movieOnly.first.isTv, isFalse);
       expect(movieOnly.first.mediaBadge, 'TMDB 电影');
+    });
+  });
+
+  group('HD landscape poster ranking, two-phase onPreliminaryMatch & peekCachedArtwork',
+      () {
+    late HttpServer server;
+    Completer<void>? imagesGate;
+    final requestedUrls = <String>[];
+
+    setUp(() async {
+      imagesGate = null;
+      requestedUrls.clear();
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) async {
+        final path = req.uri.path;
+        final query = req.uri.queryParameters['query'] ?? '';
+        requestedUrls.add('${req.uri.path}?${req.uri.query}');
+
+        if (path == '/3/search/multi') {
+          if (query == '三体') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'results': [
+                  {
+                    'id': 2001,
+                    'media_type': 'tv',
+                    'name': '三体',
+                    'original_name': 'Three-Body',
+                    'first_air_date': '2023-01-15',
+                    'poster_path': '/santi_vertical_poster.jpg',
+                    'backdrop_path': '/santi_search_still.jpg',
+                    'overview': '纳米科学家汪淼与刑警史强联手调查。',
+                    'vote_average': 8.5,
+                    'popularity': 240.0,
+                  },
+                ],
+              }));
+          } else if (query == '英文剧') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'results': [
+                  {
+                    'id': 2002,
+                    'media_type': 'tv',
+                    'name': '英文剧',
+                    'original_name': 'English Show',
+                    'first_air_date': '2024-02-01',
+                    'poster_path': '/en_vertical.jpg',
+                    'backdrop_path': '/en_search_still.jpg',
+                    'vote_average': 8.1,
+                  },
+                ],
+              }));
+          } else if (query == '纯剧照') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'results': [
+                  {
+                    'id': 2003,
+                    'media_type': 'tv',
+                    'name': '纯剧照',
+                    'original_name': 'Textless Show',
+                    'first_air_date': '2024-03-01',
+                    'poster_path': '/still_vertical.jpg',
+                    'backdrop_path': '/still_search_fallback.jpg',
+                    'vote_average': 7.9,
+                  },
+                ],
+              }));
+          } else if (query == '全竖图陷阱') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'results': [
+                  {
+                    'id': 2004,
+                    'media_type': 'movie',
+                    'title': '全竖图陷阱',
+                    'original_title': 'Vertical Trap',
+                    'release_date': '2025-01-01',
+                    'poster_path': '/trap_vertical_2x3.jpg',
+                    'backdrop_path': '/trap_search_16x9.jpg',
+                    'vote_average': 7.5,
+                  },
+                ],
+              }));
+          } else {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'results': <dynamic>[]}));
+          }
+          await req.response.close();
+          return;
+        }
+
+        if (path == '/3/tv/2001/images') {
+          if (imagesGate != null && !imagesGate!.isCompleted) {
+            await imagesGate!.future;
+          }
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              // Vertical posters MUST NEVER be inspected as landscape artwork.
+              'posters': [
+                {
+                  'file_path': '/vertical_poster_ignored.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 0.667,
+                  'width': 2000,
+                  'height': 3000,
+                  'vote_average': 10.0,
+                  'vote_count': 999,
+                },
+              ],
+              'backdrops': [
+                // Vertical masquerading in backdrops: MUST BE REJECTED!
+                {
+                  'file_path': '/bad_vertical_in_backdrops.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 0.75,
+                  'width': 900,
+                  'height': 1200,
+                  'vote_average': 9.9,
+                  'vote_count': 500,
+                },
+                // Low-res (< 640px wide): MUST BE REJECTED!
+                {
+                  'file_path': '/bad_tiny_zh.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 1.778,
+                  'width': 480,
+                  'height': 270,
+                  'vote_average': 9.8,
+                  'vote_count': 400,
+                },
+                // 4:3 (< 1.35 aspect ratio): MUST BE REJECTED!
+                {
+                  'file_path': '/bad_4x3_zh.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 1.333,
+                  'width': 1200,
+                  'height': 900,
+                  'vote_average': 9.7,
+                  'vote_count': 300,
+                },
+                // Valid Chinese sub-HD (960px) — should lose to HD (>= 1280px).
+                {
+                  'file_path': '/zh_sd_960.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 1.778,
+                  'width': 960,
+                  'height': 540,
+                  'vote_average': 9.5,
+                  'vote_count': 100,
+                },
+                // Tier 1 winner: HD Chinese landscape poster (1920x1080).
+                {
+                  'file_path': '/zh_hd_landscape_poster.jpg',
+                  'iso_639_1': 'zh-CN',
+                  'aspect_ratio': 1.778,
+                  'width': 1920,
+                  'height': 1080,
+                  'vote_average': 8.9,
+                  'vote_count': 42,
+                },
+                // Tier 2: HD English landscape poster (should lose to Tier 1).
+                {
+                  'file_path': '/en_hd_landscape_poster.jpg',
+                  'iso_639_1': 'en',
+                  'aspect_ratio': 1.778,
+                  'width': 3840,
+                  'height': 2160,
+                  'vote_average': 9.6,
+                  'vote_count': 200,
+                },
+                // Tier 3: Textless HD landscape still.
+                {
+                  'file_path': '/textless_hd_still.jpg',
+                  'iso_639_1': null,
+                  'aspect_ratio': 1.778,
+                  'width': 1920,
+                  'height': 1080,
+                  'vote_average': 8.4,
+                  'vote_count': 88,
+                },
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+
+        if (path == '/3/tv/2002/images') {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'backdrops': [
+                // Tier 2 winner (no Chinese tier present).
+                {
+                  'file_path': '/en_tier2_landscape.jpg',
+                  'iso_639_1': 'en',
+                  'aspect_ratio': 1.778,
+                  'width': 1920,
+                  'height': 1080,
+                  'vote_average': 8.2,
+                  'vote_count': 30,
+                },
+                // Tier 3 textless still.
+                {
+                  'file_path': '/en_tier3_still.jpg',
+                  'iso_639_1': '',
+                  'aspect_ratio': 1.778,
+                  'width': 1920,
+                  'height': 1080,
+                  'vote_average': 9.0,
+                  'vote_count': 90,
+                },
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+
+        if (path == '/3/tv/2003/images') {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'backdrops': [
+                // Only Tier 3 textless stills available.
+                {
+                  'file_path': '/tier3_still_low_vote.jpg',
+                  'iso_639_1': null,
+                  'aspect_ratio': 1.778,
+                  'width': 1920,
+                  'height': 1080,
+                  'vote_average': 5.1,
+                  'vote_count': 10,
+                },
+                {
+                  'file_path': '/tier3_still_best.jpg',
+                  'iso_639_1': null,
+                  'aspect_ratio': 1.778,
+                  'width': 2560,
+                  'height': 1440,
+                  'vote_average': 8.8,
+                  'vote_count': 55,
+                },
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+
+        if (path == '/3/movie/2004/images') {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'backdrops': [
+                {
+                  'file_path': '/only_vertical_bad.jpg',
+                  'iso_639_1': 'zh',
+                  'aspect_ratio': 0.667,
+                  'width': 1000,
+                  'height': 1500,
+                  'vote_average': 9.9,
+                  'vote_count': 500,
+                },
+                {
+                  'file_path': '/only_square_bad.jpg',
+                  'iso_639_1': 'en',
+                  'aspect_ratio': 1.0,
+                  'width': 1080,
+                  'height': 1080,
+                  'vote_average': 9.5,
+                  'vote_count': 200,
+                },
+              ],
+            }));
+          await req.response.close();
+          return;
+        }
+
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+      });
+    });
+
+    tearDown(() async {
+      if (imagesGate != null && !imagesGate!.isCompleted) {
+        imagesGate!.complete();
+      }
+      await server.close(force: true);
+    });
+
+    test('ranks Tier 1 (Chinese) > Tier 2 (English) > Tier 3 (textless still) and strictly rejects vertical images',
+        () async {
+      final service = TmdbArtworkService();
+      addTearDown(service.dispose);
+      final cfg = TmdbConfig(
+        apiKey: '0123456789abcdef0123456789abcdef',
+        apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        imageBaseUrl: 'https://img-cdn.test',
+      );
+
+      // Tier 1: Chinese HD landscape poster beats vertical zh, SD zh, and higher-voted en.
+      final zhMatch = await service.resolveArtwork(
+        '三体',
+        preferTv: true,
+        config: cfg,
+      );
+      expect(zhMatch, isNotNull);
+      expect(zhMatch!.landscapePosterPath, '/zh_hd_landscape_poster.jpg');
+      expect(
+        zhMatch.landscapePosterUrl,
+        'https://img-cdn.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+      expect(zhMatch.backdropPath, '/textless_hd_still.jpg');
+      expect(
+        zhMatch.backdropUrl,
+        'https://img-cdn.test/t/p/w1280/textless_hd_still.jpg',
+      );
+      expect(
+        zhMatch.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+      expect(
+        requestedUrls.any(
+          (u) => u.startsWith(
+            '/3/tv/2001/images?include_image_language=zh%2Czh-CN%2Czh-TW%2Cen%2Cnull',
+          ),
+        ),
+        isTrue,
+      );
+
+      // Tier 2: English HD landscape poster selected when no Chinese tier exists.
+      final enMatch = await service.resolveArtwork(
+        '英文剧',
+        preferTv: true,
+        config: cfg,
+      );
+      expect(enMatch, isNotNull);
+      expect(enMatch!.landscapePosterPath, '/en_tier2_landscape.jpg');
+      expect(enMatch.backdropPath, '/en_tier3_still.jpg');
+      expect(
+        enMatch.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/en_tier2_landscape.jpg',
+      );
+
+      // Tier 3: Fallback to best textless HD still when Tier 1 & 2 are absent.
+      final stillMatch = await service.resolveArtwork(
+        '纯剧照',
+        preferTv: true,
+        config: cfg,
+      );
+      expect(stillMatch, isNotNull);
+      expect(stillMatch!.landscapePosterPath, '');
+      expect(stillMatch.landscapePosterUrl, '');
+      expect(stillMatch.backdropPath, '/tier3_still_best.jpg');
+      expect(
+        stillMatch.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/tier3_still_best.jpg',
+      );
+
+      // Vertical/square trap: all bad /images candidates rejected; keeps 16:9 search backdrop,
+      // never falls back to vertical 2:3 poster_path!
+      final trapMatch = await service.resolveArtwork(
+        '全竖图陷阱',
+        preferTv: false,
+        config: cfg,
+      );
+      expect(trapMatch, isNotNull);
+      expect(trapMatch!.landscapePosterUrl, '');
+      expect(
+        trapMatch.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/trap_search_16x9.jpg',
+      );
+      expect(trapMatch.effectiveLandscapeUrl, isNot(contains('trap_vertical')));
+      expect(trapMatch.effectiveLandscapeUrl, isNot(contains('only_vertical')));
+    });
+
+    test('fires onPreliminaryMatch immediately after /3/search/multi before delayed /images completes',
+        () async {
+      final service = TmdbArtworkService();
+      addTearDown(service.dispose);
+      final cfg = TmdbConfig(
+        apiKey: '0123456789abcdef0123456789abcdef',
+        apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        imageBaseUrl: 'https://img-cdn.test',
+      );
+
+      imagesGate = Completer<void>();
+      final prelimReceived = Completer<TmdbArtworkMatch>();
+
+      final resolveFuture = service.resolveArtwork(
+        '三体',
+        preferTv: true,
+        config: cfg,
+        fetchLandscapePoster: true,
+        onPreliminaryMatch: (prelim) {
+          if (!prelimReceived.isCompleted) {
+            prelimReceived.complete(prelim);
+          }
+        },
+      );
+
+      // Preliminary match MUST arrive while /images is still blocked on imagesGate!
+      final prelim = await prelimReceived.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(imagesGate!.isCompleted, isFalse);
+      expect(
+        prelim.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/santi_search_still.jpg',
+      );
+      expect(prelim.landscapePosterUrl, '');
+
+      // Unblock /images and confirm final return upgrades to Tier 1 Chinese landscape poster.
+      imagesGate!.complete();
+      final finalMatch = await resolveFuture;
+      expect(finalMatch, isNotNull);
+      expect(
+        finalMatch!.effectiveLandscapeUrl,
+        'https://img-cdn.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+      expect(
+        finalMatch.landscapePosterUrl,
+        'https://img-cdn.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+
+      // Verify enrichArtworkBatch streams both preliminary and upgraded callbacks via onProgressMatch.
+      await service.clearCache();
+      imagesGate = Completer<void>();
+      final progressEvents = <({String key, String effectiveLandscape})>[];
+      final firstProgressCompleter = Completer<void>();
+      final batchFuture = service.enrichArtworkBatch(
+        const [TmdbArtworkQuery(key: 'hero_0', title: '三体', preferTv: true)],
+        config: cfg,
+        fetchLandscapePoster: true,
+        onProgressMatch: (key, match) {
+          progressEvents.add((
+            key: key,
+            effectiveLandscape: match.effectiveLandscapeUrl,
+          ));
+          if (!firstProgressCompleter.isCompleted) {
+            firstProgressCompleter.complete();
+          }
+        },
+      );
+
+      await firstProgressCompleter.future.timeout(const Duration(seconds: 2));
+      expect(progressEvents.length, 1);
+      expect(
+        progressEvents.first.effectiveLandscape,
+        'https://img-cdn.test/t/p/w1280/santi_search_still.jpg',
+      );
+
+      imagesGate!.complete();
+      final batchResults = await batchFuture;
+      expect(batchResults['hero_0']?.landscapePosterPath, '/zh_hd_landscape_poster.jpg');
+      expect(progressEvents.length, 2);
+      expect(
+        progressEvents.last.effectiveLandscape,
+        'https://img-cdn.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+    });
+
+    test('peekCachedArtwork returns 0ms synchronous effectiveLandscapeUrl and rewrites imageBaseUrl',
+        () async {
+      var fakeNow = DateTime.utc(2026, 6, 1, 12, 0, 0);
+      final service = TmdbArtworkService(now: () => fakeNow);
+      addTearDown(service.dispose);
+      final cfg = TmdbConfig(
+        apiKey: '0123456789abcdef0123456789abcdef',
+        apiBaseUrl: 'http://127.0.0.1:${server.port}',
+        imageBaseUrl: 'https://img-a.test',
+      );
+
+      // Cold cache returns null synchronously.
+      expect(service.peekCachedArtwork(title: '三体', preferTv: true, config: cfg), isNull);
+
+      await service.resolveArtwork('三体', preferTv: true, config: cfg);
+      await service.resolveArtwork('全竖图陷阱', config: cfg); // cached under 'any'
+      await service.resolveArtwork('不存在的影片', config: cfg); // negative cache
+
+      final reqCountBeforePeek = requestedUrls.length;
+
+      // Synchronous 0ms hit with custom mirror rewrite.
+      final peeked = service.peekCachedArtwork(
+        title: '三体 [4K HDR]',
+        preferTv: true,
+        config: cfg.copyWith(imageBaseUrl: 'https://img-mirror.test'),
+      );
+      expect(peeked, isNotNull);
+      expect(
+        peeked!.effectiveLandscapeUrl,
+        'https://img-mirror.test/t/p/w1280/zh_hd_landscape_poster.jpg',
+      );
+      expect(
+        peeked.posterUrl,
+        'https://img-mirror.test/t/p/w500/santi_vertical_poster.jpg',
+      );
+
+      // Movie cached under 'any' is still synchronously found when peeked with preferTv: false.
+      final peekedMovie = service.peekCachedArtwork(
+        title: '全竖图陷阱',
+        preferTv: false,
+        config: cfg,
+      );
+      expect(peekedMovie, isNotNull);
+      expect(
+        peekedMovie!.effectiveLandscapeUrl,
+        'https://img-a.test/t/p/w1280/trap_search_16x9.jpg',
+      );
+
+      // Negative-cached entry returns null.
+      expect(
+        service.peekCachedArtwork(title: '不存在的影片', config: cfg),
+        isNull,
+      );
+
+      // Zero new HTTP calls made during synchronous peeks.
+      expect(requestedUrls.length, reqCountBeforePeek);
+
+      // Expired entries (> 7 days) return null synchronously.
+      fakeNow = fakeNow.add(const Duration(days: 8));
+      expect(
+        service.peekCachedArtwork(title: '三体', preferTv: true, config: cfg),
+        isNull,
+      );
     });
   });
 }

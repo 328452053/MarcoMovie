@@ -420,12 +420,113 @@ struct MarcoEmbyConnectSheet: View {
 // MARK: - 3. Subscription Manager Sheet
 
 @MainActor
+private struct MarcoSubscriptionProbeBanner: View {
+  @ObservedObject var store: MarcoAppStore
+  @ObservedObject var probeStore: MarcoSiteProbeStore
+  let onOpenAudit: () -> Void
+
+  var body: some View {
+    if probeStore.isProbing || probeStore.unreachableCount > 0 || !probeStore.lastCleanupMessage.isEmpty {
+      HStack(spacing: 12) {
+        if probeStore.isProbing {
+          ProgressView()
+            .controlSize(.small)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("正在并发核验片源联通性（\(probeStore.completed)/\(max(probeStore.total, store.sites.count))）")
+              .font(.system(size: 12.5, weight: .semibold))
+            Text("联通 \(probeStore.reachableCount) · 失联 \(probeStore.unreachableCount)")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("查看实时明细") {
+            onOpenAudit()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        } else if probeStore.unreachableCount > 0 {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Color.red)
+          VStack(alignment: .leading, spacing: 2) {
+            Text("检测到 \(probeStore.unreachableCount) 个无法联通片源")
+              .font(.system(size: 13, weight: .semibold))
+            Text("联通正常 \(probeStore.reachableCount) 个 · 清理后会安全隐藏，可随时一键还原")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("查看明细") {
+            onOpenAudit()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+
+          Button {
+            let keys = probeStore.unreachableResults.map(\.siteKey)
+            Task { await store.removeUnreachableSites(siteKeys: keys) }
+          } label: {
+            if probeStore.isCleaning {
+              ProgressView().controlSize(.small)
+            } else {
+              Label("一键清理 (\(probeStore.unreachableCount))", systemImage: "trash")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(.red)
+          .controlSize(.small)
+          .disabled(probeStore.isCleaning)
+        } else if !probeStore.lastCleanupMessage.isEmpty {
+          Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Color.green)
+          Text(probeStore.lastCleanupMessage)
+            .font(.system(size: 12.5, weight: .medium))
+          Spacer()
+          Button("查看核验结果") {
+            onOpenAudit()
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+      .background(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .fill(
+            probeStore.unreachableCount > 0
+              ? Color.red.opacity(0.10)
+              : (probeStore.isProbing ? Color.cyan.opacity(0.10) : Color.green.opacity(0.10))
+          )
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .strokeBorder(
+            probeStore.unreachableCount > 0
+              ? Color.red.opacity(0.30)
+              : (probeStore.isProbing ? Color.cyan.opacity(0.28) : Color.green.opacity(0.28)),
+            lineWidth: 0.85
+          )
+      )
+    }
+  }
+}
+
+@MainActor
 struct MarcoSubscriptionManagerSheet: View {
   @ObservedObject var store: MarcoAppStore
+  @ObservedObject private var probeStore: MarcoSiteProbeStore
   @Environment(\.dismiss) private var dismiss
 
   @State private var isRefreshingAll = false
   @State private var refreshingId: String?
+  @State private var activeTab: String = "subscriptions"
+
+  init(store: MarcoAppStore) {
+    _store = ObservedObject(wrappedValue: store)
+    _probeStore = ObservedObject(wrappedValue: store.siteProbeStore)
+  }
 
   private var groupedSubscriptions: [(group: String, items: [MarcoSubscription])] {
     var order: [String] = []
@@ -447,14 +548,44 @@ struct MarcoSubscriptionManagerSheet: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 10) {
-        Label("订阅与配置源管理", systemImage: "square.stack.3d.up")
-          .font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+          Label("订阅与配置源管理", systemImage: "square.stack.3d.up")
+            .font(.system(size: 16, weight: .bold))
 
-        Text("\(store.subscriptions.count) 个订阅 · \(store.sites.count) 个片源")
-          .font(.caption)
-          .foregroundStyle(.secondary)
+          Text("\(store.subscriptions.count) 个订阅 · \(store.sites.count) 个活跃片源")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+        }
 
         Spacer()
+
+        Button {
+          let nextTab = activeTab == "connectivity" ? "subscriptions" : "connectivity"
+          withAnimation(.easeInOut(duration: 0.16)) {
+            activeTab = nextTab
+          }
+          if nextTab == "connectivity"
+              && probeStore.results.isEmpty
+              && !probeStore.isProbing
+              && !store.sites.isEmpty {
+            Task { await store.startSitesConnectivityProbe() }
+          }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: activeTab == "connectivity" ? "list.bullet.rectangle" : "antenna.radiowaves.left.and.right")
+            Text(activeTab == "connectivity" ? "返回订阅列表" : "核验失联源")
+            if activeTab != "connectivity" && probeStore.unreachableCount > 0 {
+              Text("\(probeStore.unreachableCount)")
+                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1)
+                .background(Color.red, in: Capsule())
+            }
+          }
+        }
+        .buttonStyle(.bordered)
+        .disabled(store.sites.isEmpty && activeTab != "connectivity")
 
         Button {
           Task {
@@ -480,11 +611,14 @@ struct MarcoSubscriptionManagerSheet: View {
         }
         .buttonStyle(.borderedProminent)
       }
-      .padding(18)
+      .padding(.horizontal, 18)
+      .padding(.vertical, 15)
 
       Divider()
 
-      if store.subscriptions.isEmpty {
+      if activeTab == "connectivity" {
+        MarcoSiteConnectivityAuditView(store: store, compactHeader: true)
+      } else if store.subscriptions.isEmpty {
         VStack {
           Spacer()
           MarcoEmptyStateCard(
@@ -502,12 +636,23 @@ struct MarcoSubscriptionManagerSheet: View {
       } else {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 18) {
+            MarcoSubscriptionProbeBanner(store: store, probeStore: probeStore) {
+              withAnimation(.easeInOut(duration: 0.16)) {
+                activeTab = "connectivity"
+              }
+            }
+
             ForEach(groupedSubscriptions, id: \.group) { bucket in
               VStack(alignment: .leading, spacing: 8) {
-                Text(bucket.group)
-                  .font(.subheadline.weight(.semibold))
-                  .foregroundStyle(.secondary)
-                  .padding(.horizontal, 4)
+                HStack(spacing: 6) {
+                  Text(bucket.group)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+                  Text("\(bucket.items.count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 4)
 
                 ForEach(bucket.items) { sub in
                   subscriptionRow(sub)
@@ -536,7 +681,7 @@ struct MarcoSubscriptionManagerSheet: View {
       }
       .padding(16)
     }
-    .frame(width: 680, height: 540)
+    .frame(width: 740, height: 580)
   }
 
   private func subscriptionRow(_ sub: MarcoSubscription) -> some View {
@@ -2585,5 +2730,468 @@ struct MarcoMultiDepotSheet: View {
       .keyboardShortcut(.defaultAction)
     }
     .padding(16)
+  }
+}
+
+// MARK: - 11. Site Connectivity Verification & One-Click Unreachable Cleanup
+
+@MainActor
+struct MarcoSiteConnectivityAuditView: View {
+  @ObservedObject var store: MarcoAppStore
+  @ObservedObject private var probeStore: MarcoSiteProbeStore
+  var compactHeader: Bool = false
+  var onDismiss: (() -> Void)? = nil
+
+  @State private var filterMode: String = "all"
+  @State private var userPickedFilter: Bool = false
+  @State private var cleaningSingleKey: String? = nil
+
+  init(
+    store: MarcoAppStore,
+    compactHeader: Bool = false,
+    onDismiss: (() -> Void)? = nil
+  ) {
+    _store = ObservedObject(wrappedValue: store)
+    _probeStore = ObservedObject(wrappedValue: store.siteProbeStore)
+    self.compactHeader = compactHeader
+    self.onDismiss = onDismiss
+  }
+
+  private var displayTotal: Int {
+    probeStore.total > 0 ? probeStore.total : store.sites.count
+  }
+
+  private var elapsedText: String {
+    guard probeStore.elapsedMs > 0 else { return "0.0s" }
+    let sec = Double(probeStore.elapsedMs) / 1000.0
+    return String(format: "%.1fs", sec)
+  }
+
+  private var summarySubtitle: String {
+    if probeStore.results.isEmpty && !probeStore.isProbing {
+      return "共 \(store.sites.count) 源 · 点击右侧按钮开始并发检测联通性"
+    }
+    return "共 \(displayTotal) 源 · 联通 \(probeStore.reachableCount) · 失联 \(probeStore.unreachableCount) · 耗时 \(elapsedText)"
+  }
+
+  private var displayedResults: [MarcoSiteConnectivityResult] {
+    switch filterMode {
+    case "unreachable":
+      return probeStore.unreachableResults
+    case "reachable":
+      return probeStore.reachableResults
+    default:
+      return probeStore.results
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      auditHeaderBar
+
+      if probeStore.isProbing {
+        probingProgressBar
+      }
+
+      if !probeStore.lastCleanupMessage.isEmpty {
+        cleanupConfirmationBanner
+      }
+
+      if !probeStore.results.isEmpty || probeStore.isProbing {
+        filterSegmentedBar
+      }
+
+      Divider().opacity(0.6)
+
+      auditResultsBody
+
+      if onDismiss != nil || !compactHeader {
+        Divider().opacity(0.6)
+      }
+
+      auditFooterBar
+    }
+    .onAppear {
+      if probeStore.unreachableCount > 0 && !userPickedFilter {
+        filterMode = "unreachable"
+      }
+    }
+    .onChange(of: probeStore.unreachableCount) { _, nextCount in
+      if nextCount > 0 && !userPickedFilter {
+        filterMode = "unreachable"
+      } else if nextCount == 0 && filterMode == "unreachable" && !probeStore.results.isEmpty {
+        filterMode = "all"
+      }
+    }
+  }
+
+  private var auditHeaderBar: some View {
+    HStack(alignment: .center, spacing: 12) {
+      VStack(alignment: .leading, spacing: 3) {
+        if !compactHeader {
+          Label("片源联通性核验", systemImage: "antenna.radiowaves.left.and.right")
+            .font(.system(size: 16, weight: .bold))
+        } else {
+          Text("片源联通性并发核验")
+            .font(.system(size: 14, weight: .bold))
+        }
+
+        Text(summarySubtitle)
+          .font(.system(size: 12, design: .rounded))
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+      }
+
+      Spacer(minLength: 8)
+
+      if probeStore.isProbing {
+        Button {
+          Task { await store.cancelSitesConnectivityProbe() }
+        } label: {
+          Label("停止核验", systemImage: "stop.fill")
+        }
+        .buttonStyle(.bordered)
+      } else {
+        Button {
+          userPickedFilter = false
+          Task { await store.startSitesConnectivityProbe() }
+        } label: {
+          Label("一键核验全部片源", systemImage: "antenna.radiowaves.left.and.right")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(store.sites.isEmpty || probeStore.isCleaning)
+      }
+
+      Button {
+        let keys = probeStore.unreachableResults.map(\.siteKey)
+        Task { await store.removeUnreachableSites(siteKeys: keys) }
+      } label: {
+        if probeStore.isCleaning {
+          HStack(spacing: 5) {
+            ProgressView().controlSize(.small)
+            Text("清理中…")
+          }
+        } else {
+          Label("一键清理失联源 (\(probeStore.unreachableCount))", systemImage: "trash")
+        }
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(.red)
+      .disabled(probeStore.unreachableCount == 0 || probeStore.isCleaning)
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, compactHeader ? 12 : 16)
+  }
+
+  private var probingProgressBar: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule()
+            .fill(Color.primary.opacity(0.10))
+          Capsule()
+            .fill(
+              LinearGradient(
+                colors: [Color.cyan, Color.accentColor],
+                startPoint: .leading,
+                endPoint: .trailing
+              )
+            )
+            .frame(width: max(12, geo.size.width * CGFloat(probeStore.progressFraction)))
+            .animation(.easeOut(duration: 0.22), value: probeStore.progressFraction)
+        }
+      }
+      .frame(height: 5)
+
+      HStack(spacing: 8) {
+        ProgressView()
+          .controlSize(.mini)
+        Text("正在并发核验 \(probeStore.completed)/\(displayTotal) 个片源…")
+          .font(.system(size: 11.5, weight: .medium, design: .rounded))
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+        Spacer()
+        Text("联通 \(probeStore.reachableCount) · 失联 \(probeStore.unreachableCount)")
+          .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+          .foregroundStyle(.secondary)
+          .monospacedDigit()
+      }
+    }
+    .padding(.horizontal, 18)
+    .padding(.bottom, 10)
+  }
+
+  private var cleanupConfirmationBanner: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "checkmark.circle.fill")
+        .font(.system(size: 13.5, weight: .semibold))
+        .foregroundStyle(Color.green)
+      Text(probeStore.lastCleanupMessage)
+        .font(.system(size: 12.5, weight: .medium))
+      Spacer()
+      if !store.removedSiteKeys.isEmpty {
+        Button("恢复已隐藏片源 (\(store.removedSiteKeys.count))") {
+          Task { await store.restoreAllRemovedSites() }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.75)
+    )
+    .padding(.horizontal, 18)
+    .padding(.bottom, 10)
+  }
+
+  private var filterSegmentedBar: some View {
+    HStack(spacing: 8) {
+      Picker(
+        "筛选状态",
+        selection: Binding(
+          get: { filterMode },
+          set: { next in
+            userPickedFilter = true
+            filterMode = next
+          }
+        )
+      ) {
+        Text("无法联通 (\(probeStore.unreachableCount))").tag("unreachable")
+        Text("全部 (\(probeStore.results.count))").tag("all")
+        Text("联通正常 (\(probeStore.reachableCount))").tag("reachable")
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .frame(maxWidth: 400)
+
+      Spacer()
+
+      if probeStore.unreachableCount > 0 {
+        Text("失联源已置顶排列")
+          .font(.system(size: 11))
+          .foregroundStyle(.tertiary)
+      }
+    }
+    .padding(.horizontal, 18)
+    .padding(.bottom, 10)
+  }
+
+  @ViewBuilder
+  private var auditResultsBody: some View {
+    if probeStore.results.isEmpty && !probeStore.isProbing {
+      VStack(spacing: 12) {
+        Spacer()
+        Image(systemName: "antenna.radiowaves.left.and.right")
+          .font(.system(size: 32, weight: .light))
+          .foregroundStyle(Color.cyan.opacity(0.85))
+        Text("一键核验全部片源联通性")
+          .font(.system(size: 15, weight: .bold))
+        Text("并发检测当前 \(store.sites.count) 个片源的真实网络可达性与响应延迟，快速定位超时、失联或 HTTP 报错站点并一键清理。")
+          .font(.system(size: 12.5))
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .frame(maxWidth: 440)
+        Button {
+          userPickedFilter = false
+          Task { await store.startSitesConnectivityProbe() }
+        } label: {
+          Label("立即开始核验", systemImage: "play.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(store.sites.isEmpty)
+        .padding(.top, 4)
+        Spacer()
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(24)
+    } else if displayedResults.isEmpty {
+      VStack(spacing: 10) {
+        Spacer()
+        Image(systemName: filterMode == "unreachable" ? "checkmark.seal.fill" : "magnifyingglass")
+          .font(.system(size: 30, weight: .light))
+          .foregroundStyle(filterMode == "unreachable" ? Color.green : Color.secondary)
+        Text(
+          filterMode == "unreachable"
+            ? (probeStore.isProbing ? "暂未发现无法联通片源…" : "当前没有无法联通的片源")
+            : "该筛选条件下暂无结果"
+        )
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(.secondary)
+        Spacer()
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(20)
+    } else {
+      ScrollView {
+        LazyVStack(spacing: 8) {
+          ForEach(displayedResults) { item in
+            MarcoSiteProbeResultRow(
+              item: item,
+              isCleaningRow: cleaningSingleKey == item.siteKey || probeStore.isCleaning
+            ) {
+              cleaningSingleKey = item.siteKey
+              Task {
+                _ = await store.removeUnreachableSites(siteKeys: [item.siteKey])
+                cleaningSingleKey = nil
+              }
+            }
+          }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+      }
+    }
+  }
+
+  private var auditFooterBar: some View {
+    HStack(spacing: 10) {
+      Image(systemName: "shield.lefthalf.filled")
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+      Text("清理的失联源会被安全隐藏，随时可通过「恢复已隐藏片源」一键还原。")
+        .font(.system(size: 11.5))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+
+      Spacer(minLength: 8)
+
+      if let onDismiss = onDismiss {
+        if !store.removedSiteKeys.isEmpty {
+          Button("恢复已隐藏片源 (\(store.removedSiteKeys.count))") {
+            Task { await store.restoreAllRemovedSites() }
+          }
+          .buttonStyle(.bordered)
+          .controlSize(.small)
+        }
+        Button("完成") {
+          onDismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(.horizontal, 18)
+    .padding(.vertical, 12)
+  }
+}
+
+@MainActor
+private struct MarcoSiteProbeResultRow: View {
+  let item: MarcoSiteConnectivityResult
+  let isCleaningRow: Bool
+  let onCleanSingle: () -> Void
+
+  private var hostOrApiLabel: String {
+    let raw = item.api.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let url = URL(string: raw), let host = url.host, !host.isEmpty {
+      return host
+    }
+    return raw.isEmpty ? item.siteKey : raw
+  }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Circle()
+        .fill(item.reachable ? Color.green : Color.red)
+        .frame(width: 8, height: 8)
+
+      VStack(alignment: .leading, spacing: 2.5) {
+        HStack(spacing: 6) {
+          Text(item.siteName.isEmpty ? item.siteKey : item.siteName)
+            .font(.system(size: 13.5, weight: .semibold))
+            .lineLimit(1)
+
+          if !item.category.isEmpty {
+            Text(item.category)
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(Color.primary.opacity(0.06), in: Capsule())
+          }
+        }
+
+        Text(hostOrApiLabel)
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+
+      Spacer(minLength: 8)
+
+      if item.reachable {
+        Text(item.latencyMs > 0 ? "\(item.latencyMs)ms" : "联通正常")
+          .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+          .foregroundStyle(Color.green)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 3.5)
+          .background(Color.green.opacity(0.12), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.green.opacity(0.28), lineWidth: 0.7))
+      } else {
+        Text(item.conciseFailureReason)
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(Color.red)
+          .lineLimit(1)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 3.5)
+          .background(Color.red.opacity(0.12), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.red.opacity(0.28), lineWidth: 0.7))
+
+        Button(role: .destructive) {
+          onCleanSingle()
+        } label: {
+          if isCleaningRow {
+            ProgressView().controlSize(.mini)
+          } else {
+            Text("清理")
+              .font(.system(size: 11.5, weight: .semibold))
+          }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isCleaningRow)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .background(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .fill(
+          item.reachable
+            ? Color(nsColor: .controlBackgroundColor).opacity(0.68)
+            : Color.red.opacity(0.055)
+        )
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .strokeBorder(
+          item.reachable ? Color.primary.opacity(0.07) : Color.red.opacity(0.18),
+          lineWidth: 0.8
+        )
+    )
+  }
+}
+
+@MainActor
+struct MarcoSiteConnectivityAuditSheet: View {
+  @ObservedObject var store: MarcoAppStore
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    MarcoSiteConnectivityAuditView(store: store, compactHeader: false) {
+      dismiss()
+    }
+    .frame(width: 740, height: 580)
+    .onAppear {
+      if store.siteProbeStore.results.isEmpty
+          && !store.siteProbeStore.isProbing
+          && !store.sites.isEmpty {
+        Task { await store.startSitesConnectivityProbe() }
+      }
+    }
   }
 }

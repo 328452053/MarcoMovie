@@ -770,10 +770,11 @@ private struct MarcoSearchHistoryStripView: View {
   var body: some View {
     if !store.searchHistory.isEmpty {
       let isDark = colorScheme == .dark
-      HStack(spacing: 8) {
+      HStack(spacing: 10) {
         Text("最近搜索")
           .font(.system(size: 11.5, weight: .semibold))
           .foregroundStyle(.secondary)
+          .fixedSize()
 
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 7) {
@@ -783,7 +784,7 @@ private struct MarcoSearchHistoryStripView: View {
               } label: {
                 Text(term)
                   .font(.system(size: 12, weight: .medium))
-                  .foregroundStyle(.primary.opacity(0.88))
+                  .foregroundStyle(.primary.opacity(0.86))
                   .padding(.horizontal, 12)
                   .padding(.vertical, 5)
                   .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
@@ -794,7 +795,7 @@ private struct MarcoSearchHistoryStripView: View {
           }
           .padding(.vertical, 2)
         }
-        .scrollClipDisabled()
+        .clipped()
 
         Button {
           Task { await store.clearSearchHistory() }
@@ -802,8 +803,11 @@ private struct MarcoSearchHistoryStripView: View {
           Text("清空")
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
+        .fixedSize()
       }
     }
   }
@@ -926,14 +930,230 @@ private struct MarcoSearchIdleSurfaceView: View {
 }
 
 @MainActor
+private struct MarcoSearchSourceRailRow: View {
+  let title: String
+  let count: Int
+  let symbolName: String?
+  let isSelected: Bool
+  let hasExactHit: Bool
+  let onSelect: () -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isHovered: Bool = false
+
+  var body: some View {
+    let isDark = colorScheme == .dark
+    let selectedBg = isDark ? Color.white : Color.accentColor
+    let selectedFg = isDark ? Color.black : Color.white
+    let restingBg = isHovered ? Color.primary.opacity(isDark ? 0.075 : 0.055) : Color.clear
+    let badgeBg = isSelected
+      ? (isDark ? Color.black.opacity(0.10) : Color.white.opacity(0.22))
+      : Color.primary.opacity(isDark ? 0.085 : 0.065)
+    let badgeFg = isSelected
+      ? (isDark ? Color.black.opacity(0.74) : Color.white.opacity(0.95))
+      : Color.secondary
+
+    Button(action: onSelect) {
+      HStack(spacing: 7) {
+        if let symbolName = symbolName {
+          Image(systemName: symbolName)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(isSelected ? selectedFg : Color.secondary)
+            .frame(width: 14)
+        } else if hasExactHit {
+          Circle()
+            .fill(isSelected ? (isDark ? Color.cyan : Color.white) : Color.cyan)
+            .frame(width: 5.5, height: 5.5)
+        }
+
+        Text(title)
+          .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+          .foregroundStyle(isSelected ? selectedFg : Color.primary.opacity(isHovered ? 0.94 : 0.76))
+          .lineLimit(1)
+          .truncationMode(.tail)
+
+        Spacer(minLength: 6)
+
+        Text("\(count)")
+          .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+          .foregroundStyle(badgeFg)
+          .padding(.horizontal, 6.5)
+          .padding(.vertical, 2)
+          .background(badgeBg, in: Capsule())
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 7)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        isSelected ? selectedBg : restingBg,
+        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+      )
+      .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .help(title)
+    .onHover { hovering in
+      isHovered = hovering
+    }
+  }
+}
+
+@MainActor
+private struct MarcoSearchSourceListPanel: View {
+  let batches: [MarcoSearchResultBatch]
+  let totalResultCount: Int
+  let normalizedQuery: String
+  @Binding var selectedSiteKey: String
+  @Binding var filterText: String
+  let isPopover: Bool
+  var onSelectionCommit: (() -> Void)? = nil
+
+  @Environment(\.colorScheme) private var colorScheme
+
+  private var visibleBatches: [MarcoSearchResultBatch] {
+    let keyword = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !keyword.isEmpty else { return batches }
+    return batches.filter { batch in
+      let name = (batch.siteName.isEmpty ? batch.siteKey : batch.siteName).lowercased()
+      return name.contains(keyword) || batch.siteKey.lowercased().contains(keyword)
+    }
+  }
+
+  private func hasExactTitleHit(_ batch: MarcoSearchResultBatch) -> Bool {
+    guard !normalizedQuery.isEmpty else { return false }
+    return batch.videos.contains { video in
+      MarcoSearchStore.titleRelevanceTier(title: video.title, normalizedQuery: normalizedQuery) == 0
+    }
+  }
+
+  var body: some View {
+    let isDark = colorScheme == .dark
+    let filtered = visibleBatches
+    let trimmedFilter = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 6) {
+        Text("命中片源 (\(batches.count))")
+          .font(.system(size: 12.5, weight: .bold))
+          .foregroundStyle(.primary.opacity(0.88))
+          .lineLimit(1)
+
+        Spacer(minLength: 4)
+
+        if !selectedSiteKey.isEmpty {
+          Button {
+            selectedSiteKey = ""
+            onSelectionCommit?()
+          } label: {
+            Text("清除筛选")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(Color.cyan)
+              .padding(.horizontal, 7.5)
+              .padding(.vertical, 2.5)
+              .background(Color.cyan.opacity(isDark ? 0.14 : 0.10), in: Capsule())
+          }
+          .buttonStyle(.plain)
+          .help("清除来源筛选，显示全部片源结果")
+        }
+      }
+      .padding(.horizontal, 4)
+
+      if batches.count > 6 {
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+
+          TextField("筛选来源…", text: $filterText)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+
+          if !filterText.isEmpty {
+            Button {
+              filterText = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(
+          Color.primary.opacity(isDark ? 0.075 : 0.055),
+          in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75)
+        )
+      }
+
+      ScrollView(.vertical, showsIndicators: true) {
+        LazyVStack(alignment: .leading, spacing: 4) {
+          if trimmedFilter.isEmpty {
+            MarcoSearchSourceRailRow(
+              title: "全部来源",
+              count: totalResultCount,
+              symbolName: "square.grid.2x2.fill",
+              isSelected: selectedSiteKey.isEmpty,
+              hasExactHit: false
+            ) {
+              selectedSiteKey = ""
+              onSelectionCommit?()
+            }
+
+            if !filtered.isEmpty {
+              Divider()
+                .opacity(isDark ? 0.22 : 0.35)
+                .padding(.vertical, 3)
+                .padding(.horizontal, 4)
+            }
+          }
+
+          if filtered.isEmpty {
+            Text("无匹配片源")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .frame(maxWidth: .infinity, alignment: .center)
+              .padding(.vertical, 20)
+          } else {
+            ForEach(filtered) { batch in
+              let displayName = batch.siteName.isEmpty ? batch.siteKey : batch.siteName
+              MarcoSearchSourceRailRow(
+                title: displayName,
+                count: batch.videos.count,
+                symbolName: nil,
+                isSelected: selectedSiteKey == batch.siteKey,
+                hasExactHit: hasExactTitleHit(batch)
+              ) {
+                selectedSiteKey = batch.siteKey
+                onSelectionCommit?()
+              }
+            }
+          }
+        }
+        .padding(.vertical, 2)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .padding(isPopover ? 14 : 12)
+  }
+}
+
+@MainActor
 struct MarcoSearchContentView: View {
   let store: MarcoAppStore
   @ObservedObject var searchStore: MarcoSearchStore
   @Environment(\.colorScheme) private var colorScheme
-  @Namespace private var searchSiteNamespace
 
   @State private var inputText: String = ""
   @State private var groupBySite: Bool = false
+  @State private var showSourceRail: Bool = true
+  @State private var showSourcePopover: Bool = false
+  @State private var railFilterText: String = ""
   @FocusState private var isSearchFieldFocused: Bool
 
   private var totalResultCount: Int {
@@ -951,6 +1171,28 @@ struct MarcoSearchContentView: View {
     filteredBatches.flatMap { $0.videos }
   }
 
+  private var activeSiteDisplayName: String {
+    if searchStore.selectedSiteKey.isEmpty {
+      return "全部来源"
+    }
+    if let hit = searchStore.batches.first(where: { $0.siteKey == searchStore.selectedSiteKey }) {
+      return hit.siteName.isEmpty ? hit.siteKey : hit.siteName
+    }
+    return searchStore.selectedSiteKey
+  }
+
+  private var normalizedSearchQuery: String {
+    searchStore.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private var trimmedInputQuery: String {
+    inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var activeRefreshTargetQuery: String {
+    searchStore.query.isEmpty ? trimmedInputQuery : searchStore.query
+  }
+
   private var formattedElapsed: String {
     let ms = max(0, searchStore.elapsedMs)
     if ms < 1000 {
@@ -965,11 +1207,15 @@ struct MarcoSearchContentView: View {
   }
 
   var body: some View {
-    VStack(spacing: 12) {
-      floatingSearchDeck
-        .padding(.top, MarcoCinemaMetrics.topBarClearance)
+    GeometryReader { proxy in
+      let isWideLayout = proxy.size.width >= 860
+      VStack(spacing: 12) {
+        floatingSearchDeck(isWideLayout: isWideLayout)
+          .padding(.top, MarcoCinemaMetrics.topBarClearance)
 
-      searchResultsArea
+        searchResultsArea(isWideLayout: isWideLayout)
+      }
+      .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .onAppear {
@@ -982,16 +1228,29 @@ struct MarcoSearchContentView: View {
       if inputText != newValue {
         inputText = newValue
       }
+      railFilterText = ""
+      showSourcePopover = false
+    }
+    .onChange(of: showSourceRail) { _, open in
+      if open {
+        showSourcePopover = false
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MarcoFocusSearchField"))) { _ in
       isSearchFieldFocused = true
     }
   }
 
-  // MARK: - Floating Spotlight Search Deck
+  // MARK: - Level 1 & Level 2 Top Search Deck (Zero Overlap)
 
-  private var floatingSearchDeck: some View {
-    VStack(alignment: .leading, spacing: 12) {
+  private func floatingSearchDeck(isWideLayout: Bool) -> some View {
+    let isDark = colorScheme == .dark
+    let canSubmit = !trimmedInputQuery.isEmpty
+    let canRefresh = !activeRefreshTargetQuery.isEmpty
+    let showToolbarRow = searchStore.isSearching || !searchStore.query.isEmpty || !searchStore.batches.isEmpty
+
+    return VStack(alignment: .leading, spacing: 11) {
+      // Level 1: Hero Spotlight Search Entry (46pt)
       HStack(spacing: 10) {
         HStack(spacing: 10) {
           Image(systemName: "magnifyingglass")
@@ -1000,7 +1259,7 @@ struct MarcoSearchContentView: View {
 
           TextField("跨全站多仓片源检索电影、剧集、动漫、演员…", text: $inputText)
             .textFieldStyle(.plain)
-            .font(.system(size: 15, weight: .medium))
+            .font(.system(size: 15.5, weight: .medium))
             .focused($isSearchFieldFocused)
             .onSubmit {
               submitSearch(forceRefresh: false)
@@ -1009,11 +1268,13 @@ struct MarcoSearchContentView: View {
           if !inputText.isEmpty {
             Button {
               inputText = ""
+              railFilterText = ""
+              showSourcePopover = false
               Task { await store.cancelGlobalSearch() }
               searchStore.clearAll()
             } label: {
               Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 14))
+                .font(.system(size: 14.5))
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
@@ -1021,13 +1282,15 @@ struct MarcoSearchContentView: View {
           }
         }
         .padding(.horizontal, 18)
-        .frame(height: 44)
+        .frame(height: 46)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(
           Capsule()
             .strokeBorder(
-              Color.white.opacity(isSearchFieldFocused ? 0.36 : 0.16),
-              lineWidth: isSearchFieldFocused ? 1.15 : 0.85
+              isSearchFieldFocused
+                ? Color.cyan.opacity(isDark ? 0.55 : 0.65)
+                : marcoLiveSearchGlassBorder(isDark: isDark),
+              lineWidth: isSearchFieldFocused ? 1.2 : 0.85
             )
         )
 
@@ -1035,19 +1298,40 @@ struct MarcoSearchContentView: View {
           submitSearch(forceRefresh: false)
         } label: {
           Text("搜索")
-            .font(.system(size: 13.5, weight: .bold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 22)
-            .frame(height: 44)
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(isDark ? Color.black : Color.white)
+            .padding(.horizontal, 24)
+            .frame(height: 46)
             .background(
-              inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? Color.white.opacity(0.45)
-                : Color.white,
+              (isDark ? Color.white : Color.primary).opacity(canSubmit ? 1.0 : 0.38),
               in: Capsule()
             )
         }
         .buttonStyle(.plain)
-        .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!canSubmit)
+
+        if canRefresh {
+          Button {
+            let target = activeRefreshTargetQuery
+            guard !target.isEmpty else { return }
+            inputText = target
+            Task { await store.startGlobalSearch(target, forceRefresh: true) }
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "arrow.clockwise")
+                .font(.system(size: 12.5, weight: .semibold))
+              Text("刷新")
+                .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.primary.opacity(0.88))
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.85))
+          }
+          .buttonStyle(.plain)
+          .help("跳过 5 分钟结果缓存，强制重新检索全网片源")
+        }
 
         if searchStore.isSearching {
           Button {
@@ -1057,82 +1341,44 @@ struct MarcoSearchContentView: View {
               ProgressView()
                 .controlSize(.small)
               Text("停止")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
             }
+            .foregroundStyle(.primary.opacity(0.90))
             .padding(.horizontal, 16)
-            .frame(height: 44)
-            .background(marcoLiveSearchGlassFill(isDark: colorScheme == .dark), in: Capsule())
-            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: colorScheme == .dark), lineWidth: 0.8))
+            .frame(height: 46)
+            .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.85))
           }
           .buttonStyle(.plain)
         }
       }
 
+      // Row 2: Clipped Recent Search History Strip
       MarcoSearchHistoryStripView(store: store) { term in
         inputText = term
         Task { await store.startGlobalSearch(term, forceRefresh: false) }
       }
 
-      if searchStore.isSearching || !searchStore.query.isEmpty {
-        searchTelemetryBar
-      }
-
-      if !searchStore.batches.isEmpty {
-        let isDark = colorScheme == .dark
-        HStack(spacing: 10) {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-              siteFilterPill(
-                title: "全部来源",
-                count: totalResultCount,
-                siteKey: ""
-              )
-              ForEach(searchStore.batches) { batch in
-                siteFilterPill(
-                  title: batch.siteName.isEmpty ? batch.siteKey : batch.siteName,
-                  count: batch.videos.count,
-                  siteKey: batch.siteKey
-                )
-              }
-            }
-            .padding(.vertical, 2)
-          }
-          .scrollClipDisabled()
-
-          HStack(spacing: 4) {
-            ForEach([(false, "统一网格"), (true, "按源分组")], id: \.0) { mode, label in
-              let isSelected = groupBySite == mode
-              Button {
-                groupBySite = mode
-              } label: {
-                Text(label)
-                  .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                  .foregroundStyle(isSelected ? Color.black : Color.secondary)
-                  .padding(.horizontal, 11)
-                  .frame(height: 26)
-                  .background(isSelected ? Color.white : Color.clear, in: Capsule())
-              }
-              .buttonStyle(.plain)
-            }
-          }
-          .padding(3)
-          .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
-          .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
-        }
+      // Level 2: Quiet Utility Toolbar (Zero Horizontal ScrollView -> Zero Overlap)
+      if showToolbarRow {
+        searchUtilityToolbar(isWideLayout: isWideLayout)
       }
     }
     .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
   }
 
-  private var searchTelemetryBar: some View {
+  private func searchUtilityToolbar(isWideLayout: Bool) -> some View {
     let isDark = colorScheme == .dark
     let totalCount = max(searchStore.totalSites, searchStore.completedSites)
-    return VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 10) {
+    let hasResults = !searchStore.batches.isEmpty
+
+    return HStack(spacing: 10) {
+      // Left: Compact Telemetry Pill + Inline Progress
+      HStack(spacing: 8) {
         if searchStore.isSearching {
           ProgressView()
             .controlSize(.mini)
-            .scaleEffect(0.76)
+            .scaleEffect(0.74)
         } else {
           Image(systemName: "bolt.horizontal.circle.fill")
             .font(.system(size: 12, weight: .semibold))
@@ -1140,92 +1386,166 @@ struct MarcoSearchContentView: View {
         }
 
         Text(
-          "已检索 \(searchStore.completedSites)/\(totalCount) 个片源 · 命中 \(searchStore.hitSiteCount) 源 · \(totalResultCount) 条 · \(formattedElapsed)"
+          "已检索 \(searchStore.completedSites)/\(totalCount) 源 · 命中 \(searchStore.hitSiteCount) 源 · \(totalResultCount) 条 · \(formattedElapsed)"
         )
-        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+        .font(.system(size: 12, weight: .medium).monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
+        .truncationMode(.tail)
 
-        Spacer(minLength: 8)
-
-        Button {
-          let target = searchStore.query.isEmpty
-            ? inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-            : searchStore.query
-          guard !target.isEmpty else { return }
-          inputText = target
-          Task { await store.startGlobalSearch(target, forceRefresh: true) }
-        } label: {
-          HStack(spacing: 4) {
-            Image(systemName: "arrow.clockwise")
-              .font(.system(size: 10.5, weight: .semibold))
-            Text("刷新")
-              .font(.system(size: 11, weight: .semibold))
-          }
-          .foregroundStyle(.primary.opacity(0.86))
-          .padding(.horizontal, 10)
-          .frame(height: 24)
-          .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
-          .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
+        if searchStore.isSearching {
+          ProgressView(value: telemetryProgressFraction, total: 1.0)
+            .progressViewStyle(.linear)
+            .tint(Color.cyan)
+            .frame(width: 56, height: 3)
         }
-        .buttonStyle(.plain)
-        .disabled(searchStore.query.isEmpty && inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .help("跳过 5 分钟结果缓存，强制重新检索全网片源")
+      }
+      .padding(.horizontal, 12)
+      .frame(height: 32)
+      .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+      .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
+
+      // Left-Adjacent: Source Rail Toggle (Wide) or Source Filter Popover Button (Narrow / Collapsed Rail)
+      if hasResults {
+        if isWideLayout {
+          Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+              showSourceRail.toggle()
+            }
+          } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "sidebar.left")
+                .font(.system(size: 12, weight: .semibold))
+              Text("片源列表")
+                .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(
+              showSourceRail
+                ? (isDark ? Color.white : Color.accentColor)
+                : Color.secondary
+            )
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(
+              showSourceRail
+                ? Color.accentColor.opacity(isDark ? 0.22 : 0.12)
+                : marcoLiveSearchGlassFill(isDark: isDark),
+              in: Capsule()
+            )
+            .overlay(
+              Capsule().strokeBorder(
+                showSourceRail
+                  ? Color.accentColor.opacity(isDark ? 0.45 : 0.35)
+                  : marcoLiveSearchGlassBorder(isDark: isDark),
+                lineWidth: 0.75
+              )
+            )
+          }
+          .buttonStyle(.plain)
+          .fixedSize()
+          .help(showSourceRail ? "收起左侧片源筛选栏" : "展开左侧片源筛选栏")
+
+          if !showSourceRail {
+            sourceFilterPopoverButton(isDark: isDark)
+          }
+        } else {
+          sourceFilterPopoverButton(isDark: isDark)
+        }
       }
 
-      if searchStore.isSearching {
-        ProgressView(value: telemetryProgressFraction, total: 1.0)
-          .progressViewStyle(.linear)
-          .tint(Color.cyan)
-          .frame(height: 3)
+      Spacer(minLength: 16)
+
+      // Right: Cleanly Isolated Layout Segmented Control
+      if hasResults {
+        HStack(spacing: 3) {
+          ForEach([(false, "统一网格"), (true, "按源分组")], id: \.0) { mode, label in
+            let isSelected = groupBySite == mode
+            Button {
+              groupBySite = mode
+            } label: {
+              Text(label)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(
+                  isSelected
+                    ? (isDark ? Color.black : Color.white)
+                    : Color.secondary
+                )
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+                .background(
+                  isSelected ? (isDark ? Color.white : Color.primary) : Color.clear,
+                  in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(3)
+        .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+        .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
+        .fixedSize()
+        .layoutPriority(2)
       }
     }
-    .padding(.horizontal, 14)
-    .padding(.vertical, 8)
-    .background(marcoLiveSearchGlassFill(isDark: isDark), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75)
-    )
   }
 
-  private func siteFilterPill(title: String, count: Int, siteKey: String) -> some View {
-    let isSelected = searchStore.selectedSiteKey == siteKey
-    let isDark = colorScheme == .dark
+  private func sourceFilterPopoverButton(isDark: Bool) -> some View {
+    let hasFilter = !searchStore.selectedSiteKey.isEmpty
     return Button {
-      withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-        searchStore.selectedSiteKey = siteKey
-      }
+      showSourcePopover.toggle()
     } label: {
       HStack(spacing: 5) {
-        Text(title)
-          .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-        Text("\(count)")
-          .font(.system(size: 10.5, weight: .bold, design: .rounded))
-          .opacity(isSelected ? 0.85 : 0.60)
+        Image(systemName: hasFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+          .font(.system(size: 12, weight: .semibold))
+        Text(hasFilter ? activeSiteDisplayName : "来源筛选 (\(searchStore.batches.count))")
+          .font(.system(size: 12, weight: .semibold))
+          .lineLimit(1)
+          .truncationMode(.tail)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 9.5, weight: .bold))
+          .opacity(0.75)
       }
-      .foregroundStyle(isSelected ? Color.black : Color.primary)
-      .padding(.horizontal, 13)
-      .padding(.vertical, 6.5)
-      .background {
-        if isSelected {
-          Capsule()
-            .fill(Color.white)
-            .matchedGeometryEffect(id: "marcoActiveSearchSite", in: searchSiteNamespace)
-        } else {
-          Capsule()
-            .fill(marcoLiveSearchGlassFill(isDark: isDark))
-            .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8))
-        }
-      }
+      .foregroundStyle(hasFilter ? (isDark ? Color.white : Color.accentColor) : Color.primary.opacity(0.86))
+      .padding(.horizontal, 11)
+      .frame(height: 32)
+      .frame(maxWidth: 200)
+      .background(
+        hasFilter
+          ? Color.accentColor.opacity(isDark ? 0.24 : 0.12)
+          : marcoLiveSearchGlassFill(isDark: isDark),
+        in: Capsule()
+      )
+      .overlay(
+        Capsule().strokeBorder(
+          hasFilter
+            ? Color.accentColor.opacity(isDark ? 0.48 : 0.36)
+            : marcoLiveSearchGlassBorder(isDark: isDark),
+          lineWidth: 0.75
+        )
+      )
     }
     .buttonStyle(.plain)
+    .layoutPriority(1)
+    .help("选择或检索命中片源")
+    .popover(isPresented: $showSourcePopover, arrowEdge: .bottom) {
+      MarcoSearchSourceListPanel(
+        batches: searchStore.batches,
+        totalResultCount: totalResultCount,
+        normalizedQuery: normalizedSearchQuery,
+        selectedSiteKey: $searchStore.selectedSiteKey,
+        filterText: $railFilterText,
+        isPopover: true
+      ) {
+        showSourcePopover = false
+      }
+      .frame(width: 280, height: 380)
+    }
   }
 
-  // MARK: - Search Results Body
+  // MARK: - Level 3 Two-Column Desktop Results Workspace
 
   @ViewBuilder
-  private var searchResultsArea: some View {
+  private func searchResultsArea(isWideLayout: Bool) -> some View {
     if searchStore.query.isEmpty && searchStore.batches.isEmpty {
       MarcoSearchIdleSurfaceView(store: store)
     } else if searchStore.isSearching && searchStore.batches.isEmpty {
@@ -1244,7 +1564,7 @@ struct MarcoSearchContentView: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.primary)
               Text("\(searchStore.localPreviewVideos.count) 条即时命中")
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(Color.cyan)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3)
@@ -1293,52 +1613,136 @@ struct MarcoSearchContentView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
-      ScrollView(.vertical, showsIndicators: false) {
-        let isDark = colorScheme == .dark
-        let subtitleMode = store.settings.cardSubtitleMode
-        if groupBySite && searchStore.selectedSiteKey.isEmpty {
-          LazyVStack(alignment: .leading, spacing: 30) {
-            ForEach(filteredBatches) { batch in
-              let indexedBatchVideos = batch.videos.enumerated().map { idx, video in
-                MarcoSearchIndexedVideo(id: "b:\(batch.siteKey)|\(video.id)|\(idx)", video: video)
-              }
-              VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                  Text(batch.siteName.isEmpty ? batch.siteKey : batch.siteName)
-                    .font(.system(size: 19, weight: .bold))
-                  Text("\(batch.videos.count) 条结果")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
-                    .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
-                  Spacer()
-                }
+      let isDark = colorScheme == .dark
+      let showRailColumn = isWideLayout && showSourceRail
 
-                LazyVGrid(
-                  columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
-                  spacing: 24
-                ) {
-                  ForEach(indexedBatchVideos) { entry in
-                    MarcoVideoCardView(
-                      store: store,
-                      video: entry.video,
-                      showSiteBadge: false,
-                      subtitleMode: subtitleMode
-                    )
-                  }
+      HStack(alignment: .top, spacing: 14) {
+        if showRailColumn {
+          // Recessed 224pt Vertical Source Navigation Rail
+          MarcoSearchSourceListPanel(
+            batches: searchStore.batches,
+            totalResultCount: totalResultCount,
+            normalizedQuery: normalizedSearchQuery,
+            selectedSiteKey: $searchStore.selectedSiteKey,
+            filterText: $railFilterText,
+            isPopover: false
+          )
+          .frame(width: 224)
+          .frame(maxHeight: .infinity)
+          .background(
+            Color.white.opacity(isDark ? 0.045 : 0.62),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+              .strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.8)
+          )
+          .clipped()
+          .padding(.leading, MarcoCinemaMetrics.horizontalGutter)
+          .padding(.top, 6)
+          .padding(.bottom, 22)
+        }
+
+        // Spacious Full-Height Results Content Stage
+        resultsContentScrollView(hasLeadingRail: showRailColumn)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  private func resultsContentScrollView(hasLeadingRail: Bool) -> some View {
+    let isDark = colorScheme == .dark
+    let subtitleMode = store.settings.cardSubtitleMode
+    let leadingInset: CGFloat = hasLeadingRail ? 8 : MarcoCinemaMetrics.horizontalGutter
+
+    return ScrollView(.vertical, showsIndicators: false) {
+      if groupBySite && searchStore.selectedSiteKey.isEmpty {
+        LazyVStack(alignment: .leading, spacing: 28) {
+          ForEach(filteredBatches) { batch in
+            let indexedBatchVideos = batch.videos.enumerated().map { idx, video in
+              MarcoSearchIndexedVideo(id: "b:\(batch.siteKey)|\(video.id)|\(idx)", video: video)
+            }
+            VStack(alignment: .leading, spacing: 14) {
+              HStack(spacing: 9) {
+                Text(batch.siteName.isEmpty ? batch.siteKey : batch.siteName)
+                  .font(.system(size: 17, weight: .bold))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+
+                Text("\(batch.videos.count) 条结果")
+                  .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                  .foregroundStyle(.secondary)
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 3)
+                  .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+                  .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
+
+                Spacer()
+
+                Button {
+                  searchStore.selectedSiteKey = batch.siteKey
+                } label: {
+                  Text("只看此源")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+              }
+
+              LazyVGrid(
+                columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
+                spacing: 24
+              ) {
+                ForEach(indexedBatchVideos) { entry in
+                  MarcoVideoCardView(
+                    store: store,
+                    video: entry.video,
+                    showSiteBadge: false,
+                    subtitleMode: subtitleMode
+                  )
                 }
               }
             }
           }
-          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 18)
-          .padding(.bottom, 42)
-        } else {
-          let indexedFlattened = flattenedVideos.enumerated().map { idx, video in
-            MarcoSearchIndexedVideo(id: "f:\(video.siteKey)|\(video.id)|\(idx)", video: video)
+        }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, MarcoCinemaMetrics.horizontalGutter)
+        .padding(.top, 10)
+        .padding(.bottom, 42)
+      } else {
+        let indexedFlattened = flattenedVideos.enumerated().map { idx, video in
+          MarcoSearchIndexedVideo(id: "f:\(video.siteKey)|\(video.id)|\(idx)", video: video)
+        }
+        VStack(alignment: .leading, spacing: 16) {
+          if !searchStore.selectedSiteKey.isEmpty {
+            HStack(spacing: 9) {
+              Text(activeSiteDisplayName)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+              Text("\(flattenedVideos.count) 条结果")
+                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(marcoLiveSearchGlassFill(isDark: isDark), in: Capsule())
+                .overlay(Capsule().strokeBorder(marcoLiveSearchGlassBorder(isDark: isDark), lineWidth: 0.75))
+
+              Spacer()
+
+              Button {
+                searchStore.selectedSiteKey = ""
+              } label: {
+                Text("查看全部来源")
+                  .font(.system(size: 11.5, weight: .semibold))
+                  .foregroundStyle(Color.cyan)
+              }
+              .buttonStyle(.plain)
+            }
           }
+
           LazyVGrid(
             columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
             spacing: 24
@@ -1352,10 +1756,11 @@ struct MarcoSearchContentView: View {
               )
             }
           }
-          .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-          .padding(.top, 18)
-          .padding(.bottom, 42)
         }
+        .padding(.leading, leadingInset)
+        .padding(.trailing, MarcoCinemaMetrics.horizontalGutter)
+        .padding(.top, 10)
+        .padding(.bottom, 42)
       }
     }
   }

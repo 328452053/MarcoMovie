@@ -192,6 +192,8 @@ class MacosHeadlessCoreBridge {
   final Map<String, EmbyPlaybackSession> _activeEmbySessions = {};
   final Map<String, StreamSubscription<(CmsSite, List<CmsVideo>)>>
       _activeSearches = {};
+  final Map<String, StreamSubscription<SiteConnectivityProbeResult>>
+      _activeSiteProbes = {};
   final Map<String, Completer<void>> _activeLiveProbes = {};
   final Map<String, NetdiskQrSession> _activeQrSessions = {};
   final Set<Completer<void>> _activePlayableDetailCancels = {};
@@ -319,6 +321,7 @@ class MacosHeadlessCoreBridge {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
     _syncTmdbRuntimeConfig();
+    unawaited(TmdbArtworkService.instance.loadCacheFromDisk());
 
     if (bindChannel) {
       channel.setMethodCallHandler(_handleMethodCall);
@@ -652,7 +655,14 @@ class MacosHeadlessCoreBridge {
       case 'reorderSites':
         return _rpcReorderSites(args);
       case 'resetRemovedSites':
+      case 'restoreAllRemovedSites':
         return _rpcResetRemovedSites();
+      case 'probeSitesConnectivity':
+        return _rpcProbeSitesConnectivity(args);
+      case 'cancelSitesProbe':
+        return _rpcCancelSitesProbe(args);
+      case 'removeSitesBatch':
+        return _rpcRemoveSitesBatch(args);
 
       // 4. Catalog, Curated, Detail, Search, Cast, Scrape, Source Captcha
       case 'fetchHome':
@@ -850,6 +860,11 @@ class MacosHeadlessCoreBridge {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
     _syncTmdbRuntimeConfig();
+    try {
+      await TmdbArtworkService.instance
+          .loadCacheFromDisk()
+          .timeout(const Duration(milliseconds: 400), onTimeout: () {});
+    } catch (_) {}
     return _buildAppSnapshot();
   }
 
@@ -903,6 +918,12 @@ class MacosHeadlessCoreBridge {
     final searches = _activeSearches.values.toList();
     _activeSearches.clear();
     for (final sub in searches) {
+      await sub.cancel().catchError((_) {});
+    }
+
+    final siteProbes = _activeSiteProbes.values.toList();
+    _activeSiteProbes.clear();
+    for (final sub in siteProbes) {
       await sub.cancel().catchError((_) {});
     }
 
@@ -1488,7 +1509,201 @@ class MacosHeadlessCoreBridge {
 
   Future<Map<String, dynamic>> _rpcResetRemovedSites() async {
     await storage.resetRemovedSites(privateMode: _privateUnlocked);
+    _reloadConfigFromStorage();
     return _buildAppSnapshot();
+  }
+
+  Future<Map<String, dynamic>> _rpcProbeSitesConnectivity(
+    Map<String, dynamic> args,
+  ) async {
+    final probeId = _str(args, 'probeId').trim();
+    if (probeId.isEmpty) {
+      throw const _RpcException('invalid_args', '缺少 probeId');
+    }
+    final requestedList = _strList(args, 'siteKeys')
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toList(growable: false);
+    final timeoutMs = _int(args, 'timeoutMs', 5000).clamp(2000, 15000);
+
+    final prev = _activeSiteProbes.remove(probeId);
+    await prev?.cancel().catchError((_) {});
+
+    final List<CmsSite> targetSites;
+    if (requestedList.isEmpty) {
+      targetSites = _visibleSites();
+    } else {
+      final found = <CmsSite>[];
+      final seenKeys = <String>{};
+      for (final key in requestedList) {
+        if (!seenKeys.add(key)) continue;
+        final site = _findSiteByKey(key);
+        if (site != null) {
+          found.add(site);
+        }
+      }
+      targetSites = found;
+    }
+
+    final total = targetSites.length;
+    if (total == 0) {
+      Future<void>.microtask(() {
+        if (_disposed) return;
+        emitEvent('sitesProbeDone', <String, dynamic>{
+          'probeId': probeId,
+          'total': 0,
+          'reachableCount': 0,
+          'unreachableCount': 0,
+          'elapsedMs': 0,
+          'results': const <Map<String, dynamic>>[],
+        });
+      });
+      return <String, dynamic>{
+        'probeId': probeId,
+        'total': 0,
+      };
+    }
+
+    final orderByKey = <String, int>{
+      for (var i = 0; i < targetSites.length; i++) targetSites[i].key: i,
+    };
+    final collected = <SiteConnectivityProbeResult>[];
+    var completed = 0;
+    var reachableCount = 0;
+    var unreachableCount = 0;
+    final sw = Stopwatch()..start();
+    var lastProgressEmitMs = -1000;
+    var doneEmitted = false;
+
+    late final StreamSubscription<SiteConnectivityProbeResult> sub;
+    final stream = client.probeSitesConnectivity(
+      targetSites,
+      maxConcurrency: 16,
+      perSiteTimeout: Duration(milliseconds: timeoutMs),
+    );
+    sub = stream.listen(
+      (res) {
+        if (_disposed || !identical(_activeSiteProbes[probeId], sub)) return;
+        collected.add(res);
+        completed++;
+        if (res.reachable) {
+          reachableCount++;
+        } else {
+          unreachableCount++;
+        }
+        final elapsedMs = sw.elapsedMilliseconds;
+        if (completed == 1 ||
+            completed == total ||
+            (elapsedMs - lastProgressEmitMs) >= 100) {
+          lastProgressEmitMs = elapsedMs;
+          emitEvent('sitesProbeProgress', <String, dynamic>{
+            'probeId': probeId,
+            'completed': completed,
+            'total': total,
+            'reachableCount': reachableCount,
+            'unreachableCount': unreachableCount,
+            'elapsedMs': elapsedMs,
+            'latest': res.toJson(),
+          });
+        }
+      },
+      onError: (Object error) {
+        AppLog.instance.logError(
+          'probeSitesConnectivity($probeId) error: $error',
+          source: 'MacosHeadlessCoreBridge',
+        );
+      },
+      onDone: () {
+        final isCurrent = identical(_activeSiteProbes[probeId], sub);
+        if (isCurrent) {
+          _activeSiteProbes.remove(probeId);
+        }
+        if (!isCurrent || _disposed || doneEmitted) return;
+        doneEmitted = true;
+        sw.stop();
+        collected.sort((a, b) {
+          if (a.reachable != b.reachable) {
+            return a.reachable ? 1 : -1; // Unreachable sources first for cleanup.
+          }
+          final idxA = orderByKey[a.siteKey] ?? 0;
+          final idxB = orderByKey[b.siteKey] ?? 0;
+          return idxA.compareTo(idxB);
+        });
+        emitEvent('sitesProbeDone', <String, dynamic>{
+          'probeId': probeId,
+          'total': total,
+          'reachableCount': reachableCount,
+          'unreachableCount': unreachableCount,
+          'elapsedMs': sw.elapsedMilliseconds,
+          'results': [for (final r in collected) r.toJson()],
+        });
+      },
+    );
+    _activeSiteProbes[probeId] = sub;
+
+    return <String, dynamic>{
+      'probeId': probeId,
+      'total': total,
+    };
+  }
+
+  Future<Map<String, dynamic>> _rpcCancelSitesProbe(
+    Map<String, dynamic> args,
+  ) async {
+    final probeId = _str(args, 'probeId').trim();
+    if (probeId.isNotEmpty) {
+      final sub = _activeSiteProbes.remove(probeId);
+      await sub?.cancel().catchError((_) {});
+    }
+    return const <String, dynamic>{'success': true};
+  }
+
+  Future<Map<String, dynamic>> _rpcRemoveSitesBatch(
+    Map<String, dynamic> args,
+  ) async {
+    final targetKeys = _strList(args, 'siteKeys')
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    final visibleBefore = _visibleSites();
+    final matched = <CmsSite>[
+      for (final s in visibleBefore)
+        if (targetKeys.contains(s.key)) s,
+    ];
+
+    if (matched.isNotEmpty) {
+      await storage.removeSitesBatch(matched);
+      _reloadConfigFromStorage();
+    }
+
+    final remainingVisible = _visibleSites();
+    final currentSelected = _privateUnlocked
+        ? _selectedPrivateSiteKey
+        : storage.selectedSiteKey;
+    final matchedKeys = matched.map((s) => s.key).toSet();
+    final selectionRemoved = currentSelected.isNotEmpty &&
+        (matchedKeys.contains(currentSelected) ||
+            !remainingVisible.any((s) => s.key == currentSelected));
+
+    if (selectionRemoved || currentSelected.isEmpty) {
+      final nextSelected = _effectiveSelectedSiteKey();
+      if (_privateUnlocked) {
+        _selectedPrivateSiteKey = nextSelected;
+      } else {
+        await storage.setSelectedSiteKey(nextSelected);
+      }
+    }
+
+    final removedEntries =
+        storage.getRemovedSiteEntries(privateMode: _privateUnlocked);
+    return <String, dynamic>{
+      'removedCount': matched.length,
+      'selectedSiteKey': _privateUnlocked
+          ? _selectedPrivateSiteKey
+          : storage.selectedSiteKey,
+      'sites': remainingVisible.map(_serializeSite).toList(),
+      'removedSiteKeys': [for (final r in removedEntries) r.site.key],
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1513,7 +1728,7 @@ class MacosHeadlessCoreBridge {
     List<CmsVideo> videos, {
     CmsSite? site,
     String? siteKey,
-    int maxLookups = 8,
+    int maxLookups = 12,
   }) {
     if (_disposed ||
         !TmdbArtworkService.currentConfig.isConfigured ||
@@ -1536,17 +1751,18 @@ class MacosHeadlessCoreBridge {
       }
     }
 
-    // Priority 1: videos with empty or placeholder poster.
+    // Priority 1: top 6 Hero / showcase items FIRST so Hero #1 paints an HD
+    // 16:9 landscape poster immediately without waiting for lower cards.
+    for (final v in videos.take(6)) {
+      if (selected.length >= maxLookups) break;
+      tryAdd(v);
+    }
+    // Priority 2: videos with empty or placeholder poster.
     for (final v in videos) {
       if (selected.length >= maxLookups) break;
       if (_isMissingOrPlaceholderPoster(v.poster)) {
         tryAdd(v);
       }
-    }
-    // Priority 2: top 6 showcase / Hero items so Hero banners get crisp TMDB backdrops.
-    for (final v in videos.take(6)) {
-      if (selected.length >= maxLookups) break;
-      tryAdd(v);
     }
     if (selected.isEmpty) return;
 
@@ -1567,34 +1783,57 @@ class MacosHeadlessCoreBridge {
         ),
       );
     }
+    final heroFirstKey = queries.first.key;
 
     unawaited(() async {
+      final pendingUpdates = <String, Map<String, dynamic>>{};
+      Timer? flushTimer;
+
+      void flushPending() {
+        flushTimer?.cancel();
+        flushTimer = null;
+        if (_disposed || pendingUpdates.isEmpty) return;
+        final batch = pendingUpdates.values.toList(growable: false);
+        pendingUpdates.clear();
+        emitEvent('tmdbPostersUpdated', <String, dynamic>{
+          'updates': batch,
+        });
+      }
+
       try {
-        final matches = await TmdbArtworkService.instance.enrichArtworkBatch(
+        await TmdbArtworkService.instance.enrichArtworkBatch(
           queries,
+          fetchLandscapePoster: true,
+          onProgressMatch: (qKey, m) {
+            if (_disposed) return;
+            final v = byKey[qKey];
+            if (v == null) return;
+            final effectiveBackdrop = m.effectiveLandscapeUrl;
+            if (m.posterUrl.isEmpty && effectiveBackdrop.isEmpty) return;
+            pendingUpdates[qKey] = <String, dynamic>{
+              'siteKey': effectiveSiteKey,
+              'videoId': v.id,
+              'title': v.title,
+              'poster': m.posterUrl,
+              'backdrop': effectiveBackdrop,
+              'landscapePoster': m.landscapePosterUrl,
+            };
+            if (qKey == heroFirstKey) {
+              flushPending();
+            } else if (flushTimer == null || !flushTimer!.isActive) {
+              flushTimer = Timer(
+                const Duration(milliseconds: 80),
+                flushPending,
+              );
+            }
+          },
         );
-        if (_disposed || matches.isEmpty) return;
-        final updates = <Map<String, dynamic>>[];
-        for (final entry in matches.entries) {
-          final v = byKey[entry.key];
-          final m = entry.value;
-          if (v == null) continue;
-          if (m.posterUrl.isEmpty && m.backdropUrl.isEmpty) continue;
-          updates.add(<String, dynamic>{
-            'siteKey': effectiveSiteKey,
-            'videoId': v.id,
-            'title': v.title,
-            'poster': m.posterUrl,
-            'backdrop': m.backdropUrl,
-          });
-        }
-        if (!_disposed && updates.isNotEmpty) {
-          emitEvent('tmdbPostersUpdated', <String, dynamic>{
-            'updates': updates,
-          });
-        }
+        flushPending();
       } catch (_) {
         // Background TMDB enrichment must never block or fail catalog loads.
+      } finally {
+        flushTimer?.cancel();
+        flushTimer = null;
       }
     }());
   }
@@ -2114,7 +2353,45 @@ class MacosHeadlessCoreBridge {
       List<Map<String, dynamic>>? episodesPayload;
       List<String>? stillsPayload;
       TmdbArtworkMatch? tmdbMatch;
+      var emittedPreliminary = false;
+      var emittedPrelimBackdrop = '';
+      var emittedPrelimLandscape = '';
       final extraBadgeSources = <String?>[];
+
+      bool applyTmdbFields(
+        TmdbArtworkMatch tm,
+        Map<String, dynamic> target,
+      ) {
+        var changed = false;
+        if (tm.posterUrl.isNotEmpty &&
+            (_isMissingOrPlaceholderPoster(video.poster) ||
+                video.poster.trim() != tm.posterUrl)) {
+          target['poster'] = tm.posterUrl;
+          changed = true;
+        }
+        final effectiveBackdrop = tm.effectiveLandscapeUrl;
+        if (effectiveBackdrop.isNotEmpty) {
+          target['backdrop'] = effectiveBackdrop;
+          changed = true;
+        }
+        if (tm.landscapePosterUrl.isNotEmpty) {
+          target['landscapePoster'] = tm.landscapePosterUrl;
+          changed = true;
+        }
+        if (tm.overview.isNotEmpty && video.description.trim().isEmpty) {
+          target['overview'] = tm.overview;
+          changed = true;
+        }
+        if (tm.voteAverage != null && tm.voteAverage! > 0) {
+          final rounded = double.parse(tm.voteAverage!.toStringAsFixed(1));
+          target['tmdbRating'] = rounded;
+          if (video.doubanScore == null) {
+            target['doubanScore'] = rounded;
+          }
+          changed = true;
+        }
+        return changed;
+      }
 
       await Future.wait<void>([
         if (title.isNotEmpty && TmdbArtworkService.currentConfig.isConfigured)
@@ -2132,6 +2409,22 @@ class MacosHeadlessCoreBridge {
                     title,
                     year: year,
                     preferTv: preferTv,
+                    fetchLandscapePoster: true,
+                    onPreliminaryMatch: (preliminary) {
+                      if (isCancelled()) return;
+                      final prelimPayload = <String, dynamic>{
+                        'siteKey': site.key,
+                        'videoId': video.id,
+                        'title': video.title,
+                      };
+                      if (applyTmdbFields(preliminary, prelimPayload)) {
+                        emittedPreliminary = true;
+                        emittedPrelimBackdrop =
+                            preliminary.effectiveLandscapeUrl;
+                        emittedPrelimLandscape = preliminary.landscapePosterUrl;
+                        emitEvent('detailEnriched', prelimPayload);
+                      }
+                    },
                   )
                   .timeout(const Duration(seconds: 5));
               if (!isCancelled() && match != null) {
@@ -2237,27 +2530,13 @@ class MacosHeadlessCoreBridge {
       var hasUpdate = false;
       if (tmdbMatch != null) {
         final tm = tmdbMatch!;
-        if (tm.posterUrl.isNotEmpty &&
-            (_isMissingOrPlaceholderPoster(video.poster) ||
-                video.poster.trim() != tm.posterUrl)) {
-          payload['poster'] = tm.posterUrl;
-          hasUpdate = true;
-        }
-        if (tm.backdropUrl.isNotEmpty) {
-          payload['backdrop'] = tm.backdropUrl;
-          hasUpdate = true;
-        }
-        if (tm.overview.isNotEmpty && video.description.trim().isEmpty) {
-          payload['overview'] = tm.overview;
-          hasUpdate = true;
-        }
-        if (tm.voteAverage != null && tm.voteAverage! > 0) {
-          final rounded = double.parse(tm.voteAverage!.toStringAsFixed(1));
-          payload['tmdbRating'] = rounded;
-          if (video.doubanScore == null) {
-            payload['doubanScore'] = rounded;
+        final upgradedLandscape =
+            tm.effectiveLandscapeUrl != emittedPrelimBackdrop ||
+                tm.landscapePosterUrl != emittedPrelimLandscape;
+        if (!emittedPreliminary || upgradedLandscape) {
+          if (applyTmdbFields(tm, payload)) {
+            hasUpdate = true;
           }
-          hasUpdate = true;
         }
       }
       if (castPayload != null && castPayload!.isNotEmpty) {
@@ -5426,6 +5705,8 @@ class MacosHeadlessCoreBridge {
         'found': false,
         'posterUrl': '',
         'backdropUrl': '',
+        'landscapePosterUrl': '',
+        'effectiveLandscapeUrl': '',
         'title': '',
         'year': '',
         'overview': '',
@@ -5438,12 +5719,15 @@ class MacosHeadlessCoreBridge {
       title,
       year: year,
       preferTv: preferTv,
+      fetchLandscapePoster: true,
     );
     if (match == null) {
       return const <String, dynamic>{
         'found': false,
         'posterUrl': '',
         'backdropUrl': '',
+        'landscapePosterUrl': '',
+        'effectiveLandscapeUrl': '',
         'title': '',
         'year': '',
         'overview': '',
@@ -5456,6 +5740,8 @@ class MacosHeadlessCoreBridge {
       'found': true,
       'posterUrl': match.posterUrl,
       'backdropUrl': match.backdropUrl,
+      'landscapePosterUrl': match.landscapePosterUrl,
+      'effectiveLandscapeUrl': match.effectiveLandscapeUrl,
       'title': match.title,
       'year': match.year,
       'overview': match.overview,
@@ -6148,12 +6434,29 @@ class MacosHeadlessCoreBridge {
         .map((b) => b.label)
         .toList(growable: false);
 
+    TmdbArtworkMatch? cachedTmdb;
+    if (TmdbArtworkService.currentConfig.isConfigured &&
+        v.title.trim().isNotEmpty) {
+      cachedTmdb = TmdbArtworkService.instance.peekCachedArtwork(
+        title: v.title,
+        year: v.year,
+        preferTv: TmdbArtworkService.inferPreferTv(v.title, v.remarks, v.tag),
+      );
+    }
+    final effectivePoster = _isMissingOrPlaceholderPoster(v.poster) &&
+            cachedTmdb != null &&
+            cachedTmdb.posterUrl.isNotEmpty
+        ? cachedTmdb.posterUrl
+        : v.poster;
+    final effectiveBackdrop = cachedTmdb?.effectiveLandscapeUrl ?? '';
+
     return <String, dynamic>{
       'id': v.id,
       'siteKey': siteKey ?? site?.key ?? '',
       'siteName': siteName ?? site?.name ?? '',
       'title': v.title,
-      'poster': v.poster,
+      'poster': effectivePoster,
+      'backdrop': effectiveBackdrop,
       'posterHeaders': posterHeaders,
       'remarks': v.remarks,
       'year': v.year,

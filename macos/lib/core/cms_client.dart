@@ -91,6 +91,43 @@ class _SearchCacheEntry {
   });
 }
 
+/// Connectivity probe outcome for a single CMS / TVBox video source.
+class SiteConnectivityProbeResult {
+  final String siteKey;
+  final String siteName;
+  final String subscriptionId;
+  final String api;
+  final bool reachable;
+  final int latencyMs;
+  final int statusCode;
+  final String reason;
+  final String category;
+
+  const SiteConnectivityProbeResult({
+    required this.siteKey,
+    required this.siteName,
+    required this.subscriptionId,
+    required this.api,
+    required this.reachable,
+    required this.latencyMs,
+    required this.statusCode,
+    required this.reason,
+    required this.category,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'siteKey': siteKey,
+        'siteName': siteName,
+        'subscriptionId': subscriptionId,
+        'api': api,
+        'reachable': reachable,
+        'latencyMs': latencyMs,
+        'statusCode': statusCode,
+        'reason': reason,
+        'category': category,
+      };
+}
+
 /// HTTP CMS client with TVBox `okhttp/3.15` User-Agent parity, system certificate validation for third-party
 /// CMS hosts, multi-depot (`urls`/`storeHouse`) resolution, and bounded concurrent search.
 class CmsClient {
@@ -4753,6 +4790,406 @@ export default _;
       }
     }
     pump();
+    return controller.stream;
+  }
+
+  static final RegExp _probeHttpStatusRe = RegExp(
+    r'\bHTTP\s+([1-5]\d{2})\b',
+    caseSensitive: false,
+  );
+  static final RegExp _probeSecretPattern = RegExp(
+    r'https?://|cookie|authorization|bearer\s|token|password|passwd|api_key|bduss|stoken|__pu|session|secret',
+    caseSensitive: false,
+  );
+
+  static bool _isBuiltinOrLocalProbeSite(CmsSite site) =>
+      site.isEmby ||
+      CspBridge.isDoubanSite(site) ||
+      CspBridge.isMyDriveSite(site) ||
+      TrailerSource.matches(site) ||
+      CspBridge.isFirstAidSite(site) ||
+      CspBridge.isTuxiaobeiSite(site);
+
+  static ({int statusCode, String reason}) _classifyProbeError(Object error) {
+    if (error is TimeoutException) {
+      return (statusCode: 0, reason: '连接超时');
+    }
+    if (error is HandshakeException || error is TlsException) {
+      return (statusCode: 0, reason: 'TLS/证书握手失败');
+    }
+    final raw = error.toString();
+    final lower = raw.toLowerCase();
+    final httpMatch = _probeHttpStatusRe.firstMatch(raw);
+    if (httpMatch != null) {
+      final code = int.tryParse(httpMatch.group(1)!) ?? 0;
+      if (code >= 100 && code <= 599) {
+        return (statusCode: code, reason: 'HTTP $code');
+      }
+    }
+    if (lower.contains('handshakeexception') ||
+        lower.contains('tlsexception') ||
+        lower.contains('certificate_verify_failed') ||
+        (lower.contains('ssl') && lower.contains('handshake'))) {
+      return (statusCode: 0, reason: 'TLS/证书握手失败');
+    }
+    if (error is SocketException || error is http.ClientException) {
+      if (lower.contains('failed host lookup') ||
+          lower.contains('no address associated') ||
+          lower.contains('nodename nor servname') ||
+          lower.contains('name or service not known') ||
+          lower.contains('temporary failure in name resolution') ||
+          lower.contains('dns')) {
+        return (statusCode: 0, reason: '域名无法解析');
+      }
+      if (lower.contains('connection refused') ||
+          lower.contains('connection reset') ||
+          lower.contains('broken pipe') ||
+          lower.contains('errno = 111') ||
+          lower.contains('errno = 61') ||
+          lower.contains('errno = 104') ||
+          lower.contains('errno = 54') ||
+          lower.contains('errno = 10061')) {
+        return (statusCode: 0, reason: '连接被拒绝');
+      }
+      if (lower.contains('timed out') || lower.contains('timeout')) {
+        return (statusCode: 0, reason: '连接超时');
+      }
+      if (error is SocketException) {
+        return (statusCode: 0, reason: '网络连接失败');
+      }
+    }
+    if (error is FormatException) {
+      final msg = error.message.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (msg.isNotEmpty && !_probeSecretPattern.hasMatch(msg)) {
+        return (
+          statusCode: 0,
+          reason: msg.length <= 36 ? msg : '${msg.substring(0, 35)}…',
+        );
+      }
+      return (statusCode: 0, reason: '接口返回格式异常');
+    }
+    final cleaned =
+        cleanErrorMessage(error).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (cleaned.isNotEmpty &&
+        !_probeSecretPattern.hasMatch(cleaned) &&
+        !cleaned.contains('Instance of') &&
+        !cleaned.contains('ClientException')) {
+      return (
+        statusCode: 0,
+        reason: cleaned.length <= 36 ? cleaned : '${cleaned.substring(0, 35)}…',
+      );
+    }
+    return (statusCode: 0, reason: '接口不可达');
+  }
+
+  /// Probes a single [site] for live catalog/search connectivity within
+  /// [timeout] and returns a structured, secret-free diagnostic result.
+  Future<SiteConnectivityProbeResult> probeSiteConnectivity(
+    CmsSite site, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_isBuiltinOrLocalProbeSite(site)) {
+      return SiteConnectivityProbeResult(
+        siteKey: site.key,
+        siteName: site.name,
+        subscriptionId: site.subscriptionId,
+        api: site.api,
+        reachable: true,
+        latencyMs: 0,
+        statusCode: 0,
+        reason: '内置/本地源',
+        category: 'builtin',
+      );
+    }
+    if (!site.supported || !site.canBrowse) {
+      final reason = site.unsupportedReason.trim().isNotEmpty
+          ? site.unsupportedReason.trim()
+          : '暂不支持该协议';
+      return SiteConnectivityProbeResult(
+        siteKey: site.key,
+        siteName: site.name,
+        subscriptionId: site.subscriptionId,
+        api: site.api,
+        reachable: false,
+        latencyMs: 0,
+        statusCode: 0,
+        reason: reason,
+        category: 'unsupported',
+      );
+    }
+
+    final parentAbort = Zone.current[_cancelKey] as Completer<void>?;
+    if (parentAbort?.isCompleted == true) {
+      throw StateError('站点连通性检测已取消');
+    }
+
+    final effectiveTimeout = timeout <= Duration.zero
+        ? const Duration(milliseconds: 500)
+        : timeout;
+    final isSearchOnly = CspBridge.isSearchOnlySite(site);
+    final category = isSearchOnly ? 'search_only' : 'live';
+    final localAbort = Completer<void>();
+    final interrupted = Completer<SiteConnectivityProbeResult>();
+    StreamSubscription<void>? parentSub;
+    if (parentAbort != null) {
+      parentSub = parentAbort.future.asStream().listen((_) {
+        if (!localAbort.isCompleted) localAbort.complete();
+        if (!interrupted.isCompleted) {
+          interrupted.completeError(StateError('站点连通性检测已取消'));
+        }
+      });
+    }
+
+    final sw = Stopwatch()..start();
+
+    Future<SiteConnectivityProbeResult> runProbe() async {
+      try {
+        final (categories, listing) = await runZoned(
+          () => fetchHome(site),
+          zoneValues: <Object, Object>{_cancelKey: localAbort},
+        ).timeout(
+          effectiveTimeout,
+          onTimeout: () {
+            if (!localAbort.isCompleted) localAbort.complete();
+            throw TimeoutException('连接超时', effectiveTimeout);
+          },
+        );
+        if (parentAbort?.isCompleted == true) {
+          throw StateError('站点连通性检测已取消');
+        }
+        if (categories.isNotEmpty || listing.videos.isNotEmpty) {
+          sw.stop();
+          return SiteConnectivityProbeResult(
+            siteKey: site.key,
+            siteName: site.name,
+            subscriptionId: site.subscriptionId,
+            api: site.api,
+            reachable: true,
+            latencyMs: sw.elapsedMilliseconds,
+            statusCode: 200,
+            reason: '联通正常',
+            category: category,
+          );
+        }
+
+        if (isSearchOnly) {
+          final remainingMs =
+              effectiveTimeout.inMilliseconds - sw.elapsedMilliseconds;
+          if (remainingMs <= 50) {
+            throw TimeoutException('连接超时', effectiveTimeout);
+          }
+          final remaining = Duration(milliseconds: remainingMs);
+          try {
+            await runZoned(
+              () => fetchSearch(site, '测试'),
+              zoneValues: <Object, Object>{_cancelKey: localAbort},
+            ).timeout(
+              remaining,
+              onTimeout: () {
+                if (!localAbort.isCompleted) localAbort.complete();
+                throw TimeoutException('连接超时', effectiveTimeout);
+              },
+            );
+            sw.stop();
+            return SiteConnectivityProbeResult(
+              siteKey: site.key,
+              siteName: site.name,
+              subscriptionId: site.subscriptionId,
+              api: site.api,
+              reachable: true,
+              latencyMs: sw.elapsedMilliseconds,
+              statusCode: 200,
+              reason: '联通正常',
+              category: category,
+            );
+          } catch (searchError) {
+            if (parentAbort?.isCompleted == true) rethrow;
+            if (site.isHttpApi) {
+              final httpRemainingMs =
+                  effectiveTimeout.inMilliseconds - sw.elapsedMilliseconds;
+              if (httpRemainingMs > 100) {
+                try {
+                  await runZoned(
+                    () => _getBytes(
+                      site.api,
+                      headers: site.headers,
+                      requestTimeout: Duration(milliseconds: httpRemainingMs),
+                    ),
+                    zoneValues: <Object, Object>{_cancelKey: localAbort},
+                  ).timeout(
+                    Duration(milliseconds: httpRemainingMs),
+                    onTimeout: () {
+                      if (!localAbort.isCompleted) localAbort.complete();
+                      throw TimeoutException('连接超时', effectiveTimeout);
+                    },
+                  );
+                  sw.stop();
+                  return SiteConnectivityProbeResult(
+                    siteKey: site.key,
+                    siteName: site.name,
+                    subscriptionId: site.subscriptionId,
+                    api: site.api,
+                    reachable: true,
+                    latencyMs: sw.elapsedMilliseconds,
+                    statusCode: 200,
+                    reason: '联通正常',
+                    category: category,
+                  );
+                } catch (_) {
+                  // Fall through to classify original searchError below.
+                }
+              }
+            }
+            sw.stop();
+            final classified = _classifyProbeError(searchError);
+            return SiteConnectivityProbeResult(
+              siteKey: site.key,
+              siteName: site.name,
+              subscriptionId: site.subscriptionId,
+              api: site.api,
+              reachable: false,
+              latencyMs: sw.elapsedMilliseconds,
+              statusCode: classified.statusCode,
+              reason: classified.reason,
+              category: category,
+            );
+          }
+        }
+
+        sw.stop();
+        return SiteConnectivityProbeResult(
+          siteKey: site.key,
+          siteName: site.name,
+          subscriptionId: site.subscriptionId,
+          api: site.api,
+          reachable: false,
+          latencyMs: sw.elapsedMilliseconds,
+          statusCode: 200,
+          reason: '接口返回空列表',
+          category: category,
+        );
+      } catch (error) {
+        if (parentAbort?.isCompleted == true) {
+          throw StateError('站点连通性检测已取消');
+        }
+        sw.stop();
+        final classified = _classifyProbeError(error);
+        return SiteConnectivityProbeResult(
+          siteKey: site.key,
+          siteName: site.name,
+          subscriptionId: site.subscriptionId,
+          api: site.api,
+          reachable: false,
+          latencyMs: sw.elapsedMilliseconds,
+          statusCode: classified.statusCode,
+          reason: classified.reason,
+          category: category,
+        );
+      }
+    }
+
+    try {
+      final work = runProbe();
+      if (parentAbort == null) {
+        return await work;
+      }
+      // Prevent late unhandled errors if external cancellation wins the race.
+      unawaited(work.then<void>((_) {}, onError: (Object _) {}));
+      return await Future.any<SiteConnectivityProbeResult>([
+        work,
+        interrupted.future,
+      ]);
+    } finally {
+      if (!localAbort.isCompleted) localAbort.complete();
+      if (parentSub != null) {
+        unawaited(parentSub.cancel());
+      }
+    }
+  }
+
+  /// Concurrently probes [sites] with a bounded worker pool (up to
+  /// [maxConcurrency], clamped `1..24`). Cancelling the stream subscription
+  /// aborts all in-flight probe requests immediately.
+  Stream<SiteConnectivityProbeResult> probeSitesConnectivity(
+    List<CmsSite> sites, {
+    int maxConcurrency = 16,
+    Duration perSiteTimeout = const Duration(seconds: 5),
+  }) {
+    late final StreamController<SiteConnectivityProbeResult> controller;
+    var cancelled = false;
+    final activeAborts = <Completer<void>>{};
+    final list = List<CmsSite>.of(sites, growable: false);
+
+    void cancelAll() {
+      cancelled = true;
+      for (final abort in activeAborts.toList()) {
+        if (!abort.isCompleted) abort.complete();
+      }
+      activeAborts.clear();
+    }
+
+    controller = StreamController<SiteConnectivityProbeResult>(
+      onListen: () {
+        if (list.isEmpty) {
+          if (!controller.isClosed) controller.close();
+          return;
+        }
+        final limit = maxConcurrency.clamp(1, 24);
+        final workerCount = list.length < limit ? list.length : limit;
+        var cursor = 0;
+
+        Future<void> worker() async {
+          while (!cancelled && !controller.isClosed) {
+            final index = cursor++;
+            if (index >= list.length) break;
+            final site = list[index];
+            final abort = Completer<void>();
+            activeAborts.add(abort);
+            try {
+              final result = await runZoned(
+                () => probeSiteConnectivity(site, timeout: perSiteTimeout),
+                zoneValues: <Object, Object>{_cancelKey: abort},
+              );
+              if (!cancelled && !controller.isClosed) {
+                controller.add(result);
+              }
+            } catch (error) {
+              if (!cancelled && !controller.isClosed) {
+                final classified = _classifyProbeError(error);
+                controller.add(
+                  SiteConnectivityProbeResult(
+                    siteKey: site.key,
+                    siteName: site.name,
+                    subscriptionId: site.subscriptionId,
+                    api: site.api,
+                    reachable: false,
+                    latencyMs: 0,
+                    statusCode: classified.statusCode,
+                    reason: classified.reason,
+                    category: 'live',
+                  ),
+                );
+              }
+            } finally {
+              if (!abort.isCompleted) abort.complete();
+              activeAborts.remove(abort);
+            }
+          }
+        }
+
+        unawaited(
+          Future.wait(
+            List<Future<void>>.generate(workerCount, (_) => worker()),
+          ).whenComplete(() {
+            if (!controller.isClosed) {
+              controller.close();
+            }
+          }),
+        );
+      },
+      onCancel: cancelAll,
+    );
+
     return controller.stream;
   }
 }

@@ -247,6 +247,8 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "MarcoAmbientBackdropStore",
             "MarcoScrollActivityMonitor",
             "MarcoSearchStore",
+            "MarcoSiteProbeStore",
+            "MarcoSiteConnectivityAuditView",
             "MarcoNetdiskAuditSummaryView",
             "NSScrollView.willStartLiveScrollNotification",
             "MarcoSpatialHoverCardModifier",
@@ -612,7 +614,57 @@ class PrepareMacosRunnerTests(unittest.TestCase):
                 f"MarcoAppStore must not declare {forbidden_search_pub} (owned by decoupled MarcoSearchStore)",
             )
 
-        # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves (Tasks 1 & 7)
+        # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves + TMDB 16:9 Landscape Wiring
+        models_swift = all_swift["MarcoNativeModels.swift"]
+        for required in (
+            "let backdrop: String",
+            "case landscapePoster",
+            "var preferredLandscapeUrl: String",
+            "struct MarcoSiteConnectivityResult:",
+        ):
+            self.assertIn(required, models_swift)
+
+        for required in (
+            "final class MarcoSiteProbeStore: ObservableObject",
+            "let siteProbeStore = MarcoSiteProbeStore()",
+            '"probeSitesConnectivity"',
+            '"cancelSitesProbe"',
+            '"removeSitesBatch"',
+            '"sitesProbeProgress"',
+            '"sitesProbeDone"',
+            "httpMaximumConnectionsPerHost = 12",
+            "timeoutIntervalForRequest = 10",
+            "candidateImage.size.width > candidateImage.size.height * 1.15",
+        ):
+            self.assertIn(required, core_swift)
+        prewarm_section = core_swift.split("func prewarmTmdbArtwork(", 1)[1].split(
+            "final class MarcoScrollActivityMonitor", 1
+        )[0]
+        self.assertIn("Task(priority: .userInitiated)", prewarm_section)
+
+        self.assertIn("showSiteConnectivitySheet", shell_swift)
+        self.assertIn("MarcoSiteConnectivityAuditSheet", shell_swift)
+        self.assertIn("核验片源", shell_swift)
+        self.assertIn("if tier != .hero && MarcoScrollActivityMonitor.shared.isScrolling", poster_view_section)
+
+        aux_swift = all_swift["MarcoAuxiliarySheets.swift"]
+        for required in (
+            "struct MarcoSiteConnectivityAuditView: View",
+            "struct MarcoSiteConnectivityAuditSheet: View",
+            "一键核验全部片源",
+            "一键清理失联源",
+            "核验失联源",
+        ):
+            self.assertIn(required, aux_swift)
+
+        prefs_swift = all_swift["MarcoPreferencesWindow.swift"]
+        for required in (
+            "MarcoSourcesConnectivitySummaryRow",
+            "一键核验联通性",
+            "MarcoSiteConnectivityAuditSheet",
+        ):
+            self.assertIn(required, prefs_swift)
+
         discover_swift = all_swift["MarcoDiscoverAndCatalogViews.swift"]
         for required in (
             "MarcoDiscoverAmbientBackdropWash",
@@ -622,22 +674,36 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "MarcoSpotlightLandscapeShelf",
             "MarcoTop10RankingShelf",
             "MarcoHeroSubjectVerticalAlignment",
+            "current.video.preferredLandscapeUrl",
+            "homeVideos.prefix(6).map(\\.backdrop)",
         ):
             self.assertIn(required, discover_swift)
         self.assertNotIn(".padding(.top, 64)", discover_swift)
 
-        # 0ms Optimistic Detail View + 610pt+ Full-Bleed Hero + Shimmer Episodes (Task 6)
+        # 0ms Optimistic Detail View + 610pt+ Full-Bleed Hero + TMDB 16:9 Landscape Wiring + Shimmer Episodes
         detail_swift = all_swift["MarcoDetailAndLibraryViews.swift"]
         for required in (
             "MarcoShimmerBar",
             "MarcoDetailEpisodesShimmerSkeleton",
             "MarcoDetailErrorRecoveryCard",
             "MarcoDetailHeroBackdropLayer",
+            "displayVideo.preferredLandscapeUrl",
         ):
             self.assertIn(required, detail_swift)
         self.assertNotIn(".padding(.top, 64)", detail_swift)
 
-        # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + Zero-Redraw Timeline State (Task 4)
+        # Search view vertical source rail (zero .scrollClipDisabled() overlap on search source pills)
+        live_search_swift = all_swift["MarcoLiveAndSearchViews.swift"]
+        self.assertIn("struct MarcoSearchSourceRailRow: View", live_search_swift)
+        self.assertIn("struct MarcoSearchSourceListPanel: View", live_search_swift)
+        search_view_section = live_search_swift.split("private struct MarcoSearchSourceRailRow: View", 1)[1]
+        self.assertNotIn(
+            ".scrollClipDisabled()",
+            search_view_section,
+            "Search source rail/view must not use .scrollClipDisabled() that causes pill overlap",
+        )
+
+        # Native libmpv OpenGL FBO + CVDisplayLink + VideoToolbox + BT.2390 HDR + Zero-Redraw Timeline State + Frameless Top HUD
         self.assertIn("CAOpenGLLayer", all_swift["MarcoLibmpvBridge.swift"])
         self.assertIn("CVDisplayLink", all_swift["MarcoLibmpvBridge.swift"])
         self.assertIn("mpv_render_context_create", all_swift["MarcoLibmpvBridge.swift"])
@@ -655,7 +721,21 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         player_view_swift = all_swift["MarcoNativePlayerView.swift"]
         self.assertIn("AVPlayerView", player_view_swift)
         self.assertIn("timelineState", player_view_swift)
+        self.assertIn("MarcoWindowTopInsetObserver", player_view_swift)
         self.assertNotIn(".onChange(of: controller.position)", player_view_swift)
+        top_hud_section = player_view_swift.split("private var topFloatingHudBar: some View", 1)[1].split(
+            "private func topHudCircleBackground", 1
+        )[0]
+        self.assertNotIn(
+            ".background(.ultraThinMaterial, in: RoundedRectangle",
+            top_hud_section,
+            "Player topFloatingHudBar must stay frameless with no outer .ultraThinMaterial RoundedRectangle box",
+        )
+        self.assertNotIn(
+            "RoundedRectangle",
+            top_hud_section,
+            "Player topFloatingHudBar must use frameless title + independent circular/capsule buttons without an outer box",
+        )
 
         # Native TimelineView(.animation) + Lock-Free Clock Provider + Canvas Danmaku layer
         danmaku_swift = all_swift["MarcoDanmakuCanvasView.swift"]

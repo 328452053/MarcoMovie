@@ -63,13 +63,20 @@ struct MarcoDetailView: View {
       let resolvedPoster = loaded.poster.isEmpty
         ? ((fallback?.poster.isEmpty == false ? fallback?.poster : nil) ?? target.poster)
         : loaded.poster
-      if loaded.title.isEmpty || loaded.poster.isEmpty || (loaded.description.isEmpty && !(fallback?.description.isEmpty ?? true)) {
+      let resolvedBackdrop = loaded.backdrop.isEmpty
+        ? (fallback?.backdrop ?? "")
+        : loaded.backdrop
+      if loaded.title.isEmpty
+        || loaded.poster.isEmpty
+        || (loaded.backdrop.isEmpty && !resolvedBackdrop.isEmpty)
+        || (loaded.description.isEmpty && !(fallback?.description.isEmpty ?? true)) {
         return MarcoVideo(
           id: loaded.id.isEmpty ? target.videoId : loaded.id,
           siteKey: loaded.siteKey.isEmpty ? effectiveSiteKey : loaded.siteKey,
           siteName: loaded.siteName.isEmpty ? (fallback?.siteName ?? "") : loaded.siteName,
           title: resolvedTitle,
           poster: resolvedPoster,
+          backdrop: resolvedBackdrop,
           posterHeaders: loaded.posterHeaders.isEmpty ? (fallback?.posterHeaders ?? [:]) : loaded.posterHeaders,
           remarks: loaded.remarks.isEmpty ? ((fallback?.remarks.isEmpty == false ? fallback?.remarks : nil) ?? target.remarks) : loaded.remarks,
           year: loaded.year.isEmpty ? (fallback?.year ?? "") : loaded.year,
@@ -185,7 +192,7 @@ struct MarcoDetailView: View {
 
       ScrollViewReader { scrollProxy in
         ScrollView(.vertical, showsIndicators: false) {
-          VStack(alignment: .leading, spacing: 30) {
+          VStack(alignment: .leading, spacing: 34) {
             fullBleedDetailHeroStage(heroHeight: heroHeight)
 
             if !store.detailCast.isEmpty {
@@ -225,6 +232,9 @@ struct MarcoDetailView: View {
         focusDetailAmbientPoster()
       }
     }
+    .onChange(of: effectiveVideo.backdrop) { _, _ in
+      focusDetailAmbientPoster()
+    }
     .onChange(of: selectedLineIndex) { _, _ in
       selectedEpisodeGroupIndex = 0
       highlightedEpisodeOriginalIndex = nil
@@ -252,36 +262,37 @@ struct MarcoDetailView: View {
       siteKey: effectiveSiteKey,
       videoId: effectiveVideo.id,
       title: effectiveVideo.title,
-      rawUrl: effectiveVideo.poster
+      rawUrl: effectiveVideo.preferredLandscapeUrl
     )
   }
 
   // MARK: - Edge-to-Edge 610pt+ Full-Bleed Cinematic Detail Hero Stage (Apple TV+ / Infuse Lockup)
 
   private func fullBleedDetailHeroStage(heroHeight: CGFloat) -> some View {
-    let video = effectiveVideo
+    let displayVideo = effectiveVideo
     let history = effectiveHistory
-    let isResolvingLines = store.isLoadingDetail && video.lines.isEmpty
+    let isResolvingLines = store.isLoadingDetail && displayVideo.lines.isEmpty
 
     return ZStack(alignment: .bottomLeading) {
       MarcoDetailHeroBackdropLayer(
-        posterUrl: video.poster,
-        posterHeaders: video.posterHeaders,
-        title: video.title,
-        year: video.year,
-        videoId: video.id,
+        posterUrl: displayVideo.preferredLandscapeUrl,
+        posterHeaders: displayVideo.backdrop.isEmpty ? displayVideo.posterHeaders : [:],
+        fallbackPortraitUrl: displayVideo.poster,
+        title: displayVideo.title,
+        year: displayVideo.year,
+        videoId: displayVideo.id,
         siteKey: effectiveSiteKey
       )
 
       detailHeroMetadataColumn(
-        video: video,
+        video: displayVideo,
         history: history,
         isResolvingLines: isResolvingLines
       )
       .frame(maxWidth: 780, alignment: .leading)
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
       .padding(.top, 136)
-      .padding(.bottom, 44)
+      .padding(.bottom, 46)
     }
     .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottomLeading)
   }
@@ -326,10 +337,11 @@ struct MarcoDetailView: View {
       }
 
       Text(video.title.isEmpty ? "未命名影片" : video.title)
-        .font(.system(size: 44, weight: .heavy))
+        .font(.system(size: 46, weight: .heavy))
+        .tracking(-0.8)
         .foregroundStyle(.white)
         .lineLimit(2)
-        .shadow(color: .black.opacity(0.60), radius: 18, y: 7)
+        .shadow(color: .black.opacity(0.64), radius: 18, y: 7)
         .textSelection(.enabled)
 
       metadataPillsRow(video: video)
@@ -372,9 +384,9 @@ struct MarcoDetailView: View {
     if !video.description.isEmpty {
       VStack(alignment: .leading, spacing: 6) {
         Text(video.description)
-          .font(.system(size: 13.5))
-          .lineSpacing(3.5)
-          .foregroundStyle(Color.white.opacity(0.86))
+          .font(.system(size: 14))
+          .lineSpacing(4)
+          .foregroundStyle(Color.white.opacity(0.84))
           .lineLimit(isSynopsisExpanded ? nil : 3)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: 740, alignment: .leading)
@@ -565,9 +577,10 @@ struct MarcoDetailView: View {
   // MARK: - Unclipped Cast Strip
 
   private var castStripSection: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 14) {
       Text("演职阵容")
-        .font(.system(size: 19, weight: .bold))
+        .font(.system(size: 22, weight: .bold))
+        .tracking(-0.3)
         .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
 
       ScrollView(.horizontal, showsIndicators: false) {
@@ -589,14 +602,14 @@ struct MarcoDetailView: View {
               )
 
               Text(member.name)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
 
               if !member.role.isEmpty {
                 Text(member.role)
-                  .font(.system(size: 10.5))
-                  .foregroundStyle(.secondary)
+                  .font(.system(size: 11))
+                  .foregroundStyle(.secondary.opacity(0.84))
                   .lineLimit(1)
               }
             }
@@ -670,7 +683,8 @@ struct MarcoDetailView: View {
     let isDark = colorScheme == .dark
     return HStack(alignment: .center, spacing: 10) {
       Text("播放线路与选集")
-        .font(.system(size: 21, weight: .bold))
+        .font(.system(size: 22, weight: .bold))
+        .tracking(-0.3)
 
       if let line = activeLine {
         Text("共 \(line.episodes.count) 集")
@@ -817,6 +831,8 @@ struct MarcoDetailView: View {
           ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
             let isSelected = idx == selectedLineIndex
             let hasCloud = line.episodes.contains { !$0.cloudProvider.isEmpty }
+            let selectedFg: Color = isDark ? Color.black : Color.white
+            let selectedBg: Color = isDark ? Color.white : Color.accentColor
             Button {
               withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                 selectedLineIndex = idx
@@ -826,22 +842,22 @@ struct MarcoDetailView: View {
                 if hasCloud {
                   Image(systemName: "icloud.fill")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(isSelected ? Color.blue : Color.cyan)
+                    .foregroundStyle(isSelected ? (isDark ? Color.blue : Color.white) : Color.cyan)
                 }
                 Text(line.name.isEmpty ? "线路 \(idx + 1)" : line.name)
-                  .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                  .font(.system(size: 13, weight: isSelected ? .bold : .medium))
                 Text("\(line.episodes.count)")
                   .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                  .opacity(isSelected ? 0.85 : 0.60)
+                  .opacity(isSelected ? 0.88 : 0.56)
               }
-              .foregroundStyle(isSelected ? Color.black : Color.primary)
-              .padding(.horizontal, 14)
-              .padding(.vertical, 7.5)
+              .foregroundStyle(isSelected ? selectedFg : Color.primary.opacity(0.84))
+              .padding(.horizontal, 15)
+              .padding(.vertical, 8)
               .background {
                 if isSelected {
                   Capsule()
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                    .fill(selectedBg)
+                    .shadow(color: .black.opacity(isDark ? 0.24 : 0.14), radius: 6, y: 2)
                     .matchedGeometryEffect(id: "marcoDetailActiveLine", in: detailLineNamespace)
                 } else {
                   Capsule()
@@ -1126,6 +1142,7 @@ private extension Alignment {
 private struct MarcoDetailHeroBackdropLayer: View {
   let posterUrl: String
   let posterHeaders: [String: String]
+  var fallbackPortraitUrl: String = ""
   let title: String
   let year: String
   let videoId: String
@@ -1138,6 +1155,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
   init(
     posterUrl: String,
     posterHeaders: [String: String],
+    fallbackPortraitUrl: String = "",
     title: String,
     year: String,
     videoId: String,
@@ -1145,6 +1163,7 @@ private struct MarcoDetailHeroBackdropLayer: View {
   ) {
     self.posterUrl = posterUrl
     self.posterHeaders = posterHeaders
+    self.fallbackPortraitUrl = fallbackPortraitUrl
     self.title = title
     self.year = year
     self.videoId = videoId
@@ -1163,8 +1182,21 @@ private struct MarcoDetailHeroBackdropLayer: View {
   }
 
   private var instantCachedPoster: NSImage? {
-    MarcoPosterImageCache.shared.cachedImageSync(
+    if let hit = MarcoPosterImageCache.shared.cachedImageSync(
       rawUrl: posterUrl,
+      title: title,
+      year: year,
+      preferHd: false,
+      isLandscape: false,
+      tier: .card,
+      allowSmallerFallback: true
+    ) {
+      return hit
+    }
+    let fallbackUrl = fallbackPortraitUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !fallbackUrl.isEmpty, fallbackUrl != posterUrl else { return nil }
+    return MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: fallbackUrl,
       title: title,
       year: year,
       preferHd: false,
@@ -1558,17 +1590,18 @@ private struct MarcoDetailGlassActionPill: View {
       HStack(spacing: 6) {
         Image(systemName: symbol)
           .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(symbolTint)
+          .foregroundStyle(symbolTint.opacity(isHovered ? 1.0 : 0.88))
         Text(title)
           .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(.white)
+          .foregroundStyle(.white.opacity(isHovered ? 0.96 : 0.88))
       }
       .padding(.horizontal, 15)
       .frame(height: 44)
+      .background(Color.white.opacity(isHovered ? 0.14 : 0.08), in: Capsule())
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
-          .strokeBorder(Color.white.opacity(isHovered ? 0.42 : 0.22), lineWidth: 0.9)
+          .strokeBorder(Color.white.opacity(isHovered ? 0.34 : 0.16), lineWidth: 0.85)
       )
       .opacity(disabled ? 0.45 : 1.0)
       .scaleEffect(isHovered && !disabled ? 1.03 : 1.0)
