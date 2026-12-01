@@ -132,12 +132,14 @@ public actor CatpawSourceHost {
         return (url, seq)
     }
 
-    /// Syncs clean raw netdisk credentials across all 11 netdisk drives into `wexfnwconfig.json`,
-    /// `config_center.json`, `token.json`, `tokentemplate.json` (root and `<bundle>/state/`),
-    /// plus all 11 plain-text credential files and `pan_order.txt`.
+    /// Syncs clean raw netdisk credentials across all 11 netdisk drives into `tokenm.json`, `token.json`,
+    /// `tokentemplate.json`, `wexfnwconfig.json`, `config_center.json` (`root`, `root/TVBox/`, and `<bundle>/state/`),
+    /// plus all 11 plain-text credential files and `pan_order.txt`. When the embedded Node runtime is already active,
+    /// fires a non-blocking `POST /<secret>/_reload_config` notification so running spiders reload credentials immediately.
     @discardableResult
     public func syncNetdiskConfig(from storage: IOSStorageManager) -> Int {
         let fm = FileManager.default
+        let tvboxDirectory = rootDirectory.appendingPathComponent("TVBox", isDirectory: true)
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
 
         let activeMap = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
@@ -192,28 +194,33 @@ public actor CatpawSourceHost {
         let guangyaCookie = resolveCleanCredential(provider: .guangya, aliases: ["guangya", "guangya_cookie"])
         let tianyiCookie = resolveCleanCredential(provider: .tianyi, aliases: ["tianyi", "189", "cloud189", "189_cookie", "tianyi_cookie"])
         let yidongCookie = resolveCleanCredential(provider: .yidong, aliases: ["yidong", "139", "yun139", "139_cookie", "yidong_cookie"])
-        let pan123Cookie = resolveCleanCredential(provider: .pan123, aliases: ["123", "pan123", "123pan", "123_cookie"])
+        let pan123Cookie = resolveCleanCredential(provider: .pan123, aliases: ["123", "pan123", "123pan", "123_cookie", "pan123_cookie"])
         let pikpakToken = resolveCleanCredential(provider: .pikpak, aliases: ["pikpak", "pikpak_token", "pikpak_cookie"], isToken: true)
 
         let rawOrder = storage.preferences().netdiskDriveOrder
         let order = rawOrder.isEmpty ? NetdiskProvider.defaultOrder.map(\.rawValue) : rawOrder
 
         let jsonConfigNames = [
-            "wexfnwconfig.json",
-            "config_center.json",
+            "tokenm.json",
             "token.json",
             "tokentemplate.json",
+            "wexfnwconfig.json",
+            "config_center.json",
         ]
         let compatFiles: [(String, String)] = [
             ("quark_cookie.txt", quarkCookie),
             ("uc_cookie.txt", ucCookie),
             ("ali_token.txt", aliToken),
+            ("token.txt", aliToken),
             ("baidu_cookie.txt", baiduCookie),
             ("115_cookie.txt", drive115Cookie),
             ("xunlei_cookie.txt", xunleiCookie),
             ("guangya_cookie.txt", guangyaCookie),
+            ("tianyi_cookie.txt", tianyiCookie),
             ("189_cookie.txt", tianyiCookie),
+            ("yidong_cookie.txt", yidongCookie),
             ("139_cookie.txt", yidongCookie),
+            ("pan123_cookie.txt", pan123Cookie),
             ("123_cookie.txt", pan123Cookie),
             ("pikpak_token.txt", pikpakToken),
             ("pan_order.txt", order.joined(separator: ",")),
@@ -224,11 +231,17 @@ public actor CatpawSourceHost {
             xunleiCookie, guangyaCookie, tianyiCookie, yidongCookie, pan123Cookie, pikpakToken,
         ]
         let hasAnyCred = allCredValues.contains(where: { !$0.isEmpty }) || !activeMap.isEmpty
-        let anyExisting = jsonConfigNames.contains { fm.fileExists(atPath: rootDirectory.appendingPathComponent($0).path) }
-            || compatFiles.contains { fm.fileExists(atPath: rootDirectory.appendingPathComponent($0.0).path) }
+        let anyExisting = jsonConfigNames.contains {
+            fm.fileExists(atPath: rootDirectory.appendingPathComponent($0).path)
+                || fm.fileExists(atPath: tvboxDirectory.appendingPathComponent($0).path)
+        } || compatFiles.contains {
+            fm.fileExists(atPath: rootDirectory.appendingPathComponent($0.0).path)
+                || fm.fileExists(atPath: tvboxDirectory.appendingPathComponent($0.0).path)
+        }
         if !hasAnyCred && !anyExisting {
             return 0
         }
+        try? fm.createDirectory(at: tvboxDirectory, withIntermediateDirectories: true)
 
         var payload = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
         var panObj = (payload["pan"] as? [String: Any]) ?? [:]
@@ -239,77 +252,113 @@ public actor CatpawSourceHost {
             }
             panObj[key] = existing
         }
-        mergePan("quark", entries: ["cookie": quarkCookie])
-        mergePan("uc", entries: ["cookie": ucCookie])
-        mergePan("baidu", entries: ["cookie": baiduCookie])
+        mergePan("quark", entries: ["cookie": quarkCookie, "token": quarkCookie])
+        mergePan("uc", entries: ["cookie": ucCookie, "token": ucCookie])
+        mergePan("baidu", entries: ["cookie": baiduCookie, "token": baiduCookie])
         mergePan("ali", entries: ["token": aliToken, "cookie": aliToken])
-        mergePan("115", entries: ["cookie": drive115Cookie])
-        mergePan("xunlei", entries: ["cookie": xunleiCookie])
-        mergePan("guangya", entries: ["cookie": guangyaCookie])
-        mergePan("tianyi", entries: ["cookie": tianyiCookie])
-        mergePan("189", entries: ["cookie": tianyiCookie])
-        mergePan("yidong", entries: ["cookie": yidongCookie])
-        mergePan("139", entries: ["cookie": yidongCookie])
-        mergePan("123", entries: ["cookie": pan123Cookie])
-        mergePan("pan123", entries: ["cookie": pan123Cookie])
+        mergePan("115", entries: ["cookie": drive115Cookie, "token": drive115Cookie])
+        mergePan("xunlei", entries: ["cookie": xunleiCookie, "token": xunleiCookie])
+        mergePan("guangya", entries: ["cookie": guangyaCookie, "token": guangyaCookie])
+        mergePan("tianyi", entries: ["cookie": tianyiCookie, "token": tianyiCookie])
+        mergePan("189", entries: ["cookie": tianyiCookie, "token": tianyiCookie])
+        mergePan("yidong", entries: ["cookie": yidongCookie, "token": yidongCookie])
+        mergePan("139", entries: ["cookie": yidongCookie, "token": yidongCookie])
+        mergePan("123", entries: ["cookie": pan123Cookie, "token": pan123Cookie])
+        mergePan("pan123", entries: ["cookie": pan123Cookie, "token": pan123Cookie])
         mergePan("pikpak", entries: ["token": pikpakToken, "cookie": pikpakToken])
         payload["pan"] = panObj
         payload["order"] = order
         payload["panOrder"] = order.joined(separator: ",")
 
+        var bundleStateDirs: [URL] = []
+        if let children = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for child in children {
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir, child.lastPathComponent != "TVBox" else { continue }
+                let stateDir = child.appendingPathComponent("state", isDirectory: true)
+                var stateIsDir: ObjCBool = false
+                if fm.fileExists(atPath: stateDir.path, isDirectory: &stateIsDir), stateIsDir.boolValue {
+                    bundleStateDirs.append(stateDir)
+                }
+            }
+        }
+
+        let allTargetDirs = [rootDirectory, tvboxDirectory] + bundleStateDirs
         var syncedFileCount = 0
+
         if JSONSerialization.isValidJSONObject(payload),
            let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         {
             var lineData = jsonData
             lineData.append(0x0A)
-            for name in jsonConfigNames {
-                let target = rootDirectory.appendingPathComponent(name)
-                if (try? lineData.write(to: target, options: [.atomic])) != nil {
-                    syncedFileCount += 1
-                }
-            }
-
-            if let children = try? fm.contentsOfDirectory(
-                at: rootDirectory,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) {
-                for child in children {
-                    let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    guard isDir else { continue }
-                    let stateDir = child.appendingPathComponent("state", isDirectory: true)
-                    var stateIsDir: ObjCBool = false
-                    if fm.fileExists(atPath: stateDir.path, isDirectory: &stateIsDir), stateIsDir.boolValue {
-                        for name in jsonConfigNames {
-                            let target = stateDir.appendingPathComponent(name)
-                            if (try? lineData.write(to: target, options: [.atomic])) != nil {
-                                syncedFileCount += 1
-                            }
-                        }
+            for dir in allTargetDirs {
+                for name in jsonConfigNames {
+                    let target = dir.appendingPathComponent(name)
+                    if (try? lineData.write(to: target, options: [.atomic])) != nil {
+                        syncedFileCount += 1
                     }
                 }
             }
         }
 
         for (fileName, value) in compatFiles {
-            let fileUrl = rootDirectory.appendingPathComponent(fileName)
-            if value.isEmpty {
-                if fm.fileExists(atPath: fileUrl.path) {
-                    try? fm.removeItem(at: fileUrl)
-                }
-            } else {
-                if (try? Data(value.utf8).write(to: fileUrl, options: [.atomic])) != nil {
-                    syncedFileCount += 1
+            for dir in allTargetDirs {
+                let fileUrl = dir.appendingPathComponent(fileName)
+                if value.isEmpty {
+                    if fm.fileExists(atPath: fileUrl.path) {
+                        try? fm.removeItem(at: fileUrl)
+                    }
+                } else {
+                    if (try? Data(value.utf8).write(to: fileUrl, options: [.atomic])) != nil {
+                        syncedFileCount += 1
+                    }
                 }
             }
         }
+
+        if let activeBase = baseUrl,
+           let reloadUrl = URL(string: "\(activeBase.absoluteString)/_reload_config")
+        {
+            let sessionRef = self.session
+            Task.detached(priority: .utility) {
+                var req = URLRequest(url: reloadUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2.0)
+                req.httpMethod = "POST"
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = Data("{}".utf8)
+                _ = try? await sessionRef.marcoData(for: req)
+            }
+        }
+
         return syncedFileCount
     }
 
     private static func extractCleanCookie(driveKey: String, raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        let clean = NetdiskSessionValidator.extractCleanCredential(driveKey: driveKey, credential: trimmed)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clean.isEmpty && !(clean.hasPrefix("{") && clean.hasSuffix("}")) {
+            return clean
+        }
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            let fields = ["cookie", "token", "refresh_token", "refreshToken", "access_token", "accessToken", "authorization"]
+            for field in fields {
+                if let val = (json[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty,
+                   !(val.hasPrefix("{") && val.hasSuffix("}"))
+                {
+                    return val
+                }
+            }
+            return ""
+        }
         let extracted = NetdiskSessionValidator.extractCookieHeader(driveKey: driveKey, credential: trimmed)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if extracted.hasPrefix("{") && extracted.hasSuffix("}") {
@@ -328,7 +377,10 @@ public actor CatpawSourceHost {
             candidate = (
                 (json["token"] as? String)
                     ?? (json["refresh_token"] as? String)
+                    ?? (json["refreshToken"] as? String)
                     ?? (json["access_token"] as? String)
+                    ?? (json["accessToken"] as? String)
+                    ?? (json["authorization"] as? String)
                     ?? (json["cookie"] as? String)
                     ?? ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,6 +401,7 @@ public actor CatpawSourceHost {
             candidate = (
                 (json["token"] as? String)
                     ?? (json["refresh_token"] as? String)
+                    ?? (json["refreshToken"] as? String)
                     ?? (json["cookie"] as? String)
                     ?? ""
             ).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -363,6 +416,218 @@ public actor CatpawSourceHost {
             return ""
         }
         return candidate
+    }
+
+    /// Validates whether `value` is a canonical 64-character lowercase SHA-256 hex digest.
+    public static func isValidBundleHash(_ value: String) -> Bool {
+        let lower = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.count == 64 else { return false }
+        return lower.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Stages a CatPaw JS bundle at `<rootDirectory>/<sha256>/index.cjs` and returns its 64-hex `bundleHash`.
+    public func stageCatpawBundle(code: String) throws -> String {
+        let data = Data(code.utf8)
+        guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else {
+            throw MarcoError.invalidFormat("CatPaw 服务包为空或超过 16 MB 限制")
+        }
+        let hash = Self.sha256Hex(data)
+        let fm = FileManager.default
+        let bundleDir = rootDirectory.appendingPathComponent(hash, isDirectory: true)
+        let stateDir = bundleDir.appendingPathComponent("state", isDirectory: true)
+        try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let targetFile = bundleDir.appendingPathComponent("index.cjs")
+        let needsWrite: Bool = {
+            guard fm.fileExists(atPath: targetFile.path),
+                  let existing = try? Data(contentsOf: targetFile)
+            else {
+                return true
+            }
+            return existing != data
+        }()
+        if needsWrite {
+            try data.write(to: targetFile, options: [.atomic])
+        }
+        return hash
+    }
+
+    /// Stages a DRPY JSON manifest at `<rootDirectory>/<sha256>/drpy.json` and returns its 64-hex `bundleHash`.
+    public func stageDrpyManifest(manifestData: Data) throws -> String {
+        guard !manifestData.isEmpty, manifestData.count <= 16 * 1024 * 1024 else {
+            throw MarcoError.invalidFormat("DRPY 清单为空或超过 16 MB 限制")
+        }
+        let hash = Self.sha256Hex(manifestData)
+        let fm = FileManager.default
+        let bundleDir = rootDirectory.appendingPathComponent(hash, isDirectory: true)
+        let stateDir = bundleDir.appendingPathComponent("state", isDirectory: true)
+        try fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let targetFile = bundleDir.appendingPathComponent("drpy.json")
+        let needsWrite: Bool = {
+            guard fm.fileExists(atPath: targetFile.path),
+                  let existing = try? Data(contentsOf: targetFile)
+            else {
+                return true
+            }
+            return existing != manifestData
+        }()
+        if needsWrite {
+            try manifestData.write(to: targetFile, options: [.atomic])
+        }
+        return hash
+    }
+
+    /// Parses `<bundleHash>`, endpoint path, and optional `spiderPath` from either `path` or `body["site"]["api"]`.
+    public static func resolveBundleRoute(
+        path: String,
+        body: [String: Any]
+    ) -> (bundleHash: String?, endpointPath: String, spiderPath: String?) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPath = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+
+        // 1. Direct `catpaw://<64-hex>/...` path
+        if trimmed.lowercased().hasPrefix("catpaw://"),
+           let comps = URLComponents(string: trimmed),
+           let host = comps.host?.lowercased(),
+           isValidBundleHash(host)
+        {
+            var tail = comps.path.isEmpty ? "/t4" : comps.path
+            if let query = comps.percentEncodedQuery, !query.isEmpty {
+                tail += "?\(query)"
+            }
+            return (host, tail.hasPrefix("/") ? tail : "/\(tail)", nil)
+        }
+
+        // 2. Direct `/<64-hex>/...` path
+        let pathSegments = normalizedPath.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: true)
+        if let first = pathSegments.first {
+            let candidate = String(first).lowercased()
+            if isValidBundleHash(candidate) {
+                let prefixLen = 1 + first.count
+                let remainder = normalizedPath.count > prefixLen
+                    ? String(normalizedPath.dropFirst(prefixLen))
+                    : "/t4"
+                let tail = remainder.hasPrefix("/") ? remainder : "/\(remainder)"
+                return (candidate, tail, nil)
+            }
+        }
+
+        // 3. Extract from `body["site"]` (`catpaw://<64-hex>/api/spider/...`) or explicit `bundleHash`
+        var resolvedHash: String?
+        var resolvedSpiderPath: String?
+        if let bodyHash = (body["bundleHash"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           isValidBundleHash(bodyHash)
+        {
+            resolvedHash = bodyHash
+        }
+        if let explicitSpider = (body["spiderPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitSpider.isEmpty
+        {
+            resolvedSpiderPath = explicitSpider
+        }
+
+        if let siteDict = body["site"] as? [String: Any] {
+            if resolvedHash == nil,
+               let siteHash = (siteDict["bundleHash"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               isValidBundleHash(siteHash)
+            {
+                resolvedHash = siteHash
+            }
+            if let siteApi = (siteDict["api"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !siteApi.isEmpty
+            {
+                if siteApi.lowercased().hasPrefix("catpaw://"),
+                   let comps = URLComponents(string: siteApi)
+                {
+                    if resolvedHash == nil,
+                       let host = comps.host?.lowercased(),
+                       isValidBundleHash(host)
+                    {
+                        resolvedHash = host
+                    }
+                    let apiPath = comps.path
+                    if resolvedSpiderPath == nil, !apiPath.isEmpty, apiPath != "/" {
+                        resolvedSpiderPath = apiPath
+                    }
+                } else if resolvedSpiderPath == nil,
+                          (siteApi.hasPrefix("/spider/") || siteApi.hasPrefix("/api/spider/"))
+                {
+                    resolvedSpiderPath = siteApi
+                }
+            }
+        }
+
+        return (resolvedHash, normalizedPath, resolvedSpiderPath)
+    }
+
+    /// Returns `true` ONLY for real transport/socket errors where XNU loopback socket recovery is warranted.
+    /// HTTP 4xx/5xx application responses MUST NEVER trigger `recoverLoopback`.
+    public static func isLoopbackTransportError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if error is MarcoError { return false }
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        switch nsError.code {
+        case NSURLErrorCannotConnectToHost,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorTimedOut,
+             NSURLErrorCannotFindHost,
+             NSURLErrorNotConnectedToInternet,
+             NSURLErrorBadServerResponse:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func discoverStagedBundleHash(preferredAlias: String? = nil) -> String? {
+        let fm = FileManager.default
+        if let alias = preferredAlias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+            let aliasScript = rootDirectory.appendingPathComponent(alias, isDirectory: true).appendingPathComponent("index.cjs")
+            if fm.fileExists(atPath: aliasScript.path),
+               let raw = try? String(contentsOf: aliasScript, encoding: .utf8),
+               let staged = try? stageCatpawBundle(code: raw)
+            {
+                return staged
+            }
+            let aliasDrpy = rootDirectory.appendingPathComponent(alias, isDirectory: true).appendingPathComponent("drpy.json")
+            if fm.fileExists(atPath: aliasDrpy.path),
+               let raw = try? Data(contentsOf: aliasDrpy),
+               let staged = try? stageDrpyManifest(manifestData: raw)
+            {
+                return staged
+            }
+        }
+        guard let children = try? fm.contentsOfDirectory(
+            at: rootDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let name = child.lastPathComponent.lowercased()
+            guard Self.isValidBundleHash(name) else { continue }
+            let indexFile = child.appendingPathComponent("index.cjs")
+            if fm.fileExists(atPath: indexFile.path),
+               let bytes = try? Data(contentsOf: indexFile),
+               Self.sha256Hex(bytes) == name
+            {
+                return name
+            }
+            let drpyFile = child.appendingPathComponent("drpy.json")
+            if fm.fileExists(atPath: drpyFile.path),
+               let bytes = try? Data(contentsOf: drpyFile),
+               Self.sha256Hex(bytes) == name
+            {
+                return name
+            }
+        }
+        return nil
     }
 
     /// Ensures the embedded NodeMobile CatPaw host is started and healthy on loopback.
@@ -448,44 +713,59 @@ public actor CatpawSourceHost {
         throw MarcoError.scriptExecutionFailed("CatPaw 本机服务连接已中断，请重试")
     }
 
-    /// Invokes a CatPaw Spider HTTP endpoint (`home`, `category`, `detail`, `search`, `play`).
+    /// Invokes a CatPaw Spider HTTP endpoint (`home`, `homeVod`, `category`, `detail`, `search`, `play`, `verify`)
+    /// or direct bundle route (`/<bundleHash>/t4`, `/<bundleHash>/api/spider/...`).
     public func callEndpoint(
         path: String,
         body: [String: Any],
         storage: IOSStorageManager? = nil
     ) async throws -> String {
         let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        let virtualLookupUrl: String? = {
-            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(trimmedPath) {
-                return trimmedPath
-            }
-            let lower = trimmedPath.lowercased()
-            if lower.hasPrefix("/file/") {
-                return "http://127.0.0.1:9978\(trimmedPath)"
-            }
-            if lower.hasPrefix("file/") {
-                return "http://127.0.0.1:9978/\(trimmedPath)"
-            }
-            if let bodyUrl = body["url"] as? String,
-               NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(bodyUrl)
+        let isPrivateRequest: Bool = {
+            if let b = body["isPrivate"] as? Bool, b { return true }
+            if let siteDict = body["site"] as? [String: Any],
+               let b = siteDict["isPrivate"] as? Bool, b
             {
-                return bodyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                return true
             }
-            return nil
+            return false
         }()
-        if let lookupUrl = virtualLookupUrl {
-            let virtual: VirtualLocalConfigPayload?
-            if let storage = storage {
-                virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl, storage: storage)
-            } else {
-                virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl)
-            }
-            if let virtual = virtual {
-                return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+
+        // Respect `site["isPrivate"]` strictly BEFORE virtual local config URL interception.
+        if !isPrivateRequest {
+            let virtualLookupUrl: String? = {
+                if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(trimmedPath) {
+                    return trimmedPath
+                }
+                let lower = trimmedPath.lowercased()
+                if lower.hasPrefix("/file/") {
+                    return "http://127.0.0.1:9978\(trimmedPath)"
+                }
+                if lower.hasPrefix("file/") {
+                    return "http://127.0.0.1:9978/\(trimmedPath)"
+                }
+                if let bodyUrl = body["url"] as? String,
+                   NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(bodyUrl)
+                {
+                    return bodyUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return nil
+            }()
+            if let lookupUrl = virtualLookupUrl {
+                let virtual: VirtualLocalConfigPayload?
+                if let storage = storage {
+                    virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl, storage: storage)
+                } else {
+                    virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: lookupUrl)
+                }
+                if let virtual = virtual {
+                    return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
+                }
             }
         }
 
         var effectiveBody = body
+        var siteAliasHost: String?
         if var siteDict = effectiveBody["site"] as? [String: Any] {
             let siteKey = (siteDict["key"] as? String) ?? ""
             let siteName = (siteDict["name"] as? String) ?? ""
@@ -495,6 +775,13 @@ public actor CatpawSourceHost {
             let siteIsPrivate = (siteDict["isPrivate"] as? Bool) ?? false
             let siteJar = (siteDict["jar"] as? String) ?? ""
             let siteSpider = (siteDict["spider"] as? String) ?? ""
+
+            if siteApi.lowercased().hasPrefix("catpaw://"),
+               let comps = URLComponents(string: siteApi),
+               let host = comps.host, !host.isEmpty
+            {
+                siteAliasHost = host
+            }
 
             let rawExtString: String
             let wasExtDict: Bool
@@ -549,33 +836,87 @@ public actor CatpawSourceHost {
             effectiveBody["site"] = siteDict
         }
 
-        let base = try await ensureRunning(storage: storage)
-        let cleanPath = trimmedPath.hasPrefix("/") ? trimmedPath : "/\(trimmedPath)"
-        guard let url = URL(string: base.absoluteString + cleanPath) else {
+        let parsedRoute = Self.resolveBundleRoute(path: trimmedPath, body: effectiveBody)
+        var resolvedHash = parsedRoute.bundleHash
+        let endpointPath = parsedRoute.endpointPath
+        if let sp = parsedRoute.spiderPath, effectiveBody["spiderPath"] == nil {
+            effectiveBody["spiderPath"] = sp
+        }
+
+        let hostControlRoutes: Set<String> = ["/_reload_config", "/_reset", "/_port-bootstrap", "/health"]
+        let isHostControl = hostControlRoutes.contains(endpointPath)
+
+        let base = try await ensureRunning(storage: isPrivateRequest ? nil : storage)
+
+        if !isHostControl && resolvedHash == nil {
+            if let code = (effectiveBody["code"] as? String) ?? ((effectiveBody["site"] as? [String: Any])?["code"] as? String),
+               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                resolvedHash = try stageCatpawBundle(code: code)
+            } else if let manifestData = effectiveBody["drpyManifest"] as? Data, !manifestData.isEmpty {
+                resolvedHash = try stageDrpyManifest(manifestData: manifestData)
+            } else if let manifestObj = effectiveBody["drpyManifest"],
+                      JSONSerialization.isValidJSONObject(manifestObj),
+                      let manifestData = try? JSONSerialization.data(withJSONObject: manifestObj)
+            {
+                resolvedHash = try stageDrpyManifest(manifestData: manifestData)
+            } else {
+                resolvedHash = discoverStagedBundleHash(preferredAlias: siteAliasHost)
+            }
+        }
+        effectiveBody.removeValue(forKey: "code")
+        effectiveBody.removeValue(forKey: "drpyManifest")
+        if var siteDict = effectiveBody["site"] as? [String: Any], siteDict["code"] != nil {
+            siteDict.removeValue(forKey: "code")
+            effectiveBody["site"] = siteDict
+        }
+
+        let finalRoutePath: String
+        if let hash = resolvedHash {
+            finalRoutePath = "/\(hash)\(endpointPath)"
+        } else if isHostControl {
+            finalRoutePath = endpointPath
+        } else {
+            throw MarcoError.invalidFormat("CatPaw 站点缺少有效的 64 位 Bundle Hash 或已部署脚本包")
+        }
+
+        guard let url = URL(string: base.absoluteString + finalRoutePath) else {
             throw MarcoError.invalidFormat("无效的 CatPaw 接口路径")
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
-        req.httpMethod = "POST"
-        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: effectiveBody)
 
-        do {
-            let (data, resp) = try await session.marcoData(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw MarcoError.scriptExecutionFailed("CatPaw 接口返回 HTTP \(http.statusCode)")
-            }
-            return String(decoding: data, as: UTF8.self)
-        } catch {
-            // Attempt one loopback socket rebind retry on transport error
-            let recovered = try await recoverLoopback(failedBase: base)
-            guard let retryUrl = URL(string: recovered.absoluteString + cleanPath) else { throw error }
-            req.url = retryUrl
-            let (data, resp) = try await session.marcoData(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw MarcoError.scriptExecutionFailed("CatPaw 接口返回 HTTP \(http.statusCode)")
-            }
-            return String(decoding: data, as: UTF8.self)
+        let useGet = endpointPath == "/health"
+            || endpointPath == "/t4"
+            || endpointPath.hasPrefix("/t4?")
+            || (endpointPath.hasPrefix("/api/spider/") && effectiveBody.isEmpty)
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        req.httpMethod = useGet ? "GET" : "POST"
+        if !useGet {
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: effectiveBody)
         }
+
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.marcoData(for: req)
+        } catch {
+            guard Self.isLoopbackTransportError(error) else {
+                throw error
+            }
+            // Attempt one loopback socket rebind retry strictly on real transport/socket errors
+            let recovered = try await recoverLoopback(failedBase: base)
+            guard let retryUrl = URL(string: recovered.absoluteString + finalRoutePath) else {
+                throw error
+            }
+            req.url = retryUrl
+            (data, resp) = try await session.marcoData(for: req)
+        }
+
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw MarcoError.scriptExecutionFailed("CatPaw 接口返回 HTTP \(http.statusCode)")
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func probeHealth(base: URL) async -> Bool {

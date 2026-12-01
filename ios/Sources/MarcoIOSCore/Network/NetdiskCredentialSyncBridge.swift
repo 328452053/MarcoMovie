@@ -60,17 +60,28 @@ public enum NetdiskCredentialSyncBridge {
         "drive_order.txt",
     ]
 
+    private static let remoteConfigTemplateFileNames: Set<String> = [
+        "tokenm.json",
+        "token.json",
+        "tokentemplate.json",
+        "wexfnwconfig.json",
+        "config_center.json",
+    ]
+
     private static let singleDriveFileMap: [String: String] = [
         // AliyunDrive
         "ali_token.txt": "ali",
         "alitoken.txt": "ali",
         "token.txt": "ali",
+        "open_token.txt": "ali",
+        "ali_open_token.txt": "ali",
         "aliyundrive_token.txt": "ali",
         "alipan_token.txt": "ali",
         "ali.txt": "ali",
         // Quark
         "quark_cookie.txt": "quark",
         "quarkcookie.txt": "quark",
+        "quark_token.txt": "quark",
         "quark.txt": "quark",
         "qk_cookie.txt": "quark",
         "cookie.txt": "quark",
@@ -79,14 +90,17 @@ public enum NetdiskCredentialSyncBridge {
         "uccookie.txt": "uc",
         "uc.txt": "uc",
         "uc_token.txt": "uc",
+        "uc_ut.txt": "uc",
         // Baidu
         "baidu_cookie.txt": "baidu",
         "baiducookie.txt": "baidu",
+        "baidu_token.txt": "baidu",
         "baidu.txt": "baidu",
         "bd_cookie.txt": "baidu",
         // 115
         "115_cookie.txt": "115",
         "cookie115.txt": "115",
+        "115_token.txt": "115",
         "115.txt": "115",
         "pan115_cookie.txt": "115",
         "drive115_cookie.txt": "115",
@@ -96,6 +110,7 @@ public enum NetdiskCredentialSyncBridge {
         "xunlei_token.txt": "xunlei",
         "xl_token.txt": "xunlei",
         "thunder_cookie.txt": "xunlei",
+        "thunder_token.txt": "xunlei",
         "xunlei.txt": "xunlei",
         // Guangya
         "guangya_cookie.txt": "guangya",
@@ -107,6 +122,7 @@ public enum NetdiskCredentialSyncBridge {
         "189_cookie.txt": "tianyi",
         "tianyi_cookie.txt": "tianyi",
         "ty_cookie.txt": "tianyi",
+        "ty_token.txt": "tianyi",
         "cloud189_cookie.txt": "tianyi",
         "189_token.txt": "tianyi",
         "tianyi_token.txt": "tianyi",
@@ -116,7 +132,11 @@ public enum NetdiskCredentialSyncBridge {
         "139_cookie.txt": "yidong",
         "yidong_cookie.txt": "yidong",
         "yd_cookie.txt": "yidong",
+        "yd_token.txt": "yidong",
         "caiyun_cookie.txt": "yidong",
+        "caiyun_token.txt": "yidong",
+        "yun139_cookie.txt": "yidong",
+        "mcloud_cookie.txt": "yidong",
         "139_token.txt": "yidong",
         "yidong_token.txt": "yidong",
         "yidong.txt": "yidong",
@@ -138,52 +158,162 @@ public enum NetdiskCredentialSyncBridge {
     ]
 
     /// Explicit drive-specific JSON credential keys (always eligible for lossless sync when that drive is logged in).
+    /// Looked up via lowercased key name, covering snake_case and camelCase variants across PG / FTY / OK / WEX / T4.
     private static let explicitJsonKeyToDrive: [String: String] = [
+        // AliyunDrive
         "ali_token": "ali",
         "alitoken": "ali",
+        "ali_cookie": "ali",
+        "alicookie": "ali",
+        "open_token": "ali",
+        "opentoken": "ali",
+        "ali_open_token": "ali",
+        "aliopentoken": "ali",
+        "ali_refresh_token": "ali",
+        "alirefreshtoken": "ali",
+        "refresh_token": "ali",
+        "refreshtoken": "ali",
+        "aliyun_token": "ali",
+        "aliyuntoken": "ali",
         "aliyundrive_token": "ali",
+        "aliyundrivetoken": "ali",
         "alipan_token": "ali",
+        "alipantoken": "ali",
+        // Quark
         "quark_cookie": "quark",
         "quarkcookie": "quark",
+        "quark_token": "quark",
+        "quarktoken": "quark",
         "qk_cookie": "quark",
+        "qkcookie": "quark",
+        "qk_token": "quark",
+        "qktoken": "quark",
+        "kuake_cookie": "quark",
+        "kuakecookie": "quark",
+        // UC
         "uc_cookie": "uc",
         "uccookie": "uc",
         "uc_token": "uc",
+        "uctoken": "uc",
+        "uc_ut": "uc",
+        "ucut": "uc",
+        // Baidu
         "baidu_cookie": "baidu",
         "baiducookie": "baidu",
         "bd_cookie": "baidu",
+        "bdcookie": "baidu",
+        "baidu_token": "baidu",
+        "baidutoken": "baidu",
+        "bduss": "baidu",
+        // 115
         "115_cookie": "115",
         "cookie115": "115",
+        "cookie_115": "115",
+        "115_token": "115",
+        "token115": "115",
+        "token_115": "115",
         "pan115_cookie": "115",
+        "pan115cookie": "115",
+        "pan115_token": "115",
+        "pan115token": "115",
         "drive115_cookie": "115",
+        "drive115cookie": "115",
+        "drive115_token": "115",
+        "drive115token": "115",
+        // Xunlei
         "xunlei_cookie": "xunlei",
-        "xl_cookie": "xunlei",
+        "xunleicookie": "xunlei",
         "xunlei_token": "xunlei",
+        "xunleitoken": "xunlei",
+        "xl_cookie": "xunlei",
+        "xlcookie": "xunlei",
         "xl_token": "xunlei",
+        "xltoken": "xunlei",
+        "thunder_cookie": "xunlei",
+        "thundercookie": "xunlei",
+        "thunder_token": "xunlei",
+        "thundertoken": "xunlei",
+        // Guangya
         "guangya_cookie": "guangya",
-        "gy_cookie": "guangya",
+        "guangyacookie": "guangya",
         "guangya_token": "guangya",
+        "guangyatoken": "guangya",
+        "gy_cookie": "guangya",
+        "gycookie": "guangya",
         "gy_token": "guangya",
+        "gytoken": "guangya",
+        // Tianyi (189)
         "ty_cookie": "tianyi",
+        "tycookie": "tianyi",
+        "ty_token": "tianyi",
+        "tytoken": "tianyi",
         "tianyi_cookie": "tianyi",
-        "cloud189_cookie": "tianyi",
-        "189_cookie": "tianyi",
+        "tianyicookie": "tianyi",
         "tianyi_token": "tianyi",
+        "tianyitoken": "tianyi",
+        "cloud189_cookie": "tianyi",
+        "cloud189cookie": "tianyi",
+        "cloud189_token": "tianyi",
+        "cloud189token": "tianyi",
+        "189_cookie": "tianyi",
+        "189cookie": "tianyi",
+        "cookie189": "tianyi",
         "189_token": "tianyi",
+        "189token": "tianyi",
+        "token189": "tianyi",
+        // Yidong (139)
         "yd_cookie": "yidong",
+        "ydcookie": "yidong",
+        "yd_token": "yidong",
+        "ydtoken": "yidong",
         "yidong_cookie": "yidong",
-        "139_cookie": "yidong",
-        "caiyun_cookie": "yidong",
+        "yidongcookie": "yidong",
         "yidong_token": "yidong",
+        "yidongtoken": "yidong",
+        "139_cookie": "yidong",
+        "139cookie": "yidong",
+        "cookie139": "yidong",
         "139_token": "yidong",
+        "139token": "yidong",
+        "token139": "yidong",
+        "yun139_cookie": "yidong",
+        "yun139cookie": "yidong",
+        "yun139_token": "yidong",
+        "yun139token": "yidong",
+        "mcloud_cookie": "yidong",
+        "mcloudcookie": "yidong",
+        "mcloud_token": "yidong",
+        "mcloudtoken": "yidong",
+        "caiyun_cookie": "yidong",
+        "caiyuncookie": "yidong",
+        "caiyun_token": "yidong",
+        "caiyuntoken": "yidong",
+        // 123Pan
         "pan123_cookie": "pan123",
-        "123_cookie": "pan123",
-        "123pan_cookie": "pan123",
+        "pan123cookie": "pan123",
         "pan123_token": "pan123",
+        "pan123token": "pan123",
+        "123_cookie": "pan123",
+        "123cookie": "pan123",
+        "cookie123": "pan123",
         "123_token": "pan123",
+        "123token": "pan123",
+        "token123": "pan123",
+        "123pan_cookie": "pan123",
+        "123pancookie": "pan123",
+        "123pan_token": "pan123",
+        "123pantoken": "pan123",
+        // PikPak
         "pikpak_token": "pikpak",
+        "pikpaktoken": "pikpak",
         "pikpak_cookie": "pikpak",
+        "pikpakcookie": "pikpak",
         "mypikpak_token": "pikpak",
+        "mypikpaktoken": "pikpak",
+        "mypikpak_cookie": "pikpak",
+        "mypikpakcookie": "pikpak",
+        "pikpak_refresh_token": "pikpak",
+        "pikpakrefreshtoken": "pikpak",
     ]
 
     /// Generic JSON credential keys that should only be replaced when empty, placeholder, virtual URL, or already a drive token/cookie.
@@ -191,60 +321,94 @@ public enum NetdiskCredentialSyncBridge {
         "token": "ali",
         "cookie": "quark",
         "ali": "ali",
+        "aliyun": "ali",
+        "alipan": "ali",
+        "aliyundrive": "ali",
         "quark": "quark",
         "uc": "uc",
         "baidu": "baidu",
         "115": "115",
         "xunlei": "xunlei",
+        "thunder": "xunlei",
         "guangya": "guangya",
         "tianyi": "tianyi",
         "189": "tianyi",
         "yidong": "yidong",
         "139": "yidong",
+        "caiyun": "yidong",
         "pan123": "pan123",
         "123": "pan123",
+        "123pan": "pan123",
         "pikpak": "pikpak",
+        "mypikpak": "pikpak",
     ]
 
     private static let placeholderTokenToDrive: [String: String] = [
         "ali_token": "ali",
         "alitoken": "ali",
+        "open_token": "ali",
+        "ali_open_token": "ali",
+        "ali_refresh_token": "ali",
         "ali": "ali",
         "token": "ali",
         "quark_cookie": "quark",
         "quarkcookie": "quark",
+        "quark_token": "quark",
+        "qk_cookie": "quark",
         "quark": "quark",
         "cookie": "quark",
         "uc_cookie": "uc",
         "uccookie": "uc",
+        "uc_token": "uc",
+        "uc_ut": "uc",
         "uc": "uc",
         "baidu_cookie": "baidu",
         "baiducookie": "baidu",
+        "baidu_token": "baidu",
+        "bd_cookie": "baidu",
         "baidu": "baidu",
         "115_cookie": "115",
         "cookie115": "115",
+        "115_token": "115",
+        "pan115_cookie": "115",
         "115": "115",
         "xunlei_cookie": "xunlei",
+        "xunleicookie": "xunlei",
         "xl_cookie": "xunlei",
         "xunlei_token": "xunlei",
+        "thunder_cookie": "xunlei",
+        "thunder_token": "xunlei",
         "xunlei": "xunlei",
         "guangya_cookie": "guangya",
+        "guangyacookie": "guangya",
         "gy_cookie": "guangya",
         "guangya_token": "guangya",
         "guangya": "guangya",
         "tianyi_cookie": "tianyi",
+        "tianyicookie": "tianyi",
+        "tianyi_token": "tianyi",
         "ty_cookie": "tianyi",
+        "ty_token": "tianyi",
         "189_cookie": "tianyi",
+        "189_token": "tianyi",
         "cloud189_cookie": "tianyi",
         "tianyi": "tianyi",
         "189": "tianyi",
         "yidong_cookie": "yidong",
+        "yidongcookie": "yidong",
+        "yidong_token": "yidong",
         "yd_cookie": "yidong",
+        "yd_token": "yidong",
         "139_cookie": "yidong",
+        "139_token": "yidong",
+        "yun139_cookie": "yidong",
+        "mcloud_cookie": "yidong",
         "caiyun_cookie": "yidong",
+        "caiyun_token": "yidong",
         "yidong": "yidong",
         "139": "yidong",
         "pan123_cookie": "pan123",
+        "pan123cookie": "pan123",
         "123_cookie": "pan123",
         "123pan_cookie": "pan123",
         "pan123_token": "pan123",
@@ -252,7 +416,10 @@ public enum NetdiskCredentialSyncBridge {
         "pan123": "pan123",
         "123": "pan123",
         "pikpak_token": "pikpak",
+        "pikpaktoken": "pikpak",
         "pikpak_cookie": "pikpak",
+        "mypikpak_token": "pikpak",
+        "pikpak_refresh_token": "pikpak",
         "pikpak": "pikpak",
     ]
 
@@ -276,6 +443,80 @@ public enum NetdiskCredentialSyncBridge {
             || lower.hasPrefix("http://localhost:9978/file/")
             || lower.hasPrefix("https://localhost:9978/file/")
             || lower.hasPrefix("clan://localhost/")
+    }
+
+    public static func isRemoteNetdiskConfigUrl(_ urlString: String) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard (lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+              !isVirtualLocalConfigUrl(trimmed)
+        else {
+            return false
+        }
+        let fileName = normalizedPathFileName(from: trimmed)
+        return remoteConfigTemplateFileNames.contains(fileName)
+    }
+
+    public static func isCompoundConfigReferenceUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("{"),
+              !trimmed.contains("}"),
+              !trimmed.contains(" "),
+              !trimmed.contains("\n"),
+              !trimmed.contains("\r")
+        else {
+            return false
+        }
+        if singleDriveTarget(forVirtualUrl: trimmed) != nil || isOrderVirtualUrl(trimmed) {
+            return false
+        }
+        if isVirtualLocalConfigUrl(trimmed) {
+            return true
+        }
+        if isRemoteNetdiskConfigUrl(trimmed) {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        let isRelativeOrPathRef = lower.hasPrefix("./")
+            || lower.hasPrefix("../")
+            || lower.hasPrefix("/")
+            || lower.hasPrefix("file://")
+            || lower.contains("/")
+            || remoteConfigTemplateFileNames.contains(lower)
+        guard isRelativeOrPathRef else { return false }
+        let fileName = normalizedPathFileName(from: trimmed)
+        return remoteConfigTemplateFileNames.contains(fileName)
+    }
+
+    public static func overlayRemoteConfigData(
+        _ data: Data,
+        urlString: String,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
+    ) -> Data {
+        guard !isPrivate, isRemoteNetdiskConfigUrl(urlString) else {
+            return data
+        }
+        let creds = activeCredentialMap(storage: storage)
+        guard !creds.isEmpty else {
+            return data
+        }
+        let decodedText = ConfigDecoder.decodeText(data)
+        let stripped = ConfigDecoder.stripJsonComments(decodedText)
+        guard let strippedData = stripped.data(using: .utf8),
+              let jsonObj = (try? JSONSerialization.jsonObject(with: strippedData)) as? [String: Any]
+        else {
+            return data
+        }
+        var (merged, _) = injectIntoJsonObject(jsonObj, creds: creds, storage: storage)
+        _ = overlayAllLoggedInDriveFields(into: &merged, creds: creds, storage: storage, includeGenericFallbacks: true)
+        guard JSONSerialization.isValidJSONObject(merged),
+              let serialized = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys])
+        else {
+            return data
+        }
+        return serialized
     }
 
     public static func activeCredentialMap(storage: IOSStorageManager = .shared) -> [String: String] {
@@ -315,42 +556,108 @@ public enum NetdiskCredentialSyncBridge {
                 "token": val,
             ]
         }
+        if !ali.isEmpty {
+            panDict["aliyun"] = ["cookie": ali, "token": ali]
+            panDict["alipan"] = ["cookie": ali, "token": ali]
+        }
+        if !tianyi.isEmpty {
+            panDict["189"] = ["cookie": tianyi, "token": tianyi]
+        }
+        if !yidong.isEmpty {
+            panDict["139"] = ["cookie": yidong, "token": yidong]
+        }
+        if !pan123.isEmpty {
+            panDict["123"] = ["cookie": pan123, "token": pan123]
+        }
 
-        return [
-            "token": ali,
-            "ali_token": ali,
-            "aliToken": ali,
-            "cookie": quark,
-            "quark_cookie": quark,
-            "quarkCookie": quark,
-            "uc_cookie": uc,
-            "ucCookie": uc,
-            "baidu_cookie": baidu,
-            "baiduCookie": baidu,
-            "115_cookie": d115,
-            "cookie115": d115,
-            "xunlei_cookie": xunlei,
-            "xl_cookie": xunlei,
-            "xunlei_token": xunlei,
-            "guangya_cookie": guangya,
-            "gy_cookie": guangya,
-            "guangya_token": guangya,
-            "ty_cookie": tianyi,
-            "tianyi_cookie": tianyi,
-            "cloud189_cookie": tianyi,
-            "189_cookie": tianyi,
-            "yd_cookie": yidong,
-            "yidong_cookie": yidong,
-            "139_cookie": yidong,
-            "pan123_cookie": pan123,
-            "123_cookie": pan123,
-            "pan123_token": pan123,
-            "pikpak_token": pikpak,
-            "pikpak_cookie": pikpak,
-            "order": order,
-            "panOrder": order.joined(separator: ","),
-            "pan": panDict,
-        ]
+        var obj: [String: Any] = [:]
+        // AliyunDrive
+        obj["token"] = ali
+        obj["ali_token"] = ali
+        obj["aliToken"] = ali
+        obj["open_token"] = ali
+        obj["ali_open_token"] = ali
+        obj["ali_refresh_token"] = ali
+        obj["aliyun_token"] = ali
+        obj["aliyundrive_token"] = ali
+        obj["alipan_token"] = ali
+        // Quark
+        obj["cookie"] = quark
+        obj["quark_cookie"] = quark
+        obj["quarkCookie"] = quark
+        obj["quark_token"] = quark
+        obj["qk_cookie"] = quark
+        // UC
+        obj["uc_cookie"] = uc
+        obj["ucCookie"] = uc
+        obj["uc_token"] = uc
+        obj["uc_ut"] = uc
+        // Baidu
+        obj["baidu_cookie"] = baidu
+        obj["baiduCookie"] = baidu
+        obj["bd_cookie"] = baidu
+        obj["baidu_token"] = baidu
+        // 115
+        obj["115_cookie"] = d115
+        obj["cookie115"] = d115
+        obj["115_token"] = d115
+        obj["pan115_cookie"] = d115
+        obj["drive115_cookie"] = d115
+        // Xunlei
+        obj["xunlei_cookie"] = xunlei
+        obj["xunleiCookie"] = xunlei
+        obj["xl_cookie"] = xunlei
+        obj["xunlei_token"] = xunlei
+        obj["xunleiToken"] = xunlei
+        obj["thunder_cookie"] = xunlei
+        obj["thunder_token"] = xunlei
+        // Guangya
+        obj["guangya_cookie"] = guangya
+        obj["guangyaCookie"] = guangya
+        obj["gy_cookie"] = guangya
+        obj["guangya_token"] = guangya
+        obj["guangyaToken"] = guangya
+        // Tianyi (189)
+        obj["ty_cookie"] = tianyi
+        obj["tianyi_cookie"] = tianyi
+        obj["tianyiCookie"] = tianyi
+        obj["cloud189_cookie"] = tianyi
+        obj["189_cookie"] = tianyi
+        obj["tianyi_token"] = tianyi
+        obj["tianyiToken"] = tianyi
+        obj["189_token"] = tianyi
+        // Yidong (139)
+        obj["yd_cookie"] = yidong
+        obj["yidong_cookie"] = yidong
+        obj["yidongCookie"] = yidong
+        obj["139_cookie"] = yidong
+        obj["yidong_token"] = yidong
+        obj["yidongToken"] = yidong
+        obj["139_token"] = yidong
+        obj["yun139_cookie"] = yidong
+        obj["mcloud_cookie"] = yidong
+        obj["caiyun_cookie"] = yidong
+        obj["caiyun_token"] = yidong
+        // 123Pan
+        obj["pan123_cookie"] = pan123
+        obj["pan123Cookie"] = pan123
+        obj["123_cookie"] = pan123
+        obj["123pan_cookie"] = pan123
+        obj["pan123_token"] = pan123
+        obj["pan123Token"] = pan123
+        obj["123_token"] = pan123
+        // PikPak
+        obj["pikpak_token"] = pikpak
+        obj["pikpakToken"] = pikpak
+        obj["pikpak_cookie"] = pikpak
+        obj["pikpakCookie"] = pikpak
+        obj["mypikpak_token"] = pikpak
+        obj["pikpak_refresh_token"] = pikpak
+        // Order & nested pan map
+        obj["order"] = order
+        obj["panOrder"] = order.joined(separator: ",")
+        obj["pan"] = panDict
+        return obj
     }
 
     public static func virtualLocalConfigResponse(
@@ -478,7 +785,71 @@ public enum NetdiskCredentialSyncBridge {
         return working
     }
 
-    // MARK: - 3. Matching Site Counter & Audit Report
+    // MARK: - 3. Bidirectional Non-Private Credential Extraction (csp_Config / 配置中心)
+
+    @discardableResult
+    public static func extractAndImportMissingCredentials(
+        fromNonPrivateJsonObject obj: [String: Any],
+        storage: IOSStorageManager = .shared
+    ) -> Int {
+        var explicitCandidates: [String: String] = [:]
+        var genericCandidates: [String: String] = [:]
+        collectCredentialsFromJsonObject(
+            obj,
+            depth: 0,
+            explicitCandidates: &explicitCandidates,
+            genericCandidates: &genericCandidates
+        )
+
+        var imported = 0
+        for provider in NetdiskProvider.defaultOrder {
+            let drive = provider.rawValue
+            guard !storage.isNetdiskLoggedIn(drive) else { continue }
+            guard let candidate = explicitCandidates[drive] ?? genericCandidates[drive],
+                  !candidate.isEmpty,
+                  NetdiskSessionValidator.isUsable(driveKey: drive, credential: candidate)
+            else {
+                continue
+            }
+            if (try? storage.setNetdiskCredential(candidate, for: drive)) != nil {
+                imported += 1
+            }
+        }
+        return imported
+    }
+
+    @discardableResult
+    public static func extractAndImportMissingCredentials(
+        fromNonPrivateConfig config: CmsConfig,
+        storage: IOSStorageManager = .shared
+    ) -> Int {
+        var totalImported = 0
+        for site in config.sites {
+            if site.isEffectivelyPrivate { continue }
+            if !site.subscriptionId.isEmpty && config.privateSubscriptionIds.contains(site.subscriptionId) {
+                continue
+            }
+            if config.knownPrivateSiteKeys.contains(site.key) {
+                continue
+            }
+            guard isConfigCenterSite(site) else { continue }
+            var candidates: [String] = []
+            if let rawExt = site.rawExtension, !rawExt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                candidates.append(rawExt)
+            }
+            if !site.ext.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && site.ext != site.rawExtension {
+                candidates.append(site.ext)
+            }
+            for raw in candidates {
+                if let obj = decodeJsonObjectFromExt(raw) {
+                    totalImported += extractAndImportMissingCredentials(fromNonPrivateJsonObject: obj, storage: storage)
+                }
+            }
+        }
+        return totalImported
+    }
+
+    // MARK: - 4. Matching Site Counter & Audit Report
 
     public static func countMatchingSites(
         in sites: [CmsSite],
@@ -509,6 +880,220 @@ public enum NetdiskCredentialSyncBridge {
     }
 
     // MARK: - Internal Helpers
+
+    private static func normalizedPathFileName(from raw: String) -> String {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let fIdx = cleaned.firstIndex(of: "#") {
+            cleaned = String(cleaned[..<fIdx])
+        }
+        if let qIdx = cleaned.firstIndex(of: "?") {
+            cleaned = String(cleaned[..<qIdx])
+        }
+        cleaned = cleaned.removingPercentEncoding ?? cleaned
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasSuffix("/") {
+            cleaned.removeLast()
+        }
+        guard !cleaned.isEmpty else { return "" }
+        return (cleaned as NSString).lastPathComponent.lowercased()
+    }
+
+    private static func isRemoteOrRelativeJsonUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("{"),
+              !trimmed.contains("}"),
+              !trimmed.contains(" "),
+              !trimmed.contains("\n"),
+              !trimmed.contains("\r")
+        else {
+            return false
+        }
+        if isPlaceholderTextOnly(trimmed) {
+            return false
+        }
+        let lower = trimmed.lowercased()
+        let hasPathOrScheme = lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("clan://")
+            || lower.hasPrefix("file://")
+            || lower.hasPrefix("./")
+            || lower.hasPrefix("../")
+            || lower.hasPrefix("/")
+            || lower.contains("/")
+        guard hasPathOrScheme else { return false }
+        return normalizedPathFileName(from: trimmed).hasSuffix(".json")
+    }
+
+    private static func isConfigCenterSite(_ site: CmsSite) -> Bool {
+        let combined = "\(site.api) \(site.key) \(site.name)".lowercased()
+        let patterns = [
+            "csp_config",
+            "configcenter",
+            "config_center",
+            "wexconfig",
+            "配置中心",
+            "网盘配置",
+            "token",
+        ]
+        return patterns.contains(where: { combined.contains($0) })
+    }
+
+    private static func decodeJsonObjectFromExt(_ rawExt: String) -> [String: Any]? {
+        let trimmed = rawExt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("{") && trimmed.hasSuffix("}"),
+           let data = ConfigDecoder.stripJsonComments(trimmed).data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        {
+            return obj
+        }
+        let lower = trimmed.lowercased()
+        let hasPrefix = lower.hasPrefix("base64://")
+        let payload = hasPrefix ? String(trimmed.dropFirst("base64://".count)) : trimmed
+        guard payload.count >= 8,
+              !payload.contains(" "),
+              !payload.contains("|"),
+              !payload.contains("\n"),
+              !payload.contains("\r"),
+              !lower.hasPrefix("http://"),
+              !lower.hasPrefix("https://"),
+              !lower.hasPrefix("clan://")
+        else {
+            return nil
+        }
+        var b64 = payload
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 {
+            b64.append("=")
+        }
+        guard let decoded = Data(base64Encoded: b64),
+              let text = String(data: decoded, encoding: .utf8)
+        else {
+            return nil
+        }
+        let stripped = ConfigDecoder.stripJsonComments(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stripped.hasPrefix("{") && stripped.hasSuffix("}"),
+              let jsonData = stripped.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any]
+        else {
+            return nil
+        }
+        return obj
+    }
+
+    private static func collectCredentialsFromJsonObject(
+        _ dict: [String: Any],
+        depth: Int,
+        explicitCandidates: inout [String: String],
+        genericCandidates: inout [String: String]
+    ) {
+        guard depth <= 6 else { return }
+        for (rawKey, rawVal) in dict {
+            let lk = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+            if lk == "pan", let panDict = rawVal as? [String: Any] {
+                for (panKey, panVal) in panDict {
+                    guard let provider = NetdiskProvider.fromKey(panKey) else { continue }
+                    let drive = provider.rawValue
+                    if let subDict = panVal as? [String: Any] {
+                        let preferredFields = (drive == "ali" || drive == "pikpak")
+                            ? ["refresh_token", "refreshToken", "token", "access_token", "cookie", "authorization"]
+                            : ["cookie", "token", "refresh_token", "refreshToken", "access_token", "authorization"]
+                        for field in preferredFields {
+                            if let str = subDict[field] as? String {
+                                recordCandidateCredential(
+                                    rawValue: str,
+                                    keyLower: field.lowercased(),
+                                    drive: drive,
+                                    isExplicit: true,
+                                    explicitCandidates: &explicitCandidates,
+                                    genericCandidates: &genericCandidates
+                                )
+                            }
+                        }
+                    } else if let str = panVal as? String {
+                        recordCandidateCredential(
+                            rawValue: str,
+                            keyLower: panKey.lowercased(),
+                            drive: drive,
+                            isExplicit: true,
+                            explicitCandidates: &explicitCandidates,
+                            genericCandidates: &genericCandidates
+                        )
+                    }
+                }
+                continue
+            }
+
+            if let nestedDict = rawVal as? [String: Any] {
+                collectCredentialsFromJsonObject(
+                    nestedDict,
+                    depth: depth + 1,
+                    explicitCandidates: &explicitCandidates,
+                    genericCandidates: &genericCandidates
+                )
+                continue
+            }
+
+            guard let strVal = rawVal as? String else { continue }
+            if let drive = explicitJsonKeyToDrive[lk] {
+                recordCandidateCredential(
+                    rawValue: strVal,
+                    keyLower: lk,
+                    drive: drive,
+                    isExplicit: true,
+                    explicitCandidates: &explicitCandidates,
+                    genericCandidates: &genericCandidates
+                )
+            } else if let drive = genericJsonKeyToDrive[lk] {
+                recordCandidateCredential(
+                    rawValue: strVal,
+                    keyLower: lk,
+                    drive: drive,
+                    isExplicit: false,
+                    explicitCandidates: &explicitCandidates,
+                    genericCandidates: &genericCandidates
+                )
+            }
+        }
+    }
+
+    private static func recordCandidateCredential(
+        rawValue: String,
+        keyLower: String,
+        drive: String,
+        isExplicit: Bool,
+        explicitCandidates: inout [String: String],
+        genericCandidates: inout [String: String]
+    ) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !isCompoundConfigReferenceUrl(trimmed),
+              !isRemoteOrRelativeJsonUrl(trimmed),
+              !isVirtualLocalConfigUrl(trimmed),
+              !isPlaceholderTextOnly(trimmed)
+        else {
+            return
+        }
+        var candidate = trimmed
+        if keyLower == "bduss", drive == "baidu", !candidate.contains("="), candidate.count >= 6 {
+            candidate = "BDUSS=\(candidate)"
+        }
+        guard NetdiskSessionValidator.isUsable(driveKey: drive, credential: candidate) else {
+            return
+        }
+        if isExplicit {
+            if explicitCandidates[drive] == nil {
+                explicitCandidates[drive] = candidate
+            }
+        } else {
+            if genericCandidates[drive] == nil {
+                genericCandidates[drive] = candidate
+            }
+        }
+    }
 
     private static func normalizedDriveOrder(storage: IOSStorageManager) -> [String] {
         let saved = storage.preferences().netdiskDriveOrder
@@ -671,10 +1256,9 @@ public enum NetdiskCredentialSyncBridge {
         return prefix + serialized.base64EncodedString()
     }
 
-    private static func isPlaceholderOrVirtualString(_ value: String) -> Bool {
+    private static func isPlaceholderTextOnly(_ value: String) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
-        if isVirtualLocalConfigUrl(trimmed) { return true }
         let lower = trimmed.lowercased()
         if lower.hasPrefix("{{") && lower.hasSuffix("}}") { return true }
         let markers = [
@@ -686,6 +1270,143 @@ public enum NetdiskCredentialSyncBridge {
         return false
     }
 
+    private static func isPlaceholderOrVirtualString(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if isCompoundConfigReferenceUrl(trimmed) { return false }
+        if isVirtualLocalConfigUrl(trimmed) { return true }
+        return isPlaceholderTextOnly(trimmed)
+    }
+
+    private static func overlayAllLoggedInDriveFields(
+        into result: inout [String: Any],
+        creds: [String: String],
+        storage: IOSStorageManager,
+        includeGenericFallbacks: Bool
+    ) -> Bool {
+        var changed = false
+
+        func setIfSafe(_ key: String, value: String) {
+            guard !value.isEmpty else { return }
+            if let existing = result[key] as? String {
+                let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isCompoundConfigReferenceUrl(trimmed) || isRemoteOrRelativeJsonUrl(trimmed) {
+                    return
+                }
+                if existing == value {
+                    return
+                }
+            }
+            result[key] = value
+            changed = true
+        }
+
+        let siblingKeysByDrive: [(drive: String, keys: [String])] = [
+            ("ali", ["ali_token", "aliToken", "ali_refresh_token", "open_token"]),
+            ("quark", ["quark_cookie", "quarkCookie"]),
+            ("uc", ["uc_cookie", "ucCookie"]),
+            ("baidu", ["baidu_cookie", "baiduCookie"]),
+            ("115", ["115_cookie", "cookie115"]),
+            ("xunlei", ["xunlei_cookie", "xunlei_token"]),
+            ("guangya", ["guangya_cookie", "guangya_token"]),
+            ("tianyi", ["tianyi_cookie", "189_cookie", "tianyi_token"]),
+            ("yidong", ["yidong_cookie", "139_cookie", "yidong_token"]),
+            ("pan123", ["pan123_cookie", "123_cookie", "pan123_token"]),
+            ("pikpak", ["pikpak_token", "pikpak_cookie"]),
+        ]
+
+        for entry in siblingKeysByDrive {
+            guard let activeCred = creds[entry.drive], !activeCred.isEmpty else { continue }
+            for key in entry.keys {
+                setIfSafe(key, value: activeCred)
+            }
+        }
+
+        if includeGenericFallbacks {
+            if let ali = creds["ali"], !ali.isEmpty {
+                if let existing = result["token"] as? String {
+                    let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existing != ali {
+                        result["token"] = ali
+                        changed = true
+                    }
+                } else if result["token"] == nil || result["token"] is NSNull {
+                    result["token"] = ali
+                    changed = true
+                }
+            }
+            if let quark = creds["quark"], !quark.isEmpty {
+                if let existing = result["cookie"] as? String {
+                    let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existing != quark {
+                        result["cookie"] = quark
+                        changed = true
+                    }
+                } else if result["cookie"] == nil || result["cookie"] is NSNull {
+                    result["cookie"] = quark
+                    changed = true
+                }
+            }
+        }
+
+        var panDict = (result["pan"] as? [String: Any]) ?? [:]
+        var panChanged = false
+        for provider in NetdiskProvider.defaultOrder {
+            guard let activeCred = creds[provider.rawValue], !activeCred.isEmpty else { continue }
+            if var subDict = panDict[provider.rawValue] as? [String: Any] {
+                if (subDict["cookie"] as? String) != activeCred {
+                    subDict["cookie"] = activeCred
+                    panChanged = true
+                }
+                if (subDict["token"] as? String) != activeCred {
+                    subDict["token"] = activeCred
+                    panChanged = true
+                }
+                panDict[provider.rawValue] = subDict
+            } else if let strVal = panDict[provider.rawValue] as? String {
+                let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && strVal != activeCred {
+                    panDict[provider.rawValue] = activeCred
+                    panChanged = true
+                }
+            } else {
+                panDict[provider.rawValue] = [
+                    "cookie": activeCred,
+                    "token": activeCred,
+                ]
+                panChanged = true
+            }
+        }
+        let panAliases: [(alias: String, drive: String)] = [
+            ("aliyun", "ali"),
+            ("alipan", "ali"),
+            ("189", "tianyi"),
+            ("139", "yidong"),
+            ("123", "pan123"),
+        ]
+        for pair in panAliases {
+            guard let activeCred = creds[pair.drive], !activeCred.isEmpty else { continue }
+            if panDict[pair.alias] == nil {
+                panDict[pair.alias] = [
+                    "cookie": activeCred,
+                    "token": activeCred,
+                ]
+                panChanged = true
+            }
+        }
+        if panChanged {
+            result["pan"] = panDict
+            changed = true
+        }
+
+        if result["panOrder"] == nil {
+            result["panOrder"] = normalizedDriveOrder(storage: storage).joined(separator: ",")
+            changed = true
+        }
+
+        return changed
+    }
+
     private static func injectIntoJsonObject(
         _ dict: [String: Any],
         creds: [String: String],
@@ -693,6 +1414,7 @@ public enum NetdiskCredentialSyncBridge {
     ) -> ([String: Any], Bool) {
         var result = dict
         var changed = false
+        var sawCompoundConfigRef = false
 
         for (rawKey, rawVal) in dict {
             let lk = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -705,18 +1427,33 @@ public enum NetdiskCredentialSyncBridge {
                           let activeCred = creds[provider.rawValue], !activeCred.isEmpty
                     else { continue }
                     if var subDict = panVal as? [String: Any] {
-                        if (subDict["cookie"] as? String) != activeCred {
+                        if let existingCookie = subDict["cookie"] as? String {
+                            let trimmed = existingCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existingCookie != activeCred {
+                                subDict["cookie"] = activeCred
+                                panChanged = true
+                            }
+                        } else {
                             subDict["cookie"] = activeCred
                             panChanged = true
                         }
-                        if (subDict["token"] as? String) != activeCred {
+                        if let existingToken = subDict["token"] as? String {
+                            let trimmed = existingToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && existingToken != activeCred {
+                                subDict["token"] = activeCred
+                                panChanged = true
+                            }
+                        } else {
                             subDict["token"] = activeCred
                             panChanged = true
                         }
                         panDict[panKey] = subDict
-                    } else if let strVal = panVal as? String, strVal != activeCred {
-                        panDict[panKey] = activeCred
-                        panChanged = true
+                    } else if let strVal = panVal as? String {
+                        let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !isCompoundConfigReferenceUrl(trimmed) && !isRemoteOrRelativeJsonUrl(trimmed) && strVal != activeCred {
+                            panDict[panKey] = activeCred
+                            panChanged = true
+                        }
                     }
                 }
                 for provider in NetdiskProvider.defaultOrder {
@@ -780,7 +1517,15 @@ public enum NetdiskCredentialSyncBridge {
                 continue
             }
 
-            // 3) Template placeholders inside string value (`{{quark_cookie}}`, etc.)
+            // 3) Compound config URL (`tokenm.json`, `token.json`, `:9978/file/...`, `clan://localhost/...`)
+            //    NEVER overwrite this field with a single raw drive token; preserve the URL untouched
+            //    and inject sibling explicit drive fields + `pan` map for all logged-in drives.
+            if isCompoundConfigReferenceUrl(trimmedVal) {
+                sawCompoundConfigRef = true
+                continue
+            }
+
+            // 4) Template placeholders inside string value (`{{quark_cookie}}`, etc.)
             let templateResolved = replaceTemplatePlaceholders(in: strVal, creds: creds)
             if templateResolved != strVal {
                 result[rawKey] = templateResolved
@@ -788,10 +1533,14 @@ public enum NetdiskCredentialSyncBridge {
                 continue
             }
 
-            // 4) Explicit drive-specific credential key (always update when logged in)
+            // 5) Explicit drive-specific credential key (always update when logged in,
+            //    unless holding a remote/relative `.json` config reference URL)
             if let driveKey = explicitJsonKeyToDrive[lk],
                let activeCred = creds[driveKey], !activeCred.isEmpty
             {
+                if isRemoteOrRelativeJsonUrl(trimmedVal) {
+                    continue
+                }
                 if strVal != activeCred {
                     result[rawKey] = activeCred
                     changed = true
@@ -799,11 +1548,14 @@ public enum NetdiskCredentialSyncBridge {
                 continue
             }
 
-            // 5) Generic credential key (`token`, `cookie`, or drive short name) — update if empty/placeholder/virtual-url
-            //    or already holding a recognizable credential for that drive (without clobbering unrelated non-credential values).
+            // 6) Generic credential key (`token`, `cookie`, or drive short name) — update if empty/placeholder/virtual-url
+            //    or already holding a recognizable credential for that drive (without clobbering URLs or unrelated values).
             if let driveKey = genericJsonKeyToDrive[lk],
                let activeCred = creds[driveKey], !activeCred.isEmpty
             {
+                if isRemoteOrRelativeJsonUrl(trimmedVal) {
+                    continue
+                }
                 let shouldReplace = isPlaceholderOrVirtualString(trimmedVal)
                     || NetdiskSessionValidator.isUsable(driveKey: driveKey, credential: trimmedVal)
                 if shouldReplace && strVal != activeCred {
@@ -813,9 +1565,15 @@ public enum NetdiskCredentialSyncBridge {
                 continue
             }
 
-            // 6) Order keys
-            if lk == "panorder", trimmedVal.isEmpty {
+            // 7) Order keys
+            if (lk == "panorder" || lk == "pan_order"), trimmedVal.isEmpty {
                 result[rawKey] = normalizedDriveOrder(storage: storage).joined(separator: ",")
+                changed = true
+            }
+        }
+
+        if sawCompoundConfigRef {
+            if overlayAllLoggedInDriveFields(into: &result, creds: creds, storage: storage, includeGenericFallbacks: false) {
                 changed = true
             }
         }

@@ -12,6 +12,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
     public let cookieDomains: [String]
     public let allowInsecureLoopbackCredentials: Bool
     public let defaultUserAgent: String
+    public let isGeneralCmsStream: Bool
 
     private static let alwaysBlockedHeaderNames: Set<String> = [
         "accept-encoding",
@@ -31,12 +32,19 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
         "accept-language",
     ]
 
+    private static let secretHeaderNames: Set<String> = [
+        "cookie",
+        "authorization",
+        "proxy-authorization",
+    ]
+
     public init(
         originUrl: URL,
         baseHeaders: [String: String] = [:],
         cookieDomains: [String] = [],
         allowInsecureLoopbackCredentials: Bool = false,
-        defaultUserAgent: String = NetdiskService.desktopChromeUA
+        defaultUserAgent: String = NetdiskService.desktopChromeUA,
+        isGeneralCmsStream: Bool = false
     ) {
         self.originUrl = originUrl
         self.baseHeaders = baseHeaders
@@ -45,6 +53,7 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             .filter { $0.contains(".") && !$0.isEmpty }
         self.allowInsecureLoopbackCredentials = allowInsecureLoopbackCredentials
         self.defaultUserAgent = defaultUserAgent
+        self.isGeneralCmsStream = isGeneralCmsStream
     }
 
     public func shouldSendCredentials(to targetUrl: URL) -> Bool {
@@ -95,7 +104,15 @@ public struct NetdiskHeaderPolicy: Hashable, Sendable {
             guard !cleanKey.isEmpty, !cleanVal.isEmpty else { continue }
             let lowerKey = cleanKey.lowercased()
             if Self.alwaysBlockedHeaderNames.contains(lowerKey) { continue }
-            if !includeSecrets && !Self.crossDomainAllowedHeaderNames.contains(lowerKey) { continue }
+            if isGeneralCmsStream {
+                if Self.secretHeaderNames.contains(lowerKey) && !includeSecrets {
+                    continue
+                }
+            } else {
+                if !includeSecrets && !Self.crossDomainAllowedHeaderNames.contains(lowerKey) {
+                    continue
+                }
+            }
             out[cleanKey] = cleanVal
         }
 
@@ -1586,8 +1603,8 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             default: break
             }
         }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
-            if isComplete || error != nil { serveTask.cancel() }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, error in
+            if error != nil { serveTask.cancel() }
         }
     }
 
@@ -1750,18 +1767,18 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
                     : chunkData.subdata(in: sliceStart..<sliceEnd)
                 try await Self.sendPacket(connection: connection, data: slice)
             }
-            Self.closeConnectionAfterBody(connection)
+            closeConnectionAfterBody(connection)
         } catch is CancellationError {
             await coordinator.cancelGenerationIfCurrent(sessionGen)
             if headersSent {
-                Self.closeConnectionAfterBody(connection)
+                connection.cancel()
                 throw StreamAbortedAfterHeadersSent()
             }
             throw CancellationError()
         } catch {
             await coordinator.cancelGenerationIfCurrent(sessionGen)
             if headersSent {
-                Self.closeConnectionAfterBody(connection)
+                connection.cancel()
                 throw StreamAbortedAfterHeadersSent()
             }
             if let fallback = error as? UpstreamRangeNotSupportedSignal { throw fallback }
@@ -1908,7 +1925,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
                         return
                     }
                 }
-                connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+                self.closeConnectionAfterBody(connection)
             } catch is CancellationError {
                 connection.cancel()
             } catch {
@@ -1972,11 +1989,37 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
         var packet = Data(Self.formatHttpHeaderBlock(status: status, headers: merged).utf8)
         packet.append(body)
-        connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+        Self.finishConnectionCleanly(connection, finalData: packet, cleanupQueue: queue)
     }
 
-    private static func closeConnectionAfterBody(_ connection: NWConnection) {
-        connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in connection.cancel() })
+    private func closeConnectionAfterBody(_ connection: NWConnection) {
+        Self.finishConnectionCleanly(connection, finalData: nil, cleanupQueue: queue)
+    }
+
+    private static func finishConnectionCleanly(
+        _ connection: NWConnection,
+        finalData: Data? = nil,
+        cleanupQueue: DispatchQueue
+    ) {
+        let cleaned = MarcoOnceFlag()
+        connection.send(
+            content: finalData,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { error in
+                if error != nil {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                    return
+                }
+                cleanupQueue.asyncAfter(deadline: .now() + 1.5) {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                }
+            }
+        )
     }
 
     private static func sendPacket(connection: NWConnection, data: Data) async throws {

@@ -57,7 +57,7 @@ public final class PlaybackRouteControlCardView: UIView {
             addSubview(highlightBgView)
 
             captionLabel.translatesAutoresizingMaskIntoConstraints = false
-            captionLabel.font = UIFont.systemFont(ofSize: 10.0, weight: .medium)
+            captionLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .medium)
             captionLabel.textAlignment = .center
             captionLabel.numberOfLines = 1
             captionLabel.lineBreakMode = .byTruncatingTail
@@ -181,19 +181,19 @@ public final class PlaybackRouteControlCardView: UIView {
 
         private func applyPalette() {
             if isOverDarkBackdrop {
-                highlightBgView.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+                highlightBgView.backgroundColor = UIColor.white.withAlphaComponent(0.18)
                 captionLabel.textColor = isExpandedSegment
-                    ? UIColor.white.withAlphaComponent(0.95)
-                    : UIColor.white.withAlphaComponent(0.64)
+                    ? .white
+                    : UIColor.white.withAlphaComponent(0.76)
                 valueLabel.textColor = .white
                 chevronView.tintColor = isExpandedSegment
                     ? .white
-                    : UIColor.white.withAlphaComponent(0.72)
+                    : UIColor.white.withAlphaComponent(0.82)
             } else {
                 highlightBgView.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
                 captionLabel.textColor = isExpandedSegment
                     ? MarcoColors.accentTint
-                    : MarcoColors.tertiaryText
+                    : MarcoColors.secondaryText
                 valueLabel.textColor = isExpandedSegment
                     ? MarcoColors.accentTint
                     : MarcoColors.primaryText
@@ -242,12 +242,15 @@ public final class PlaybackRouteControlCardView: UIView {
     // MARK: - Subviews & Constraints
 
     private let cardSurface = UIView()
+    private let darkBackdropBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let headerBar = UIView()
     private let headerRowStack = UIStackView()
     private let depotSegmentControl = SegmentTriggerControl()
-    private let dividerDotOne = UILabel()
+    private let dividerHolderOne = UIView()
+    private let dividerHairlineOne = UIView()
     private let sourceSegmentControl = SegmentTriggerControl()
-    private let dividerDotTwo = UILabel()
+    private let dividerHolderTwo = UIView()
+    private let dividerHairlineTwo = UIView()
     private let lineSegmentControl = SegmentTriggerControl()
 
     private let drawerContainer = UIView()
@@ -376,6 +379,11 @@ public final class PlaybackRouteControlCardView: UIView {
         cardSurface.applyContinuousCorners(16, clipsToBounds: true)
         addSubview(cardSurface)
 
+        darkBackdropBlurView.translatesAutoresizingMaskIntoConstraints = false
+        darkBackdropBlurView.isUserInteractionEnabled = false
+        darkBackdropBlurView.isHidden = true
+        cardSurface.addSubview(darkBackdropBlurView)
+
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         headerBar.backgroundColor = .clear
         cardSurface.addSubview(headerBar)
@@ -389,8 +397,8 @@ public final class PlaybackRouteControlCardView: UIView {
         lineSegmentControl.accessibilityIdentifier = "marco.route_card.line_segment"
         lineSegmentControl.addTarget(self, action: #selector(handleLineSegmentTapped), for: .touchUpInside)
 
-        configureDividerDot(dividerDotOne)
-        configureDividerDot(dividerDotTwo)
+        configureVerticalDivider(holder: dividerHolderOne, line: dividerHairlineOne)
+        configureVerticalDivider(holder: dividerHolderTwo, line: dividerHairlineTwo)
 
         headerRowStack.translatesAutoresizingMaskIntoConstraints = false
         headerRowStack.axis = .horizontal
@@ -398,9 +406,9 @@ public final class PlaybackRouteControlCardView: UIView {
         headerRowStack.distribution = .fill
         headerRowStack.spacing = 0
         headerRowStack.addArrangedSubview(depotSegmentControl)
-        headerRowStack.addArrangedSubview(dividerDotOne)
+        headerRowStack.addArrangedSubview(dividerHolderOne)
         headerRowStack.addArrangedSubview(sourceSegmentControl)
-        headerRowStack.addArrangedSubview(dividerDotTwo)
+        headerRowStack.addArrangedSubview(dividerHolderTwo)
         headerRowStack.addArrangedSubview(lineSegmentControl)
         headerBar.addSubview(headerRowStack)
 
@@ -463,6 +471,11 @@ public final class PlaybackRouteControlCardView: UIView {
             cardSurface.trailingAnchor.constraint(equalTo: trailingAnchor),
             cardSurface.bottomAnchor.constraint(equalTo: bottomAnchor),
 
+            darkBackdropBlurView.topAnchor.constraint(equalTo: cardSurface.topAnchor),
+            darkBackdropBlurView.leadingAnchor.constraint(equalTo: cardSurface.leadingAnchor),
+            darkBackdropBlurView.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor),
+            darkBackdropBlurView.bottomAnchor.constraint(equalTo: cardSurface.bottomAnchor),
+
             headerBar.topAnchor.constraint(equalTo: cardSurface.topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: cardSurface.leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: cardSurface.trailingAnchor),
@@ -473,8 +486,8 @@ public final class PlaybackRouteControlCardView: UIView {
             headerRowStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 4),
             headerRowStack.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -4),
 
-            dividerDotOne.widthAnchor.constraint(equalToConstant: 10),
-            dividerDotTwo.widthAnchor.constraint(equalToConstant: 10),
+            dividerHolderOne.widthAnchor.constraint(equalToConstant: 1),
+            dividerHolderTwo.widthAnchor.constraint(equalToConstant: 1),
             eqSourceWidth,
             eqLineWidth,
 
@@ -510,14 +523,23 @@ public final class PlaybackRouteControlCardView: UIView {
         refreshHeaderSummaries()
     }
 
-    private func configureDividerDot(_ label: UILabel) {
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = "·"
-        label.font = UIFont.systemFont(ofSize: 15, weight: .bold)
-        label.textAlignment = .center
-        label.isUserInteractionEnabled = false
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+    private func configureVerticalDivider(holder: UIView, line: UIView) {
+        holder.translatesAutoresizingMaskIntoConstraints = false
+        holder.backgroundColor = .clear
+        holder.isUserInteractionEnabled = false
+        holder.setContentHuggingPriority(.required, for: .horizontal)
+        holder.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        line.translatesAutoresizingMaskIntoConstraints = false
+        line.isUserInteractionEnabled = false
+        holder.addSubview(line)
+
+        NSLayoutConstraint.activate([
+            line.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
+            line.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+            line.widthAnchor.constraint(equalToConstant: 0.5),
+            line.heightAnchor.constraint(equalToConstant: 24.0),
+        ])
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -532,18 +554,23 @@ public final class PlaybackRouteControlCardView: UIView {
 
     private func applySurfaceAppearance() {
         if isOverDarkBackdrop {
-            cardSurface.backgroundColor = UIColor(white: 1.0, alpha: 0.11)
-            cardSurface.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.18))
-            dividerDotOne.textColor = UIColor.white.withAlphaComponent(0.32)
-            dividerDotTwo.textColor = UIColor.white.withAlphaComponent(0.32)
-            drawerDivider.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-            drawerSectionLabel.textColor = UIColor.white.withAlphaComponent(0.74)
+            let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+            darkBackdropBlurView.isHidden = reduceTransparency
+            cardSurface.backgroundColor = reduceTransparency
+                ? UIColor(white: 0.08, alpha: 0.72)
+                : UIColor(white: 1.0, alpha: 0.14)
+            cardSurface.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+            dividerHairlineOne.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+            dividerHairlineTwo.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+            drawerDivider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+            drawerSectionLabel.textColor = UIColor.white.withAlphaComponent(0.82)
             drawerSpinner.color = .white
         } else {
+            darkBackdropBlurView.isHidden = true
             cardSurface.backgroundColor = MarcoColors.cardSurface
             cardSurface.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            dividerDotOne.textColor = MarcoColors.tertiaryText
-            dividerDotTwo.textColor = MarcoColors.tertiaryText
+            dividerHairlineOne.backgroundColor = MarcoColors.separator
+            dividerHairlineTwo.backgroundColor = MarcoColors.separator
             drawerDivider.backgroundColor = MarcoColors.separator
             drawerSectionLabel.textColor = MarcoColors.secondaryText
             drawerSpinner.color = MarcoColors.secondaryText

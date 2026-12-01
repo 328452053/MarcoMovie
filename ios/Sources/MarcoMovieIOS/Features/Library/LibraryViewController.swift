@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 // Marco Movie iOS — Apple Settings-Style Personal Center ("我的"), Real Media Libraries & Viewing Asset Hubs
 
+import ImageIO
 import MarcoIOSCore
 import PhotosUI
 import UIKit
@@ -210,6 +211,16 @@ private enum MineAvatarArtworkRenderer {
     @MainActor
     private static var cache: [CacheKey: UIImage] = [:]
 
+    private static let customAvatarCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 16
+        return cache
+    }()
+
+    static func invalidateCustomAvatarCache() {
+        customAvatarCache.removeAllObjects()
+    }
+
     static func displayName(for presetId: String) -> String {
         switch presetId {
         case "cinema_prism": return "光棱影院"
@@ -222,17 +233,54 @@ private enum MineAvatarArtworkRenderer {
         }
     }
 
+    private static func fileModificationTimestamp(for url: URL) -> Int64 {
+        if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+           let date = values.contentModificationDate
+        {
+            return Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let date = attrs[.modificationDate] as? Date
+        {
+            return Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        }
+        return 0
+    }
+
+    private static func decodeDownsampledAvatar(at url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) {
+            let downsampleOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(64, maxPixelSize),
+            ]
+            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, downsampleOptions as CFDictionary) {
+                return UIImage(cgImage: cgThumb)
+            }
+        }
+        return UIImage(contentsOfFile: url.path)
+    }
+
     @MainActor
     static func loadDisplayAvatar(
         for profile: UserProfile,
         storage: IOSStorageManager,
         pointSize: CGFloat = 66
     ) -> UIImage {
-        if let customUrl = storage.customAvatarFileURL(),
-           let data = try? Data(contentsOf: customUrl),
-           let customImg = UIImage(data: data)
-        {
-            return customImg
+        if let customUrl = storage.customAvatarFileURL() {
+            let scale = max(UIScreen.main.scale, 2.0)
+            let targetSize = max(64, (pointSize * scale).rounded())
+            let mtime = fileModificationTimestamp(for: customUrl)
+            let cacheKey = "\(customUrl.path)|\(mtime)|\(Int(targetSize))" as NSString
+            if let cached = customAvatarCache.object(forKey: cacheKey) {
+                return cached
+            }
+            if let decoded = decodeDownsampledAvatar(at: customUrl, maxPixelSize: targetSize) {
+                customAvatarCache.setObject(decoded, forKey: cacheKey)
+                return decoded
+            }
         }
         return presetImage(for: profile.presetAvatarId, pointSize: pointSize)
     }
@@ -720,7 +768,8 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
     private let episodeBadgeLabel = UILabel()
     private let progressTrack = UIView()
     private let progressFill = UIView()
-    private var progressWidthConstraint: NSLayoutConstraint?
+    private var currentProgressFraction: CGFloat = 0
+    private var currentItemKey: String = ""
 
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
@@ -771,7 +820,7 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         progressTrack.applyContinuousCorners(1.75)
         posterContainer.addSubview(progressTrack)
 
-        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.translatesAutoresizingMaskIntoConstraints = true
         progressFill.backgroundColor = UIColor(white: 1.0, alpha: 0.95)
         progressFill.applyContinuousCorners(1.75)
         progressTrack.addSubview(progressFill)
@@ -792,8 +841,6 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
 
         let aspect = posterContainer.heightAnchor.constraint(equalTo: posterContainer.widthAnchor, multiplier: 1.5)
         aspect.priority = UILayoutPriority(999)
-        let fillW = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.05)
-        progressWidthConstraint = fillW
 
         NSLayoutConstraint.activate([
             posterContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -819,11 +866,6 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
             progressTrack.bottomAnchor.constraint(equalTo: posterContainer.bottomAnchor, constant: -8),
             progressTrack.heightAnchor.constraint(equalToConstant: 3.5),
 
-            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
-            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
-            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            fillW,
-
             episodeBadgeLabel.leadingAnchor.constraint(equalTo: posterContainer.leadingAnchor, constant: 8),
             episodeBadgeLabel.trailingAnchor.constraint(equalTo: posterContainer.trailingAnchor, constant: -8),
             episodeBadgeLabel.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -4),
@@ -839,15 +881,36 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         ])
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateProgressFillFrame()
+    }
+
+    private func updateProgressFillFrame() {
+        let trackBounds = progressTrack.bounds
+        guard !progressTrack.isHidden, trackBounds.width > 0, trackBounds.height > 0 else {
+            progressFill.frame = .zero
+            return
+        }
+        let clamped = min(max(currentProgressFraction, 0), 1)
+        progressFill.frame = CGRect(x: 0, y: 0, width: trackBounds.width * clamped, height: trackBounds.height)
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         imageToken?.cancel()
         imageToken = nil
+        currentItemKey = ""
+        currentProgressFraction = 0
+        progressFill.frame = .zero
         posterImageView.image = nil
         placeholderIcon.isHidden = false
     }
 
     func configure(item: WatchHistoryItem, headers: [String: String], isPrivate: Bool) {
+        let expectedKey = "\(item.key)|\(item.poster)|\(isPrivate ? 1 : 0)"
+        currentItemKey = expectedKey
+
         titleLabel.text = item.title
         subtitleLabel.text = historyCardSubtitle(item)
 
@@ -857,15 +920,8 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
         let fraction = item.complete ? 1.0 : min(max(item.progressFraction, 0.0), 1.0)
         let showBar = item.duration > 0 && fraction > 0
         progressTrack.isHidden = !showBar
-        if showBar {
-            progressWidthConstraint?.isActive = false
-            let next = progressFill.widthAnchor.constraint(
-                equalTo: progressTrack.widthAnchor,
-                multiplier: CGFloat(max(fraction, 0.04))
-            )
-            next.isActive = true
-            progressWidthConstraint = next
-        }
+        currentProgressFraction = showBar ? CGFloat(max(fraction, 0.04)) : 0
+        updateProgressFillFrame()
 
         imageToken?.cancel()
         imageToken = nil
@@ -875,7 +931,8 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
             urlString: item.poster,
             headers: headers,
             isPrivate: isPrivate,
-            title: item.title
+            title: item.title,
+            maxPixelDimension: 480
         ) {
             posterImageView.image = cached
             return
@@ -894,9 +951,10 @@ private final class HistoryPosterWallCell: UICollectionViewCell, UIPointerIntera
                 urlString: item.poster,
                 headers: headers,
                 isPrivate: isPrivate,
-                title: item.title
+                title: item.title,
+                maxPixelDimension: 480
             ) { [weak self] img in
-                guard let self = self, let img = img else { return }
+                guard let self = self, self.currentItemKey == expectedKey, let img = img else { return }
                 self.posterImageView.image = img
             }
         }
@@ -1287,6 +1345,8 @@ public final class FavoritesCollectionViewController: UIViewController,
     private let store: AppStateStore
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, FavoriteItem>!
+    private var needsDataRefresh = false
+    private var hasLoadedInitialData = false
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1311,13 +1371,28 @@ public final class FavoritesCollectionViewController: UIViewController,
         setupCollectionView()
         configureDataSource()
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(reloadFavorites), name: .marcoStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(reloadFavorites), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        hasLoadedInitialData = true
+        needsDataRefresh = false
         reloadFavorites()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if needsDataRefresh || !hasLoadedInitialData {
+            hasLoadedInitialData = true
+            needsDataRefresh = false
+            reloadFavorites()
+        }
+    }
+
+    @objc private func handleStateChanged() {
+        if viewIfLoaded?.window == nil {
+            needsDataRefresh = true
+            return
+        }
+        needsDataRefresh = false
         reloadFavorites()
     }
 
@@ -1512,7 +1587,6 @@ public final class FavoritesCollectionViewController: UIViewController,
             store.storage.removeFavorite(site: fav.site, id: fav.id)
             store.notifyMutatedPublicData()
         }
-        reloadFavorites()
     }
 }
 
@@ -1525,6 +1599,8 @@ public final class WatchHistoryListViewController: UIViewController,
     private let store: AppStateStore
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, WatchHistoryItem>!
+    private var needsDataRefresh = false
+    private var hasLoadedInitialData = false
 
     private let undoToastGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
     private let undoToastLabel = UILabel()
@@ -1558,13 +1634,28 @@ public final class WatchHistoryListViewController: UIViewController,
         configureDataSource()
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(reloadHistory), name: .marcoStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(reloadHistory), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        hasLoadedInitialData = true
+        needsDataRefresh = false
         reloadHistory()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if needsDataRefresh || !hasLoadedInitialData {
+            hasLoadedInitialData = true
+            needsDataRefresh = false
+            reloadHistory()
+        }
+    }
+
+    @objc private func handleStateChanged() {
+        if viewIfLoaded?.window == nil {
+            needsDataRefresh = true
+            return
+        }
+        needsDataRefresh = false
         reloadHistory()
     }
 
@@ -1702,7 +1793,8 @@ public final class WatchHistoryListViewController: UIViewController,
                 urlString: hist.poster,
                 headers: store.headers(forSiteKey: hist.site),
                 isPrivate: store.config.isPrivateSiteKey(hist.site),
-                title: hist.title
+                title: hist.title,
+                maxPixelDimension: 480
             )
         }
     }
@@ -1770,7 +1862,6 @@ public final class WatchHistoryListViewController: UIViewController,
         lastDeletedHistory = hist
         store.storage.removeWatchHistory(site: hist.site, id: hist.id)
         store.notifyMutatedPublicData()
-        reloadHistory()
         showUndoToast(for: hist.title)
     }
 
@@ -1812,7 +1903,6 @@ public final class WatchHistoryListViewController: UIViewController,
         hideUndoToast()
         store.storage.upsertWatchHistory(item)
         store.notifyMutatedPublicData()
-        reloadHistory()
     }
 
     @objc private func confirmClearAll() {
@@ -1826,7 +1916,6 @@ public final class WatchHistoryListViewController: UIViewController,
             guard let self = self else { return }
             self.store.storage.clearWatchHistory()
             self.store.notifyMutatedPublicData()
-            self.reloadHistory()
         })
         present(alert, animated: true)
     }
@@ -1845,6 +1934,8 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
     private var dataSource: UICollectionViewDiffableDataSource<Int, DownloadItem>!
     private var cachedDownloads: [DownloadTask] = []
     private var expandedSeriesKeys: Set<String> = []
+    private var needsDataRefresh = false
+    private var hasLoadedInitialData = false
 
     public init(store: AppStateStore = .shared) {
         self.store = store
@@ -1870,14 +1961,29 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
         configureDataSource()
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(reloadDownloads), name: .marcoDownloadsDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(reloadDownloads), name: .marcoStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(reloadDownloads), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
+        hasLoadedInitialData = true
+        needsDataRefresh = false
         reloadDownloads()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if needsDataRefresh || !hasLoadedInitialData {
+            hasLoadedInitialData = true
+            needsDataRefresh = false
+            reloadDownloads()
+        }
+    }
+
+    @objc private func handleStateChanged() {
+        if viewIfLoaded?.window == nil {
+            needsDataRefresh = true
+            return
+        }
+        needsDataRefresh = false
         reloadDownloads()
     }
 
@@ -2092,7 +2198,10 @@ private final class MineProfileCardCell: UITableViewCell {
     private let chevronView = UIImageView()
 
     private let statsPillView = UIView()
-    private let statsLabel = UILabel()
+    private let statsColumnsStack = UIStackView()
+    private let favoritesCountLabel = UILabel()
+    private let historyCountLabel = UILabel()
+    private let mediaCountLabel = UILabel()
 
     var onAvatarTapped: (() -> Void)?
 
@@ -2104,6 +2213,44 @@ private final class MineProfileCardCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func makeStatColumn(countLabel: UILabel, caption: String) -> UIStackView {
+        countLabel.font = MarcoTypography.monospacedDigits(size: 17, weight: .bold, textStyle: .headline)
+        countLabel.textColor = MarcoColors.primaryText
+        countLabel.textAlignment = .center
+        countLabel.numberOfLines = 1
+        countLabel.text = "0"
+
+        let captionLabel = UILabel()
+        captionLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        captionLabel.textColor = MarcoColors.secondaryText
+        captionLabel.textAlignment = .center
+        captionLabel.numberOfLines = 1
+        captionLabel.text = caption
+
+        let col = UIStackView(arrangedSubviews: [countLabel, captionLabel])
+        col.translatesAutoresizingMaskIntoConstraints = false
+        col.axis = .vertical
+        col.spacing = 2
+        col.alignment = .center
+        return col
+    }
+
+    private func makeStatDivider() -> UIView {
+        let divider = UIView()
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.backgroundColor = MarcoColors.separator
+        NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalToConstant: 0.5),
+            divider.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        return divider
+    }
+
+    private func refreshDynamicBorderColors() {
+        cameraBadge.layer.borderColor = MarcoColors.cardSurface.resolvedColor(with: traitCollection).cgColor
+        avatarImageView.applyHairlineBorder(color: MarcoColors.hairlineBorder.resolvedColor(with: traitCollection))
     }
 
     private func setup() {
@@ -2132,7 +2279,7 @@ private final class MineProfileCardCell: UITableViewCell {
         cameraBadge.layer.cornerRadius = 11
         cameraBadge.layer.cornerCurve = .continuous
         cameraBadge.layer.borderWidth = 1.8
-        cameraBadge.layer.borderColor = MarcoColors.cardSurface.cgColor
+        cameraBadge.layer.borderColor = MarcoColors.cardSurface.resolvedColor(with: traitCollection).cgColor
         cameraBadge.isUserInteractionEnabled = false
         avatarButton.addSubview(cameraBadge)
 
@@ -2176,15 +2323,26 @@ private final class MineProfileCardCell: UITableViewCell {
 
         statsPillView.translatesAutoresizingMaskIntoConstraints = false
         statsPillView.backgroundColor = MarcoColors.subtleFill
-        statsPillView.applyContinuousCorners(10)
+        statsPillView.applyContinuousCorners(12)
         contentView.addSubview(statsPillView)
 
-        statsLabel.translatesAutoresizingMaskIntoConstraints = false
-        statsLabel.font = MarcoTypography.caption
-        statsLabel.textColor = MarcoColors.secondaryText
-        statsLabel.textAlignment = .center
-        statsLabel.numberOfLines = 1
-        statsPillView.addSubview(statsLabel)
+        let favCol = makeStatColumn(countLabel: favoritesCountLabel, caption: "收藏")
+        let histCol = makeStatColumn(countLabel: historyCountLabel, caption: "观影记录")
+        let mediaCol = makeStatColumn(countLabel: mediaCountLabel, caption: "媒体库")
+        let div1 = makeStatDivider()
+        let div2 = makeStatDivider()
+
+        statsColumnsStack.translatesAutoresizingMaskIntoConstraints = false
+        statsColumnsStack.axis = .horizontal
+        statsColumnsStack.spacing = 0
+        statsColumnsStack.alignment = .center
+        statsColumnsStack.distribution = .fill
+        statsColumnsStack.addArrangedSubview(favCol)
+        statsColumnsStack.addArrangedSubview(div1)
+        statsColumnsStack.addArrangedSubview(histCol)
+        statsColumnsStack.addArrangedSubview(div2)
+        statsColumnsStack.addArrangedSubview(mediaCol)
+        statsPillView.addSubview(statsColumnsStack)
 
         NSLayoutConstraint.activate([
             avatarButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
@@ -2218,20 +2376,27 @@ private final class MineProfileCardCell: UITableViewCell {
             statsPillView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             statsPillView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             statsPillView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
-            statsPillView.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            statsPillView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54),
 
-            statsLabel.topAnchor.constraint(equalTo: statsPillView.topAnchor, constant: 7),
-            statsLabel.bottomAnchor.constraint(equalTo: statsPillView.bottomAnchor, constant: -7),
-            statsLabel.leadingAnchor.constraint(equalTo: statsPillView.leadingAnchor, constant: 12),
-            statsLabel.trailingAnchor.constraint(equalTo: statsPillView.trailingAnchor, constant: -12),
+            statsColumnsStack.topAnchor.constraint(equalTo: statsPillView.topAnchor, constant: 10),
+            statsColumnsStack.bottomAnchor.constraint(equalTo: statsPillView.bottomAnchor, constant: -10),
+            statsColumnsStack.leadingAnchor.constraint(equalTo: statsPillView.leadingAnchor, constant: 6),
+            statsColumnsStack.trailingAnchor.constraint(equalTo: statsPillView.trailingAnchor, constant: -6),
+
+            histCol.widthAnchor.constraint(equalTo: favCol.widthAnchor),
+            mediaCol.widthAnchor.constraint(equalTo: favCol.widthAnchor),
         ])
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        refreshDynamicBorderColors()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            cameraBadge.layer.borderColor = MarcoColors.cardSurface.resolvedColor(with: traitCollection).cgColor
-            avatarImageView.applyHairlineBorder(color: MarcoColors.hairlineBorder.resolvedColor(with: traitCollection))
+            refreshDynamicBorderColors()
         }
     }
 
@@ -2245,7 +2410,9 @@ private final class MineProfileCardCell: UITableViewCell {
         avatarImageView.image = avatarImage
         nicknameLabel.text = profile.nickname
         bioLabel.text = profile.bio
-        statsLabel.text = "收藏 \(favoritesCount) · 观影记录 \(historyCount) · 媒体库 \(mediaLibraryCount)"
+        favoritesCountLabel.text = "\(favoritesCount)"
+        historyCountLabel.text = "\(historyCount)"
+        mediaCountLabel.text = "\(mediaLibraryCount)"
     }
 
     @objc private func handleAvatarTap() {
@@ -2263,10 +2430,13 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         colors: [.clear, UIColor.black.withAlphaComponent(0.72)],
         locations: [0.40, 1.0]
     )
+    private let playBadgePill = UIView()
+    private let playBadgeIcon = UIImageView()
     private let badgeLabel = UILabel()
     private let progressTrack = UIView()
     private let progressFill = UIView()
-    private var progressWidthConstraint: NSLayoutConstraint?
+    private var currentProgressFraction: CGFloat = 0
+    private var currentItemKey: String = ""
     private let titleLabel = UILabel()
     private var imageToken: PosterImageLoadToken?
 
@@ -2297,6 +2467,18 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         scrimView.translatesAutoresizingMaskIntoConstraints = false
         thumbContainer.addSubview(scrimView)
 
+        playBadgePill.translatesAutoresizingMaskIntoConstraints = false
+        playBadgePill.backgroundColor = UIColor.black.withAlphaComponent(0.52)
+        playBadgePill.applyContinuousCorners(10)
+        playBadgePill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
+        playBadgePill.isUserInteractionEnabled = false
+        thumbContainer.addSubview(playBadgePill)
+
+        playBadgeIcon.translatesAutoresizingMaskIntoConstraints = false
+        playBadgeIcon.image = MarcoSymbols.image("play.fill", pointSize: 8.5, weight: .bold, hierarchicalColor: .white)
+        playBadgeIcon.contentMode = .scaleAspectFit
+        playBadgePill.addSubview(playBadgeIcon)
+
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
         badgeLabel.textColor = UIColor(white: 1.0, alpha: 0.94)
@@ -2308,20 +2490,17 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         progressTrack.applyContinuousCorners(1.5)
         thumbContainer.addSubview(progressTrack)
 
-        progressFill.translatesAutoresizingMaskIntoConstraints = false
+        progressFill.translatesAutoresizingMaskIntoConstraints = true
         progressFill.backgroundColor = UIColor(white: 1.0, alpha: 0.96)
         progressFill.applyContinuousCorners(1.5)
         progressTrack.addSubview(progressFill)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.caption
+        titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
         contentView.addSubview(titleLabel)
-
-        let fillW = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.08)
-        progressWidthConstraint = fillW
 
         NSLayoutConstraint.activate([
             thumbContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -2339,15 +2518,18 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
             scrimView.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor),
             scrimView.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor),
 
+            playBadgePill.topAnchor.constraint(equalTo: thumbContainer.topAnchor, constant: 6),
+            playBadgePill.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor, constant: -6),
+            playBadgePill.widthAnchor.constraint(equalToConstant: 20),
+            playBadgePill.heightAnchor.constraint(equalToConstant: 20),
+
+            playBadgeIcon.centerXAnchor.constraint(equalTo: playBadgePill.centerXAnchor, constant: 0.5),
+            playBadgeIcon.centerYAnchor.constraint(equalTo: playBadgePill.centerYAnchor),
+
             progressTrack.leadingAnchor.constraint(equalTo: thumbContainer.leadingAnchor, constant: 6),
             progressTrack.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor, constant: -6),
             progressTrack.bottomAnchor.constraint(equalTo: thumbContainer.bottomAnchor, constant: -6),
             progressTrack.heightAnchor.constraint(equalToConstant: 3),
-
-            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
-            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
-            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            fillW,
 
             badgeLabel.leadingAnchor.constraint(equalTo: thumbContainer.leadingAnchor, constant: 6),
             badgeLabel.trailingAnchor.constraint(equalTo: thumbContainer.trailingAnchor, constant: -6),
@@ -2359,14 +2541,35 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         ])
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateProgressFillFrame()
+    }
+
+    private func updateProgressFillFrame() {
+        let trackBounds = progressTrack.bounds
+        guard !progressTrack.isHidden, trackBounds.width > 0, trackBounds.height > 0 else {
+            progressFill.frame = .zero
+            return
+        }
+        let clamped = min(max(currentProgressFraction, 0), 1)
+        progressFill.frame = CGRect(x: 0, y: 0, width: trackBounds.width * clamped, height: trackBounds.height)
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         imageToken?.cancel()
         imageToken = nil
+        currentItemKey = ""
+        currentProgressFraction = 0
+        progressFill.frame = .zero
         thumbImageView.image = nil
     }
 
     func configure(item: WatchHistoryItem, headers: [String: String], isPrivate: Bool) {
+        let expectedKey = "\(item.key)|\(item.poster)|\(isPrivate ? 1 : 0)"
+        currentItemKey = expectedKey
+
         titleLabel.text = item.title
         let epTrim = item.episode.trimmingCharacters(in: .whitespacesAndNewlines)
         badgeLabel.text = epTrim.isEmpty ? "第 \(item.index + 1) 集" : epTrim
@@ -2374,15 +2577,8 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
         let fraction = item.complete ? 1.0 : min(max(item.progressFraction, 0.0), 1.0)
         let showBar = item.duration > 0 && fraction > 0
         progressTrack.isHidden = !showBar
-        if showBar {
-            progressWidthConstraint?.isActive = false
-            let next = progressFill.widthAnchor.constraint(
-                equalTo: progressTrack.widthAnchor,
-                multiplier: CGFloat(max(fraction, 0.06))
-            )
-            next.isActive = true
-            progressWidthConstraint = next
-        }
+        currentProgressFraction = showBar ? CGFloat(max(fraction, 0.06)) : 0
+        updateProgressFillFrame()
 
         imageToken?.cancel()
         imageToken = nil
@@ -2391,7 +2587,8 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
             urlString: item.poster,
             headers: headers,
             isPrivate: isPrivate,
-            title: item.title
+            title: item.title,
+            maxPixelDimension: 420
         ) {
             thumbImageView.image = cached
             return
@@ -2410,9 +2607,10 @@ private final class RecentWatchMiniCardCell: UICollectionViewCell {
                 urlString: item.poster,
                 headers: headers,
                 isPrivate: isPrivate,
-                title: item.title
+                title: item.title,
+                maxPixelDimension: 420
             ) { [weak self] img in
-                guard let self = self, let img = img else { return }
+                guard let self = self, self.currentItemKey == expectedKey, let img = img else { return }
                 self.thumbImageView.image = img
             }
         }
@@ -2427,6 +2625,7 @@ private final class MineRecentWatchStripCell: UITableViewCell, UICollectionViewD
     private var collectionView: UICollectionView!
 
     private var items: [WatchHistoryItem] = []
+    private var lastItemsSignature: String = ""
     private var headersProvider: ((String) -> [String: String])?
     private var isPrivateProvider: ((String) -> Bool)?
     var onSelectHistory: ((WatchHistoryItem, UIView?) -> Void)?
@@ -2488,14 +2687,24 @@ private final class MineRecentWatchStripCell: UITableViewCell, UICollectionViewD
         ])
     }
 
+    private static func makeItemsSignature(_ items: [WatchHistoryItem]) -> String {
+        items.map { item in
+            "\(item.key)|\(item.id)|\(item.episode)|\(item.index)|\(item.position)|\(item.duration)|\(item.complete ? 1 : 0)|\(item.poster)"
+        }.joined(separator: "||")
+    }
+
     func configure(
         items: [WatchHistoryItem],
         headersProvider: @escaping (String) -> [String: String],
         isPrivateProvider: @escaping (String) -> Bool
     ) {
-        self.items = Array(items.prefix(12))
+        let sliced = Array(items.prefix(12))
+        let nextSignature = Self.makeItemsSignature(sliced)
         self.headersProvider = headersProvider
         self.isPrivateProvider = isPrivateProvider
+        guard nextSignature != lastItemsSignature else { return }
+        self.lastItemsSignature = nextSignature
+        self.items = sliced
         collectionView.reloadData()
     }
 
@@ -2530,6 +2739,7 @@ private final class MineAssetRowCell: UITableViewCell {
 
     private let iconBadge = MarcoGradientSquircleView(cornerRadius: 9, iconSize: 18)
     private let titleLabel = UILabel()
+    private let countPillView = UIView()
     private let countLabel = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -2555,13 +2765,19 @@ private final class MineAssetRowCell: UITableViewCell {
         titleLabel.numberOfLines = 1
         contentView.addSubview(titleLabel)
 
+        countPillView.translatesAutoresizingMaskIntoConstraints = false
+        countPillView.applyContinuousCorners(11)
+        countPillView.setContentHuggingPriority(.required, for: .horizontal)
+        countPillView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        contentView.addSubview(countPillView)
+
         countLabel.translatesAutoresizingMaskIntoConstraints = false
-        countLabel.font = MarcoTypography.cardSubtitle
+        countLabel.font = MarcoTypography.monospacedDigits(size: 13, weight: .semibold, textStyle: .footnote)
         countLabel.textColor = MarcoColors.secondaryText
-        countLabel.textAlignment = .right
+        countLabel.textAlignment = .center
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        contentView.addSubview(countLabel)
+        countPillView.addSubview(countLabel)
 
         let minH = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 54)
         minH.priority = .defaultHigh
@@ -2573,11 +2789,18 @@ private final class MineAssetRowCell: UITableViewCell {
             iconBadge.widthAnchor.constraint(equalToConstant: 36),
             iconBadge.heightAnchor.constraint(equalToConstant: 36),
 
-            countLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            countLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            countPillView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            countPillView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            countPillView.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
+            countPillView.widthAnchor.constraint(greaterThanOrEqualToConstant: 24),
+
+            countLabel.topAnchor.constraint(equalTo: countPillView.topAnchor, constant: 3),
+            countLabel.bottomAnchor.constraint(equalTo: countPillView.bottomAnchor, constant: -3),
+            countLabel.leadingAnchor.constraint(equalTo: countPillView.leadingAnchor, constant: 8),
+            countLabel.trailingAnchor.constraint(equalTo: countPillView.trailingAnchor, constant: -8),
 
             titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -10),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: countPillView.leadingAnchor, constant: -10),
             titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
         ])
     }
@@ -2593,6 +2816,10 @@ private final class MineAssetRowCell: UITableViewCell {
         accessibilityIdentifier = accessibilityId
         titleLabel.text = title
         countLabel.text = countText
+        let numericCount = Int(countText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let hasItems = numericCount > 0
+        countPillView.backgroundColor = hasItems ? MarcoColors.subtleFill : .clear
+        countLabel.textColor = hasItems ? MarcoColors.primaryText : MarcoColors.tertiaryText
         let img = MarcoSymbols.image(symbol, pointSize: 17, weight: .semibold, hierarchicalColor: .white)
         iconBadge.configure(
             colorStart: colorStart,
@@ -2608,9 +2835,12 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
     static let reuseIdentifier = "MineMediaLibraryRowCell"
 
     private let iconBadge = MarcoGradientSquircleView(cornerRadius: 9, iconSize: 22)
+    private let rowStack = UIStackView()
     private let textStack = UIStackView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
+    private let statusPillView = UIView()
+    private let statusLabel = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -2629,11 +2859,17 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(iconBadge)
 
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+        rowStack.axis = .horizontal
+        rowStack.spacing = 8
+        rowStack.alignment = .center
+        contentView.addSubview(rowStack)
+
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.axis = .vertical
         textStack.spacing = 2
         textStack.alignment = .fill
-        contentView.addSubview(textStack)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         titleLabel.font = MarcoTypography.body
         titleLabel.textColor = MarcoColors.primaryText
@@ -2648,6 +2884,24 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(subtitleLabel)
 
+        statusPillView.translatesAutoresizingMaskIntoConstraints = false
+        statusPillView.backgroundColor = MarcoColors.success.withAlphaComponent(0.14)
+        statusPillView.applyContinuousCorners(9)
+        statusPillView.setContentHuggingPriority(.required, for: .horizontal)
+        statusPillView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusPillView.isHidden = true
+
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        statusLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        statusLabel.textColor = MarcoColors.success
+        statusLabel.numberOfLines = 1
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        statusPillView.addSubview(statusLabel)
+
+        rowStack.addArrangedSubview(textStack)
+        rowStack.addArrangedSubview(statusPillView)
+
         let minH = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 58)
         minH.priority = .defaultHigh
 
@@ -2658,21 +2912,39 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
             iconBadge.widthAnchor.constraint(equalToConstant: 36),
             iconBadge.heightAnchor.constraint(equalToConstant: 36),
 
-            textStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
-            textStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 9),
-            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -9),
+            statusLabel.topAnchor.constraint(equalTo: statusPillView.topAnchor, constant: 3),
+            statusLabel.bottomAnchor.constraint(equalTo: statusPillView.bottomAnchor, constant: -3),
+            statusLabel.leadingAnchor.constraint(equalTo: statusPillView.leadingAnchor, constant: 7),
+            statusLabel.trailingAnchor.constraint(equalTo: statusPillView.trailingAnchor, constant: -7),
+
+            rowStack.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            rowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            rowStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            rowStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 9),
+            rowStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -9),
         ])
     }
 
-    func configure(brand: MarcoResourceBrandIcon, title: String, subtitle: String, accessibilityId: String? = nil) {
+    func configure(
+        brand: MarcoResourceBrandIcon,
+        title: String,
+        subtitle: String,
+        statusBadgeText: String? = nil,
+        accessibilityId: String? = nil
+    ) {
         accessibilityIdentifier = accessibilityId
         titleLabel.text = title
         titleLabel.font = MarcoTypography.body
         titleLabel.textColor = MarcoColors.primaryText
         subtitleLabel.text = subtitle
         subtitleLabel.isHidden = subtitle.isEmpty
+        if let badge = statusBadgeText, !badge.isEmpty {
+            statusLabel.text = badge
+            statusPillView.isHidden = false
+        } else {
+            statusLabel.text = nil
+            statusPillView.isHidden = true
+        }
         iconBadge.configure(brand: brand, iconSize: 24, cornerRadius: 9)
         accessoryType = .disclosureIndicator
     }
@@ -2684,6 +2956,8 @@ private final class MineMediaLibraryRowCell: UITableViewCell {
         titleLabel.textColor = MarcoColors.accentTint
         subtitleLabel.text = "Emby · Jellyfin · Plex · WebDAV · SMB · AList · 网盘"
         subtitleLabel.isHidden = false
+        statusLabel.text = nil
+        statusPillView.isHidden = true
         let plusImg = MarcoSymbols.image("plus.circle.fill", pointSize: 18, weight: .semibold, hierarchicalColor: .white)
         iconBadge.configure(
             colorStart: MarcoColors.accentTint,
@@ -2723,6 +2997,8 @@ public final class LibraryViewController: UIViewController,
     private var downloadsCount: Int = 0
     private var mountedMediaEntries: [MountedMediaLibraryEntry] = []
     private var pendingShortcutSegment: Int?
+    private var needsDataRefresh = false
+    private var hasLoadedInitialData = false
 
     // MARK: - Testing Hooks
 
@@ -2825,12 +3101,18 @@ public final class LibraryViewController: UIViewController,
         }
         applyAdaptiveHeaderLayout(for: traitCollection)
         observeUpdates()
+        hasLoadedInitialData = true
+        needsDataRefresh = false
         reloadAllData()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        reloadAllData()
+        if needsDataRefresh || !hasLoadedInitialData {
+            hasLoadedInitialData = true
+            needsDataRefresh = false
+            reloadAllData()
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -2930,6 +3212,11 @@ public final class LibraryViewController: UIViewController,
     }
 
     @objc private func handleStateChanged() {
+        if viewIfLoaded?.window == nil {
+            needsDataRefresh = true
+            return
+        }
+        needsDataRefresh = false
         reloadAllData()
     }
 
@@ -2965,8 +3252,21 @@ public final class LibraryViewController: UIViewController,
         Task { [weak self] in
             guard let self = self else { return }
             let tasks = await self.store.downloadManager.allTasks(includePrivate: self.store.isPrivacySpaceUnlocked)
-            self.downloadsCount = tasks.count
-            self.tableView.reloadData()
+            let newDownloadsCount = tasks.count
+            guard newDownloadsCount != self.downloadsCount else { return }
+            self.downloadsCount = newDownloadsCount
+            if self.viewIfLoaded?.window == nil {
+                self.needsDataRefresh = true
+                return
+            }
+            let downloadsRow = self.showsRecentWatchRow ? 3 : 2
+            if self.tableView.numberOfSections > 1,
+               downloadsRow < self.tableView.numberOfRows(inSection: 1)
+            {
+                self.tableView.reloadRows(at: [IndexPath(row: downloadsRow, section: 1)], with: .none)
+            } else {
+                self.tableView.reloadData()
+            }
         }
     }
 
@@ -2986,9 +3286,9 @@ public final class LibraryViewController: UIViewController,
             sheet.addAction(UIAlertAction(title: "恢复默认头像", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.removeCustomAvatar()
+                MineAvatarArtworkRenderer.invalidateCustomAvatarCache()
                 MarcoHaptics.selection()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -3032,9 +3332,9 @@ public final class LibraryViewController: UIViewController,
 
     private func applyPickedAvatarJpegData(_ jpegData: Data) {
         _ = store.storage.saveCustomAvatarImageData(jpegData)
+        MineAvatarArtworkRenderer.invalidateCustomAvatarCache()
         MarcoHaptics.success()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-        tableView.reloadSections(IndexSet(integer: 0), with: .none)
     }
 
     private func presentPresetAvatarPicker() {
@@ -3046,10 +3346,10 @@ public final class LibraryViewController: UIViewController,
         ) { [weak self] chosenId in
             guard let self = self else { return }
             self.store.storage.removeCustomAvatar()
+            MineAvatarArtworkRenderer.invalidateCustomAvatarCache()
             self.store.storage.updateUserProfile { $0.presetAvatarId = chosenId }
             MarcoHaptics.success()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
         }
         let options = MarcoModalOptions(
             detents: [.medium],
@@ -3088,7 +3388,6 @@ public final class LibraryViewController: UIViewController,
             }
             MarcoHaptics.success()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
         })
         present(alert, animated: true)
     }
@@ -3192,20 +3491,22 @@ public final class LibraryViewController: UIViewController,
             return
         }
         store.reloadConfig()
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         MarcoHaptics.warning()
-        reloadAllData()
     }
 
     private func editMountedEntry(_ entry: MountedMediaLibraryEntry) {
         switch entry {
         case .emby(let acc):
             AddResourceLibraryViewController.presentEditSheet(from: self, store: store, emby: acc) { [weak self] in
-                self?.reloadAllData()
+                guard let self = self, self.needsDataRefresh else { return }
+                self.needsDataRefresh = false
+                self.reloadAllData()
             }
         case .mediaAccount(let acc):
             AddResourceLibraryViewController.presentEditSheet(from: self, store: store, mediaAccount: acc) { [weak self] in
-                self?.reloadAllData()
+                guard let self = self, self.needsDataRefresh else { return }
+                self.needsDataRefresh = false
+                self.reloadAllData()
             }
         case .netdisk(let provider):
             ConfigCenterViewController.presentSheet(from: self, store: store, initialDriveFilter: provider)
@@ -3413,6 +3714,7 @@ public final class LibraryViewController: UIViewController,
                     brand: .emby,
                     title: acc.label.isEmpty ? "Emby" : acc.label,
                     subtitle: host.isEmpty ? "Emby 媒体服务器" : "Emby · \(host)",
+                    statusBadgeText: "已连接",
                     accessibilityId: "marco.mine.media.emby.\(acc.key)"
                 )
             case .mediaAccount(let acc):
@@ -3430,13 +3732,15 @@ public final class LibraryViewController: UIViewController,
                     brand: MarcoResourceBrandIcon.from(mediaKind: acc.kind),
                     title: acc.label.isEmpty ? acc.kind.displayName : acc.label,
                     subtitle: addr.isEmpty ? acc.kind.displayName : "\(acc.kind.displayName) · \(addr)",
+                    statusBadgeText: "已连接",
                     accessibilityId: "marco.mine.media.\(acc.kind.rawValue).\(acc.key)"
                 )
             case .netdisk(let provider):
                 cell.configure(
                     brand: MarcoResourceBrandIcon.from(provider: provider),
                     title: provider.displayName,
-                    subtitle: "\(provider.displayName) · 已授权",
+                    subtitle: "\(provider.displayName) · 个人云盘",
+                    statusBadgeText: "已授权",
                     accessibilityId: "marco.mine.media.netdisk.\(provider.rawValue)"
                 )
             }

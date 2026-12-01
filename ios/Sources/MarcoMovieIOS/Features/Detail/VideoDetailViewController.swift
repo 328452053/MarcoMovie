@@ -5,6 +5,20 @@
 import MarcoIOSCore
 import UIKit
 
+private final class DetailCapsulePillButton: UIButton {
+    override var isHighlighted: Bool {
+        didSet {
+            alpha = isHighlighted ? 0.65 : 1.0
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = bounds.height * 0.5
+    }
+}
+
 // MARK: - Shared Detail Franchise Season Item
 
 internal struct DetailSiblingSeasonItem: Hashable, Sendable {
@@ -67,6 +81,12 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
         ])
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        pillView.layer.cornerCurve = .continuous
+        pillView.layer.cornerRadius = pillView.bounds.height * 0.5
+    }
+
     func configure(text: String, isFocused: Bool, isWatched: Bool) {
         label.text = text
         watchedDot.isHidden = !isWatched
@@ -89,6 +109,9 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
 
     private let card = UIView()
     private let stillView = UIImageView()
+    private let stillBottomScrimLayer = CAGradientLayer()
+    private let focusedPlayBadge = UIView()
+    private let focusedPlayIconView = UIImageView()
     private let techBadgeLabel = UILabel()
     private let progressTrack = UIView()
     private let progressFill = UIView()
@@ -127,6 +150,34 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         stillView.clipsToBounds = true
         stillView.backgroundColor = MarcoColors.posterPlaceholderBase
         card.addSubview(stillView)
+
+        stillBottomScrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        stillBottomScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        stillBottomScrimLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
+            UIColor.black.withAlphaComponent(0.58).cgColor,
+        ]
+        stillBottomScrimLayer.locations = [0.0, 0.52, 1.0]
+        stillView.layer.addSublayer(stillBottomScrimLayer)
+
+        focusedPlayBadge.translatesAutoresizingMaskIntoConstraints = false
+        focusedPlayBadge.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+        focusedPlayBadge.layer.cornerCurve = .continuous
+        focusedPlayBadge.layer.cornerRadius = 16
+        focusedPlayBadge.layer.borderWidth = 0.75
+        focusedPlayBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        focusedPlayBadge.isUserInteractionEnabled = false
+        focusedPlayBadge.isHidden = true
+        stillView.addSubview(focusedPlayBadge)
+
+        focusedPlayIconView.translatesAutoresizingMaskIntoConstraints = false
+        focusedPlayIconView.image = MarcoSymbols.image("play.fill", pointSize: 12, weight: .bold)?
+            .withRenderingMode(.alwaysTemplate)
+        focusedPlayIconView.tintColor = .white
+        focusedPlayIconView.contentMode = .scaleAspectFit
+        focusedPlayIconView.isUserInteractionEnabled = false
+        focusedPlayBadge.addSubview(focusedPlayIconView)
 
         techBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         techBadgeLabel.font = MarcoTypography.badge
@@ -182,6 +233,16 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
             stillView.heightAnchor.constraint(equalToConstant: 124),
 
+            focusedPlayBadge.centerXAnchor.constraint(equalTo: stillView.centerXAnchor),
+            focusedPlayBadge.centerYAnchor.constraint(equalTo: stillView.centerYAnchor),
+            focusedPlayBadge.widthAnchor.constraint(equalToConstant: 32),
+            focusedPlayBadge.heightAnchor.constraint(equalToConstant: 32),
+
+            focusedPlayIconView.centerXAnchor.constraint(equalTo: focusedPlayBadge.centerXAnchor, constant: 1),
+            focusedPlayIconView.centerYAnchor.constraint(equalTo: focusedPlayBadge.centerYAnchor),
+            focusedPlayIconView.widthAnchor.constraint(equalToConstant: 13),
+            focusedPlayIconView.heightAnchor.constraint(equalToConstant: 13),
+
             techBadgeLabel.topAnchor.constraint(equalTo: stillView.topAnchor, constant: 8),
             techBadgeLabel.trailingAnchor.constraint(equalTo: stillView.trailingAnchor, constant: -8),
             techBadgeLabel.heightAnchor.constraint(equalToConstant: 20),
@@ -211,6 +272,21 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         ])
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let stillBounds = stillView.bounds
+        let scrimH = stillBounds.height * 0.58
+        stillBottomScrimLayer.frame = CGRect(
+            x: 0,
+            y: stillBounds.height - scrimH,
+            width: stillBounds.width,
+            height: scrimH
+        )
+        CATransaction.commit()
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         imageToken?.cancel()
@@ -218,6 +294,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         configuredEpisodeKey = ""
         stillView.image = nil
         progressTrack.isHidden = true
+        focusedPlayBadge.isHidden = true
     }
 
     func configure(
@@ -245,6 +322,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             titleLabel.text = episode.name
         }
         titleLabel.textColor = isFocused ? MarcoColors.accentTint : MarcoColors.primaryText
+        focusedPlayBadge.isHidden = !isFocused
 
         card.applyHairlineBorder(
             color: isFocused ? MarcoColors.accentTint.withAlphaComponent(0.78) : MarcoColors.hairlineBorder,
@@ -824,6 +902,7 @@ public final class VideoDetailViewController: UIViewController,
     private let mediaBadgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
     private let heroMetaLabel = UILabel()
     private let synopsisLabel = UILabel()
+    private let synopsisToggleHintLabel = UILabel()
     private let primaryPlayButton = MarcoPrimaryButton(
         title: "播放",
         symbolName: "play.fill",
@@ -858,8 +937,8 @@ public final class VideoDetailViewController: UIViewController,
     private let seasonStack = UIStackView()
     private let episodesHeaderLabel = UILabel()
     private let episodesCountLabel = UILabel()
-    private let sortOrderButton = UIButton(type: .system)
-    private let scrapeTriggerButton = UIButton(type: .system)
+    private let sortOrderButton = DetailCapsulePillButton()
+    private let scrapeTriggerButton = DetailCapsulePillButton()
     private let paginationScroll = UIScrollView()
     private let paginationStack = UIStackView()
     private let expandingEpisodesPlaceholderCard = UIView()
@@ -1366,6 +1445,11 @@ public final class VideoDetailViewController: UIViewController,
             to: secondaryInk,
             progress: t
         )
+        synopsisToggleHintLabel.textColor = AmbientGlowView.interpolateColor(
+            from: UIColor.white.withAlphaComponent(0.76),
+            to: MarcoColors.accentTint.resolvedColor(with: traitCollection),
+            progress: t
+        )
         matchedFileNameLabel.textColor = AmbientGlowView.interpolateColor(
             from: UIColor.white.withAlphaComponent(0.72),
             to: secondaryInk,
@@ -1487,9 +1571,9 @@ public final class VideoDetailViewController: UIViewController,
         heroReadabilityScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         heroReadabilityScrimLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.18).cgColor,
-            UIColor.black.withAlphaComponent(0.34).cgColor,
-            UIColor.black.withAlphaComponent(0.12).cgColor,
+            UIColor.black.withAlphaComponent(0.22).cgColor,
+            UIColor.black.withAlphaComponent(0.42).cgColor,
+            UIColor.black.withAlphaComponent(0.16).cgColor,
             UIColor.clear.cgColor,
         ]
         heroReadabilityScrimLayer.locations = [0.0, 0.30, 0.58, 0.82, 1.0]
@@ -1530,6 +1614,16 @@ public final class VideoDetailViewController: UIViewController,
         let synopsisTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
         synopsisLabel.addGestureRecognizer(synopsisTap)
 
+        synopsisToggleHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        synopsisToggleHintLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        synopsisToggleHintLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        synopsisToggleHintLabel.textAlignment = .center
+        synopsisToggleHintLabel.text = "展开 ▾"
+        synopsisToggleHintLabel.isUserInteractionEnabled = true
+        synopsisToggleHintLabel.isHidden = true
+        let hintTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
+        synopsisToggleHintLabel.addGestureRecognizer(hintTap)
+
         // 5. Centered compact primary CTA button (height 44pt, compact pill width, ONLY "播放" or "继续播放")
         primaryPlayButton.accessibilityIdentifier = "marco.detail.stage1.play_button"
         primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
@@ -1547,13 +1641,15 @@ public final class VideoDetailViewController: UIViewController,
         heroContentStack.addArrangedSubview(mediaBadgeRow)
         heroContentStack.addArrangedSubview(heroMetaLabel)
         heroContentStack.addArrangedSubview(synopsisLabel)
+        heroContentStack.addArrangedSubview(synopsisToggleHintLabel)
         heroContentStack.addArrangedSubview(primaryPlayButton)
         heroContentStack.addArrangedSubview(matchedFileNameLabel)
 
         heroContentStack.setCustomSpacing(10, after: depthTitleView)
         heroContentStack.setCustomSpacing(7, after: mediaBadgeRow)
         heroContentStack.setCustomSpacing(8, after: heroMetaLabel)
-        heroContentStack.setCustomSpacing(14, after: synopsisLabel)
+        heroContentStack.setCustomSpacing(3, after: synopsisLabel)
+        heroContentStack.setCustomSpacing(10, after: synopsisToggleHintLabel)
         heroContentStack.setCustomSpacing(7, after: primaryPlayButton)
 
         let maxContentWidth = heroContentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 560)
@@ -1578,6 +1674,7 @@ public final class VideoDetailViewController: UIViewController,
             mediaBadgeRow.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
             heroMetaLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
             synopsisLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
+            synopsisToggleHintLabel.heightAnchor.constraint(equalToConstant: 15),
 
             primaryPlayButton.heightAnchor.constraint(equalToConstant: 44),
             primaryPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 148),
@@ -1792,17 +1889,23 @@ public final class VideoDetailViewController: UIViewController,
         sortOrderButton.titleLabel?.font = MarcoTypography.caption
         sortOrderButton.setTitleColor(MarcoColors.primaryText, for: .normal)
         sortOrderButton.backgroundColor = MarcoColors.subtleFill
-        sortOrderButton.applyContinuousCorners(11)
-        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        sortOrderButton.clipsToBounds = true
+        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
         sortOrderButton.addTarget(self, action: #selector(handleToggleEpisodeSort), for: .touchUpInside)
 
         scrapeTriggerButton.setTitle("手动刮削", for: .normal)
-        scrapeTriggerButton.setImage(MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold), for: .normal)
+        scrapeTriggerButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        scrapeTriggerButton.setImage(
+            MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
         scrapeTriggerButton.titleLabel?.font = MarcoTypography.caption
         scrapeTriggerButton.tintColor = MarcoColors.accentTint
         scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        scrapeTriggerButton.applyContinuousCorners(11)
-        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        scrapeTriggerButton.clipsToBounds = true
+        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        scrapeTriggerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        scrapeTriggerButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
 
         let titleGroup = UIStackView(arrangedSubviews: [episodesHeaderLabel, episodesCountLabel])
@@ -2476,7 +2579,7 @@ public final class VideoDetailViewController: UIViewController,
             line: line,
             episode: ep,
             cmsClient: store.cmsClient,
-            parses: store.storage.mergedConfig().parses,
+            parses: store.config.parses,
             storage: store.storage,
             headerProxy: store.headerProxy,
             rangeProxy: store.rangeProxy
@@ -2869,6 +2972,13 @@ public final class VideoDetailViewController: UIViewController,
         let rawSynopsis = displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines)
         synopsisLabel.text = rawSynopsis.isEmpty ? "暂无剧情简介" : rawSynopsis
         synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        let canToggleSynopsis = rawSynopsis.count > 36
+        synopsisToggleHintLabel.isHidden = !canToggleSynopsis
+        synopsisToggleHintLabel.text = isSynopsisExpanded ? "收起 ▴" : "展开 ▾"
+        synopsisLabel.accessibilityHint = canToggleSynopsis
+            ? (isSynopsisExpanded ? "轻点收起剧情简介" : "轻点展开完整剧情简介")
+            : nil
+        heroContentStack.setCustomSpacing(canToggleSynopsis ? 3 : 14, after: synopsisLabel)
 
         // STRICT COPY RULE: ONLY "继续播放" when watch history exists, else ONLY "播放"!
         let nextTitle = matchingWatchHistory() != nil ? "继续播放" : "播放"
@@ -3035,12 +3145,12 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func makeSeasonChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = DetailCapsulePillButton()
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
         btn.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
         btn.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
-        btn.applyContinuousCorners(15)
+        btn.clipsToBounds = true
         if !isSelected { btn.applyHairlineBorder() }
         btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
@@ -3077,13 +3187,13 @@ public final class VideoDetailViewController: UIViewController,
                 let startNum = p * pageSize + 1
                 let endNum = min((p + 1) * pageSize, totalCount)
                 let isSelected = p == selectedPage
-                let chip = UIButton(type: .system)
+                let chip = DetailCapsulePillButton()
                 chip.setTitle("\(startNum)·\(endNum)", for: .normal)
                 chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .bold : .medium)
                 chip.setTitleColor(isSelected ? .white : MarcoColors.secondaryText, for: .normal)
                 chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
-                chip.applyContinuousCorners(13)
-                chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+                chip.clipsToBounds = true
+                chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 11, bottom: 4, right: 11)
                 chip.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
                     MarcoHaptics.selection()
@@ -3122,6 +3232,8 @@ public final class VideoDetailViewController: UIViewController,
         MarcoHaptics.light()
         isSynopsisExpanded.toggle()
         synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        synopsisToggleHintLabel.text = isSynopsisExpanded ? "收起 ▴" : "展开 ▾"
+        synopsisLabel.accessibilityHint = isSynopsisExpanded ? "轻点收起剧情简介" : "轻点展开完整剧情简介"
         if UIAccessibility.isReduceMotionEnabled {
             view.layoutIfNeeded()
         } else {

@@ -104,6 +104,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var isMiniPlaying: Bool = false
     private var isMiniMuted: Bool = false
     private var miniControlsVisible: Bool = true
+    private var isEscalatingSilently: Bool = false
     private var miniStatusText: String = "正在预解析片源…"
 
     private var detailTask: Task<Void, Never>?
@@ -836,7 +837,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         compactHeaderSection.addSubview(headerRow)
 
         NSLayoutConstraint.activate([
-            headerRow.topAnchor.constraint(equalTo: compactHeaderSection.topAnchor),
+            headerRow.topAnchor.constraint(equalTo: compactHeaderSection.topAnchor, constant: 12),
             headerRow.bottomAnchor.constraint(equalTo: compactHeaderSection.bottomAnchor),
             headerRow.leadingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
             headerRow.trailingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
@@ -1076,7 +1077,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         if sharedPlaybackSession.isStreamLoaded && !store.isSimulatorDemoMode {
             miniStagePosterView.alpha = 0.0
-            miniLoadingSpinner.stopAnimating()
+            if sharedPlaybackSession.isBuffering && !isMiniPlaying {
+                miniLoadingSpinner.startAnimating()
+            } else {
+                sharedPlaybackSession.isBuffering = false
+                miniLoadingSpinner.stopAnimating()
+            }
             updateMiniStatusForActiveTier()
         }
         refreshMiniPlayerOverlayUI()
@@ -1147,7 +1153,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             line: line,
             episode: ep,
             cmsClient: store.cmsClient,
-            parses: store.storage.mergedConfig().parses,
+            parses: store.config.parses,
             storage: store.storage,
             headerProxy: store.headerProxy,
             rangeProxy: store.rangeProxy
@@ -1161,6 +1167,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             miniStagePosterView.alpha = 1.0
             isMiniPlaying = true
             sharedPlaybackSession.isPlaying = true
+            sharedPlaybackSession.isBuffering = false
             sharedPlaybackSession.isStreamLoaded = true
             if let forced = forceEpisodeIndex {
                 sharedPlaybackSession.currentEpisodeIndex = forced
@@ -1225,6 +1232,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         startPositionMs: Int64
     ) {
         miniResolveTask?.cancel()
+        isEscalatingSilently = false
+        sharedPlaybackSession.isBuffering = true
         miniLoadingSpinner.startAnimating()
         miniStatusText = "正在预解析片源…"
         refreshMiniPlayerOverlayUI()
@@ -1236,6 +1245,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let storage = store.storage
         let headerProxy = sharedPlaybackSession.headerProxy
         let rangeProxy = sharedPlaybackSession.rangeProxy
+        let prewarmHeaderProxy = store.headerProxy
+        let prewarmRangeProxy = store.rangeProxy
+        let previousHeaderSid = sharedPlaybackSession.activeHeaderProxySessionId
+        let previousRangeRid = sharedPlaybackSession.activeRangeProxyResourceId
+        let previousOfflineLease = sharedPlaybackSession.activeOfflineHlsLease
         let streamKey = MarcoSharedPlaybackSession.makeStreamKey(
             siteKey: targetSite.key,
             lineIndex: lineIndex,
@@ -1245,17 +1259,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         miniResolveTask = Task { [weak self] in
             guard let self = self else { return }
+            var newlyOwnedHeaderSid: String?
+            var newlyOwnedRangeRid: String?
+            var newlyOwnedOfflineLease: OfflineHlsLease?
+            var didAdoptIntoSession = false
             do {
                 let resolved: ResolvedPlayback
                 if let prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
                     siteKey: targetSite.key,
                     lineId: line.id,
                     episodeUrl: episode.url,
-                    timeoutSeconds: 3.0
+                    timeoutSeconds: 3.0,
+                    headerProxy: prewarmHeaderProxy,
+                    rangeProxy: prewarmRangeProxy
                 ) {
                     resolved = prewarmed
                 } else {
-                    let parses = storage.mergedConfig().parses
+                    let parses = self.store.config.parses
                     resolved = try await cmsClient.resolvePlayableStream(
                         site: targetSite,
                         lineName: line.name,
@@ -1266,9 +1286,16 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         rangeProxy: rangeProxy
                     )
                 }
+                newlyOwnedHeaderSid = resolved.headerProxySessionId
+                newlyOwnedRangeRid = resolved.rangeProxyResourceId
                 try Task.checkCancellation()
 
                 var finalPlayableUrl = resolved.playableUrl
+                if finalPlayableUrl.isFileURL && OfflineHlsLease.isLocalM3u8(finalPlayableUrl.path) {
+                    let lease = try await OfflineHlsLease.open(path: finalPlayableUrl.path)
+                    newlyOwnedOfflineLease = lease
+                    finalPlayableUrl = lease.url
+                }
                 var headerProxySid = resolved.headerProxySessionId
                 let originalUrlStr = resolved.originalUrl.isEmpty ? resolved.playableUrl.absoluteString : resolved.originalUrl
                 let resolvedHeaders = resolved.headers
@@ -1322,46 +1349,77 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 // Tier 2 (Proxy Wash): automatically wrap through LocalHeaderProxyServer if not already proxied.
                 if decision.effectiveExecutionTier == .avPlayerProxyWash,
                    headerProxySid == nil,
+                   newlyOwnedOfflineLease == nil,
+                   resolved.rangeProxyResourceId == nil,
                    let scheme = finalPlayableUrl.scheme?.lowercased(),
                    (scheme == "http" || scheme == "https"),
                    let host = finalPlayableUrl.host?.lowercased(),
                    host != "127.0.0.1" && host != "localhost" && host != "::1"
                 {
+                    let adHosts = self.store.config.ads
                     if let wrapped = try? await headerProxy.registerStreamWithId(
                         url: finalPlayableUrl,
                         headers: resolvedHeaders,
                         isLive: liveMode,
                         stripHlsAds: prefs.hlsAdStripEnabled,
-                        adHosts: storage.mergedConfig().ads
+                        adHosts: adHosts
                     ) {
                         headerProxySid = wrapped.sessionId
+                        newlyOwnedHeaderSid = wrapped.sessionId
                         finalPlayableUrl = wrapped.proxyUrl
                     }
                 } else if (decision.effectiveExecutionTier == .mpvMetalHardware || decision.effectiveExecutionTier == .mpvMultiCoreSoftware),
                           resolved.rangeProxyResourceId == nil,
+                          newlyOwnedOfflineLease == nil,
                           !originalUrlStr.isEmpty,
                           let directOrigUrl = URL(string: originalUrlStr)
                 {
                     // Direct libmpv start: avoid unnecessary LocalHeaderProxy wrapper when no range proxy is needed.
                     if let sid = headerProxySid {
-                        headerProxy.revokeSession(sid)
+                        if sid != previousHeaderSid {
+                            headerProxy.revokeSession(sid)
+                        }
                         headerProxySid = nil
+                        newlyOwnedHeaderSid = nil
                     }
                     finalPlayableUrl = directOrigUrl
                 }
                 try Task.checkCancellation()
 
-                await MainActor.run { [weak self] in
-                    guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
+                let adoptedPlayableUrl = finalPlayableUrl
+                let adoptedHeaderProxySid = headerProxySid
+                let adoptedOfflineLease = newlyOwnedOfflineLease
+
+                let adopted: Bool = await MainActor.run { [weak self] in
+                    guard let self = self, !self.isSessionHandedOffToFullscreen else { return false }
                     let session = self.sharedPlaybackSession
-                    session.revokeActiveProxyLeases()
-                    session.activeHeaderProxySessionId = headerProxySid
+                    let activePrevHeaderSid = session.activeHeaderProxySessionId ?? previousHeaderSid
+                    let activePrevRangeRid = session.activeRangeProxyResourceId ?? previousRangeRid
+                    let activePrevOfflineLease = session.activeOfflineHlsLease ?? previousOfflineLease
+
+                    session.activeHeaderProxySessionId = adoptedHeaderProxySid
                     session.activeRangeProxyResourceId = resolved.rangeProxyResourceId
+                    session.activeOfflineHlsLease = adoptedOfflineLease
+
+                    // Revoke ONLY previous leases whose IDs differ from newly adopted leases.
+                    if let oldLease = activePrevOfflineLease, oldLease !== adoptedOfflineLease {
+                        oldLease.close()
+                    }
+                    if let oldSid = activePrevHeaderSid, !oldSid.isEmpty, oldSid != adoptedHeaderProxySid {
+                        session.headerProxy.revokeSession(oldSid)
+                    }
+                    if let oldRid = activePrevRangeRid, !oldRid.isEmpty, oldRid != resolved.rangeProxyResourceId {
+                        let rp = session.rangeProxy
+                        Task {
+                            await rp.revokeResource(oldRid)
+                        }
+                    }
+
                     session.currentLineIndex = lineIndex
                     session.currentEpisodeIndex = episodeIndex
                     session.currentPositionMs = startPositionMs
                     session.currentResolvedPlayback = resolved
-                    session.currentResolvedURL = finalPlayableUrl
+                    session.currentResolvedURL = adoptedPlayableUrl
                     session.currentOriginalStreamURL = originalUrlStr
                     session.currentResolvedHeaders = resolvedHeaders
                     session.currentResolutionBadge = resolved.resolutionBadge
@@ -1384,19 +1442,61 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     self.startMiniEnginePlayback(
                         tier: decision.effectiveExecutionTier,
                         plan: decision.adaptivePlan,
-                        url: finalPlayableUrl,
+                        url: adoptedPlayableUrl,
                         headers: resolvedHeaders,
                         startPositionMs: startPositionMs,
                         isLive: liveMode,
                         title: targetVideo.title,
                         subtitle: episode.name
                     )
+                    return true
+                }
+                didAdoptIntoSession = adopted
+                if !adopted {
+                    if let lease = adoptedOfflineLease, lease !== previousOfflineLease {
+                        lease.close()
+                    }
+                    if let sid = adoptedHeaderProxySid, !sid.isEmpty, sid != previousHeaderSid {
+                        headerProxy.revokeSession(sid)
+                    }
+                    if let rid = newlyOwnedRangeRid, !rid.isEmpty, rid != previousRangeRid {
+                        Task {
+                            await rangeProxy.revokeResource(rid)
+                        }
+                    }
                 }
             } catch is CancellationError {
+                if !didAdoptIntoSession {
+                    if let lease = newlyOwnedOfflineLease, lease !== previousOfflineLease {
+                        lease.close()
+                    }
+                    if let sid = newlyOwnedHeaderSid, !sid.isEmpty, sid != previousHeaderSid {
+                        headerProxy.revokeSession(sid)
+                    }
+                    if let rid = newlyOwnedRangeRid, !rid.isEmpty, rid != previousRangeRid {
+                        Task {
+                            await rangeProxy.revokeResource(rid)
+                        }
+                    }
+                }
                 return
             } catch {
+                if !didAdoptIntoSession {
+                    if let lease = newlyOwnedOfflineLease, lease !== previousOfflineLease {
+                        lease.close()
+                    }
+                    if let sid = newlyOwnedHeaderSid, !sid.isEmpty, sid != previousHeaderSid {
+                        headerProxy.revokeSession(sid)
+                    }
+                    if let rid = newlyOwnedRangeRid, !rid.isEmpty, rid != previousRangeRid {
+                        Task {
+                            await rangeProxy.revokeResource(rid)
+                        }
+                    }
+                }
                 await MainActor.run { [weak self] in
                     guard let self = self else { return }
+                    self.sharedPlaybackSession.isBuffering = false
                     self.miniLoadingSpinner.stopAnimating()
                     self.miniStatusText = "解析失败 · 可尝试切换线路"
                     self.refreshMiniPlayerOverlayUI()
@@ -1418,6 +1518,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let session = sharedPlaybackSession
         session.activeDecoderTier = tier
         session.activeAdaptivePlan = plan
+        session.isBuffering = true
         session.configureActiveEngineVisibility(tier.engineMode)
         session.attachStage(to: miniPlayerVideoHostView)
         session.avEngine.delegate = self
@@ -1470,11 +1571,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     /// Silent 4-tier escalation for Stage 2 mini-player failures (zero toast).
-    /// V6 CRITICAL FIX: Unwraps back to `URL(string: session.currentOriginalStreamURL)` when escalating
+    /// Unwraps back to `URL(string: session.currentOriginalStreamURL)` when escalating
     /// to Tier 3 (`.mpvMetalHardware`) or Tier 4 (`.mpvMultiCoreSoftware`) unless
-    /// `activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil`.
+    /// `activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil`, and wraps local `.m3u8`
+    /// via `OfflineHlsLease` when needed.
     private func escalateMiniPlayerSilently(positionMs: Int64) {
-        guard !isSessionHandedOffToFullscreen else { return }
+        guard !isSessionHandedOffToFullscreen, !isEscalatingSilently else { return }
         let session = sharedPlaybackSession
         let rawUrlStr = session.currentOriginalStreamURL.isEmpty
             ? (session.currentResolvedURL?.absoluteString ?? "")
@@ -1483,16 +1585,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
               !rawUrlStr.isEmpty,
               let baseUrl = URL(string: rawUrlStr) ?? session.currentResolvedURL
         else {
+            session.isBuffering = false
             miniLoadingSpinner.stopAnimating()
             return
         }
 
         let scheme = baseUrl.scheme?.lowercased() ?? ""
-        let allowWash = (scheme == "http" || scheme == "https") && !baseUrl.isFileURL
+        let host = baseUrl.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let isLoopback = (host == "127.0.0.1" || host == "localhost" || host == "::1")
+        let allowWash = (scheme == "http" || scheme == "https") && !baseUrl.isFileURL && !isLoopback
         guard let step = escalator.escalateAfterFailure(
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable,
             allowProxyWash: allowWash
         ) else {
+            session.isBuffering = false
             miniLoadingSpinner.stopAnimating()
             return
         }
@@ -1530,41 +1636,81 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let displayTitle = effectiveDisplayTitle
         let epTitle = focusedEpisode()?.name ?? ""
 
-        if targetTier == .avPlayerProxyWash && session.activeHeaderProxySessionId == nil && allowWash {
+        if targetTier == .avPlayerProxyWash && allowWash && session.activeRangeProxyResourceId == nil && session.activeOfflineHlsLease == nil {
+            isEscalatingSilently = true
+            let adHosts = store.config.ads
             Task { [weak self] in
                 guard let self = self else { return }
-                let proxyUrl: URL
-                if let wrapped = try? await session.headerProxy.registerStreamWithId(
+                if let oldSid = session.activeHeaderProxySessionId {
+                    session.headerProxy.revokeSession(oldSid)
+                    session.activeHeaderProxySessionId = nil
+                }
+                let registered = try? await session.headerProxy.registerStreamWithId(
                     url: baseUrl,
                     headers: headers,
                     isLive: liveMode,
                     stripHlsAds: prefs.hlsAdStripEnabled,
-                    adHosts: self.store.storage.mergedConfig().ads
-                ) {
-                    session.activeHeaderProxySessionId = wrapped.sessionId
-                    proxyUrl = wrapped.proxyUrl
-                } else {
-                    proxyUrl = session.currentResolvedURL ?? baseUrl
-                }
+                    adHosts: adHosts
+                )
                 await MainActor.run { [weak self] in
-                    guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
-                    session.currentResolvedURL = proxyUrl
-                    self.startMiniEnginePlayback(
-                        tier: targetTier,
-                        plan: decision.adaptivePlan,
-                        url: proxyUrl,
-                        headers: headers,
-                        startPositionMs: carryMs,
-                        isLive: liveMode,
-                        title: displayTitle,
-                        subtitle: epTitle
-                    )
+                    guard let self = self else { return }
+                    self.isEscalatingSilently = false
+                    guard !self.isSessionHandedOffToFullscreen else { return }
+                    if let wrapped = registered {
+                        session.activeHeaderProxySessionId = wrapped.sessionId
+                        session.currentResolvedURL = wrapped.proxyUrl
+                        self.startMiniEnginePlayback(
+                            tier: targetTier,
+                            plan: decision.adaptivePlan,
+                            url: wrapped.proxyUrl,
+                            headers: headers,
+                            startPositionMs: carryMs,
+                            isLive: liveMode,
+                            title: displayTitle,
+                            subtitle: epTitle
+                        )
+                    } else if MarcoMpvMetalView.isRuntimeAvailable {
+                        let fallbackDecision = StreamQualityAutoRouter.route(
+                            stream: streamProfile,
+                            headers: headers,
+                            probe: nil,
+                            hardware: hardware,
+                            preferredTierOverride: .mpvMetalHardware,
+                            preferredMode: .mpv,
+                            preferredToneMapping: prefs.hdrToneMapping,
+                            vocalLoudness: prefs.vocalLoudness,
+                            mpvAvailable: true
+                        )
+                        session.currentResolvedURL = baseUrl
+                        self.startMiniEnginePlayback(
+                            tier: .mpvMetalHardware,
+                            plan: fallbackDecision.adaptivePlan,
+                            url: baseUrl,
+                            headers: headers,
+                            startPositionMs: carryMs,
+                            isLive: liveMode,
+                            title: displayTitle,
+                            subtitle: epTitle
+                        )
+                    } else {
+                        session.currentResolvedURL = baseUrl
+                        self.startMiniEnginePlayback(
+                            tier: .avPlayerHardware,
+                            plan: decision.adaptivePlan,
+                            url: baseUrl,
+                            headers: headers,
+                            startPositionMs: carryMs,
+                            isLive: liveMode,
+                            title: displayTitle,
+                            subtitle: epTitle
+                        )
+                    }
                 }
             }
             return
         }
 
-        // V6 Proxy Unwrap Fix for Tiers 3 & 4 (libmpv Metal Hardware / Multi-Core Software):
+        // Proxy Unwrap for Tiers 3 & 4 (libmpv Metal Hardware / Multi-Core Software):
         // Strip LocalHeaderProxyServer wrapper unless netdisk range proxy or offline HLS lease is active.
         let playUrl: URL
         if targetTier == .mpvMetalHardware || targetTier == .mpvMultiCoreSoftware {
@@ -1584,6 +1730,42 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         } else {
             playUrl = session.currentResolvedURL ?? baseUrl
+        }
+
+        // Wrap local offline .m3u8 via OfflineHlsLease when needed.
+        if playUrl.isFileURL && OfflineHlsLease.isLocalM3u8(playUrl.path) && session.activeOfflineHlsLease == nil {
+            isEscalatingSilently = true
+            Task { [weak self] in
+                guard let self = self else { return }
+                let openedLease = try? await OfflineHlsLease.open(path: playUrl.path)
+                await MainActor.run { [weak self] in
+                    guard let self = self else { return }
+                    self.isEscalatingSilently = false
+                    guard !self.isSessionHandedOffToFullscreen else {
+                        openedLease?.close()
+                        return
+                    }
+                    let finalUrl: URL
+                    if let lease = openedLease {
+                        session.activeOfflineHlsLease = lease
+                        finalUrl = lease.url
+                    } else {
+                        finalUrl = playUrl
+                    }
+                    session.currentResolvedURL = finalUrl
+                    self.startMiniEnginePlayback(
+                        tier: targetTier,
+                        plan: decision.adaptivePlan,
+                        url: finalUrl,
+                        headers: headers,
+                        startPositionMs: carryMs,
+                        isLive: liveMode,
+                        title: displayTitle,
+                        subtitle: epTitle
+                    )
+                }
+            }
+            return
         }
 
         startMiniEnginePlayback(
@@ -1645,6 +1827,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private func reclaimSharedSessionFromFullscreen(_ returnedSession: MarcoSharedPlaybackSession) {
         sharedPlaybackSession = returnedSession
         isSessionHandedOffToFullscreen = false
+        isEscalatingSilently = false
 
         if video.lines.indices.contains(returnedSession.currentLineIndex) {
             selectedLineIndex = returnedSession.currentLineIndex
@@ -2949,6 +3132,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func avPlayerEngine(_ engine: MarcoAvPlayerEngine, onBufferingChanged isBuffering: Bool) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
+        sharedPlaybackSession.isBuffering = isBuffering
         if isBuffering {
             miniLoadingSpinner.startAnimating()
         } else {
@@ -2965,6 +3149,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
         isMiniPlaying = state.isPlaying
         sharedPlaybackSession.isPlaying = state.isPlaying
+        sharedPlaybackSession.isBuffering = state.isBuffering
         if state.videoSize.width > 1 && state.videoSize.height > 1 {
             sharedPlaybackSession.naturalVideoSize = state.videoSize
         }
@@ -3013,6 +3198,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
         isMiniPlaying = false
         sharedPlaybackSession.isPlaying = false
+        sharedPlaybackSession.isBuffering = false
         updateMiniStatusForActiveTier()
         refreshMiniPlayerOverlayUI()
     }
@@ -3043,6 +3229,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onBufferingChanged isBuffering: Bool) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
+        sharedPlaybackSession.isBuffering = isBuffering
         if isBuffering {
             miniLoadingSpinner.startAnimating()
         } else {
@@ -3064,6 +3251,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
         isMiniPlaying = isPlaying
         sharedPlaybackSession.isPlaying = isPlaying
+        sharedPlaybackSession.isBuffering = isBuffering
         if isPlaying && miniStagePosterView.alpha > 0.01 {
             UIView.animate(withDuration: 0.22) {
                 self.miniStagePosterView.alpha = 0.0
@@ -3097,6 +3285,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
         isMiniPlaying = false
         sharedPlaybackSession.isPlaying = false
+        sharedPlaybackSession.isBuffering = false
         updateMiniStatusForActiveTier()
         refreshMiniPlayerOverlayUI()
     }

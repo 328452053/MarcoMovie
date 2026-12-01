@@ -85,7 +85,11 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
         if let text = titleText {
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             titleLabel.text = text
-            titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                for: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                maximumPointSize: 16
+            )
+            titleLabel.adjustsFontForContentSizeCategory = true
             titleLabel.numberOfLines = 1
             titleLabel.lineBreakMode = .byClipping
             titleLabel.setContentHuggingPriority(.required, for: .horizontal)

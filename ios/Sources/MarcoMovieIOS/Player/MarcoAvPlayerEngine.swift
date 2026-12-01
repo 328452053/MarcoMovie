@@ -312,12 +312,25 @@ public final class MarcoAvPlayerEngine: NSObject,
     private var isLiveStream = false
     private var pendingStartPositionMs: Int64 = 0
     private var fallbackEmittedForCurrentItem = false
+    private var steadyStateForwardBufferDuration: TimeInterval = 20.0
+    private var hasPromotedSteadyStateForwardBuffer = false
+    private var hasRenderedFirstFrame = false
+    private var startupBaselinePositionMs: Int64?
+    private var fatalErrorLogCount = 0
+    private var lastProcessedErrorLogEventCount = 0
+    private var firstFrameWatchdogWorkItem: DispatchWorkItem?
     private var requestedRate: Float = 1.0
     private var requestedVolume: Float = 1.0
     private var requestedMuted: Bool = false
     private var vocalLoudnessPreset: VocalLoudnessPreset = .off
     private var activeVocalTapProcessors: [MarcoVocalTapProcessor] = []
     private weak var activeAudioMixItem: AVPlayerItem?
+
+    private static let fatalErrorLogStatusCodes: Set<Int> = [
+        403, 404, 410, 500, 502, 503, 504,
+        -12660, -12938, -12642, -12889, -1200, -1005, -1001, -1003, -1004,
+    ]
+    private static let immediateErrorLogStatusCodes: Set<Int> = [403, 404, 502]
 
     private var nowPlayingTitle = ""
     private var nowPlayingSubtitle = ""
@@ -363,6 +376,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     deinit {
+        cancelFirstFrameWatchdog()
         cleanupPlaybackObservers()
         unregisterRemoteCommands()
         clearNowPlayingInfo()
@@ -557,10 +571,19 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.currentUrlString = url.absoluteString
             self.pendingStartPositionMs = max(0, startPositionMs)
             self.fallbackEmittedForCurrentItem = false
+            self.steadyStateForwardBufferDuration = isLive
+                ? min(max(2.0, preferredForwardBufferDuration), 4.0)
+                : min(max(16.0, preferredForwardBufferDuration), 24.0)
+            self.hasPromotedSteadyStateForwardBuffer = false
+            self.hasRenderedFirstFrame = false
+            self.startupBaselinePositionMs = isLive ? nil : max(0, startPositionMs)
+            self.fatalErrorLogCount = 0
+            self.lastProcessedErrorLogEventCount = 0
             self.lastProgressPositionMs = -1
             self.lastProgressBufferedMs = -1
             self.lastProgressPlaying = false
 
+            self.cancelFirstFrameWatchdog()
             self.cleanupItemObservers()
 
             var assetOptions: [String: Any] = [
@@ -582,10 +605,8 @@ public final class MarcoAvPlayerEngine: NSObject,
 
             let asset = AVURLAsset(url: url, options: assetOptions)
             let item = AVPlayerItem(asset: asset)
-            let effectiveForwardBuffer: TimeInterval = isLive
-                ? (preferredForwardBufferDuration < 12.0 ? max(1.5, preferredForwardBufferDuration) : 4.0)
-                : max(4.0, preferredForwardBufferDuration)
-            item.preferredForwardBufferDuration = effectiveForwardBuffer
+            // Fast-start initial buffer (2.0s); promoted to steadyStateForwardBufferDuration on first frame.
+            item.preferredForwardBufferDuration = 2.0
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isLive
 
             self.selectedLegibleStaticFormat = .unknown
@@ -631,6 +652,7 @@ public final class MarcoAvPlayerEngine: NSObject,
                 if self.requestedRate != 1.0 && !isLive {
                     player.rate = self.requestedRate
                 }
+                self.armFirstFrameWatchdog(for: sessionId)
             } else {
                 player.pause()
             }
@@ -676,6 +698,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     public func pause() {
         performOnMain { [weak self] in
             guard let self = self else { return }
+            self.cancelFirstFrameWatchdog()
             self.queuePlayer?.pause()
             self.pushNowPlayingInfo(force: true)
         }
@@ -1067,6 +1090,7 @@ public final class MarcoAvPlayerEngine: NSObject,
             self.legibleTrackConfirmedText = false
             self.legibleTrackConfirmedNonText = false
             self.legibleOutput?.suppressesPlayerRendering = false
+            self.cancelFirstFrameWatchdog()
             self.cleanupItemObservers()
             if let pip = self.pipController, wasActivePip {
                 pip.stopPictureInPicture()
@@ -1128,6 +1152,10 @@ public final class MarcoAvPlayerEngine: NSObject,
                 guard let self = self, let item = item, p.currentItem === item else { return }
                 let playing = p.timeControlStatus == .playing
                 let buffering = p.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                if playing && item.status == .readyToPlay {
+                    self.promoteSteadyStateForwardBufferIfNeeded(for: item)
+                }
+                self.evaluateFirstFrameProgress(for: item, player: p)
                 self.state.isPlaying = playing
                 self.state.isBuffering = buffering
                 self.state.rate = p.rate > 0 ? p.rate : self.requestedRate
@@ -1176,15 +1204,23 @@ public final class MarcoAvPlayerEngine: NSObject,
             || lastAudioSessionCategory != desiredCategory
             || lastAudioSessionMode != desiredMode
         {
+            let preferredOptions: AVAudioSession.CategoryOptions = [.allowAirPlay, .allowBluetoothA2DP]
             do {
-                try session.setCategory(desiredCategory, mode: desiredMode, options: [])
+                try session.setCategory(desiredCategory, mode: desiredMode, options: preferredOptions)
                 audioSessionConfigured = true
                 lastAudioSessionCategory = desiredCategory
                 lastAudioSessionMode = desiredMode
             } catch {
-                audioSessionConfigured = false
-                lastAudioSessionCategory = nil
-                lastAudioSessionMode = nil
+                do {
+                    try session.setCategory(desiredCategory, mode: desiredMode, options: [])
+                    audioSessionConfigured = true
+                    lastAudioSessionCategory = desiredCategory
+                    lastAudioSessionMode = desiredMode
+                } catch {
+                    audioSessionConfigured = false
+                    lastAudioSessionCategory = nil
+                    lastAudioSessionMode = nil
+                }
             }
         }
         if forceActivate || !audioSessionActive {
@@ -1598,6 +1634,10 @@ public final class MarcoAvPlayerEngine: NSObject,
                     self.state.positionMs = self.currentPositionMs()
                     self.state.videoSize = observedItem.presentationSize
                     self.state.potentialEdrHeadroom = Self.potentialEdrHeadroom()
+                    if observedItem.presentationSize.width > 0 || self.queuePlayer?.timeControlStatus == .playing {
+                        self.promoteSteadyStateForwardBufferIfNeeded(for: observedItem)
+                    }
+                    self.evaluateFirstFrameProgress(for: observedItem, player: self.queuePlayer)
 
                     if tracksLoaded {
                         self.applyAudioDialogueMixIfSupported(to: observedItem)
@@ -1643,6 +1683,8 @@ public final class MarcoAvPlayerEngine: NSObject,
                 guard let self = self, self.currentSessionId == sessionId else { return }
                 let size = observedItem.presentationSize
                 if size.width > 0 && size.height > 0 {
+                    self.promoteSteadyStateForwardBufferIfNeeded(for: observedItem)
+                    self.evaluateFirstFrameProgress(for: observedItem, player: self.queuePlayer)
                     self.state.videoSize = size
                     if observedItem.asset.statusOfValue(forKey: "tracks", error: nil) == .loaded {
                         self.state.isHdr = self.isHdrItem(observedItem)
@@ -1659,6 +1701,9 @@ public final class MarcoAvPlayerEngine: NSObject,
             DispatchQueue.main.async {
                 guard let self = self, self.currentSessionId == sessionId else { return }
                 let buffering = !observedItem.isPlaybackLikelyToKeepUp
+                if observedItem.isPlaybackLikelyToKeepUp {
+                    self.evaluateFirstFrameProgress(for: observedItem, player: self.queuePlayer)
+                }
                 self.state.isBuffering = buffering
                 self.delegate?.avPlayerEngine(self, onBufferingChanged: buffering)
             }
@@ -1670,6 +1715,8 @@ public final class MarcoAvPlayerEngine: NSObject,
                 if observedItem.isPlaybackBufferEmpty {
                     self.state.isBuffering = true
                     self.delegate?.avPlayerEngine(self, onBufferingChanged: true)
+                } else {
+                    self.evaluateFirstFrameProgress(for: observedItem, player: self.queuePlayer)
                 }
             }
         }
@@ -1701,6 +1748,105 @@ public final class MarcoAvPlayerEngine: NSObject,
                 self.triggerFallbackToMpv(reason: err?.localizedDescription ?? "流媒体播放中断")
             }
         )
+
+        itemNotificationTokens.append(
+            center.addObserver(
+                forName: .AVPlayerItemNewErrorLogEntry,
+                object: item,
+                queue: .main
+            ) { [weak self] notif in
+                guard let self = self,
+                      self.currentSessionId == sessionId,
+                      let observedItem = notif.object as? AVPlayerItem
+                else {
+                    return
+                }
+                self.handleNewErrorLogEntry(for: observedItem)
+            }
+        )
+    }
+
+    private func promoteSteadyStateForwardBufferIfNeeded(for item: AVPlayerItem) {
+        guard !hasPromotedSteadyStateForwardBuffer else { return }
+        hasPromotedSteadyStateForwardBuffer = true
+        item.preferredForwardBufferDuration = steadyStateForwardBufferDuration
+    }
+
+    private func cancelFirstFrameWatchdog() {
+        firstFrameWatchdogWorkItem?.cancel()
+        firstFrameWatchdogWorkItem = nil
+    }
+
+    private func armFirstFrameWatchdog(for sessionId: Int) {
+        cancelFirstFrameWatchdog()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.currentSessionId == sessionId,
+                  !self.hasRenderedFirstFrame,
+                  !self.fallbackEmittedForCurrentItem,
+                  let player = self.queuePlayer,
+                  let item = player.currentItem
+            else {
+                return
+            }
+            self.evaluateFirstFrameProgress(for: item, player: player)
+            guard !self.hasRenderedFirstFrame else { return }
+            if player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                || player.rate > 0
+                || item.status != .readyToPlay
+                || item.isPlaybackBufferEmpty
+            {
+                self.triggerFallbackToMpv(reason: "avplayer_first_frame_timeout_6s")
+            }
+        }
+        firstFrameWatchdogWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: work)
+    }
+
+    private func evaluateFirstFrameProgress(for item: AVPlayerItem, player: AVQueuePlayer?) {
+        guard !hasRenderedFirstFrame, let player = player else { return }
+        let isPlayingNow = (player.timeControlStatus == .playing)
+        let hasVideoDims = item.presentationSize.width > 0
+        let posMs = currentPositionMs()
+        if isLiveStream && isPlayingNow && startupBaselinePositionMs == nil {
+            startupBaselinePositionMs = posMs
+        }
+        let baseline = startupBaselinePositionMs ?? 0
+        let advancedMs = posMs - baseline
+
+        let videoReadyAndPlaying = isPlayingNow && !item.isPlaybackBufferEmpty && hasVideoDims
+        let videoAdvanced = hasVideoDims && advancedMs >= 150
+        let audioOnlyAdvanced = !hasVideoDims && isPlayingNow && advancedMs >= 300
+
+        if videoReadyAndPlaying || videoAdvanced || audioOnlyAdvanced {
+            hasRenderedFirstFrame = true
+            cancelFirstFrameWatchdog()
+            promoteSteadyStateForwardBufferIfNeeded(for: item)
+        }
+    }
+
+    private func handleNewErrorLogEntry(for item: AVPlayerItem) {
+        guard !fallbackEmittedForCurrentItem else { return }
+        let events = item.errorLog()?.events ?? []
+        guard events.count > lastProcessedErrorLogEventCount else { return }
+        let newSlice = events[lastProcessedErrorLogEventCount...]
+        lastProcessedErrorLogEventCount = events.count
+
+        var matchedFatalCode: Int?
+        var shouldTriggerImmediately = false
+        for event in newSlice {
+            let code = event.errorStatusCode
+            if Self.fatalErrorLogStatusCodes.contains(code) {
+                fatalErrorLogCount += 1
+                matchedFatalCode = code
+                if !hasRenderedFirstFrame || Self.immediateErrorLogStatusCodes.contains(code) {
+                    shouldTriggerImmediately = true
+                }
+            }
+        }
+        if let code = matchedFatalCode, shouldTriggerImmediately || fatalErrorLogCount >= 2 {
+            triggerFallbackToMpv(reason: "avplayer_error_log_\(code)")
+        }
     }
 
     private func inspectPlayabilityAndHdr(for item: AVPlayerItem, sessionId: Int) {
@@ -2000,6 +2146,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     private func triggerFallbackToMpv(reason: String) {
         guard !fallbackEmittedForCurrentItem else { return }
         fallbackEmittedForCurrentItem = true
+        cancelFirstFrameWatchdog()
         let posMs = max(pendingStartPositionMs, currentPositionMs())
         queuePlayer?.pause()
         state.isPlaying = false
@@ -2009,6 +2156,9 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func cleanupItemObservers() {
+        cancelFirstFrameWatchdog()
+        fatalErrorLogCount = 0
+        lastProcessedErrorLogEventCount = 0
         for proc in activeVocalTapProcessors {
             proc.updatePreset(.off)
         }
@@ -2410,7 +2560,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     }
 
     private func emitProgressTick() {
-        guard let player = queuePlayer, player.currentItem != nil else { return }
+        guard let player = queuePlayer, let item = player.currentItem else { return }
         if !isAppForegroundActive && !isPipActiveOrStarting {
             return
         }
@@ -2418,6 +2568,16 @@ public final class MarcoAvPlayerEngine: NSObject,
         let posMs = currentPositionMs()
         let durMs = currentDurationMs()
         let bufMs = currentBufferedMs()
+
+        if isLiveStream && playing && startupBaselinePositionMs == nil {
+            startupBaselinePositionMs = posMs
+        }
+        let advancedMs = posMs - (startupBaselinePositionMs ?? 0)
+        if playing && advancedMs > 100 {
+            promoteSteadyStateForwardBufferIfNeeded(for: item)
+        }
+        evaluateFirstFrameProgress(for: item, player: player)
+
         if !playing && !lastProgressPlaying
             && posMs == lastProgressPositionMs
             && bufMs == lastProgressBufferedMs

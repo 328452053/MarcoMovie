@@ -98,6 +98,9 @@ public final class MarcoMpvMetalView: UIView {
     public private(set) var vocalLoudness: VocalLoudnessPreset = .off
     public private(set) var hdrToneMapping: IosHdrToneMappingMode = .auto
 
+    private static let defaultDemuxerLavfOptions =
+        "seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
+
     // Metal pipeline state (zero external .metallib required).
     private let metalRenderQueue = DispatchQueue(
         label: "com.pilipala.marcomovie.ios.mpv.metal.render",
@@ -518,6 +521,11 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("hwdec-image-format", value: "nv12")
         target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
         target.setPropertyString("tls-verify", value: "no")
+        target.setPropertyString("network-timeout", value: "15")
+        target.setPropertyString("cache-pause-initial", value: "no")
+        target.setPropertyString("cache-pause-wait", value: "1")
+        target.setPropertyString("demuxer-readahead-secs", value: isLiveStream ? "5" : "20")
+        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
 
         // RAM-tiered demuxer cache sizing matching physical iOS device memory.
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / (1024.0 * 1024.0 * 1024.0)
@@ -603,7 +611,11 @@ public final class MarcoMpvMetalView: UIView {
 
     private func configureAudioSessionForMpv() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay, .allowBluetoothA2DP])
+        } catch {
+            try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+        }
         try? session.setActive(true)
     }
 
@@ -636,6 +648,7 @@ public final class MarcoMpvMetalView: UIView {
                 decoderTier: tier,
                 isAutoSelected: existing.isAutoSelected,
                 avPreferredForwardBufferSeconds: existing.avPreferredForwardBufferSeconds,
+                avPlayerStartupForwardBufferSeconds: existing.avPlayerStartupForwardBufferSeconds,
                 mpvCacheMaxMiB: existing.mpvCacheMaxMiB,
                 mpvCacheBackMiB: existing.mpvCacheBackMiB,
                 mpvHwdec: tier.mpvHwdecValue,
@@ -762,9 +775,13 @@ public final class MarcoMpvMetalView: UIView {
         // Pass comma-safe header array directly via MPV_FORMAT_NODE_ARRAY so User-Agent, Accept,
         // Accept-Language, and Cookie values containing commas remain 100% intact.
         target.setHttpHeaderFields(headerConfig.httpHeaderFields)
-        target.setPropertyString("tls-verify", value: headerConfig.tlsVerify)
-
+        target.setPropertyString("tls-verify", value: "no")
+        target.setPropertyString("network-timeout", value: "15")
         target.setPropertyString("cache", value: "yes")
+        target.setPropertyString("cache-pause-initial", value: "no")
+        target.setPropertyString("cache-pause-wait", value: "1")
+        target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")
+        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
         target.setPropertyString("cache-secs", value: isLive ? "6" : "28")
         if let plan = adaptivePlan ?? activeAdaptivePlan {
             applyAdaptivePlanToBridge(plan, target: target)
@@ -772,6 +789,13 @@ public final class MarcoMpvMetalView: UIView {
             target.setPropertyString("hwdec", value: activeDecoderTier.mpvHwdecValue)
             target.setPropertyString("vd-lavc-threads", value: activeDecoderTier.mpvLavcThreadsValue)
         }
+        // Re-assert fast-start & resilient demuxer options after adaptive plan application.
+        target.setPropertyString("demuxer-lavf-o", value: Self.defaultDemuxerLavfOptions)
+        target.setPropertyString("cache-pause-initial", value: "no")
+        target.setPropertyString("cache-pause-wait", value: "1")
+        target.setPropertyString("demuxer-readahead-secs", value: isLive ? "5" : "20")
+        target.setPropertyString("network-timeout", value: "15")
+        target.setPropertyString("tls-verify", value: "no")
         if startPositionMs > 0 && !isLive {
             let startSec = String(format: "%.3f", Double(startPositionMs) / 1000.0)
             target.setPropertyString("start", value: startSec)
@@ -780,22 +804,37 @@ public final class MarcoMpvMetalView: UIView {
         }
 
         target.setPropertyString("pause", value: "no")
+        isPlaying = true
         target.setPropertyString("speed", value: String(format: "%.2f", isLive ? 1.0 : currentRate))
         target.command(["loadfile", url.absoluteString, "replace"])
         #endif
     }
 
     public func play() {
+        isPlaying = true
         #if canImport(MarcoNativeBridges)
         configureAudioSessionForMpv()
         bridge?.setPropertyString("pause", value: "no")
         #endif
+        delegate?.mpvMetalView(
+            self,
+            onPlaybackStateChanged: isPlaying,
+            isBuffering: isBuffering,
+            rate: currentRate
+        )
     }
 
     public func pause() {
+        isPlaying = false
         #if canImport(MarcoNativeBridges)
         bridge?.setPropertyString("pause", value: "yes")
         #endif
+        delegate?.mpvMetalView(
+            self,
+            onPlaybackStateChanged: isPlaying,
+            isBuffering: isBuffering,
+            rate: currentRate
+        )
     }
 
     public func seek(toMs positionMs: Int64) {
@@ -997,6 +1036,10 @@ public final class MarcoMpvMetalView: UIView {
 
         case "playback-restart":
             isBuffering = false
+            if let target = bridge {
+                let paused = target.getPropertyFlag("pause", defaultValue: !isPlaying)
+                isPlaying = !paused
+            }
             delegate?.mpvMetalView(self, onBufferingChanged: false)
             delegate?.mpvMetalView(
                 self,

@@ -2076,12 +2076,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             preferHighRes: true
         )
         XCTAssertTrue(
-            tmdbHiResAttempts.first?.url.absoluteString.contains("/t/p/original/") == true,
-            "TMDB high-res primary attempt must upgrade to /t/p/original/ (got \(tmdbHiResAttempts.first?.url.absoluteString ?? "nil"))"
+            tmdbHiResAttempts.first?.url.absoluteString.contains("/t/p/w1280/") == true,
+            "V7 TMDB high-res primary attempt must upgrade to bounded /t/p/w1280/ (got \(tmdbHiResAttempts.first?.url.absoluteString ?? "nil"))"
         )
         XCTAssertTrue(
-            tmdbHiResAttempts.contains(where: { $0.url.absoluteString.contains("/t/p/w1280/") }),
-            "TMDB high-res attempts must include /t/p/w1280/ fallback"
+            tmdbHiResAttempts.contains(where: { $0.url.absoluteString.contains("/t/p/w780/") }),
+            "V7 TMDB high-res attempts must include /t/p/w780/ fallback"
+        )
+        XCTAssertTrue(
+            tmdbHiResAttempts.allSatisfy { !$0.url.absoluteString.contains("/t/p/original/") },
+            "V7 TMDB high-res attempts must NEVER request unbounded /t/p/original/"
         )
 
         // 8. AppearanceSettingsViewController Zero Ambient Glow Residual
@@ -2234,58 +2238,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         XCTAssertFalse(
             homeVC.heroHasDetailButtonForTesting,
-            "V5 Home Hero must NOT expose a secondary 详情 button"
+            "V7 Home Hero must NOT expose a secondary 详情 button"
         )
-        XCTAssertEqual(
+        XCTAssertNil(
             homeVC.heroPlayButtonTitleForTesting,
-            "播放",
-            "V5 Home Hero play button title must strictly be 播放"
+            "V7 Home Hero must remove playButton CTA"
         )
-
-        let heroPlayButton = try XCTUnwrap(
+        XCTAssertNil(
             findView(accessibilityIdentifier: "marco.home.hero.play_button", in: homeVC.view),
-            "Missing compact Hero play button (marco.home.hero.play_button)"
-        )
-        XCTAssertFalse(heroPlayButton.isHidden, "Home Hero play button must be visible")
-        XCTAssertGreaterThan(heroPlayButton.alpha, 0.01, "Home Hero play button must be opaque")
-        XCTAssertGreaterThanOrEqual(
-            heroPlayButton.bounds.height,
-            34.0,
-            "Home Hero compact play button height must be >= 34pt (got \(heroPlayButton.bounds.height))"
-        )
-        XCTAssertLessThanOrEqual(
-            heroPlayButton.bounds.height,
-            42.0,
-            "Home Hero compact play button height must be <= 42pt (got \(heroPlayButton.bounds.height))"
+            "V7 Home Hero must NOT mount marco.home.hero.play_button"
         )
 
         let heroCell = try XCTUnwrap(
             homeVC.collectionViewForTesting.visibleCells.first(where: { cell in
-                findView(accessibilityIdentifier: "marco.home.hero.play_button", in: cell) != nil
+                findView(accessibilityIdentifier: "marco.cinema.depth_title", in: cell) != nil
             }),
-            "Visible Home Hero cell containing marco.home.hero.play_button missing"
+            "Visible Home Hero cell containing marco.cinema.depth_title missing"
         )
         let heroButtons = findAllSubviews(ofType: UIButton.self, in: heroCell)
-        let detailButtonsInHero = heroButtons.filter { btn in
-            let normalTitle = btn.title(for: .normal) ?? ""
-            let labelText = btn.titleLabel?.text ?? ""
-            let a11yLabel = btn.accessibilityLabel ?? ""
-            var configTitle = ""
-            if #available(iOS 15.0, *), let cfg = btn.configuration {
-                if let plain = cfg.title, !plain.isEmpty {
-                    configTitle = plain
-                } else if let attr = cfg.attributedTitle {
-                    configTitle = String(attr.characters)
-                }
-            }
-            return normalTitle == "详情"
-                || labelText == "详情"
-                || configTitle == "详情"
-                || a11yLabel == "详情"
-        }
         XCTAssertTrue(
-            detailButtonsInHero.isEmpty,
-            "V5 Home Hero cell must contain ZERO button titled 详情"
+            heroButtons.isEmpty,
+            "V7 Home Hero cell must contain ZERO UIButton subviews (neither 播放 nor 详情)"
         )
 
         let heroHeight = homeVC.heroHeightForTesting
@@ -2793,6 +2766,246 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             presented.dismiss(animated: false)
             await settle(seconds: 0.2)
         }
+    }
+
+    // MARK: - Sim Test 10: V7 Singleton Unification, Privacy Space Stealth, TMDB Mirrors & Mine/Route Visual Hierarchy
+
+    func testSim10_V7PerfPrivacyStealthMirrorsAndVisualHierarchy() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            AppStateStore.shared.lockPrivacySpace()
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        // 1. Storage Singleton Unification
+        XCTAssertTrue(
+            AppStateStore.shared.storage === IOSStorageManager.shared,
+            "AppStateStore.shared.storage must reference the unified IOSStorageManager.shared singleton"
+        )
+
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.lockPrivacySpace()
+        XCTAssertFalse(AppStateStore.shared.isPrivacySpaceUnlocked, "Privacy Space must start locked")
+
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+
+        // 2. Privacy Space Stealth in Settings List, Search Index & AI Lab Footer
+        coordinator.presentDemoScreen("settings")
+        await settle(seconds: 0.55)
+        window.layoutIfNeeded()
+
+        let settingsVC = try XCTUnwrap(
+            findDescendant(ofType: SettingsSplitViewController.self, in: coordinator),
+            "SettingsSplitViewController missing after presentDemoScreen(\"settings\")"
+        )
+        settingsVC.view.layoutIfNeeded()
+
+        let expectedGroupTitles = ["资源与云盘", "播放与弹幕", "外观与定制", "同步、AI 与安全", "关于"]
+        XCTAssertEqual(settingsVC.settingsGroupCountForTesting, 5, "Settings must expose exactly 5 groups")
+        XCTAssertEqual(settingsVC.settingsGroupTitlesForTesting, expectedGroupTitles)
+
+        let masterTable = try XCTUnwrap(
+            settingsVC.view.subviews.compactMap { $0 as? UITableView }.first,
+            "Master UITableView missing in SettingsSplitViewController"
+        )
+
+        func collectAllRowTexts(in tableView: UITableView, controller: SettingsSplitViewController) -> [String] {
+            var texts: [String] = []
+            let sections = controller.numberOfSections(in: tableView)
+            for section in 0..<sections {
+                let rows = controller.tableView(tableView, numberOfRowsInSection: section)
+                for row in 0..<rows {
+                    let cell = controller.tableView(tableView, cellForRowAt: IndexPath(row: row, section: section))
+                    let labels = findAllSubviews(ofType: UILabel.self, in: cell)
+                    texts.append(contentsOf: labels.compactMap(\.text))
+                }
+            }
+            return texts
+        }
+
+        func collectSectionRowTexts(_ section: Int, in tableView: UITableView, controller: SettingsSplitViewController) -> [String] {
+            var texts: [String] = []
+            let rows = controller.tableView(tableView, numberOfRowsInSection: section)
+            for row in 0..<rows {
+                let cell = controller.tableView(tableView, cellForRowAt: IndexPath(row: row, section: section))
+                let labels = findAllSubviews(ofType: UILabel.self, in: cell)
+                texts.append(contentsOf: labels.compactMap(\.text))
+            }
+            return texts
+        }
+
+        masterTable.reloadData()
+        masterTable.layoutIfNeeded()
+        XCTAssertEqual(settingsVC.numberOfSections(in: masterTable), 5)
+        let lockedRowTexts = collectAllRowTexts(in: masterTable, controller: settingsVC)
+        XCTAssertFalse(
+            lockedRowTexts.contains("隐私空间"),
+            "Locked Settings masterTableView must contain ZERO row titled 隐私空间"
+        )
+        XCTAssertEqual(
+            settingsVC.tableView(masterTable, numberOfRowsInSection: 3),
+            2,
+            "Group 3 (同步、AI 与安全) must hide Privacy Space row while locked"
+        )
+
+        let probeSearchBar = findSubview(ofType: UISearchBar.self, in: settingsVC.view) ?? UISearchBar()
+        settingsVC.searchBar(probeSearchBar, textDidChange: "隐私")
+        masterTable.layoutIfNeeded()
+        XCTAssertEqual(
+            settingsVC.tableView(masterTable, numberOfRowsInSection: 0),
+            0,
+            "Settings search for '隐私' must return ZERO hits while Privacy Space is locked"
+        )
+        settingsVC.searchBar(probeSearchBar, textDidChange: "")
+        masterTable.layoutIfNeeded()
+
+        let aiLabVC = AiLabSettingsViewController(store: AppStateStore.shared)
+        aiLabVC.loadViewIfNeeded()
+        let lockedAiFooter = aiLabVC.tableView(aiLabVC.tableView, titleForFooterInSection: 0) ?? ""
+        XCTAssertFalse(
+            lockedAiFooter.contains("隐私空间"),
+            "AiLabSettingsViewController section 0 footer must NOT reveal 隐私空间 while locked (got '\(lockedAiFooter)')"
+        )
+
+        // Unlock Privacy Space -> verify row appears in group 3 ("同步、AI 与安全") & search matches
+        AppStateStore.shared.unlockPrivacySpace()
+        await settle(seconds: 0.25)
+        masterTable.reloadData()
+        masterTable.layoutIfNeeded()
+        XCTAssertTrue(AppStateStore.shared.isPrivacySpaceUnlocked)
+        XCTAssertEqual(
+            settingsVC.tableView(masterTable, numberOfRowsInSection: 3),
+            3,
+            "Group 3 (同步、AI 与安全) must expose Privacy Space row when unlocked"
+        )
+        let unlockedGroup3Texts = collectSectionRowTexts(3, in: masterTable, controller: settingsVC)
+        XCTAssertTrue(
+            unlockedGroup3Texts.contains("隐私空间"),
+            "Unlocked Group 3 (同步、AI 与安全) must display row titled 隐私空间"
+        )
+
+        settingsVC.searchBar(probeSearchBar, textDidChange: "隐私")
+        masterTable.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(
+            settingsVC.tableView(masterTable, numberOfRowsInSection: 0),
+            1,
+            "Settings search for '隐私' must surface Privacy Space entry while unlocked"
+        )
+        settingsVC.searchBar(probeSearchBar, textDidChange: "")
+        masterTable.layoutIfNeeded()
+
+        // Lock back immediately -> verify row disappears cleanly
+        AppStateStore.shared.lockPrivacySpace()
+        await settle(seconds: 0.25)
+        masterTable.reloadData()
+        masterTable.layoutIfNeeded()
+        XCTAssertFalse(AppStateStore.shared.isPrivacySpaceUnlocked)
+        XCTAssertEqual(
+            settingsVC.tableView(masterTable, numberOfRowsInSection: 3),
+            2,
+            "Group 3 must immediately hide Privacy Space row upon re-locking"
+        )
+        let relockedRowTexts = collectAllRowTexts(in: masterTable, controller: settingsVC)
+        XCTAssertFalse(
+            relockedRowTexts.contains("隐私空间"),
+            "Re-locked Settings masterTableView must immediately remove 隐私空间 row"
+        )
+
+        if let presented = coordinator.presentedViewController {
+            presented.dismiss(animated: false)
+            await settle(seconds: 0.2)
+        }
+
+        // 3. Appearance Settings TMDB Mirrors & Zero Ambient Glow Headers
+        let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+        appearanceVC.loadViewIfNeeded()
+        appearanceVC.view.layoutIfNeeded()
+        let appearanceSections = appearanceVC.numberOfSections(in: appearanceVC.tableView)
+        XCTAssertGreaterThanOrEqual(appearanceSections, 3)
+        XCTAssertEqual(
+            appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: 2),
+            "片方艺术字标与高清剧照",
+            "AppearanceSettingsViewController section 2 must be 片方艺术字标与高清剧照"
+        )
+        let tmdbSectionRows = appearanceVC.tableView(appearanceVC.tableView, numberOfRowsInSection: 2)
+        XCTAssertGreaterThanOrEqual(
+            tmdbSectionRows,
+            3,
+            "AppearanceSettingsViewController section 2 must expose API Key + API Mirror + Image Mirror (>= 3 rows)"
+        )
+        let tmdbRowTitles: [String] = (0..<tmdbSectionRows).compactMap { row in
+            appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: row, section: 2)).textLabel?.text
+        }
+        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB API Key") }))
+        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB API 镜像") }))
+        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB 图片镜像") }))
+        for section in 0..<appearanceSections {
+            let header = appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: section) ?? ""
+            XCTAssertFalse(
+                header.contains("环境光晕") || header.localizedCaseInsensitiveContains("Ambient"),
+                "AppearanceSettingsViewController section \(section) must have ZERO Ambient Glow header (got '\(header)')"
+            )
+        }
+
+        // 4. Mine Profile KPI & Route Card Visual Hierarchy
+        coordinator.presentDemoScreen("library")
+        await settle(seconds: 0.55)
+        window.layoutIfNeeded()
+        let mineVC = try XCTUnwrap(
+            findDescendant(ofType: LibraryViewController.self, in: coordinator),
+            "LibraryViewController missing after presentDemoScreen(\"library\")"
+        )
+        mineVC.view.setNeedsLayout()
+        mineVC.view.layoutIfNeeded()
+        mineVC.tableViewForTesting.layoutIfNeeded()
+        XCTAssertEqual(mineVC.tableViewForTesting.style, .insetGrouped)
+        XCTAssertGreaterThanOrEqual(mineVC.tableViewForTesting.numberOfSections, 3)
+        let profileCard = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.mine.profile_card", in: mineVC.view),
+            "LibraryViewController must mount marco.mine.profile_card"
+        )
+        XCTAssertFalse(profileCard.isHidden, "marco.mine.profile_card must be visible")
+
+        coordinator.presentDemoScreen("stage2")
+        await settle(seconds: 0.55)
+        window.layoutIfNeeded()
+        let stage2VC = try XCTUnwrap(
+            findDescendant(ofType: SplitMiniPlayerViewController.self, in: coordinator),
+            "SplitMiniPlayerViewController missing after presentDemoScreen(\"stage2\")"
+        )
+        stage2VC.view.layoutIfNeeded()
+        let routeCard = stage2VC.routeControlCardForTesting
+        XCTAssertEqual(
+            routeCard.collapsedBarHeightForTesting,
+            52.0,
+            accuracy: 0.5,
+            "PlaybackRouteControlCardView must preserve collapsedBarHeightForTesting == 52.0 ± 0.5"
+        )
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.2)
     }
 }
 #endif

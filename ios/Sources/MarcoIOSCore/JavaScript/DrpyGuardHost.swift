@@ -427,7 +427,15 @@ public final class DrpySourceHost: @unchecked Sendable {
     public let ruleSource: String
     public let origin: String
     private let bridge: QuickJSBridge
+    private let stateLock = NSLock()
     private var initialized = false
+    private var closed = false
+
+    public var isClosed: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return closed
+    }
 
     public init(
         site: CmsSite,
@@ -456,7 +464,8 @@ public final class DrpySourceHost: @unchecked Sendable {
             memoryLimitBytes: 128 * 1024 * 1024,
             maxStackBytes: 2 * 1024 * 1024,
             httpTransport: httpTransport,
-            storageFileUrl: stateUrl
+            storageFileUrl: stateUrl,
+            isPrivate: site.isEffectivelyPrivate
         )
         self.bridge.configureSourceContext(
             origin: origin,
@@ -467,7 +476,28 @@ public final class DrpySourceHost: @unchecked Sendable {
     }
 
     deinit {
-        bridge.close()
+        close()
+    }
+
+    public func signalImmediateAbort() {
+        bridge.signalImmediateAbort()
+    }
+
+    public func close() {
+        stateLock.lock()
+        let alreadyClosed = closed
+        closed = true
+        stateLock.unlock()
+        bridge.signalImmediateAbort()
+        guard !alreadyClosed else { return }
+        let bridgeRef = self.bridge
+        if Thread.isMainThread {
+            DispatchQueue.global(qos: .utility).async {
+                bridgeRef.close()
+            }
+        } else {
+            bridgeRef.close()
+        }
     }
 
     public static func looksLikeDrpyRule(_ source: String) -> Bool {
@@ -572,14 +602,23 @@ public final class DrpySourceHost: @unchecked Sendable {
     }
 
     public func initialize() async throws {
-        guard !initialized else { return }
+        stateLock.lock()
+        let isReady = initialized
+        let wasClosed = closed
+        stateLock.unlock()
+        if wasClosed {
+            throw MarcoError.scriptExecutionFailed("DRPY 片源宿主已关闭")
+        }
+        guard !isReady else { return }
         do {
             _ = try bridge.callGlobalFunction(
                 "__marcoInitDrpy",
                 arguments: [ruleSource, origin],
                 timeoutSeconds: 15.0
             )
+            stateLock.lock()
             initialized = true
+            stateLock.unlock()
         } catch {
             throw translateDrpyError(error)
         }

@@ -359,6 +359,35 @@ private final class LocalHeaderStreamingDelegate: NSObject, URLSessionDataDelega
 
     func urlSession(
         _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+           let trust = challenge.protectionSpace.serverTrust
+        {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+            return
+        }
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
@@ -498,6 +527,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private static let knownMediaExtensions: Set<String> = [
         "mp4", "mkv", "mov", "ts", "flv", "webm", "m4s", "mp3",
         "aac", "flac", "mpd", "avi", "wmv", "mpg", "mpeg", "m4v", "m4a",
+    ]
+    private static let hlsKnownSegmentExtensions: Set<String> = [
+        "ts", "m4s", "mp4", "m4a", "m4v", "aac", "mp3", "key", "vtt", "srt",
     ]
 
     /// Computes a truthful loopback proxy leaf filename for `url` without fabricating a fake
@@ -1116,7 +1148,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             baseHeaders: headers,
             cookieDomains: [],
             allowInsecureLoopbackCredentials: isLoopback,
-            defaultUserAgent: CmsClient.defaultSafariUserAgent
+            defaultUserAgent: CmsClient.defaultSafariUserAgent,
+            isGeneralCmsStream: true
         )
         return try await registerStreamWithId(
             url: url,
@@ -1138,9 +1171,10 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     // MARK: - Disguised MPEG-TS Header Stripping (`0x47` Sync Lock)
 
     /// Returns `true` when `data` begins with a PNG (`89 50 4E 47`), JPEG (`FF D8 FF`),
-    /// GIF (`47 49 46 38`), or BMP (`42 4D`) image header signature.
+    /// GIF (`47 49 46 38`), BMP (`42 4D`), WebP (`RIFF....WEBP`), or ICO/CUR (`00 00 01/02 00`)
+    /// image header signature.
     public static func hasFakeImageHeaderMagic(_ data: Data) -> Bool {
-        let header = [UInt8](data.prefix(4))
+        let header = [UInt8](data.prefix(12))
         guard header.count >= 2 else { return false }
         if header.count >= 4
             && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
@@ -1159,6 +1193,71 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
         if header[0] == 0x42 && header[1] == 0x4D {
             return true
+        }
+        // WebP: RIFF....WEBP
+        if header.count >= 12
+            && header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46
+            && header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50
+        {
+            return true
+        }
+        // ICO / CUR: 00 00 01 00 or 00 00 02 00 with uint16 LE image count in 1...64
+        if header.count >= 6
+            && header[0] == 0x00 && header[1] == 0x00
+            && (header[2] == 0x01 || header[2] == 0x02) && header[3] == 0x00
+        {
+            let imageCount = UInt16(header[4]) | (UInt16(header[5]) << 8)
+            if imageCount >= 1 && imageCount <= 64 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` when `data` begins with an unencrypted 188-byte MPEG-TS `0x47` sync pattern.
+    public static func isLikelyMpegTsData(_ data: Data) -> Bool {
+        guard data.count >= 188, !hasFakeImageHeaderMagic(data) else { return false }
+        let bytes = [UInt8](data.prefix(377))
+        guard bytes.first == 0x47 else { return false }
+        if bytes.count >= 377 {
+            return bytes[188] == 0x47 && bytes[376] == 0x47
+        }
+        if bytes.count >= 189 {
+            return bytes[188] == 0x47
+        }
+        return true
+    }
+
+    private static func shouldForceMpegTsContentType(
+        statusCode: Int,
+        strippedTsOffset: Int,
+        payload: Data,
+        requestLeaf: String,
+        upstreamContentType: String?,
+        isHeadRequest: Bool = false
+    ) -> Bool {
+        guard statusCode >= 200 && statusCode < 300 else { return false }
+        if strippedTsOffset > 0 {
+            return true
+        }
+        if isLikelyMpegTsData(payload) {
+            return true
+        }
+        guard requestLeaf == "seg.ts" else { return false }
+        let ctLower = (upstreamContentType ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if ctLower.hasPrefix("image/") {
+            return true
+        }
+        let isGenericCt = ctLower.isEmpty
+            || ctLower.hasPrefix("text/plain")
+            || ctLower.hasPrefix("application/octet-stream")
+        if isGenericCt {
+            if isHeadRequest {
+                return true
+            }
+            return payload.first == 0x47
         }
         return false
     }
@@ -1454,8 +1553,29 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 .replacingOccurrences(of: "+", with: "-")
                 .replacingOccurrences(of: "/", with: "_")
                 .replacingOccurrences(of: "=", with: "")
-            let pathLower = (URL(string: resolved)?.path ?? "").lowercased()
-            let suffix = pathLower.hasSuffix(".m3u8") ? "sub.m3u8" : "seg"
+            let parsedUrl = URL(string: resolved)
+            let fallbackPath: String = {
+                let noFrag = resolved.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? resolved
+                return noFrag.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? noFrag
+            }()
+            let pathLower = (parsedUrl?.path ?? fallbackPath).lowercased()
+            let rawExt: String
+            if let parsedExt = parsedUrl?.pathExtension, !parsedExt.isEmpty {
+                rawExt = parsedExt.lowercased()
+            } else {
+                let lastComp = (pathLower as NSString).lastPathComponent
+                rawExt = (lastComp as NSString).pathExtension.lowercased()
+            }
+            let suffix: String
+            if rawExt == "m3u8" || rawExt == "m3u"
+                || pathLower.hasSuffix(".m3u8") || pathLower.hasSuffix(".m3u")
+            {
+                suffix = "sub.m3u8"
+            } else if Self.hlsKnownSegmentExtensions.contains(rawExt) {
+                suffix = "seg.\(rawExt)"
+            } else {
+                suffix = "seg.ts"
+            }
             return "http://127.0.0.1:\(proxyPort)/proxy/\(sessionId)/\(suffix)?u=\(b64)"
         }
 
@@ -1564,6 +1684,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             return
         }
         let sessionId = segments[1]
+        let requestLeaf = segments.count >= 3 ? segments[2].lowercased() : ""
 
         lock.lock()
         let session = sessions[sessionId]
@@ -1615,6 +1736,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     self.serveBufferedUpstreamResponse(
                         connection: connection,
                         method: method,
+                        requestLeaf: requestLeaf,
                         requestedRange: requestedRange,
                         currentUrl: cached.resolvedUrl,
                         upstream: cached.response,
@@ -1640,6 +1762,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     self.serveBufferedUpstreamResponse(
                         connection: connection,
                         method: method,
+                        requestLeaf: requestLeaf,
                         requestedRange: requestedRange,
                         currentUrl: fetched.resolvedUrl,
                         upstream: fetched.response,
@@ -1654,6 +1777,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     connection: connection,
                     targetUrl: targetUrl,
                     method: method,
+                    requestLeaf: requestLeaf,
                     requestedRange: requestedRange,
                     streamSession: streamSession,
                     activePort: activePort,
@@ -1688,8 +1812,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 break
             }
         }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, isComplete, error in
-            if isComplete || error != nil {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, error in
+            if error != nil {
                 requestTask.cancel()
             }
         }
@@ -1698,6 +1822,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private func serveBufferedUpstreamResponse(
         connection: NWConnection,
         method: String,
+        requestLeaf: String,
         requestedRange: String?,
         currentUrl: URL,
         upstream: ProxyUpstreamResponse,
@@ -1754,6 +1879,16 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 strippedTsOffset = tsOffset
             }
         }
+        if Self.shouldForceMpegTsContentType(
+            statusCode: upstream.statusCode,
+            strippedTsOffset: strippedTsOffset,
+            payload: bodyOut,
+            requestLeaf: requestLeaf,
+            upstreamContentType: outContentType,
+            isHeadRequest: method == "HEAD"
+        ) {
+            outContentType = "video/mp2t"
+        }
         var respHeaders: [String: String] = [
             "Cache-Control": "no-store",
         ]
@@ -1793,6 +1928,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         connection: NWConnection,
         targetUrl: URL,
         method: String,
+        requestLeaf: String,
         requestedRange: String?,
         streamSession: StreamSession,
         activePort: UInt16,
@@ -1822,7 +1958,16 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     "Cache-Control": "no-store",
                 ]
                 let upstreamCt = Self.headerValue(opened.headers, name: "content-type")
-                if let ct = upstreamCt, !ct.isEmpty {
+                if Self.shouldForceMpegTsContentType(
+                    statusCode: opened.statusCode,
+                    strippedTsOffset: 0,
+                    payload: Data(),
+                    requestLeaf: requestLeaf,
+                    upstreamContentType: upstreamCt,
+                    isHeadRequest: true
+                ) {
+                    headHeaders["Content-Type"] = "video/mp2t"
+                } else if let ct = upstreamCt, !ct.isEmpty {
                     headHeaders["Content-Type"] = ct
                 } else if Self.isHlsManifestCandidate(url: currentUrl, response: opened) {
                     headHeaders["Content-Type"] = "application/vnd.apple.mpegurl; charset=utf-8"
@@ -1926,6 +2071,15 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                 || (opened.statusCode == 206 && Self.isZeroStartByteRange(requestedRange))
 
             if canStripDisguisedTs && !initialBuffer.isEmpty {
+                if initialBuffer.count < 12, let bodyStream = opened.bodyStream {
+                    while initialBuffer.count < 12, let next = try await bodyStream.nextChunk() {
+                        try Task.checkCancellation()
+                        guard hasActiveSession(sessionId) else { throw CancellationError() }
+                        if !next.isEmpty {
+                            initialBuffer.append(next)
+                        }
+                    }
+                }
                 var tsOffset = Self.findDisguisedTsOffset(initialBuffer)
                 if tsOffset == 0 && Self.hasFakeImageHeaderMagic(initialBuffer), let bodyStream = opened.bodyStream {
                     let probeCap = Self.disguisedTsProbeMaxBytes + 384
@@ -1943,6 +2097,17 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     outContentType = "video/mp2t"
                     strippedTsOffset = tsOffset
                 }
+            }
+
+            if Self.shouldForceMpegTsContentType(
+                statusCode: opened.statusCode,
+                strippedTsOffset: strippedTsOffset,
+                payload: initialBuffer,
+                requestLeaf: requestLeaf,
+                upstreamContentType: outContentType,
+                isHeadRequest: false
+            ) {
+                outContentType = "video/mp2t"
             }
 
             let resolvedContentType = outContentType.flatMap { $0.isEmpty ? nil : $0 } ?? "application/octet-stream"
@@ -1991,7 +2156,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
                     try await sendBodyChunked(connection: connection, data: chunk)
                 }
             }
-            Self.closeConnectionAfterBody(connection)
+            closeConnectionAfterBody(connection)
         } catch is CancellationError {
             connection.cancel()
         } catch {
@@ -2132,10 +2297,8 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
     }
 
-    private static func closeConnectionAfterBody(_ connection: NWConnection) {
-        connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+    private func closeConnectionAfterBody(_ connection: NWConnection) {
+        Self.finishConnectionCleanly(connection, finalData: nil, cleanupQueue: queue)
     }
 
     private func sendError(connection: NWConnection, status: Int, message: String) {
@@ -2160,9 +2323,33 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         let headerBlock = Self.formatHttpHeaderBlock(status: status, headers: headers)
         var packet = Data(headerBlock.utf8)
         packet.append(body)
-        connection.send(content: packet, isComplete: true, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        Self.finishConnectionCleanly(connection, finalData: packet, cleanupQueue: queue)
+    }
+
+    private static func finishConnectionCleanly(
+        _ connection: NWConnection,
+        finalData: Data? = nil,
+        cleanupQueue: DispatchQueue
+    ) {
+        let cleaned = MarcoOnceFlag()
+        connection.send(
+            content: finalData,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { error in
+                if error != nil {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                    return
+                }
+                cleanupQueue.asyncAfter(deadline: .now() + 1.5) {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -2333,7 +2520,7 @@ public final class OfflineHlsLease: @unchecked Sendable {
                   let fileData = try? Data(contentsOf: target)
             else {
                 let nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                conn.send(content: Data(nf.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                Self.finishConnectionCleanly(conn, finalData: Data(nf.utf8), cleanupQueue: self.queue)
                 return
             }
             let hdr = [
@@ -2348,7 +2535,33 @@ public final class OfflineHlsLease: @unchecked Sendable {
             ].joined(separator: "\r\n")
             var pkt = Data(hdr.utf8)
             if method == "GET" { pkt.append(fileData) }
-            conn.send(content: pkt, completion: .contentProcessed { _ in conn.cancel() })
+            Self.finishConnectionCleanly(conn, finalData: pkt, cleanupQueue: self.queue)
         }
+    }
+
+    private static func finishConnectionCleanly(
+        _ connection: NWConnection,
+        finalData: Data? = nil,
+        cleanupQueue: DispatchQueue
+    ) {
+        let cleaned = MarcoOnceFlag()
+        connection.send(
+            content: finalData,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { error in
+                if error != nil {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                    return
+                }
+                cleanupQueue.asyncAfter(deadline: .now() + 1.5) {
+                    if cleaned.tryClaim() {
+                        connection.cancel()
+                    }
+                }
+            }
+        )
     }
 }

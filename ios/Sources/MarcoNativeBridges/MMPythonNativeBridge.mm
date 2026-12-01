@@ -2,6 +2,7 @@
 #import "MMPythonNativeBridge.h"
 
 static NSString * const MMPythonErrorDomain = @"marco_movie.python";
+static const NSUInteger MMNativeBodyLimit = 6 * 1024 * 1024;
 
 static NSError *MMPythonMakeError(NSInteger code, NSString *errorCode, NSString *message) {
     return [NSError errorWithDomain:MMPythonErrorDomain
@@ -12,6 +13,105 @@ static NSError *MMPythonMakeError(NSInteger code, NSString *errorCode, NSString 
                            }];
 }
 
+static NSLock *MMConfigHandlerLock(void) {
+    static NSLock *lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [NSLock new];
+    });
+    return lock;
+}
+
+static MMPythonVirtualConfigHandler _Nullable sVirtualConfigHandler = nil;
+static MMPythonRemoteConfigOverlayHandler _Nullable sRemoteConfigOverlayHandler = nil;
+
+static void MMSetVirtualConfigHandler(MMPythonVirtualConfigHandler _Nullable handler) {
+    NSLock *lock = MMConfigHandlerLock();
+    [lock lock];
+    sVirtualConfigHandler = [handler copy];
+    [lock unlock];
+}
+
+static void MMSetRemoteConfigOverlayHandler(MMPythonRemoteConfigOverlayHandler _Nullable handler) {
+    NSLock *lock = MMConfigHandlerLock();
+    [lock lock];
+    sRemoteConfigOverlayHandler = [handler copy];
+    [lock unlock];
+}
+
+static MMPythonVirtualConfigHandler _Nullable MMCopyVirtualConfigHandler(void) {
+    NSLock *lock = MMConfigHandlerLock();
+    [lock lock];
+    MMPythonVirtualConfigHandler handler = sVirtualConfigHandler;
+    [lock unlock];
+    return handler;
+}
+
+static BOOL MMIsVirtualLocalConfigURL(NSString * _Nullable address) {
+    if (![address isKindOfClass:NSString.class] || address.length == 0 || address.length > 16384) {
+        return NO;
+    }
+    NSString *trimmed = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *lower = trimmed.lowercaseString;
+    return [lower hasPrefix:@"http://127.0.0.1:9978/file/"] ||
+           [lower hasPrefix:@"https://127.0.0.1:9978/file/"] ||
+           [lower hasPrefix:@"http://localhost:9978/file/"] ||
+           [lower hasPrefix:@"https://localhost:9978/file/"] ||
+           [lower hasPrefix:@"clan://localhost/"];
+}
+
+static BOOL MMIsSafeVirtualLocalConfigURL(NSString * _Nullable address) {
+    if (!MMIsVirtualLocalConfigURL(address)) {
+        return NO;
+    }
+    NSString *trimmed = [address stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([trimmed rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        [trimmed containsString:@"\\"]) {
+        return NO;
+    }
+    NSURLComponents *components = [NSURLComponents componentsWithString:trimmed];
+    NSString *pathPart = components.path ?: @"";
+    for (NSString *part in [pathPart componentsSeparatedByString:@"/"]) {
+        if ([part isEqualToString:@"."] || [part isEqualToString:@".."]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static NSDictionary<NSString *, id> * _Nullable MMInterceptVirtualLocalRequest(NSString *urlString) {
+    if (!MMIsSafeVirtualLocalConfigURL(urlString)) {
+        return nil;
+    }
+    MMPythonVirtualConfigHandler handler = MMCopyVirtualConfigHandler();
+    if (!handler) {
+        return nil;
+    }
+    NSDictionary<NSString *, id> *payload = handler(urlString);
+    if (![payload isKindOfClass:NSDictionary.class]) {
+        return nil;
+    }
+    id rawBody = payload[@"body"];
+    if (![rawBody isKindOfClass:NSData.class]) {
+        return nil;
+    }
+    NSData *bodyData = (NSData *)rawBody;
+    if (bodyData.length > MMNativeBodyLimit) {
+        return nil;
+    }
+    NSString *contentType = [payload[@"contentType"] isKindOfClass:NSString.class] && [(NSString *)payload[@"contentType"] length] > 0
+        ? (NSString *)payload[@"contentType"]
+        : @"application/octet-stream";
+    return @{
+        @"status": @200,
+        @"headers": @{
+            @"content-type": contentType,
+        },
+        @"body": bodyData,
+        @"finalUrl": urlString,
+    };
+}
+
 #if defined(MARCO_HAS_CPYTHON) && MARCO_HAS_CPYTHON
 
 #import <Python/Python.h>
@@ -20,10 +120,17 @@ static NSError *MMPythonMakeError(NSInteger code, NSString *errorCode, NSString 
 #include <pthread.h>
 #include <signal.h>
 
-static const NSUInteger MMNativeBodyLimit = 6 * 1024 * 1024;
 static const NSUInteger MMNativeHeaderSizeLimit = 32768;
 static const NSUInteger MMNativeHeaderCountLimit = 128;
 static const NSUInteger MMNativeResultJSONLimit = 9 * 1024 * 1024;
+
+static MMPythonRemoteConfigOverlayHandler _Nullable MMCopyRemoteConfigOverlayHandler(void) {
+    NSLock *lock = MMConfigHandlerLock();
+    [lock lock];
+    MMPythonRemoteConfigOverlayHandler handler = sRemoteConfigOverlayHandler;
+    [lock unlock];
+    return handler;
+}
 
 // ============================================================================
 // Validation & Conversion Helpers
@@ -657,6 +764,70 @@ static NSString *MMMapURLErrorToKind(NSError *error) {
     }
 
     NSString *address = [envelope[@"url"] isKindOfClass:NSString.class] ? envelope[@"url"] : nil;
+    // Intercept virtual local TVBox netdisk config URLs (`127.0.0.1:9978/file/...`,
+    // `localhost:9978/file/...`, `clan://localhost/...`) BEFORE scheme validation or network I/O.
+    if (MMIsVirtualLocalConfigURL(address)) {
+        if (!MMIsSafeVirtualLocalConfigURL(address)) {
+            *error = @"protocol";
+            return nil;
+        }
+        NSDictionary<NSString *, id> *virtualResult = [MMPythonNativeBridge interceptVirtualRequestForURL:address];
+        if (virtualResult != nil) {
+            [self.lock lock];
+            BOOL allowed = !self.invalidated && self.session != nil && [self.activeCall isEqualToString:envelope[@"callId"]];
+            double remainingMs = (self.deadline - NSProcessInfo.processInfo.systemUptime) * 1000.0;
+            BOOL cancelled = [self.cancelledCalls containsObject:envelope[@"callId"]];
+            if (!allowed || cancelled || remainingMs <= 0.0 ||
+                self.pendingByRequestId.count >= 4 ||
+                self.pendingByRequestId[envelope[@"requestId"]] != nil) {
+                [self.lock unlock];
+                *error = cancelled ? @"cancelled" : (!allowed ? @"protocol" : (remainingMs <= 0.0 ? @"timeout" : @"protocol"));
+                return nil;
+            }
+            MMNativeTransportPending *pending = [MMNativeTransportPending new];
+            pending.callId = envelope[@"callId"];
+            pending.requestId = envelope[@"requestId"];
+            pending.requestURL = address;
+            pending.httpMethod = envelope[@"method"];
+            pending.signal = dispatch_semaphore_create(0);
+            pending.receivedData = [NSMutableData data];
+            self.pendingByRequestId[pending.requestId] = pending;
+            [self.lock unlock];
+
+            NSString *contentType = @"application/octet-stream";
+            NSDictionary *rawVirtHeaders = [virtualResult[@"headers"] isKindOfClass:NSDictionary.class]
+                ? (NSDictionary *)virtualResult[@"headers"]
+                : nil;
+            NSString *candidateType = [rawVirtHeaders[@"content-type"] isKindOfClass:NSString.class]
+                ? (NSString *)rawVirtHeaders[@"content-type"]
+                : nil;
+            if (candidateType.length > 0 && MMIsValidHeaderValue(candidateType)) {
+                contentType = candidateType;
+            }
+            NSData *rawVirtBody = [virtualResult[@"body"] isKindOfClass:NSData.class]
+                ? (NSData *)virtualResult[@"body"]
+                : [NSData data];
+            BOOL forbidBody = [pending.httpMethod isEqualToString:@"HEAD"];
+            NSData *respBody = forbidBody ? [NSData data] : rawVirtBody;
+
+            NSDictionary *syntheticEnvelope = @{
+                @"version": @1,
+                @"callId": pending.callId,
+                @"requestId": pending.requestId,
+                @"url": pending.requestURL,
+                @"status": @200,
+                @"reason": @"OK",
+                @"headers": @[
+                    @[@"content-type", contentType],
+                    @[@"cache-control", @"no-store"],
+                ],
+                @"body": respBody,
+            };
+            [self settlePending:pending response:syntheticEnvelope errorKind:nil];
+            return pending;
+        }
+    }
+
     NSURLComponents *components = address ? [NSURLComponents componentsWithString:address] : nil;
     if (!components ||
         !([components.scheme.lowercaseString isEqualToString:@"http"] ||
@@ -882,6 +1053,16 @@ didCompleteWithError:(nullable NSError *)error {
 
     BOOL forbidBody = [pending.httpMethod isEqualToString:@"HEAD"] || status == 204 || status == 304;
     NSData *body = forbidBody ? [NSData data] : [NSData dataWithData:pending.receivedData];
+    if (!forbidBody && status >= 200 && status < 300) {
+        MMPythonRemoteConfigOverlayHandler overlayHandler = MMCopyRemoteConfigOverlayHandler();
+        if (overlayHandler) {
+            NSString *finalUrl = task.currentRequest.URL.absoluteString ?: pending.requestURL;
+            NSData *overlaid = overlayHandler(finalUrl, body);
+            if ([overlaid isKindOfClass:NSData.class] && overlaid.length <= MMNativeBodyLimit) {
+                body = overlaid;
+            }
+        }
+    }
 
     NSMutableArray<NSArray<NSString *> *> *headers = [NSMutableArray array];
     NSMutableSet<NSString *> *seenSingletons = [NSMutableSet set];
@@ -1715,6 +1896,18 @@ static void MMDispatchReply(MMNativePyReply reply, id _Nullable value, NSString 
     };
 }
 
++ (void)setVirtualConfigHandler:(nullable MMPythonVirtualConfigHandler)handler {
+    MMSetVirtualConfigHandler(handler);
+}
+
++ (void)setRemoteConfigOverlayHandler:(nullable MMPythonRemoteConfigOverlayHandler)handler {
+    MMSetRemoteConfigOverlayHandler(handler);
+}
+
++ (nullable NSDictionary<NSString *, id> *)interceptVirtualRequestForURL:(NSString *)urlString {
+    return MMInterceptVirtualLocalRequest(urlString);
+}
+
 + (void)openSessionWithSessionId:(NSString *)sessionId
                     packageFiles:(NSDictionary<NSString *, NSData *> *)packageFiles
                      entryModule:(NSString *)entryModule
@@ -2085,6 +2278,18 @@ static void MMDispatchReply(MMNativePyReply reply, id _Nullable value, NSString 
         @"available": @NO,
         @"mode": @"light-simulator",
     };
+}
+
++ (void)setVirtualConfigHandler:(nullable MMPythonVirtualConfigHandler)handler {
+    MMSetVirtualConfigHandler(handler);
+}
+
++ (void)setRemoteConfigOverlayHandler:(nullable MMPythonRemoteConfigOverlayHandler)handler {
+    MMSetRemoteConfigOverlayHandler(handler);
+}
+
++ (nullable NSDictionary<NSString *, id> *)interceptVirtualRequestForURL:(NSString *)urlString {
+    return MMInterceptVirtualLocalRequest(urlString);
 }
 
 + (void)openSessionWithSessionId:(NSString *)sessionId

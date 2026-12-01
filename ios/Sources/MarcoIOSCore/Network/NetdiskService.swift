@@ -404,12 +404,50 @@ public enum NetdiskSessionValidator {
         return isUsableOpaqueToken(extracted, minLength: 16)
     }
 
+    private static func looksLikeUrlOrFilePath(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower.hasPrefix("http://")
+            || lower.hasPrefix("https://")
+            || lower.hasPrefix("clan://")
+            || lower.hasPrefix("file://")
+            || lower.hasPrefix("./")
+            || lower.hasPrefix("../")
+            || lower.hasPrefix("/")
+            || lower.contains("://")
+        {
+            return true
+        }
+        let noFrag = lower.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? lower
+        let noQuery = noFrag.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? noFrag
+        return noQuery.hasSuffix(".json")
+            || noQuery.hasSuffix(".txt")
+            || noQuery.hasSuffix(".js")
+            || noQuery.hasSuffix(".py")
+    }
+
     private static func hasUsableCookieHeader(_ cookieStr: String, preferredKeys: Set<String>) -> Bool {
         let cleaned = stripCookieHeaderPrefix(cookieStr)
         guard !cleaned.isEmpty, !containsForbiddenControl(cleaned), cleaned.contains("=") else { return false }
+        let lowerCleaned = cleaned.lowercased()
+        if lowerCleaned.hasPrefix("http://")
+            || lowerCleaned.hasPrefix("https://")
+            || lowerCleaned.hasPrefix("clan://")
+            || lowerCleaned.hasPrefix("file://")
+            || lowerCleaned.hasPrefix("./")
+            || lowerCleaned.hasPrefix("../")
+            || lowerCleaned.hasPrefix("/")
+        {
+            return false
+        }
         let pairs = parseCookiePairs(cleaned)
         guard !pairs.isEmpty else { return false }
         for (k, v) in pairs {
+            if k.contains("://") || k.contains("/") || k.contains("?") {
+                continue
+            }
             if isPlaceholderValue(v) || containsForbiddenControl(v) {
                 continue
             }
@@ -419,6 +457,9 @@ public enum NetdiskSessionValidator {
         }
         if cleaned.count >= 12 {
             for (k, v) in pairs {
+                if k.contains("://") || k.contains("/") || k.contains("?") {
+                    continue
+                }
                 if k.count >= 2 && v.count >= 8 && !isPlaceholderValue(v) && !containsForbiddenControl(v) {
                     return true
                 }
@@ -432,6 +473,7 @@ public enum NetdiskSessionValidator {
               token.count <= 16_384,
               !containsForbiddenControl(token),
               !isPlaceholderValue(token),
+              !looksLikeUrlOrFilePath(token),
               !token.contains(" "),
               !token.contains("\t"),
               !token.contains(";"),
@@ -535,7 +577,10 @@ public enum NetdiskSessionValidator {
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         {
             for field in ["refresh_token", "refreshToken", "token", "ali_token"] {
-                if let nested = (json[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !nested.isEmpty {
+                if let nested = (json[field] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !nested.isEmpty,
+                   !looksLikeUrlOrFilePath(nested)
+                {
                     token = nested
                     break
                 }
@@ -546,6 +591,7 @@ public enum NetdiskSessionValidator {
         }
         guard token.count >= 16,
               token.count <= 16_384,
+              !looksLikeUrlOrFilePath(token),
               !token.contains("="),
               !token.contains(" "),
               !token.contains(";"),

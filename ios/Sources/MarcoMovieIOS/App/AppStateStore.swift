@@ -99,7 +99,7 @@ public final class AppStateStore {
     private var isAutoSyncRunning = false
 
     private init() {
-        let storage = IOSStorageManager()
+        let storage = IOSStorageManager.shared
         self.storage = storage
         self.cmsClient = CmsClient()
         self.webDavSync = WebDavSyncService(storage: storage)
@@ -149,6 +149,9 @@ public final class AppStateStore {
         // 2. Run idempotent zero-loss Flutter v0.8.7 migration on first native launch.
         lastMigrationReport = LegacyFlutterMigrator.migrateIfNeeded(into: storage)
 
+        // 2b. Prewarm hot Keychain entries (and negative misses) in background to avoid main-thread Mach IPC storms.
+        storage.prewarmKeychainCacheInBackground()
+
         // 3. Apply persisted theme mode across UIKit appearance system.
         applyStoredTheme(animated: false)
 
@@ -167,15 +170,18 @@ public final class AppStateStore {
         // 6. Wire LAN config server callbacks.
         configureLanServerCallbacks(lanServer)
 
-        // 7. Load merged CMS config (with site overrides applied) & active site.
-        reloadConfig()
+        // 7. Load merged CMS config (with site overrides applied) & active site without redundant cold-start broadcast.
+        reloadConfig(postNotification: false)
 
-        // 7b. Refresh cached netdisk count whenever state changes (avoids Keychain IPC on scroll).
+        // 7b. Refresh cached netdisk count on external state changes (skip when reloadConfig/sync already refreshed it).
         NotificationCenter.default.addObserver(
             forName: .marcoStateDidChange,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            if (note.userInfo?["netdiskCountRefreshed"] as? Bool) == true {
+                return
+            }
             Task { @MainActor [weak self] in
                 self?.refreshCachedNetdiskCount()
             }
@@ -186,10 +192,11 @@ public final class AppStateStore {
     }
 
     public func handleSceneDidBecomeActive() {
-        Task {
+        let storageRef = storage
+        Task.detached(priority: .utility) {
             await CatpawSourceHost.shared.onAppResumed()
             if MarcoBuildCapabilities.hasCatpaw {
-                await CatpawSourceHost.shared.syncNetdiskConfig(from: storage)
+                _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
             }
         }
     }
@@ -206,7 +213,7 @@ public final class AppStateStore {
 
     // MARK: - Config, Sites & Subscriptions
 
-    public func reloadConfig() {
+    public func reloadConfig(postNotification: Bool = true) {
         SpiderPluginRegistry.shared.setGatewayConfig(storage.spiderGatewayConfig())
         config = storage.mergedConfig()
         refreshCachedNetdiskCount()
@@ -235,28 +242,35 @@ public final class AppStateStore {
             )
         }
 
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        if postNotification {
+            NotificationCenter.default.post(
+                name: .marcoStateDidChange,
+                object: self,
+                userInfo: ["netdiskCountRefreshed": true]
+            )
+        }
     }
 
     public func refreshCachedNetdiskCount() {
         cachedLoggedInNetdiskCount = storage.loggedInNetdiskDrives().count
     }
 
-    /// Synchronizes all logged-in netdisk credentials into CatPaw's sandbox config files,
+    /// Synchronizes all logged-in netdisk credentials into CatPaw & CPython sandbox config files off the main thread,
     /// clears stale unauthenticated CMS detail caches, refreshes cached netdisk counts,
-    /// broadcasts `.marcoStateDidChange`, and returns a structured audit report.
+    /// broadcasts `.marcoStateDidChange` once, and returns a structured audit report.
     @MainActor
     @discardableResult
     public func syncAllNetdiskCredentials() -> NetdiskSyncAuditReport {
         let storageRef = storage
-        Task {
+        cmsClient.clearDetailCaches()
+        Task.detached(priority: .utility) {
             _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+            await PythonSourceHost.shared.syncNetdiskSandboxFiles(from: storageRef)
+            await PythonSourceHost.shared.closeAll()
         }
 
-        cmsClient.clearDetailCaches()
-        refreshCachedNetdiskCount()
-
         let loggedInKeys = storage.loggedInNetdiskDrives()
+        cachedLoggedInNetdiskCount = loggedInKeys.count
         let matchedSites = NetdiskCredentialSyncBridge.countMatchingSites(
             in: visibleAvailableSites(),
             storage: storage
@@ -268,18 +282,23 @@ public final class AppStateStore {
             matchedSiteCount: matchedSites,
             syncedFileCount: syncedFileCount
         )
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true]
+        )
         return report
     }
 
     public func headers(forSiteKey siteKey: String) -> [String: String] {
         let trimmed = siteKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return activeSite?.headers ?? [:] }
+        let indexed = config.headers(forSiteKey: trimmed)
+        if !indexed.isEmpty {
+            return indexed
+        }
         if let active = activeSite, active.key == trimmed || active.rawKey == trimmed {
             return active.headers
-        }
-        if let resolved = storage.resolveSite(matching: trimmed, in: visibleAvailableSites()) {
-            return resolved.headers
         }
         return [:]
     }
@@ -331,15 +350,17 @@ public final class AppStateStore {
         cachedLoggedInNetdiskCount
     }
 
-    public func selectSite(_ site: CmsSite) {
+    public func selectSite(_ site: CmsSite, postStateNotification: Bool = true) {
         activeSite = site
         if !site.isEffectivelyPrivate && !isSimulatorDemoMode {
             storage.updatePreferences { prefs in
                 prefs.selectedSiteKey = site.key
             }
         }
-        NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
-        NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        if postStateNotification {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: self)
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self)
+        }
     }
 
     /// Returns all currently enabled & visible subscriptions that contain a multi-depot warehouse directory.
@@ -374,11 +395,58 @@ public final class AppStateStore {
         return result
     }
 
-    private func focusFirstAvailableSite(inSubscriptionId subId: String) {
+    private func focusFirstAvailableSite(
+        inSubscriptionId subId: String,
+        postStateNotification: Bool = true
+    ) {
         let pool = visibleAvailableSites()
         let subSites = pool.filter { $0.subscriptionId == subId }
         if let target = CspBridge.selectDefaultSite(from: subSites) {
-            selectSite(target)
+            selectSite(target, postStateNotification: postStateNotification)
+        }
+    }
+
+    private func scheduleBackgroundNetdiskExtractionIfNeeded(
+        from parsedConfig: CmsConfig,
+        isPrivate: Bool
+    ) {
+        guard !isPrivate else { return }
+        let storageRef = storage
+        Task.detached(priority: .utility) {
+            let imported = NetdiskCredentialSyncBridge.extractAndImportMissingCredentials(
+                fromNonPrivateConfig: parsedConfig,
+                storage: storageRef
+            )
+            guard imported > 0 else { return }
+            _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+            await PythonSourceHost.shared.syncNetdiskSandboxFiles(from: storageRef)
+            await MainActor.run {
+                AppStateStore.shared.refreshCachedNetdiskCount()
+            }
+        }
+    }
+
+    private func finalizeSubscriptionMutation(
+        savedEntry: SubscriptionEntry,
+        savedConfig: CmsConfig,
+        focusSubscriptionSites: Bool
+    ) {
+        cmsClient.clearDetailCaches()
+        reloadConfig(postNotification: false)
+        if focusSubscriptionSites {
+            focusFirstAvailableSite(inSubscriptionId: savedEntry.id, postStateNotification: false)
+        }
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true]
+        )
+        scheduleBackgroundNetdiskExtractionIfNeeded(
+            from: savedConfig,
+            isPrivate: savedEntry.isEffectivelyPrivate
+        )
+        if !savedEntry.isEffectivelyPrivate {
+            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
         }
     }
 
@@ -408,22 +476,28 @@ public final class AppStateStore {
             return "订阅源"
         }()
 
-        let saved = try storage.upsertSubscription(
-            name: displayName,
-            url: resolved.origin,
-            rawContent: resolved.rawContent,
-            group: group,
-            isPrivate: isPrivate,
-            warehouseUrl: resolved.warehouseUrl,
-            activeDepotUrl: resolved.activeDepotUrl,
-            activeDepotName: resolved.activeDepotName,
-            depots: resolved.depots
+        let storageRef = storage
+        let saved = try await Task.detached(priority: .userInitiated) {
+            let result = try storageRef.upsertSubscription(
+                name: displayName,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: group,
+                isPrivate: isPrivate,
+                warehouseUrl: resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName,
+                depots: resolved.depots
+            )
+            _ = storageRef.mergedConfig()
+            return result
+        }.value
+
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: true
         )
-        reloadConfig()
-        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
         return saved.entry
     }
 
@@ -450,22 +524,29 @@ public final class AppStateStore {
             }
             return "本地 JSON 订阅"
         }()
-        let saved = try storage.upsertSubscription(
-            name: displayName,
-            url: resolved.origin,
-            rawContent: resolved.rawContent,
-            group: group,
-            isPrivate: isPrivate,
-            warehouseUrl: resolved.warehouseUrl,
-            activeDepotUrl: resolved.activeDepotUrl,
-            activeDepotName: resolved.activeDepotName,
-            depots: resolved.depots
+
+        let storageRef = storage
+        let saved = try await Task.detached(priority: .userInitiated) {
+            let result = try storageRef.upsertSubscription(
+                name: displayName,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: group,
+                isPrivate: isPrivate,
+                warehouseUrl: resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName,
+                depots: resolved.depots
+            )
+            _ = storageRef.mergedConfig()
+            return result
+        }.value
+
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: true
         )
-        reloadConfig()
-        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
         return saved.entry
     }
 
@@ -491,10 +572,11 @@ public final class AppStateStore {
             isPrivate: isPrivate,
             depots: parsed.depots
         )
-        reloadConfig()
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: false
+        )
         return saved.entry
     }
 
@@ -511,24 +593,30 @@ public final class AppStateStore {
             isPrivate: subscription.isEffectivelyPrivate,
             subscriptionId: subscription.id
         )
-        let saved = try storage.upsertSubscription(
-            id: subscription.id,
-            name: subscription.name,
-            url: resolved.origin,
-            rawContent: resolved.rawContent,
-            group: subscription.group,
-            isPrivate: subscription.isPrivate,
-            enabled: subscription.enabled,
-            warehouseUrl: resolved.warehouseUrl,
-            activeDepotUrl: resolved.activeDepotUrl,
-            activeDepotName: resolved.activeDepotName,
-            depots: resolved.depots
+        let storageRef = storage
+        let saved = try await Task.detached(priority: .userInitiated) {
+            let result = try storageRef.upsertSubscription(
+                id: subscription.id,
+                name: subscription.name,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: subscription.group,
+                isPrivate: subscription.isPrivate,
+                enabled: subscription.enabled,
+                warehouseUrl: resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName,
+                depots: resolved.depots
+            )
+            _ = storageRef.mergedConfig()
+            return result
+        }.value
+
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: true
         )
-        reloadConfig()
-        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
         return saved.entry
     }
 
@@ -553,24 +641,30 @@ public final class AppStateStore {
             perDepotTimeoutSeconds: 8.0,
             onProgress: onProgress
         )
-        let saved = try storage.upsertSubscription(
-            id: subscription.id,
-            name: subscription.name,
-            url: resolved.origin,
-            rawContent: resolved.rawContent,
-            group: subscription.group,
-            isPrivate: subscription.isPrivate,
-            enabled: subscription.enabled,
-            warehouseUrl: resolved.warehouseUrl,
-            activeDepotUrl: resolved.activeDepotUrl,
-            activeDepotName: resolved.activeDepotName,
-            depots: resolved.depots
+        let storageRef = storage
+        let saved = try await Task.detached(priority: .userInitiated) {
+            let result = try storageRef.upsertSubscription(
+                id: subscription.id,
+                name: subscription.name,
+                url: resolved.origin,
+                rawContent: resolved.rawContent,
+                group: subscription.group,
+                isPrivate: subscription.isPrivate,
+                enabled: subscription.enabled,
+                warehouseUrl: resolved.warehouseUrl,
+                activeDepotUrl: resolved.activeDepotUrl,
+                activeDepotName: resolved.activeDepotName,
+                depots: resolved.depots
+            )
+            _ = storageRef.mergedConfig()
+            return result
+        }.value
+
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: true
         )
-        reloadConfig()
-        focusFirstAvailableSite(inSubscriptionId: saved.entry.id)
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
         return saved.entry
     }
 
@@ -580,6 +674,7 @@ public final class AppStateStore {
         let cleanWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUrl = subscription.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanActiveDepot = subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let storageRef = storage
 
         let saved: (entry: SubscriptionEntry, config: CmsConfig)
         if !cleanWarehouse.isEmpty {
@@ -615,31 +710,41 @@ public final class AppStateStore {
                         defaultName: subscription.name
                     )
                 }
-                saved = try storage.upsertSubscription(
-                    id: subscription.id,
-                    name: subscription.name,
-                    url: resolved.origin,
-                    rawContent: resolved.rawContent,
-                    group: subscription.group,
-                    isPrivate: subscription.isPrivate,
-                    enabled: subscription.enabled,
-                    warehouseUrl: cleanWarehouse,
-                    activeDepotUrl: resolved.activeDepotUrl,
-                    activeDepotName: resolved.activeDepotName,
-                    depots: resolved.depots.isEmpty ? updatedDepots : resolved.depots
-                )
+                let nextDepots = resolved.depots.isEmpty ? updatedDepots : resolved.depots
+                saved = try await Task.detached(priority: .userInitiated) {
+                    let result = try storageRef.upsertSubscription(
+                        id: subscription.id,
+                        name: subscription.name,
+                        url: resolved.origin,
+                        rawContent: resolved.rawContent,
+                        group: subscription.group,
+                        isPrivate: subscription.isPrivate,
+                        enabled: subscription.enabled,
+                        warehouseUrl: cleanWarehouse,
+                        activeDepotUrl: resolved.activeDepotUrl,
+                        activeDepotName: resolved.activeDepotName,
+                        depots: nextDepots
+                    )
+                    _ = storageRef.mergedConfig()
+                    return result
+                }.value
             } else {
-                saved = try storage.upsertSubscription(
-                    id: subscription.id,
-                    name: subscription.name,
-                    url: cleanWarehouse,
-                    rawContent: whFetched.rawContent,
-                    group: subscription.group,
-                    isPrivate: subscription.isPrivate,
-                    enabled: subscription.enabled,
-                    warehouseUrl: cleanWarehouse,
-                    depots: updatedDepots
-                )
+                let rawWhContent = whFetched.rawContent
+                saved = try await Task.detached(priority: .userInitiated) {
+                    let result = try storageRef.upsertSubscription(
+                        id: subscription.id,
+                        name: subscription.name,
+                        url: cleanWarehouse,
+                        rawContent: rawWhContent,
+                        group: subscription.group,
+                        isPrivate: subscription.isPrivate,
+                        enabled: subscription.enabled,
+                        warehouseUrl: cleanWarehouse,
+                        depots: updatedDepots
+                    )
+                    _ = storageRef.mergedConfig()
+                    return result
+                }.value
             }
         } else {
             let targetUrl = !cleanActiveDepot.isEmpty ? cleanActiveDepot : cleanUrl
@@ -653,25 +758,34 @@ public final class AppStateStore {
                 subscriptionId: subscription.id,
                 defaultName: subscription.name
             )
-            saved = try storage.upsertSubscription(
-                id: subscription.id,
-                name: subscription.name,
-                url: resolved.origin,
-                rawContent: resolved.rawContent,
-                group: subscription.group,
-                isPrivate: subscription.isPrivate,
-                enabled: subscription.enabled,
-                warehouseUrl: resolved.warehouseUrl.isEmpty ? subscription.warehouseUrl : resolved.warehouseUrl,
-                activeDepotUrl: resolved.activeDepotUrl.isEmpty ? subscription.activeDepotUrl : resolved.activeDepotUrl,
-                activeDepotName: resolved.activeDepotName.isEmpty ? subscription.activeDepotName : resolved.activeDepotName,
-                depots: resolved.depots.isEmpty ? subscription.depots : resolved.depots
-            )
+            let nextWarehouse = resolved.warehouseUrl.isEmpty ? subscription.warehouseUrl : resolved.warehouseUrl
+            let nextActiveDepotUrl = resolved.activeDepotUrl.isEmpty ? subscription.activeDepotUrl : resolved.activeDepotUrl
+            let nextActiveDepotName = resolved.activeDepotName.isEmpty ? subscription.activeDepotName : resolved.activeDepotName
+            let nextDepots = resolved.depots.isEmpty ? subscription.depots : resolved.depots
+            saved = try await Task.detached(priority: .userInitiated) {
+                let result = try storageRef.upsertSubscription(
+                    id: subscription.id,
+                    name: subscription.name,
+                    url: resolved.origin,
+                    rawContent: resolved.rawContent,
+                    group: subscription.group,
+                    isPrivate: subscription.isPrivate,
+                    enabled: subscription.enabled,
+                    warehouseUrl: nextWarehouse,
+                    activeDepotUrl: nextActiveDepotUrl,
+                    activeDepotName: nextActiveDepotName,
+                    depots: nextDepots
+                )
+                _ = storageRef.mergedConfig()
+                return result
+            }.value
         }
 
-        reloadConfig()
-        if !saved.entry.isEffectivelyPrivate {
-            scheduleAutoSyncIfEnabled(delaySeconds: 2.5)
-        }
+        finalizeSubscriptionMutation(
+            savedEntry: saved.entry,
+            savedConfig: saved.config,
+            focusSubscriptionSites: false
+        )
         return saved.entry
     }
 

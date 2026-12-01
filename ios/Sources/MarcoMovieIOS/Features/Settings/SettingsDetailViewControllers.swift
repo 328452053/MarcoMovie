@@ -30,6 +30,11 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         navigationItem.largeTitleDisplayMode = .never
     }
 
+    private static var settingsRowTitleFont: UIFont {
+        let base = UIFont.systemFont(ofSize: 15, weight: .medium)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: base, maximumPointSize: 21)
+    }
+
     func makeValueCell(title: String, detail: String? = nil, accessory: UITableViewCell.AccessoryType = .none) -> UITableViewCell {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.backgroundColor = MarcoColors.cardSurface
@@ -37,10 +42,10 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         cell.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.textLabel?.text = title
-        cell.textLabel?.font = MarcoTypography.body
+        cell.textLabel?.font = Self.settingsRowTitleFont
         cell.textLabel?.textColor = MarcoColors.primaryText
         cell.detailTextLabel?.text = detail
-        cell.detailTextLabel?.font = MarcoTypography.cardSubtitle
+        cell.detailTextLabel?.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .regular, textStyle: .footnote)
         cell.detailTextLabel?.textColor = MarcoColors.secondaryText
         cell.accessoryType = accessory
         return cell
@@ -53,10 +58,10 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         cell.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
         cell.textLabel?.text = title
-        cell.textLabel?.font = MarcoTypography.cardTitle
+        cell.textLabel?.font = Self.settingsRowTitleFont
         cell.textLabel?.textColor = MarcoColors.primaryText
         cell.detailTextLabel?.text = subtitle
-        cell.detailTextLabel?.font = MarcoTypography.caption
+        cell.detailTextLabel?.font = MarcoTypography.cardSubtitle
         cell.detailTextLabel?.textColor = MarcoColors.secondaryText
         cell.detailTextLabel?.numberOfLines = 0
         cell.accessoryType = accessory
@@ -1616,7 +1621,10 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             do {
                 let json = try store.storage.exportBackupJson()
                 UIPasteboard.general.string = json
-                showMessage(title: "已导出", message: "公开备份（自动剥离隐私数据）已复制到剪贴板。")
+                let message = store.isPrivacySpaceUnlocked
+                    ? "公开备份（自动剥离隐私数据）已复制到剪贴板。"
+                    : "备份已复制到剪贴板。"
+                showMessage(title: "已导出", message: message)
             } catch {
                 showMessage(title: "导出失败", message: error.localizedDescription)
             }
@@ -1832,6 +1840,25 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         super.init(pageTitle: "AI 观影实验室", store: store)
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePrivacyDidChange),
+            name: .marcoPrivacyDidChange,
+            object: nil
+        )
+    }
+
+    @objc private func handlePrivacyDidChange() {
+        guard isViewLoaded else { return }
+        tableView.reloadData()
+    }
+
     public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -1845,10 +1872,8 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 0 else { return nil }
-        return store.isPrivacySpaceUnlocked
-            ? "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
-            : "隐私空间安全硬熔断已启用：进入隐私空间后自动切断全部 AI 外部联网请求。"
+        guard section == 0, store.isPrivacySpaceUnlocked else { return nil }
+        return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求已被强制拦截。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -2187,14 +2212,14 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         guard section == 2 else { return nil }
-        return "可选填写个人 TMDB v3 API Key 以优先拉取高清官方 clearlogo 透明片名与分集剧照；留空也可免 Key 自动匹配，绝不内置第三方密钥。"
+        return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连（1.8 秒快速熔断），绝不内置第三方密钥。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
         case 1: return 3
-        case 2: return 1
+        case 2: return 3
         case 3: return 1
         default: return 0
         }
@@ -2227,14 +2252,39 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             }
 
         case 2:
-            let configured = store.storage.hasTmdbApiKey
-            let cell = makeValueCell(
-                title: "个人 TMDB API Key（可选）",
-                detail: configured ? "已配置" : "未填写（免 Key 模式）",
-                accessory: .disclosureIndicator
-            )
-            cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
-            return cell
+            switch indexPath.row {
+            case 0:
+                let configured = store.storage.hasTmdbApiKey
+                let cell = makeValueCell(
+                    title: "个人 TMDB API Key（可选）",
+                    detail: configured ? "已配置" : "未填写（免 Key 模式）",
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
+                return cell
+
+            case 1:
+                let apiMirror = store.storage.tmdbApiMirror()
+                let cell = makeValueCell(
+                    title: "TMDB API 镜像（可选）",
+                    detail: apiMirror.isEmpty ? "官方直连（1.8s 熔断）" : apiMirror,
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                cell.detailTextLabel?.textColor = apiMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
+                return cell
+
+            default:
+                let imageMirror = store.storage.tmdbImageMirror()
+                let cell = makeValueCell(
+                    title: "TMDB 图片镜像（可选）",
+                    detail: imageMirror.isEmpty ? "官方直连（w1280/w500）" : imageMirror,
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                cell.detailTextLabel?.textColor = imageMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
+                return cell
+            }
 
         default:
             return makeValueCell(title: "清理海报与广告拦截缓存", detail: cacheSizeText, accessory: .disclosureIndicator)
@@ -2286,6 +2336,12 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case (2, 0):
             promptTmdbApiKey()
 
+        case (2, 1):
+            promptTmdbApiMirror()
+
+        case (2, 2):
+            promptTmdbImageMirror()
+
         case (3, 0):
             StylizedTitleLogoService.shared.clearAllCaches()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
@@ -2298,6 +2354,25 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         default:
             break
         }
+    }
+
+    private func validatedMirrorBaseUrl(_ raw: String) -> String? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return ""
+        }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://"),
+              let parsed = URL(string: trimmed),
+              let host = parsed.host,
+              !host.isEmpty
+        else {
+            return nil
+        }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     private func promptTmdbApiKey() {
@@ -2319,18 +2394,128 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.saveTmdbApiKey("")
+                TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
                 NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                self.tableView.reloadData()
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
             })
         }
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.store.storage.saveTmdbApiKey(raw)
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
             NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.tableView.reloadData()
+            self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptTmdbApiMirror() {
+        let current = store.storage.tmdbApiMirror()
+        let alert = UIAlertController(
+            title: "TMDB API 镜像（可选）",
+            message: "填写您自建的 TMDB API 反向代理根地址（留空恢复官方直连与 1.8s 自动熔断）。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "https://tmdb-api.example"
+            field.text = current
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if !current.isEmpty {
+            alert.addAction(UIAlertAction(title: "恢复官方直连", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.setTmdbMirrors(
+                    apiMirror: "",
+                    imageMirror: self.store.storage.tmdbImageMirror()
+                )
+                TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+                StylizedTitleLogoService.shared.clearAllCaches()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text ?? ""
+            guard let normalized = self.validatedMirrorBaseUrl(raw) else {
+                self.showMessage(
+                    title: "镜像地址格式无效",
+                    message: "请输入以 http:// 或 https:// 开头的完整镜像地址，或留空恢复官方直连。"
+                )
+                return
+            }
+            self.store.storage.setTmdbMirrors(
+                apiMirror: normalized,
+                imageMirror: self.store.storage.tmdbImageMirror()
+            )
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            StylizedTitleLogoService.shared.clearAllCaches()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptTmdbImageMirror() {
+        let current = store.storage.tmdbImageMirror()
+        let alert = UIAlertController(
+            title: "TMDB 图片镜像（可选）",
+            message: "填写您自建的 TMDB 图片反向代理根地址以加速高清剧照与透明片名加载（留空恢复官方直连 w1280/w500）。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "https://tmdb-img.example"
+            field.text = current
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if !current.isEmpty {
+            alert.addAction(UIAlertAction(title: "恢复官方直连", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.setTmdbMirrors(
+                    apiMirror: self.store.storage.tmdbApiMirror(),
+                    imageMirror: ""
+                )
+                TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+                StylizedTitleLogoService.shared.clearAllCaches()
+                PosterImageLoader.shared.clearAllCaches { [weak self] in
+                    self?.refreshCacheSize()
+                }
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text ?? ""
+            guard let normalized = self.validatedMirrorBaseUrl(raw) else {
+                self.showMessage(
+                    title: "镜像地址格式无效",
+                    message: "请输入以 http:// 或 https:// 开头的完整镜像地址，或留空恢复官方直连。"
+                )
+                return
+            }
+            self.store.storage.setTmdbMirrors(
+                apiMirror: self.store.storage.tmdbApiMirror(),
+                imageMirror: normalized
+            )
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            StylizedTitleLogoService.shared.clearAllCaches()
+            PosterImageLoader.shared.clearAllCaches { [weak self] in
+                self?.refreshCacheSize()
+            }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
         })
         present(alert, animated: true)
     }

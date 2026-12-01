@@ -3,6 +3,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NSDictionary<NSString *, id> * _Nullable (^MMPythonVirtualConfigHandler)(NSString *urlString);
+typedef NSData * _Nullable (^MMPythonRemoteConfigOverlayHandler)(NSString *urlString, NSData *responseData);
+
 /// Zero-Flutter native CPython 3.14 runtime bridge with per-session own-GIL
 /// subinterpreters and ephemeral URLSession HTTP transport.
 @interface MMPythonNativeBridge : NSObject
@@ -10,6 +13,12 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)isRuntimeAvailable;
 
 + (NSDictionary<NSString *, id> *)capabilities;
+
++ (void)setVirtualConfigHandler:(nullable MMPythonVirtualConfigHandler)handler;
+
++ (void)setRemoteConfigOverlayHandler:(nullable MMPythonRemoteConfigOverlayHandler)handler;
+
++ (nullable NSDictionary<NSString *, id> *)interceptVirtualRequestForURL:(NSString *)urlString;
 
 + (void)openSessionWithSessionId:(NSString *)sessionId
                     packageFiles:(NSDictionary<NSString *, NSData *> *)packageFiles

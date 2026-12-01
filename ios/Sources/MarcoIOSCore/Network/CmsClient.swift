@@ -228,6 +228,8 @@ public final class CmsClient: @unchecked Sendable {
     public static let fallbackOkHttpUserAgent = "okhttp/4.12.0"
     public static let defaultSafariUserAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+    private static let fallbackChromeUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     private static let detailCacheTTL: TimeInterval = 300.0
     private static let detailEmptyCacheTTL: TimeInterval = 120.0
@@ -338,7 +340,7 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     /// Clears all in-memory detail, share-expansion, JAR fallback, rule, and script-host caches
-    /// and closes all cached `JsSourceHost` sessions so freshly synced netdisk cookies take effect immediately.
+    /// and tears down active JS/DRPY/CPython runtimes without blocking the Main Thread or dropping hosts under lock.
     public func clearDetailCaches() {
         clearDetailCache()
 
@@ -347,16 +349,35 @@ public final class CmsClient: @unchecked Sendable {
         jarFallbackLock.unlock()
 
         jsHostLock.lock()
-        let activeJsHosts = Array(jsHostsBySiteKey.values)
+        let jsHosts = Array(jsHostsBySiteKey.values)
+        let drpyHosts = Array(drpyHostsBySiteKey.values)
         jsHostsBySiteKey.removeAll()
         drpyHostsBySiteKey.removeAll()
         pythonSourceBySiteKey.removeAll()
         jsHostLock.unlock()
 
-        for host in activeJsHosts {
-            host.close()
+        for host in jsHosts {
+            host.signalImmediateAbort()
         }
-        JsSourceHost.closeAll()
+        for host in drpyHosts {
+            host.signalImmediateAbort()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            for host in jsHosts {
+                host.close()
+            }
+            for host in drpyHosts {
+                host.close()
+            }
+            JsSourceHost.closeAll()
+        }
+        let activePythonHost = self.pythonHost
+        Task.detached(priority: .utility) {
+            await activePythonHost.closeAll()
+            if activePythonHost !== PythonSourceHost.shared {
+                await PythonSourceHost.shared.closeAll()
+            }
+        }
         CspRuleEngines.clearCacheForTesting()
     }
 
@@ -449,15 +470,25 @@ public final class CmsClient: @unchecked Sendable {
 
     // MARK: - Generic Fetch Helpers
 
+    private struct FetchedConfigPair: Sendable {
+        let rawContent: String
+        let config: CmsConfig
+    }
+
     public func fetchRawData(
         from rawUrl: String,
         headers: [String: String] = [:],
         method: String = "GET",
         body: Data? = nil,
-        maxBytes: Int = 16 * 1024 * 1024
+        maxBytes: Int = 16 * 1024 * 1024,
+        isPrivate: Bool = false,
+        timeoutOverride: TimeInterval? = nil,
+        storage: IOSStorageManager = .shared
     ) async throws -> (data: Data, response: HTTPURLResponse?) {
         let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw) {
+        if !isPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw, storage: storage)
+        {
             if virtual.data.count > maxBytes {
                 throw MarcoError.invalidFormat("响应体积超过 \(maxBytes / (1024 * 1024)) MB 上限")
             }
@@ -483,7 +514,8 @@ public final class CmsClient: @unchecked Sendable {
             throw MarcoError.invalidFormat("无效的 HTTP(S) 地址：\(rawUrl)")
         }
 
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds)
+        let effectiveTimeout = timeoutOverride ?? timeoutSeconds
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: effectiveTimeout)
         request.httpMethod = method
         request.httpShouldHandleCookies = false
         request.setValue(Self.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
@@ -491,15 +523,32 @@ public final class CmsClient: @unchecked Sendable {
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = body
 
-        let (data, http, _) = try await resilientClient.send(
+        let (rawData, http, finalUrl) = try await resilientClient.send(
             request,
             maxRedirects: 5,
             followRedirects: true,
             retryWithDoh: true,
-            retryUaFallback: false
+            retryUaFallback: false,
+            isPrivate: isPrivate,
+            storage: storage
         )
         if http.statusCode >= 400 {
             throw MarcoError.networkFailure("服务器返回 HTTP \(http.statusCode)")
+        }
+        var data = rawData
+        if !isPrivate && (200...299).contains(http.statusCode) {
+            let finalStr = finalUrl.absoluteString
+            let overlayTarget = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalStr)
+                ? finalStr
+                : normalized
+            if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayTarget) {
+                data = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                    data,
+                    urlString: overlayTarget,
+                    isPrivate: false,
+                    storage: storage
+                )
+            }
         }
         if data.count > maxBytes {
             throw MarcoError.invalidFormat("响应体积超过 \(maxBytes / (1024 * 1024)) MB 上限")
@@ -510,9 +559,17 @@ public final class CmsClient: @unchecked Sendable {
     public func fetchText(
         from rawUrl: String,
         headers: [String: String] = [:],
-        maxBytes: Int = 16 * 1024 * 1024
+        maxBytes: Int = 16 * 1024 * 1024,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
     ) async throws -> String {
-        let (data, http) = try await fetchRawData(from: rawUrl, headers: headers, maxBytes: maxBytes)
+        let (data, http) = try await fetchRawData(
+            from: rawUrl,
+            headers: headers,
+            maxBytes: maxBytes,
+            isPrivate: isPrivate,
+            storage: storage
+        )
         let contentType = http?.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(data, contentType: contentType)
     }
@@ -522,9 +579,15 @@ public final class CmsClient: @unchecked Sendable {
         return head.hasPrefix("<!doctype html") || head.hasPrefix("<html")
     }
 
-    public func fetchRawConfigText(from rawUrl: String) async throws -> String {
+    public func fetchRawConfigText(
+        from rawUrl: String,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
+    ) async throws -> String {
         let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw) {
+        if !isPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw, storage: storage)
+        {
             return ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
         }
         let normalized = CmsParser.extractAndNormalizeUrl(rawUrl)
@@ -536,7 +599,12 @@ public final class CmsClient: @unchecked Sendable {
         for ua in uaCandidates {
             try Task.checkCancellation()
             do {
-                let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
+                let (data, _) = try await fetchRawData(
+                    from: normalized,
+                    headers: ["User-Agent": ua],
+                    isPrivate: isPrivate,
+                    storage: storage
+                )
                 let decoded = try ConfigDecoder.decodeConfigDocument(data)
                 if Self.looksLikeHtmlLandingPage(decoded) {
                     lastError = MarcoError.invalidFormat("服务器返回了网页而非配置内容")
@@ -557,11 +625,14 @@ public final class CmsClient: @unchecked Sendable {
         defaultGroup: String = "默认分组",
         isPrivate: Bool = false,
         subscriptionId: String = "",
-        defaultName: String = ""
+        defaultName: String = "",
+        timeoutOverride: TimeInterval? = nil,
+        concurrentUaRace: Bool = false,
+        storage: IOSStorageManager = .shared
     ) async throws -> (rawContent: String, config: CmsConfig) {
         let trimmedRaw = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !isPrivate,
-           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw)
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: trimmedRaw, storage: storage)
         {
             let decoded = ConfigDecoder.decodeText(virtual.data, contentType: virtual.contentType)
             let config = try CmsParser.parseConfig(
@@ -578,12 +649,82 @@ public final class CmsClient: @unchecked Sendable {
         guard !normalized.isEmpty else {
             throw MarcoError.invalidFormat("请输入有效的 HTTP(S) 配置地址")
         }
+
+        if concurrentUaRace {
+            let raceUas = [
+                Self.tvBoxUserAgent,
+                Self.defaultSafariUserAgent,
+                Self.fallbackOkHttpUserAgent,
+                Self.fallbackChromeUserAgent,
+            ]
+            let effectiveTimeout = max(0.5, timeoutOverride ?? 6.0)
+            let pair = try await Self.withTimeout(
+                seconds: effectiveTimeout,
+                timeoutMessage: "仓库配置读取超时（\(Int(effectiveTimeout.rounded()))s）"
+            ) { [self] in
+                try await withThrowingTaskGroup(of: Result<FetchedConfigPair, Error>.self) { group in
+                    for ua in raceUas {
+                        group.addTask { [self] in
+                            try Task.checkCancellation()
+                            do {
+                                let (data, _) = try await self.fetchRawData(
+                                    from: normalized,
+                                    headers: ["User-Agent": ua],
+                                    isPrivate: isPrivate,
+                                    timeoutOverride: effectiveTimeout,
+                                    storage: storage
+                                )
+                                let decoded = try ConfigDecoder.decodeConfigDocument(data)
+                                if Self.looksLikeHtmlLandingPage(decoded) {
+                                    return .failure(MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置"))
+                                }
+                                let config = try CmsParser.parseConfig(
+                                    decoded,
+                                    origin: normalized,
+                                    defaultGroup: defaultGroup,
+                                    isPrivate: isPrivate,
+                                    subscriptionId: subscriptionId,
+                                    defaultName: defaultName
+                                )
+                                return .success(FetchedConfigPair(rawContent: decoded, config: config))
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                return .failure(error)
+                            }
+                        }
+                    }
+
+                    var firstError: Error?
+                    for try await outcome in group {
+                        switch outcome {
+                        case .success(let winner):
+                            group.cancelAll()
+                            return winner
+                        case .failure(let err):
+                            if firstError == nil {
+                                firstError = err
+                            }
+                        }
+                    }
+                    throw firstError ?? MarcoError.networkFailure("无法连接配置地址")
+                }
+            }
+            return (pair.rawContent, pair.config)
+        }
+
         let uaCandidates = [Self.tvBoxUserAgent, Self.fallbackOkHttpUserAgent, Self.defaultSafariUserAgent]
         var lastError: Error?
         for ua in uaCandidates {
             try Task.checkCancellation()
             do {
-                let (data, _) = try await fetchRawData(from: normalized, headers: ["User-Agent": ua])
+                let (data, _) = try await fetchRawData(
+                    from: normalized,
+                    headers: ["User-Agent": ua],
+                    isPrivate: isPrivate,
+                    timeoutOverride: timeoutOverride,
+                    storage: storage
+                )
                 let decoded = try ConfigDecoder.decodeConfigDocument(data)
                 if Self.looksLikeHtmlLandingPage(decoded) {
                     lastError = MarcoError.invalidFormat("服务器返回了网页而非 JSON 配置")
@@ -632,7 +773,10 @@ public final class CmsClient: @unchecked Sendable {
         defaultName: String = "",
         maxDepth: Int = 6,
         maxRequests: Int = 32,
-        totalTimeoutSeconds: TimeInterval = 60
+        totalTimeoutSeconds: TimeInterval = 60,
+        perRequestTimeoutSeconds: TimeInterval? = nil,
+        concurrentUaRace: Bool = false,
+        storage: IOSStorageManager = .shared
     ) async throws -> ResolvedSubscriptionInput {
         var trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         var trimmedText = rawTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -695,7 +839,10 @@ public final class CmsClient: @unchecked Sendable {
                 defaultGroup: defaultGroup,
                 isPrivate: isPrivate,
                 subscriptionId: subscriptionId,
-                defaultName: defaultName
+                defaultName: defaultName,
+                timeoutOverride: perRequestTimeoutSeconds,
+                concurrentUaRace: concurrentUaRace,
+                storage: storage
             )
             rootRaw = fetched.rawContent
             initial = fetched.config
@@ -727,6 +874,9 @@ public final class CmsClient: @unchecked Sendable {
             let isPrivate: Bool
             let subscriptionId: String
             let defaultName: String
+            let perRequestTimeoutSeconds: TimeInterval?
+            let concurrentUaRace: Bool
+            let storage: IOSStorageManager
 
             init(
                 rootOrigin: String,
@@ -736,7 +886,10 @@ public final class CmsClient: @unchecked Sendable {
                 defaultGroup: String,
                 isPrivate: Bool,
                 subscriptionId: String,
-                defaultName: String
+                defaultName: String,
+                perRequestTimeoutSeconds: TimeInterval?,
+                concurrentUaRace: Bool,
+                storage: IOSStorageManager
             ) {
                 self.rootOrigin = rootOrigin
                 if !rootOrigin.isEmpty {
@@ -749,6 +902,9 @@ public final class CmsClient: @unchecked Sendable {
                 self.isPrivate = isPrivate
                 self.subscriptionId = subscriptionId
                 self.defaultName = defaultName
+                self.perRequestTimeoutSeconds = perRequestTimeoutSeconds
+                self.concurrentUaRace = concurrentUaRace
+                self.storage = storage
             }
 
             func registerDepots(_ list: [CmsDepot], parentPrefix: String) {
@@ -793,7 +949,10 @@ public final class CmsClient: @unchecked Sendable {
                             defaultGroup: defaultGroup,
                             isPrivate: isPrivate || depot.isPrivate,
                             subscriptionId: subscriptionId,
-                            defaultName: defaultName.isEmpty ? depot.name : defaultName
+                            defaultName: defaultName.isEmpty ? depot.name : defaultName,
+                            timeoutOverride: perRequestTimeoutSeconds,
+                            concurrentUaRace: concurrentUaRace,
+                            storage: storage
                         )
                         if fetched.config.isMultiDepotOnly {
                             return try await walk(
@@ -822,11 +981,14 @@ public final class CmsClient: @unchecked Sendable {
             rootOrigin: rootOrigin,
             maxDepth: maxDepth,
             maxRequests: maxRequests,
-            deadline: Date().addingTimeInterval(max(10, totalTimeoutSeconds)),
+            deadline: Date().addingTimeInterval(max(6, totalTimeoutSeconds)),
             defaultGroup: defaultGroup,
             isPrivate: isPrivate,
             subscriptionId: subscriptionId,
-            defaultName: defaultName
+            defaultName: defaultName,
+            perRequestTimeoutSeconds: perRequestTimeoutSeconds,
+            concurrentUaRace: concurrentUaRace,
+            storage: storage
         )
         let leaf = try await state.walk(client: self, catalog: initial, depth: 0, parentPrefix: "")
         let allDepots = state.discoveredOrder.compactMap { state.discoveredByUrl[$0] }
@@ -850,22 +1012,29 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
-    /// Resolves a user-selected sub-depot (including nested multi-depot branches) and merges
-    /// any newly discovered child branches into the preserved warehouse directory.
+    /// Resolves a user-selected sub-depot (including nested multi-depot branches) using a fast 6.0s
+    /// concurrent UA race, merges newly discovered child branches into the preserved warehouse directory,
+    /// and imports any missing non-private netdisk credentials from config-center sites.
     public func resolveDepotSwitch(
         _ depot: CmsDepot,
         existingDepots: [CmsDepot],
         warehouseUrl: String = "",
         defaultGroup: String = "默认分组",
         isPrivate: Bool = false,
-        subscriptionId: String = ""
+        subscriptionId: String = "",
+        storage: IOSStorageManager = .shared
     ) async throws -> ResolvedSubscriptionInput {
+        let effectivePrivate = isPrivate || depot.isPrivate
         let resolved = try await resolveSubscriptionInput(
             urlInput: depot.url,
             defaultGroup: defaultGroup,
-            isPrivate: isPrivate || depot.isPrivate,
+            isPrivate: effectivePrivate,
             subscriptionId: subscriptionId,
-            defaultName: depot.name
+            defaultName: depot.name,
+            totalTimeoutSeconds: 18,
+            perRequestTimeoutSeconds: 6.0,
+            concurrentUaRace: true,
+            storage: storage
         )
         var order: [String] = []
         var byUrl: [String: CmsDepot] = [:]
@@ -894,6 +1063,12 @@ public final class CmsClient: @unchecked Sendable {
             ads: resolved.config.ads,
             spider: resolved.config.spider
         )
+        if !effectivePrivate {
+            NetdiskCredentialSyncBridge.extractAndImportMissingCredentials(
+                fromNonPrivateConfig: mergedConfig,
+                storage: storage
+            )
+        }
         return ResolvedSubscriptionInput(
             rawContent: resolved.rawContent,
             origin: resolved.origin,
@@ -1295,19 +1470,22 @@ public final class CmsClient: @unchecked Sendable {
             }
             payload = SiteHomePayload(categories: categories, listing: listing, filters: parsedFilters)
         } else if site.isPythonSource {
+            if !site.isEffectivelyPrivate, let storage = storage {
+                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            }
             let src = try await loadPythonSource(for: site)
             payload = try await pythonHost.homeContent(site: site, scriptSource: src)
         } else if site.isCspRuleEngine {
             payload = try await CspRuleEngines.homeContent(
                 site: site,
-                jarBytesFetcher: makeBytesFetcher(),
-                fetchText: makeTextFetcher()
+                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         } else if site.isWoggSource {
             payload = try await woggSource.homeContent(
                 site: site,
-                fetchText: makeTextFetcher(),
-                fetchBytes: makeBytesFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchBytes: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         } else if site.isWoggNetdiskSource {
             payload = try await woggNetdiskSource.homeContent(site: site)
@@ -1474,6 +1652,9 @@ public final class CmsClient: @unchecked Sendable {
             return try CmsParser.parseListing(raw)
         }
         if site.isPythonSource {
+            if !site.isEffectivelyPrivate, let storage = storage {
+                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            }
             let src = try await loadPythonSource(for: site)
             return try await pythonHost.categoryContent(site: site, scriptSource: src, tid: categoryId, page: page, extend: filters)
         }
@@ -1483,8 +1664,8 @@ public final class CmsClient: @unchecked Sendable {
                 categoryId: categoryId,
                 page: page,
                 filters: filters,
-                jarBytesFetcher: makeBytesFetcher(),
-                fetchText: makeTextFetcher()
+                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         }
         if site.isWoggSource {
@@ -1493,8 +1674,8 @@ public final class CmsClient: @unchecked Sendable {
                 categoryId: categoryId,
                 page: page,
                 filters: filters,
-                fetchText: makeTextFetcher(),
-                fetchBytes: makeBytesFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchBytes: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         }
         if site.isWoggNetdiskSource {
@@ -1697,6 +1878,9 @@ public final class CmsClient: @unchecked Sendable {
                 detailed = video
             }
         } else if site.isPythonSource {
+            if !site.isEffectivelyPrivate, let storage = storage {
+                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            }
             let src = try await loadPythonSource(for: site)
             if let parsed = try await pythonHost.detailContent(site: site, scriptSource: src, ids: [video.id]) {
                 detailed = mergeVideoFallback(primary: parsed, fallback: video)
@@ -1707,15 +1891,15 @@ public final class CmsClient: @unchecked Sendable {
             detailed = try await CspRuleEngines.detailContent(
                 site: site,
                 video: video,
-                jarBytesFetcher: makeBytesFetcher(),
-                fetchText: makeTextFetcher()
+                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         } else if site.isWoggSource {
             detailed = try await woggSource.detailContent(
                 site: site,
                 video: video,
-                fetchText: makeTextFetcher(),
-                fetchBytes: makeBytesFetcher(),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchBytes: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
                 expandShares: false
             )
         } else if site.isWoggNetdiskSource {
@@ -2821,6 +3005,9 @@ public final class CmsClient: @unchecked Sendable {
             return (try CmsParser.parseListing(raw).videos, true)
         }
         if site.isPythonSource {
+            if !site.isEffectivelyPrivate, let storage = storage {
+                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            }
             let src = try await loadPythonSource(for: site)
             let videos = try await pythonHost.searchContent(site: site, scriptSource: src, keyword: trimmed, page: page)
             return (videos, true)
@@ -2830,8 +3017,8 @@ public final class CmsClient: @unchecked Sendable {
                 site: site,
                 keyword: trimmed,
                 page: page,
-                jarBytesFetcher: makeBytesFetcher(),
-                fetchText: makeTextFetcher()
+                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
             return (videos, true)
         }
@@ -2840,8 +3027,8 @@ public final class CmsClient: @unchecked Sendable {
                 site: site,
                 keyword: trimmed,
                 page: page,
-                fetchText: makeTextFetcher(),
-                fetchBytes: makeBytesFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchBytes: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
             return (videos, true)
         }
@@ -2934,7 +3121,7 @@ public final class CmsClient: @unchecked Sendable {
             let isVirtualExt = !site.isEffectivelyPrivate
                 && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawExt)
             if (rawExt.lowercased().hasPrefix("http://") || rawExt.lowercased().hasPrefix("https://") || isVirtualExt),
-               let fetchedExt = try? await fetchText(from: rawExt, headers: site.headers)
+               let fetchedExt = try? await fetchText(from: rawExt, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
             {
                 mergedParams["ext"] = fetchedExt
             } else {
@@ -2955,11 +3142,16 @@ public final class CmsClient: @unchecked Sendable {
                 from: baseUrl,
                 headers: headers,
                 method: "POST",
-                body: Data(formParts.joined(separator: "&").utf8)
+                body: Data(formParts.joined(separator: "&").utf8),
+                isPrivate: site.isEffectivelyPrivate
             )
             return ConfigDecoder.decodeText(data, contentType: http?.value(forHTTPHeaderField: "Content-Type"))
         }
-        return try await fetchText(from: appendQuery(site.api, params: mergedParams), headers: site.headers)
+        return try await fetchText(
+            from: appendQuery(site.api, params: mergedParams),
+            headers: site.headers,
+            isPrivate: site.isEffectivelyPrivate
+        )
     }
 
     public func fetchLiveGroups(source: LiveSource) async throws -> [LiveGroup] {
@@ -3140,6 +3332,9 @@ public final class CmsClient: @unchecked Sendable {
                 }
             }
         } else if site.isPythonSource {
+            if !site.isEffectivelyPrivate, let storage = storage {
+                await pythonHost.syncNetdiskSandboxFiles(from: storage)
+            }
             let src = try await loadPythonSource(for: site)
             let resolved = try await pythonHost.playerContent(site: site, scriptSource: src, flag: effectiveFlag, id: urlStr)
             if !resolved.url.isEmpty { urlStr = resolved.url }
@@ -3149,8 +3344,8 @@ public final class CmsClient: @unchecked Sendable {
             let resolved = try await CspRuleEngines.resolvePlayUrl(
                 site: site,
                 episodeUrl: urlStr,
-                jarBytesFetcher: makeBytesFetcher(),
-                fetchText: makeTextFetcher()
+                jarBytesFetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate),
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
             urlStr = resolved.url
             mergedHeaders = LiveCatalogParser.mergeHeaders([mergedHeaders, resolved.headers])
@@ -3246,12 +3441,12 @@ public final class CmsClient: @unchecked Sendable {
 
         let isIsoTarget = BlurayIsoLease.isIsoTarget(urlStr) || BlurayIsoLease.isIsoTarget(episode.name)
         let needsParseOrSniff = !isIsoTarget && (forceParseOrSniff || !CmsEpisode(name: episode.name, url: urlStr).isDirectPlayable)
+        let cfg = storage?.mergedConfig()
 
         if needsParseOrSniff {
-            let mergedCfg = storage?.mergedConfig()
-            let effectiveParses = parses.isEmpty ? (mergedCfg?.parses ?? []) : parses
-            let activeRules = mergedCfg?.rules ?? []
-            let activeAds = mergedCfg?.ads ?? []
+            let effectiveParses = parses.isEmpty ? (cfg?.parses ?? []) : parses
+            let activeRules = cfg?.rules ?? []
+            let activeAds = cfg?.ads ?? []
             var resolvedDirect = false
 
             // Stage 1: Concurrent prioritized JSON parse endpoints (race batches of up to 4)
@@ -3343,7 +3538,8 @@ public final class CmsClient: @unchecked Sendable {
             storage: storage,
             headerProxy: headerProxy,
             rangeProxy: rangeProxy,
-            allowInvalidCert: false
+            allowInvalidCert: false,
+            preloadedAdHosts: cfg?.ads
         )
     }
 
@@ -3400,7 +3596,8 @@ public final class CmsClient: @unchecked Sendable {
         storage: IOSStorageManager?,
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?,
-        allowInvalidCert: Bool = false
+        allowInvalidCert: Bool = false,
+        preloadedAdHosts: [String]? = nil
     ) async throws -> ResolvedPlayback {
         let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
         let isIso = BlurayIsoLease.isIsoTarget(trimmed) || BlurayIsoLease.isIsoTarget(episodeName)
@@ -3469,7 +3666,7 @@ public final class CmsClient: @unchecked Sendable {
                 headers: headers,
                 isLive: false,
                 stripHlsAds: prefs.hlsAdStripEnabled,
-                adHosts: storage?.mergedConfig().ads ?? []
+                adHosts: preloadedAdHosts ?? (storage?.mergedConfig().ads ?? [])
             )
             return ResolvedPlayback(
                 originalUrl: finalUrl.absoluteString,
@@ -3601,7 +3798,7 @@ public final class CmsClient: @unchecked Sendable {
         guard let fetched = try? await JarDexAnalyzer.fetchJarBytes(
             reference: pluginRef,
             headers: site.headers,
-            fetcher: makeBytesFetcher()
+            fetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
         ) else {
             return nil
         }
@@ -3692,7 +3889,11 @@ public final class CmsClient: @unchecked Sendable {
         switch route {
         case .ruleAsset(let ruleText):
             guard let rule = parseRuleDict(ruleText) else { return nil }
-            return try await CspRuleEngines.homeContent(site: site, preloadedRule: rule, fetchText: makeTextFetcher())
+            return try await CspRuleEngines.homeContent(
+                site: site,
+                preloadedRule: rule,
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
+            )
         case .appGet(let cfg):
             return try await appGetClient.fetchHome(site: site, overrideConfig: cfg)
         case .cspApp(let synth):
@@ -3720,7 +3921,7 @@ public final class CmsClient: @unchecked Sendable {
                 categoryId: categoryId,
                 page: page,
                 filters: filters,
-                fetchText: makeTextFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         case .appGet(let cfg):
             return try await appGetClient.fetchCategory(
@@ -3748,7 +3949,12 @@ public final class CmsClient: @unchecked Sendable {
         switch route {
         case .ruleAsset(let ruleText):
             guard let rule = parseRuleDict(ruleText) else { return nil }
-            return try await CspRuleEngines.detailContent(site: site, preloadedRule: rule, video: video, fetchText: makeTextFetcher())
+            return try await CspRuleEngines.detailContent(
+                site: site,
+                preloadedRule: rule,
+                video: video,
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
+            )
         case .appGet(let cfg):
             return try await appGetClient.fetchDetail(site: site, video: video, overrideConfig: cfg)
         case .cspApp(let synth):
@@ -3768,7 +3974,7 @@ public final class CmsClient: @unchecked Sendable {
                 preloadedRule: rule,
                 keyword: keyword,
                 page: page,
-                fetchText: makeTextFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         case .appGet(let cfg):
             return try await appGetClient.search(site: site, keyword: keyword, page: page, overrideConfig: cfg)
@@ -3791,7 +3997,7 @@ public final class CmsClient: @unchecked Sendable {
                 site: site,
                 preloadedRule: rule,
                 episodeUrl: episodeUrl,
-                fetchText: makeTextFetcher()
+                fetchText: makeTextFetcher(isPrivate: site.isEffectivelyPrivate)
             )
         case .appGet(let cfg):
             return try await appGetClient.resolvePlayUrl(site: site, episodeUrl: episodeUrl, overrideConfig: cfg)
@@ -3802,20 +4008,21 @@ public final class CmsClient: @unchecked Sendable {
         }
     }
 
-    private func makeTextFetcher() -> CspTextFetcher {
+    private func makeTextFetcher(isPrivate: Bool = false) -> CspTextFetcher {
         return { [weak self] url, headers in
             guard let self = self else { throw MarcoError.cancelled }
-            return try await self.fetchText(from: url, headers: headers)
+            return try await self.fetchText(from: url, headers: headers, isPrivate: isPrivate)
         }
     }
 
-    private func makeBytesFetcher() -> WoggSource.BytesFetcher {
+    private func makeBytesFetcher(isPrivate: Bool = false) -> WoggSource.BytesFetcher {
         return { [weak self] url, headers in
             guard let self = self else { throw MarcoError.cancelled }
             let (data, _) = try await self.fetchRawData(
                 from: url,
                 headers: headers,
-                maxBytes: JarDexAnalyzer.maxJarBytes
+                maxBytes: JarDexAnalyzer.maxJarBytes,
+                isPrivate: isPrivate
             )
             return data
         }
@@ -3849,7 +4056,7 @@ public final class CmsClient: @unchecked Sendable {
         {
             source = inline
         } else if site.isHttpApi {
-            source = try await fetchText(from: site.api, headers: site.headers)
+            source = try await fetchText(from: site.api, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
         } else {
             throw MarcoError.unsupportedSite("无法加载 Python 片源脚本")
         }
@@ -3861,14 +4068,15 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     private func getOrCreateScriptHost(for site: CmsSite) async throws -> ScriptHost {
+        var evictedDrpyHost: DrpySourceHost?
         var evictedJsHost: JsSourceHost?
         jsHostLock.lock()
         if let drpy = drpyHostsBySiteKey[site.key] {
-            if drpy.site.ext == site.ext {
+            if drpy.site.ext == site.ext && !drpy.isClosed {
                 jsHostLock.unlock()
                 return .drpy(drpy)
             }
-            drpyHostsBySiteKey.removeValue(forKey: site.key)
+            evictedDrpyHost = drpyHostsBySiteKey.removeValue(forKey: site.key)
         }
         if let js = jsHostsBySiteKey[site.key] {
             if js.site.ext == site.ext && !js.isClosed {
@@ -3878,7 +4086,16 @@ public final class CmsClient: @unchecked Sendable {
             evictedJsHost = jsHostsBySiteKey.removeValue(forKey: site.key)
         }
         jsHostLock.unlock()
-        evictedJsHost?.close()
+        evictedDrpyHost?.signalImmediateAbort()
+        evictedJsHost?.signalImmediateAbort()
+        if evictedDrpyHost != nil || evictedJsHost != nil {
+            let oldDrpy = evictedDrpyHost
+            let oldJs = evictedJsHost
+            DispatchQueue.global(qos: .utility).async {
+                oldDrpy?.close()
+                oldJs?.close()
+            }
+        }
 
         if let adapter = site.guardAdapterKey,
            !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3886,7 +4103,7 @@ public final class CmsClient: @unchecked Sendable {
             let fetched = try await GuardPluginExtractor.fetchAndVerifyArtifact(
                 reference: site.pluginReference,
                 headers: site.headers,
-                fetcher: makeBytesFetcher()
+                fetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
             let extracted = try GuardPluginExtractor.extract(
                 artifactBytes: fetched.data,
@@ -3899,8 +4116,14 @@ public final class CmsClient: @unchecked Sendable {
                 origin: extracted.origin
             )
             jsHostLock.lock()
-            drpyHostsBySiteKey[site.key] = drpyHost
+            let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
             jsHostLock.unlock()
+            if let replaced = replacedDrpy, replaced !== drpyHost {
+                replaced.signalImmediateAbort()
+                DispatchQueue.global(qos: .utility).async {
+                    replaced.close()
+                }
+            }
             return .drpy(drpyHost)
         }
 
@@ -3924,13 +4147,13 @@ public final class CmsClient: @unchecked Sendable {
                 || trimmedExt.lowercased().hasPrefix("https://")
                 || isVirtualExt
             {
-                scriptSource = try await fetchText(from: trimmedExt, headers: site.headers)
+                scriptSource = try await fetchText(from: trimmedExt, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
                 resolvedOrigin = trimmedExt
             } else {
                 scriptSource = trimmedExt
             }
         } else {
-            scriptSource = try await fetchText(from: site.api, headers: site.headers)
+            scriptSource = try await fetchText(from: site.api, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
         }
 
         if DrpySourceHost.looksLikeDrpyRule(scriptSource) || site.isDrpySource {
@@ -3940,15 +4163,27 @@ public final class CmsClient: @unchecked Sendable {
                 origin: resolvedOrigin
             )
             jsHostLock.lock()
-            drpyHostsBySiteKey[site.key] = drpyHost
+            let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
             jsHostLock.unlock()
+            if let replaced = replacedDrpy, replaced !== drpyHost {
+                replaced.signalImmediateAbort()
+                DispatchQueue.global(qos: .utility).async {
+                    replaced.close()
+                }
+            }
             return .drpy(drpyHost)
         }
 
         let host = try JsSourceHost(site: site, scriptSource: scriptSource)
         jsHostLock.lock()
-        jsHostsBySiteKey[site.key] = host
+        let replacedJs = jsHostsBySiteKey.updateValue(host, forKey: site.key)
         jsHostLock.unlock()
+        if let replaced = replacedJs, replaced !== host {
+            replaced.signalImmediateAbort()
+            DispatchQueue.global(qos: .utility).async {
+                replaced.close()
+            }
+        }
         return .js(host)
     }
 
@@ -3958,7 +4193,7 @@ public final class CmsClient: @unchecked Sendable {
         guard origin.lowercased().hasPrefix("http") else {
             throw MarcoError.invalidFormat("M3U 点播源缺少可读取内容")
         }
-        return try await fetchText(from: origin, headers: site.headers)
+        return try await fetchText(from: origin, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
     }
 
     private func m3uOrigin(for site: CmsSite) -> String {

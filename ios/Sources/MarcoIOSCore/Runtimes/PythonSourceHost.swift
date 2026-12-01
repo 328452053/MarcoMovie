@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
 import CoreFoundation
+import CryptoKit
 import Foundation
 import Network
 import Security
@@ -89,8 +90,114 @@ public protocol PythonNativeBridgeTransport: Sendable {
     func closeSession(sessionId: String) async
 }
 
+private final class PythonBridgePrivacyGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var privateSessionIds: Set<String> = []
+    private var activePrivateCallCount: Int = 0
+    private var activeStorage: IOSStorageManager = .shared
+
+    func setStorage(_ storage: IOSStorageManager) {
+        lock.lock()
+        activeStorage = storage
+        lock.unlock()
+    }
+
+    func currentStorage() -> IOSStorageManager {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeStorage
+    }
+
+    func markSession(_ sessionId: String, isPrivate: Bool) {
+        lock.lock()
+        if isPrivate {
+            privateSessionIds.insert(sessionId)
+        } else {
+            privateSessionIds.remove(sessionId)
+        }
+        lock.unlock()
+    }
+
+    func removeSession(_ sessionId: String) {
+        lock.lock()
+        privateSessionIds.remove(sessionId)
+        lock.unlock()
+    }
+
+    func clearSessions() {
+        lock.lock()
+        privateSessionIds.removeAll()
+        lock.unlock()
+    }
+
+    func isPrivateSession(_ sessionId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return privateSessionIds.contains(sessionId)
+    }
+
+    func beginPrivateCall() {
+        lock.lock()
+        activePrivateCallCount += 1
+        lock.unlock()
+    }
+
+    func endPrivateCall() {
+        lock.lock()
+        if activePrivateCallCount > 0 {
+            activePrivateCallCount -= 1
+        }
+        lock.unlock()
+    }
+
+    var isPrivateCallActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return activePrivateCallCount > 0
+    }
+}
+
 #if canImport(MarcoNativeBridges)
 private final class NativeBridgePythonTransport: PythonNativeBridgeTransport {
+    private let privacyGate: PythonBridgePrivacyGate
+
+    init(privacyGate: PythonBridgePrivacyGate) {
+        self.privacyGate = privacyGate
+        Self.installBridgeHandlers(privacyGate: privacyGate)
+    }
+
+    private static func installBridgeHandlers(privacyGate: PythonBridgePrivacyGate) {
+        MMPythonNativeBridge.setVirtualConfigHandler { urlString in
+            guard !privacyGate.isPrivateCallActive else { return nil }
+            let storage = privacyGate.currentStorage()
+            guard let payload = PythonSourceHost.virtualLocalConfigResponse(
+                for: urlString,
+                isPrivate: false,
+                storage: storage
+            ) else {
+                return nil
+            }
+            return [
+                "body": payload.data,
+                "contentType": payload.contentType,
+            ]
+        }
+        MMPythonNativeBridge.setRemoteConfigOverlayHandler { urlString, responseData in
+            guard !privacyGate.isPrivateCallActive else { return nil }
+            let storage = privacyGate.currentStorage()
+            guard NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(urlString) else {
+                return nil
+            }
+            let overlaid = PythonSourceHost.overlayRemoteConfigData(
+                responseData,
+                urlString: urlString,
+                isPrivate: false,
+                storage: storage
+            )
+            return overlaid == responseData ? nil : overlaid
+        }
+    }
+
     var isAvailable: Bool {
         MMPythonNativeBridge.isRuntimeAvailable()
     }
@@ -248,6 +355,8 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
     private var listener: NWListener?
     private var port: UInt16 = 0
     private var handlersByToken: [String: ProxyRequestHandler] = [:]
+    private var privateTokens: Set<String> = []
+    private var storageByToken: [String: IOSStorageManager] = [:]
 
     public init() {}
 
@@ -274,7 +383,11 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
 
     /// Registers a per-session Python proxy callback and returns `(token, proxyBaseURL)`
     /// matching `MMPythonNativeBridge.mm` (`MMValidateProxyURL`) and `host.py` (`_validate_proxy`).
-    public func register(handler: @escaping ProxyRequestHandler) async throws -> (token: String, proxyBaseURL: String) {
+    public func register(
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared,
+        handler: @escaping ProxyRequestHandler
+    ) async throws -> (token: String, proxyBaseURL: String) {
         let boundPort = try await startIfNeeded()
         var token = Self.generateUrlSafeToken()
         lock.lock()
@@ -282,6 +395,10 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
             token = Self.generateUrlSafeToken()
         }
         handlersByToken[token] = handler
+        if isPrivate {
+            privateTokens.insert(token)
+        }
+        storageByToken[token] = storage
         lock.unlock()
         let urlString = "http://127.0.0.1:\(boundPort)/_spider/\(token)/proxy?do=py&siteKey=\(token)"
         return (token, urlString)
@@ -290,6 +407,8 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
     public func unregister(token: String) {
         lock.lock()
         handlersByToken.removeValue(forKey: token)
+        privateTokens.remove(token)
+        storageByToken.removeValue(forKey: token)
         lock.unlock()
     }
 
@@ -299,6 +418,8 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         listener = nil
         port = 0
         handlersByToken.removeAll()
+        privateTokens.removeAll()
+        storageByToken.removeAll()
         lock.unlock()
         active?.cancel()
     }
@@ -567,11 +688,38 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
            firstSeg == "file",
            !segments.contains(where: { $0 == "." || $0 == ".." })
         {
+            let querySiteKey = comps.queryItems?.first(where: { $0.name.lowercased() == "sitekey" })?.value
+            let (isPrivateRequest, resolvedStorage): (Bool, IOSStorageManager) = {
+                lock.lock()
+                defer { lock.unlock() }
+                if let sk = querySiteKey, privateTokens.contains(sk) {
+                    return (true, .shared)
+                }
+                if !privateTokens.isEmpty && privateTokens.count >= handlersByToken.count {
+                    return (true, .shared)
+                }
+                if let sk = querySiteKey, let st = storageByToken[sk] {
+                    return (false, st)
+                }
+                if let nonPrivateTok = handlersByToken.keys.first(where: { !privateTokens.contains($0) }),
+                   let st = storageByToken[nonPrivateTok]
+                {
+                    return (false, st)
+                }
+                return (false, .shared)
+            }()
+            if isPrivateRequest {
+                sendError(connection: connection, status: "403 Forbidden")
+                return
+            }
             var virtualUrl = "http://127.0.0.1:9978\(comps.path)"
             if let query = comps.percentEncodedQuery, !query.isEmpty {
                 virtualUrl += "?\(query)"
             }
-            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: virtualUrl) {
+            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+                for: virtualUrl,
+                storage: resolvedStorage
+            ) {
                 let decoded = PythonProxyDecodedResponse(
                     statusCode: 200,
                     contentType: virtual.contentType,
@@ -597,10 +745,38 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         let token = segments[1]
         lock.lock()
         let handler = handlersByToken[token]
+        let isPrivateToken = privateTokens.contains(token)
+        let tokenStorage = storageByToken[token] ?? .shared
         lock.unlock()
         guard let handler = handler else {
             sendError(connection: connection, status: "404 Not Found")
             return
+        }
+
+        if segments.count >= 4 && segments[2].lowercased() == "file" {
+            if isPrivateToken {
+                sendError(connection: connection, status: "403 Forbidden")
+                return
+            }
+            let tail = segments.dropFirst(3).joined(separator: "/")
+            let virtualUrl = "http://127.0.0.1:9978/file/\(tail)"
+            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+                for: virtualUrl,
+                storage: tokenStorage
+            ) {
+                let decoded = PythonProxyDecodedResponse(
+                    statusCode: 200,
+                    contentType: virtual.contentType,
+                    body: virtual.data
+                )
+                sendDecodedResponse(
+                    decoded,
+                    method: method,
+                    requestRange: rawHeaders["range"],
+                    connection: connection
+                )
+                return
+            }
         }
 
         var params: [String: String] = [:]
@@ -764,18 +940,29 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
 public actor PythonSourceHost {
     public static let shared = PythonSourceHost()
 
+    private static let compoundJsonFileNames: [String] = [
+        "tokenm.json",
+        "token.json",
+        "tokentemplate.json",
+        "wexfnwconfig.json",
+        "config_center.json",
+    ]
+
     private let transport: PythonNativeBridgeTransport
+    private let privacyGate: PythonBridgePrivacyGate
     private let proxyServer = PythonLocalProxyServer()
     private var openSessionsByKey: [String: String] = [:]
     private var proxyTokensBySessionId: [String: String] = [:]
     private var sessionAccessOrder: [String] = []
 
     public init(transport: PythonNativeBridgeTransport? = nil) {
+        let gate = PythonBridgePrivacyGate()
+        self.privacyGate = gate
         if let custom = transport {
             self.transport = custom
         } else {
             #if canImport(MarcoNativeBridges)
-            self.transport = NativeBridgePythonTransport()
+            self.transport = NativeBridgePythonTransport(privacyGate: gate)
             #else
             self.transport = UnavailablePythonTransport()
             #endif
@@ -790,54 +977,451 @@ public actor PythonSourceHost {
         transport.capabilities()
     }
 
-    public static func virtualLocalConfigResponse(for urlString: String) -> VirtualLocalConfigPayload? {
-        NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString)
+    public static func virtualLocalConfigResponse(
+        for urlString: String,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
+    ) -> VirtualLocalConfigPayload? {
+        guard !isPrivate, NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(urlString) else {
+            return nil
+        }
+        return NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString, storage: storage)
+    }
+
+    public static func overlayRemoteConfigData(
+        _ data: Data,
+        urlString: String,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
+    ) -> Data {
+        guard !isPrivate, NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(urlString) else {
+            return data
+        }
+        return NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+            data,
+            urlString: urlString,
+            isPrivate: false,
+            storage: storage
+        )
+    }
+
+    public static func sandboxStateDirectory() -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return caches.appendingPathComponent("MarcoMovieIOS/python-state", isDirectory: true)
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func normalizedDriveOrder(storage: IOSStorageManager) -> [String] {
+        let raw = storage.preferences().netdiskDriveOrder
+        return raw.isEmpty ? NetdiskProvider.defaultOrder.map(\.rawValue) : raw
+    }
+
+    private static func singleDriveTextEntries(
+        activeCreds: [String: String],
+        order: [String]
+    ) -> [(name: String, value: String)] {
+        let ali = activeCreds["ali"] ?? ""
+        let quark = activeCreds["quark"] ?? ""
+        let uc = activeCreds["uc"] ?? ""
+        let baidu = activeCreds["baidu"] ?? ""
+        let d115 = activeCreds["115"] ?? ""
+        let xunlei = activeCreds["xunlei"] ?? ""
+        let guangya = activeCreds["guangya"] ?? ""
+        let tianyi = activeCreds["tianyi"] ?? ""
+        let yidong = activeCreds["yidong"] ?? ""
+        let pan123 = activeCreds["pan123"] ?? ""
+        let pikpak = activeCreds["pikpak"] ?? ""
+        return [
+            ("ali_token.txt", ali),
+            ("token.txt", ali),
+            ("quark_cookie.txt", quark),
+            ("uc_cookie.txt", uc),
+            ("baidu_cookie.txt", baidu),
+            ("115_cookie.txt", d115),
+            ("xunlei_cookie.txt", xunlei),
+            ("guangya_cookie.txt", guangya),
+            ("tianyi_cookie.txt", tianyi),
+            ("189_cookie.txt", tianyi),
+            ("yidong_cookie.txt", yidong),
+            ("139_cookie.txt", yidong),
+            ("pan123_cookie.txt", pan123),
+            ("123_cookie.txt", pan123),
+            ("pikpak_token.txt", pikpak),
+            ("pan_order.txt", order.joined(separator: ",")),
+        ]
+    }
+
+    /// Generates a pure-Python iOS sandbox compatibility shim injected before spider execution.
+    /// Redirects Android `/sdcard/TVBox/...`, `/storage/emulated/0/TVBox/...`, and relative `TVBox/...`
+    /// filesystem lookups into the app sandbox `python-state/TVBox` directory, and intercepts
+    /// `clan://localhost/...` and `http(s)://(127.0.0.1|localhost):9978/file/...` in `requests` and `urllib`.
+    public static func buildIosSandboxShimSource(stateDirectory: URL) -> String {
+        let escapedDir: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: [stateDirectory.path]),
+               let arrStr = String(data: data, encoding: .utf8),
+               arrStr.count >= 2
+            {
+                return String(arrStr.dropFirst().dropLast())
+            }
+            let fallback = stateDirectory.path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            return "\"\(fallback)\""
+        }()
+        return """
+        # -*- coding: utf-8 -*-
+        import builtins
+        import email.message
+        import io
+        import os
+        import urllib.parse
+        import urllib.request
+        import urllib.response
+
+        _DEFAULT_STATE_DIR = \(escapedDir)
+        _INSTALLED = False
+        _ORIG_OPEN = builtins.open
+        _ORIG_EXISTS = os.path.exists
+        _ORIG_ISFILE = os.path.isfile
+        _ORIG_ISDIR = os.path.isdir
+        _ORIG_LISTDIR = os.listdir
+
+        def _get_dirs():
+            state_dir = os.environ.get("MARCO_PYTHON_STATE_DIR") or _DEFAULT_STATE_DIR
+            tvbox_dir = os.path.join(state_dir, "TVBox")
+            return state_dir, tvbox_dir
+
+        def _safe_rel_parts(rel_text):
+            cleaned = rel_text.replace("\\\\", "/")
+            parts = []
+            for seg in cleaned.split("/"):
+                if not seg or seg == ".":
+                    continue
+                if seg == ".." or "\\x00" in seg:
+                    return None
+                parts.append(seg)
+            return parts
+
+        def _redirect_android_path(raw_path, for_write=False):
+            if isinstance(raw_path, bytes):
+                try:
+                    text = os.fsdecode(raw_path)
+                    as_bytes = True
+                except Exception:
+                    return raw_path
+            elif isinstance(raw_path, os.PathLike):
+                text = os.fsdecode(os.fspath(raw_path))
+                as_bytes = False
+            elif isinstance(raw_path, str):
+                text = raw_path
+                as_bytes = False
+            else:
+                return raw_path
+
+            norm = text.replace("\\\\", "/")
+            lower = norm.lower()
+            rel = None
+            for prefix in (
+                "/sdcard/tvbox/",
+                "/storage/emulated/0/tvbox/",
+                "/mnt/sdcard/tvbox/",
+            ):
+                if lower.startswith(prefix):
+                    rel = norm[len(prefix):]
+                    break
+            if rel is None:
+                for exact in (
+                    "/sdcard/tvbox",
+                    "/storage/emulated/0/tvbox",
+                    "/mnt/sdcard/tvbox",
+                ):
+                    if lower == exact:
+                        rel = ""
+                        break
+            if rel is None:
+                trimmed = norm[2:] if norm.startswith("./") else norm
+                trimmed_lower = trimmed.lower()
+                if trimmed_lower == "tvbox":
+                    rel = ""
+                elif trimmed_lower.startswith("tvbox/"):
+                    rel = trimmed[len("tvbox/"):]
+
+            if rel is None:
+                return raw_path
+
+            parts = _safe_rel_parts(rel)
+            if parts is None:
+                return raw_path
+
+            state_dir, tvbox_dir = _get_dirs()
+            if not parts:
+                mapped = tvbox_dir
+            else:
+                tvbox_cand = os.path.join(tvbox_dir, *parts)
+                state_cand = os.path.join(state_dir, *parts)
+                if for_write:
+                    try:
+                        os.makedirs(os.path.dirname(tvbox_cand), exist_ok=True)
+                    except Exception:
+                        pass
+                    mapped = tvbox_cand
+                elif _ORIG_EXISTS(tvbox_cand):
+                    mapped = tvbox_cand
+                elif _ORIG_EXISTS(state_cand):
+                    mapped = state_cand
+                else:
+                    target_lower = parts[-1].lower()
+                    found = None
+                    for base_dir in (tvbox_dir, state_dir):
+                        try:
+                            if _ORIG_ISDIR(base_dir):
+                                for entry in _ORIG_LISTDIR(base_dir):
+                                    if entry.lower() == target_lower:
+                                        found = os.path.join(base_dir, entry)
+                                        break
+                        except Exception:
+                            pass
+                        if found:
+                            break
+                    mapped = found or tvbox_cand
+
+            return os.fsencode(mapped) if as_bytes else mapped
+
+        def _extract_virtual_rel(url_str):
+            if not isinstance(url_str, str):
+                return None
+            trimmed = url_str.strip()
+            lower = trimmed.lower()
+            tail = None
+            for prefix in (
+                "http://127.0.0.1:9978/file/",
+                "https://127.0.0.1:9978/file/",
+                "http://localhost:9978/file/",
+                "https://localhost:9978/file/",
+                "clan://localhost/",
+            ):
+                if lower.startswith(prefix):
+                    tail = trimmed[len(prefix):]
+                    break
+            if tail is None:
+                return None
+            for sep in ("?", "#"):
+                idx = tail.find(sep)
+                if idx >= 0:
+                    tail = tail[:idx]
+            return urllib.parse.unquote(tail).lstrip("/")
+
+        def _read_virtual_local_file(url_str):
+            rel = _extract_virtual_rel(url_str)
+            if not rel:
+                return None
+            parts = _safe_rel_parts(rel)
+            if not parts:
+                return None
+            state_dir, tvbox_dir = _get_dirs()
+            candidates = [
+                os.path.join(state_dir, *parts),
+                os.path.join(tvbox_dir, *parts),
+                os.path.join(tvbox_dir, parts[-1]),
+                os.path.join(state_dir, parts[-1]),
+            ]
+            for cand in candidates:
+                try:
+                    if _ORIG_ISFILE(cand):
+                        with _ORIG_OPEN(cand, "rb") as fh:
+                            data = fh.read()
+                        ctype = "application/json; charset=utf-8" if cand.lower().endswith(".json") else "text/plain; charset=utf-8"
+                        return data, ctype
+                except Exception:
+                    pass
+            target_lower = parts[-1].lower()
+            for base_dir in (tvbox_dir, state_dir):
+                try:
+                    if _ORIG_ISDIR(base_dir):
+                        for entry in _ORIG_LISTDIR(base_dir):
+                            if entry.lower() == target_lower:
+                                cand = os.path.join(base_dir, entry)
+                                if _ORIG_ISFILE(cand):
+                                    with _ORIG_OPEN(cand, "rb") as fh:
+                                        data = fh.read()
+                                    ctype = "application/json; charset=utf-8" if entry.lower().endswith(".json") else "text/plain; charset=utf-8"
+                                    return data, ctype
+                except Exception:
+                    pass
+            return None
+
+        def install():
+            global _INSTALLED, _ORIG_OPEN, _ORIG_EXISTS, _ORIG_ISFILE, _ORIG_ISDIR, _ORIG_LISTDIR
+            if _INSTALLED:
+                return
+            _INSTALLED = True
+
+            _ORIG_OPEN = builtins.open
+            _orig_io_open = io.open
+            _ORIG_EXISTS = os.path.exists
+            _ORIG_ISFILE = os.path.isfile
+            _ORIG_ISDIR = os.path.isdir
+            _ORIG_LISTDIR = os.listdir
+
+            def _ios_open(file, mode="r", *args, **kwargs):
+                if isinstance(file, int):
+                    return _ORIG_OPEN(file, mode, *args, **kwargs)
+                for_write = isinstance(mode, str) and any(c in mode for c in ("w", "a", "x", "+"))
+                mapped = _redirect_android_path(file, for_write=for_write)
+                return _ORIG_OPEN(mapped, mode, *args, **kwargs)
+
+            def _ios_io_open(file, mode="r", *args, **kwargs):
+                if isinstance(file, int):
+                    return _orig_io_open(file, mode, *args, **kwargs)
+                for_write = isinstance(mode, str) and any(c in mode for c in ("w", "a", "x", "+"))
+                mapped = _redirect_android_path(file, for_write=for_write)
+                return _orig_io_open(mapped, mode, *args, **kwargs)
+
+            def _ios_exists(path):
+                return _ORIG_EXISTS(_redirect_android_path(path, for_write=False))
+
+            def _ios_isfile(path):
+                return _ORIG_ISFILE(_redirect_android_path(path, for_write=False))
+
+            def _ios_isdir(path):
+                return _ORIG_ISDIR(_redirect_android_path(path, for_write=False))
+
+            def _ios_listdir(path="."):
+                return _ORIG_LISTDIR(_redirect_android_path(path, for_write=False))
+
+            builtins.open = _ios_open
+            io.open = _ios_io_open
+            os.path.exists = _ios_exists
+            os.path.isfile = _ios_isfile
+            os.path.isdir = _ios_isdir
+            os.listdir = _ios_listdir
+
+            try:
+                import requests
+                import requests.sessions
+
+                _orig_req = requests.Session.request
+
+                def _ios_session_request(self, method, url, *args, **kwargs):
+                    if isinstance(url, str):
+                        hit = _read_virtual_local_file(url)
+                        if hit is not None:
+                            data, ctype = hit
+                            resp = requests.Response()
+                            resp.status_code = 200
+                            resp.reason = "OK"
+                            resp.url = url
+                            resp.encoding = "utf-8"
+                            resp._content = b"" if str(method).upper() == "HEAD" else data
+                            resp._content_consumed = True
+                            resp.headers["Content-Type"] = ctype
+                            resp.headers["Content-Length"] = str(len(data))
+                            resp.headers["Cache-Control"] = "no-store"
+                            return resp
+                        rel = _extract_virtual_rel(url)
+                        if rel is not None and url.strip().lower().startswith("clan://localhost/"):
+                            url = "http://127.0.0.1:9978/file/" + rel
+                    return _orig_req(self, method, url, *args, **kwargs)
+
+                requests.Session.request = _ios_session_request
+                if requests.sessions.Session is not requests.Session:
+                    requests.sessions.Session.request = _ios_session_request
+            except Exception:
+                pass
+
+            try:
+                _orig_urlopen = urllib.request.urlopen
+
+                def _ios_urlopen(url, *args, **kwargs):
+                    url_str = url.full_url if isinstance(url, urllib.request.Request) else (url if isinstance(url, str) else "")
+                    hit = _read_virtual_local_file(url_str)
+                    if hit is not None:
+                        data, ctype = hit
+                        msg = email.message.Message()
+                        msg["Content-Type"] = ctype
+                        msg["Content-Length"] = str(len(data))
+                        msg["Cache-Control"] = "no-store"
+                        return urllib.response.addinfourl(io.BytesIO(data), msg, url_str, code=200)
+                    return _orig_urlopen(url, *args, **kwargs)
+
+                urllib.request.urlopen = _ios_urlopen
+            except Exception:
+                pass
+        """
     }
 
     public func syncNetdiskSandboxFiles(from storage: IOSStorageManager? = nil) {
         let fm = FileManager.default
-        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+        guard let stateDir = Self.sandboxStateDirectory() else {
             return
         }
-        let stateDir = caches.appendingPathComponent("MarcoMovieIOS/python-state", isDirectory: true)
-        let activeCreds: [String: String]
-        let combinedObj: [String: Any]
-        if let storage = storage {
-            activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
-            combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
-        } else {
-            activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap()
-            combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject()
+        let tvboxDir = stateDir.appendingPathComponent("TVBox", isDirectory: true)
+        let effectiveStorage = storage ?? .shared
+        privacyGate.setStorage(effectiveStorage)
+
+        let activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap(storage: effectiveStorage)
+        let combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: effectiveStorage)
+        let order = Self.normalizedDriveOrder(storage: effectiveStorage)
+        let textEntries = Self.singleDriveTextEntries(activeCreds: activeCreds, order: order)
+
+        let anyExisting = Self.compoundJsonFileNames.contains {
+            fm.fileExists(atPath: stateDir.appendingPathComponent($0).path)
+                || fm.fileExists(atPath: tvboxDir.appendingPathComponent($0).path)
+        } || textEntries.contains {
+            fm.fileExists(atPath: stateDir.appendingPathComponent($0.name).path)
+                || fm.fileExists(atPath: tvboxDir.appendingPathComponent($0.name).path)
         }
-        let tokenUrl = stateDir.appendingPathComponent("token.json")
-        let wexUrl = stateDir.appendingPathComponent("wexfnwconfig.json")
-        let centerUrl = stateDir.appendingPathComponent("config_center.json")
-        let anyExisting = fm.fileExists(atPath: tokenUrl.path)
-            || fm.fileExists(atPath: wexUrl.path)
-            || fm.fileExists(atPath: centerUrl.path)
         guard !activeCreds.isEmpty || anyExisting else { return }
 
-        try? fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        let targetDirs = [stateDir, tvboxDir]
+        for dir in targetDirs {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
         if JSONSerialization.isValidJSONObject(combinedObj),
            let data = try? JSONSerialization.data(withJSONObject: combinedObj, options: [.sortedKeys])
         {
             var lineData = data
             lineData.append(0x0A)
-            try? lineData.write(to: tokenUrl, options: [.atomic])
-            try? lineData.write(to: wexUrl, options: [.atomic])
-            try? lineData.write(to: centerUrl, options: [.atomic])
+            for dir in targetDirs {
+                for fileName in Self.compoundJsonFileNames {
+                    try? lineData.write(to: dir.appendingPathComponent(fileName), options: [.atomic])
+                }
+            }
+        }
+
+        for entry in textEntries {
+            for dir in targetDirs {
+                let targetUrl = dir.appendingPathComponent(entry.name)
+                if entry.value.isEmpty {
+                    if fm.fileExists(atPath: targetUrl.path) {
+                        try? fm.removeItem(at: targetUrl)
+                    }
+                } else {
+                    try? Data(entry.value.utf8).write(to: targetUrl, options: [.atomic])
+                }
+            }
         }
     }
 
     public func ensureSession(
         for site: CmsSite,
         scriptSource: String,
-        proxyBaseURL: String? = nil
+        proxyBaseURL: String? = nil,
+        storage: IOSStorageManager = .shared
     ) async throws -> String {
         guard transport.isAvailable else {
             throw MarcoError.unsupported("当前轻量模式未嵌入 Python 运行库，请安装完整版 IPA")
         }
-        let effectiveSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: site)
+        privacyGate.setStorage(storage)
+        let isPrivate = site.isEffectivelyPrivate
+        let effectiveSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: site, storage: storage)
         let effectiveExt: String = {
             if let raw = effectiveSite.rawExtension, !raw.isEmpty {
                 return (raw == site.rawExtension && effectiveSite.ext != site.ext) ? effectiveSite.ext : raw
@@ -846,13 +1430,16 @@ public actor PythonSourceHost {
         }()
 
         let credFingerprint: String = {
-            guard !effectiveSite.isEffectivelyPrivate else { return "private" }
-            let map = NetdiskCredentialSyncBridge.activeCredentialMap()
+            guard !isPrivate else { return "private" }
+            let map = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
             guard !map.isEmpty else { return "" }
             return map.keys.sorted().map { "\($0)=\(map[$0] ?? "")" }.joined(separator: "&")
         }()
 
-        let sessionKey = "\(effectiveSite.subscriptionId)|\(effectiveSite.key)|\(effectiveSite.api)|\(effectiveExt.hashValue)|\(credFingerprint.hashValue)"
+        let extDigest = Self.sha256Hex(effectiveExt)
+        let credDigest = Self.sha256Hex(credFingerprint)
+        let scriptDigest = Self.sha256Hex(scriptSource)
+        let sessionKey = "\(effectiveSite.subscriptionId)|\(effectiveSite.key)|\(effectiveSite.api)|\(isPrivate ? "1" : "0")|\(extDigest)|\(credDigest)|\(scriptDigest)"
         if let existingId = openSessionsByKey[sessionKey] {
             touchSessionOrder(sessionKey)
             return existingId
@@ -865,23 +1452,57 @@ public actor PythonSourceHost {
                 if let oldToken = proxyTokensBySessionId.removeValue(forKey: oldId) {
                     proxyServer.unregister(token: oldToken)
                 }
+                privacyGate.removeSession(oldId)
                 await transport.closeSession(sessionId: oldId)
             }
         }
 
         let entryName = "spider.py"
-        var packageFiles: [String: Data] = [entryName: Data(scriptSource.utf8)]
-        if !effectiveSite.isEffectivelyPrivate {
-            syncNetdiskSandboxFiles()
-            if let tokenPayload = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
-                for: "http://127.0.0.1:9978/file/token.json"
-            ), !tokenPayload.data.isEmpty, tokenPayload.data.count <= 512 * 1024 {
-                packageFiles["token.json"] = tokenPayload.data
+        var packageFiles: [String: Data] = [:]
+        if isPrivate {
+            packageFiles[entryName] = Data(scriptSource.utf8)
+        } else {
+            syncNetdiskSandboxFiles(from: storage)
+            let stateDir = Self.sandboxStateDirectory()
+                ?? FileManager.default.temporaryDirectory.appendingPathComponent("MarcoMovieIOS/python-state", isDirectory: true)
+            let shimSource = Self.buildIosSandboxShimSource(stateDirectory: stateDir)
+            let wrapperEntry = """
+            import _marco_ios_sandbox_shim
+            _marco_ios_sandbox_shim.install()
+            import _marco_spider_impl as _marco_impl
+            globals().update({k: v for k, v in _marco_impl.__dict__.items() if not k.startswith("__")})
+            """
+            packageFiles["_marco_ios_sandbox_shim.py"] = Data(shimSource.utf8)
+            packageFiles["_marco_spider_impl.py"] = Data(scriptSource.utf8)
+            packageFiles[entryName] = Data(wrapperEntry.utf8)
+
+            var runningBytes = packageFiles.values.reduce(0) { $0 + $1.count }
+            let maxPackageBudget = 5 * 1024 * 1024
+            func insertPackageFile(_ path: String, data: Data) {
+                guard !data.isEmpty,
+                      data.count <= 512 * 1024,
+                      packageFiles.count < 250,
+                      runningBytes + data.count <= maxPackageBudget
+                else { return }
+                packageFiles[path] = data
+                runningBytes += data.count
             }
-            if let wexPayload = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
-                for: "http://127.0.0.1:9978/file/wexfnwconfig.json"
-            ), !wexPayload.data.isEmpty, wexPayload.data.count <= 512 * 1024 {
-                packageFiles["wexfnwconfig.json"] = wexPayload.data
+
+            let combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: storage)
+            if JSONSerialization.isValidJSONObject(combinedObj),
+               let jsonData = try? JSONSerialization.data(withJSONObject: combinedObj, options: [.sortedKeys])
+            {
+                for fileName in Self.compoundJsonFileNames {
+                    insertPackageFile(fileName, data: jsonData)
+                    insertPackageFile("TVBox/\(fileName)", data: jsonData)
+                }
+            }
+            let activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap(storage: storage)
+            let order = Self.normalizedDriveOrder(storage: storage)
+            for entry in Self.singleDriveTextEntries(activeCreds: activeCreds, order: order) where !entry.value.isEmpty {
+                let textData = Data(entry.value.utf8)
+                insertPackageFile(entry.name, data: textData)
+                insertPackageFile("TVBox/\(entry.name)", data: textData)
             }
         }
 
@@ -893,6 +1514,7 @@ public actor PythonSourceHost {
             remoteHeaders: effectiveSite.headers
         )
         let sessionId = UUID().uuidString.lowercased()
+        privacyGate.markSession(sessionId, isPrivate: isPrivate)
 
         let resolvedProxyURL: String?
         var registeredToken: String?
@@ -900,19 +1522,27 @@ public actor PythonSourceHost {
             resolvedProxyURL = customProxy
         } else {
             let transportRef = self.transport
+            let gateRef = self.privacyGate
             let sid = sessionId
-            if let reg = try? await proxyServer.register(handler: { params in
-                let argData = try JSONSerialization.data(withJSONObject: [params])
-                let argsJson = String(decoding: argData, as: UTF8.self)
-                let callId = PythonSourceHost.randomCallId()
-                return try await transportRef.callSession(
-                    sessionId: sid,
-                    callId: callId,
-                    method: "proxy",
-                    argumentsJSON: argsJson,
-                    timeoutMs: 18_000
-                )
-            }) {
+            if let reg = try? await proxyServer.register(
+                isPrivate: isPrivate,
+                storage: storage,
+                handler: { params in
+                    let argData = try JSONSerialization.data(withJSONObject: [params])
+                    let argsJson = String(decoding: argData, as: UTF8.self)
+                    let callId = PythonSourceHost.randomCallId()
+                    let isPriv = gateRef.isPrivateSession(sid)
+                    if isPriv { gateRef.beginPrivateCall() }
+                    defer { if isPriv { gateRef.endPrivateCall() } }
+                    return try await transportRef.callSession(
+                        sessionId: sid,
+                        callId: callId,
+                        method: "proxy",
+                        argumentsJSON: argsJson,
+                        timeoutMs: 18_000
+                    )
+                }
+            ) {
                 registeredToken = reg.token
                 resolvedProxyURL = reg.proxyBaseURL
             } else {
@@ -921,11 +1551,14 @@ public actor PythonSourceHost {
         }
 
         do {
+            if isPrivate { privacyGate.beginPrivateCall() }
+            defer { if isPrivate { privacyGate.endPrivateCall() } }
             try await transport.openSession(sessionId: sessionId, package: pkg, proxyBaseURL: resolvedProxyURL)
         } catch {
             if let tok = registeredToken {
                 proxyServer.unregister(token: tok)
             }
+            privacyGate.removeSession(sessionId)
             throw error
         }
 
@@ -946,6 +1579,9 @@ public actor PythonSourceHost {
         let argData = try JSONSerialization.data(withJSONObject: arguments)
         let argsJson = String(decoding: argData, as: UTF8.self)
         let callId = Self.randomCallId()
+        let isPrivate = privacyGate.isPrivateSession(sessionId)
+        if isPrivate { privacyGate.beginPrivateCall() }
+        defer { if isPrivate { privacyGate.endPrivateCall() } }
         return try await transport.callSession(
             sessionId: sessionId,
             callId: callId,
@@ -1050,6 +1686,7 @@ public actor PythonSourceHost {
         openSessionsByKey.removeAll()
         proxyTokensBySessionId.removeAll()
         sessionAccessOrder.removeAll()
+        privacyGate.clearSessions()
         proxyServer.stop()
         for sid in allIds {
             await transport.closeSession(sessionId: sid)

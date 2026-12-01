@@ -968,6 +968,10 @@ public final class LiveTvViewController: UIViewController,
     private var probeTask: Task<Void, Never>?
     private var epgLoadTask: Task<Void, Never>?
     private var isProbingChannels = false
+    private var needsStateRefreshWhenVisible = false
+    private var hasLoadedInitialChannels = false
+    private var lastAppliedLiveSignature: String = ""
+    private var lastAppliedHideUnreachable: Bool?
 
     // MARK: - Testing Hooks
 
@@ -1003,6 +1007,11 @@ public final class LiveTvViewController: UIViewController,
 
     public func selectChannelForTesting(at index: Int) {
         loadViewIfNeeded()
+        if !hasLoadedInitialChannels {
+            hasLoadedInitialChannels = true
+            needsStateRefreshWhenVisible = false
+            reloadSourcesAndChannels()
+        }
         let items = channelsDataSource.snapshot().itemIdentifiers
         guard index >= 0, index < items.count else { return }
         let channel = items[index]
@@ -1057,6 +1066,7 @@ public final class LiveTvViewController: UIViewController,
         store.storage.updatePreferences { prefs in
             prefs.liveHideUnreachable.toggle()
         }
+        lastAppliedHideUnreachable = store.storage.preferences().liveHideUnreachable
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         rebuildSourceDropdownMenu()
         applyGroupsAndChannels()
@@ -1086,7 +1096,21 @@ public final class LiveTvViewController: UIViewController,
             name: .marcoStateDidChange,
             object: nil
         )
-        reloadSourcesAndChannels()
+        needsStateRefreshWhenVisible = true
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !hasLoadedInitialChannels {
+            hasLoadedInitialChannels = true
+            needsStateRefreshWhenVisible = false
+            reloadSourcesAndChannels()
+            return
+        }
+        if needsStateRefreshWhenVisible {
+            needsStateRefreshWhenVisible = false
+            refreshIfLiveSignatureChanged()
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
@@ -1319,6 +1343,7 @@ public final class LiveTvViewController: UIViewController,
             ) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.updatePreferences { $0.liveAutoCategorize.toggle() }
+                self.lastAppliedLiveSignature = self.computeLiveSignature(for: self.sources)
                 self.rebuildSourceDropdownMenu()
                 self.loadChannelsForActiveSource()
             },
@@ -1798,8 +1823,49 @@ public final class LiveTvViewController: UIViewController,
 
     // MARK: - Data Loading, LiveChannelOrganizer & LiveEpgService
 
+    private func computeLiveSignature(for resolvedSources: [LiveSource]? = nil) -> String {
+        let liveSources = resolvedSources ?? store.visibleLiveSources()
+        let autoCategorize = store.storage.preferences().liveAutoCategorize
+        let sourceSummary = liveSources.map { "\($0.name)|\($0.url)|\($0.inlineContent.count)" }.joined(separator: ";")
+        let standaloneStamps = store.storage.standaloneLiveSources()
+            .filter { $0.enabled }
+            .map { "\($0.id):\($0.logoTemplate):\($0.updatedAt)" }
+            .joined(separator: ",")
+        #if DEBUG || targetEnvironment(simulator)
+        let demoFlag = store.isSimulatorDemoMode ? "1" : "0"
+        return "\(demoFlag)|\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
+        #else
+        return "\(autoCategorize ? 1 : 0)|\(liveSources.count)|\(sourceSummary)|\(standaloneStamps)"
+        #endif
+    }
+
+    private func refreshIfLiveSignatureChanged() {
+        let currentSources = store.visibleLiveSources()
+        let newSignature = computeLiveSignature(for: currentSources)
+        if newSignature != lastAppliedLiveSignature {
+            reloadSourcesAndChannels()
+            return
+        }
+        let hideUnreachable = store.storage.preferences().liveHideUnreachable
+        if lastAppliedHideUnreachable != hideUnreachable {
+            lastAppliedHideUnreachable = hideUnreachable
+            rebuildSourceDropdownMenu()
+            applyGroupsAndChannels()
+        }
+    }
+
     @objc private func handleStateChanged() {
-        reloadSourcesAndChannels()
+        if viewIfLoaded?.window == nil {
+            needsStateRefreshWhenVisible = true
+            return
+        }
+        if !hasLoadedInitialChannels {
+            hasLoadedInitialChannels = true
+            needsStateRefreshWhenVisible = false
+            reloadSourcesAndChannels()
+            return
+        }
+        refreshIfLiveSignatureChanged()
     }
 
     private func reloadSourcesAndChannels() {
@@ -1809,6 +1875,8 @@ public final class LiveTvViewController: UIViewController,
         hideProbeProgressBanner()
 
         sources = store.visibleLiveSources()
+        lastAppliedLiveSignature = computeLiveSignature(for: sources)
+        lastAppliedHideUnreachable = store.storage.preferences().liveHideUnreachable
         if sources.isEmpty {
             selectedSourceIndex = 0
             rebuildSourceDropdownMenu()
@@ -2373,7 +2441,7 @@ public final class LiveTvViewController: UIViewController,
         liveStageFallbackHintLabel.text = "正在连接直播信号…"
 
         let prefs = store.storage.preferences()
-        let adHosts = store.storage.mergedConfig().ads
+        let adHosts = store.config.ads
         let hardware = DeviceHardwareProfile.current(
             maxPotentialEdrHeadroom: MarcoAvPlayerEngine.potentialEdrHeadroom()
         )
@@ -2576,7 +2644,7 @@ public final class LiveTvViewController: UIViewController,
         let headers = session.currentResolvedHeaders
 
         if targetTier == .avPlayerProxyWash && session.activeHeaderProxySessionId == nil && allowWash {
-            let adHosts = store.storage.mergedConfig().ads
+            let adHosts = store.config.ads
             Task { [weak self] in
                 guard let self = self else { return }
                 let proxyUrl: URL
@@ -3045,14 +3113,18 @@ public final class LiveTvViewController: UIViewController,
             ))
             self.store.storage.saveStandaloneLiveSources(list)
             self.store.reloadConfig()
-            self.reloadSourcesAndChannels()
         })
         present(alert, animated: true)
     }
 
     private func openStandaloneLiveManager() {
         let manager = StandaloneLiveManagerViewController(store: store) { [weak self] in
-            self?.reloadSourcesAndChannels()
+            guard let self = self else { return }
+            if self.viewIfLoaded?.window == nil {
+                self.needsStateRefreshWhenVisible = true
+                return
+            }
+            self.refreshIfLiveSignatureChanged()
         }
         let options = MarcoModalOptions(
             detents: [.medium, .large],

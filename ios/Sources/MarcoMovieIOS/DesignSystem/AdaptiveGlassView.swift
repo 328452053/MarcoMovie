@@ -137,6 +137,13 @@ public final class MarcoGlassSurfaceView: UIView {
         }
     }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            applyBorder()
+        }
+    }
+
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
@@ -182,11 +189,12 @@ public final class MarcoGlassSurfaceView: UIView {
             return
         }
         let scale = window?.screen.scale ?? UIScreen.main.scale
+        let isDark = traitCollection.userInterfaceStyle == .dark
         effectView.layer.borderWidth = 1.0 / max(scale, 1.0)
-        effectView.layer.borderColor = UIColor.separator
-            .resolvedColor(with: traitCollection)
-            .withAlphaComponent(0.18)
-            .cgColor
+        effectView.layer.borderColor = (isDark
+            ? UIColor.white.withAlphaComponent(0.16)
+            : UIColor.black.withAlphaComponent(0.08)
+        ).cgColor
     }
 }
 

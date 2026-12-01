@@ -265,6 +265,40 @@ public enum TransparentLogoValidator {
         else {
             return nil
         }
+        return encodeTrimmedPng(cgImage: cgImage, validation: validation)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Single-decode fast path: decodes `imageData` once, validates transparency/bounds,
+    /// tightly crops with 2px padding, and encodes the resulting PNG.
+    internal static func validateTrimAndEncodePngWithSize(
+        imageData: Data,
+        strict: Bool
+    ) -> (data: Data, width: Int, height: Int)? {
+        #if canImport(CoreGraphics) && canImport(ImageIO)
+        guard !imageData.isEmpty,
+              let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else {
+            return nil
+        }
+        let validation = validate(cgImage: cgImage, strict: strict)
+        guard validation.isValid, !validation.trimmedCropRect.isEmpty else {
+            return nil
+        }
+        return encodeTrimmedPng(cgImage: cgImage, validation: validation)
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    private static func encodeTrimmedPng(
+        cgImage: CGImage,
+        validation: TransparentLogoValidationResult
+    ) -> (data: Data, width: Int, height: Int)? {
         let imageBounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
         let padded = validation.trimmedCropRect.insetBy(dx: -2, dy: -2).intersection(imageBounds).integral
         let targetRect = padded.isEmpty ? validation.trimmedCropRect.intersection(imageBounds).integral : padded
@@ -285,10 +319,8 @@ public enum TransparentLogoValidator {
             return nil
         }
         return (mutableData as Data, cropped.width, cropped.height)
-        #else
-        return nil
-        #endif
     }
+    #endif
 }
 
 /// Resolved transparent PNG title logo ready for Hero depth compositing.
@@ -324,7 +356,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     private static let maxDownloadBytes = 3 * 1024 * 1024
     private static let maxMemoryEntries = 48
-    private static let maxBingCandidatesToProbe = 6
+    private static let maxBingCandidatesToProbe = 4
+    private static let tmdbGraceWindowNs: UInt64 = 300_000_000
+    private static let candidateDownloadTimeoutSeconds: TimeInterval = 4.5
     private static let missCacheTtlSeconds: TimeInterval = 15 * 60
 
     private static let desktopUserAgent =
@@ -350,12 +384,19 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let pixelHeight: Int
     }
 
+    private enum LogoRaceEvent: Sendable {
+        case tmdb(StylizedLogoResolved?)
+        case bing(StylizedLogoResolved?)
+        case graceTimeout
+    }
+
     private let lock = NSLock()
     private var publicMemoryCache: [String: StylizedLogoResolved] = [:]
     private var publicCacheOrder: [String] = []
     private var privateMemoryCache: [String: StylizedLogoResolved] = [:]
     private var privateCacheOrder: [String] = []
     private var missCache: [String: Date] = [:]
+    private var inFlightResolutions: [String: (token: UUID, task: Task<StylizedLogoResolved?, Never>)] = [:]
     private let diskCacheDirectory: URL?
 
     private static let sharedApiSession: URLSession = {
@@ -397,7 +438,14 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         privateMemoryCache.removeAll()
         privateCacheOrder.removeAll()
         missCache = missCache.filter { !$0.key.hasPrefix("priv|") }
+        let privTasks = inFlightResolutions.filter { $0.key.hasPrefix("priv|") }
+        for key in privTasks.keys {
+            inFlightResolutions.removeValue(forKey: key)
+        }
         lock.unlock()
+        for entry in privTasks.values {
+            entry.task.cancel()
+        }
     }
 
     public func clearAllCaches() {
@@ -407,13 +455,21 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         privateMemoryCache.removeAll()
         privateCacheOrder.removeAll()
         missCache.removeAll()
+        let activeTasks = Array(inFlightResolutions.values)
+        inFlightResolutions.removeAll()
         lock.unlock()
+
+        for entry in activeTasks {
+            entry.task.cancel()
+        }
 
         if let dir = diskCacheDirectory {
             try? FileManager.default.removeItem(at: dir)
         }
     }
 
+    /// Synchronous memory-only cache lookup safe on the Main Thread during Hero scrolling.
+    /// Disk cache reads happen asynchronously inside `resolveLogo`.
     public func cachedLogo(
         for video: CmsVideo,
         override: SeriesScrapeOverride? = nil,
@@ -425,19 +481,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         lock.lock()
         let memHit = isPrivate ? privateMemoryCache[key] : publicMemoryCache[key]
         lock.unlock()
-        if let hit = memHit {
-            return hit
-        }
-
-        guard !isPrivate else { return nil }
-        if let diskHit = readDiskCache(forKey: key) {
-            storeInMemory(diskHit, forKey: key, isPrivate: false)
-            return diskHit
-        }
-        return nil
+        return memHit
     }
 
-    // MARK: - 3-Tier Logo Waterfall
+    // MARK: - Domestic-First Concurrent Logo Resolution
 
     public func resolveLogo(
         for video: CmsVideo,
@@ -459,6 +506,92 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
+        // Coalesce concurrent `resolveLogo` calls for the same title key so rapid scrolling or
+        // duplicate Hero binds share a single disk check and network race.
+        guard !key.isEmpty else {
+            return await performResolveLogo(
+                for: video,
+                override: override,
+                headers: headers,
+                trimmedTmdbKey: trimmedTmdbKey,
+                key: key,
+                missKey: missKey,
+                isPrivate: isPrivate,
+                session: session
+            )
+        }
+
+        let sessionTag = session.map { String(UInt(bitPattern: ObjectIdentifier($0))) } ?? "default"
+        let inFlightKey = "\(missKey)|\(sessionTag)"
+
+        let sharedTask: Task<StylizedLogoResolved?, Never>
+        lock.lock()
+        if let existing = inFlightResolutions[inFlightKey] {
+            sharedTask = existing.task
+            lock.unlock()
+        } else {
+            let token = UUID()
+            let newTask = Task<StylizedLogoResolved?, Never> { [weak self] in
+                guard let self = self else { return nil }
+                let resolved = await self.performResolveLogo(
+                    for: video,
+                    override: override,
+                    headers: headers,
+                    trimmedTmdbKey: trimmedTmdbKey,
+                    key: key,
+                    missKey: missKey,
+                    isPrivate: isPrivate,
+                    session: session
+                )
+                self.removeInFlightResolution(forKey: inFlightKey, token: token)
+                return resolved
+            }
+            inFlightResolutions[inFlightKey] = (token: token, task: newTask)
+            sharedTask = newTask
+            lock.unlock()
+        }
+
+        let result = await sharedTask.value
+        return Task.isCancelled ? nil : result
+    }
+
+    private func removeInFlightResolution(forKey key: String, token: UUID) {
+        lock.lock()
+        if let existing = inFlightResolutions[key], existing.token == token {
+            inFlightResolutions.removeValue(forKey: key)
+        }
+        lock.unlock()
+    }
+
+    private func performResolveLogo(
+        for video: CmsVideo,
+        override: SeriesScrapeOverride?,
+        headers: [String: String],
+        trimmedTmdbKey: String,
+        key: String,
+        missKey: String,
+        isPrivate: Bool,
+        session: URLSession?
+    ) async -> StylizedLogoResolved? {
+        if let memHit = cachedLogo(for: video, override: override, isPrivate: isPrivate) {
+            return memHit
+        }
+
+        // Off-main-thread disk cache lookup for public items.
+        if !isPrivate, !key.isEmpty {
+            let diskHit: StylizedLogoResolved? = await Task.detached(priority: .utility) { [weak self] in
+                self?.readDiskCache(forKey: key)
+            }.value
+            if let diskHit = diskHit {
+                storeInMemory(diskHit, forKey: key, isPrivate: false)
+                return diskHit
+            }
+        }
+
+        if isRecentlyMissed(missKey) {
+            return nil
+        }
+
         let apiSession = session ?? Self.sharedApiSession
 
         // Tier 1: Direct URL from SeriesScrapeOverride.logoUrl or CmsVideo.logoUrl
@@ -471,7 +604,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 strict: false,
                 session: apiSession
             ) {
-                storeCache(resolved, forKey: key, isPrivate: isPrivate)
+                await storeCacheAsync(resolved, forKey: key, isPrivate: isPrivate)
                 clearMiss(missKey)
                 return resolved
             }
@@ -501,35 +634,111 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return Self.extractFourDigitYear(video.year)
         }()
 
-        // Tier 2: Optional personal TMDB API Key
-        if !trimmedTmdbKey.isEmpty {
-            if let resolved = await resolveFromTmdb(
+        // Domestic-first concurrent racing: start cn.bing.com immediately; only race TMDB concurrently
+        // if an API key is configured AND the TMDB circuit breaker allows probing.
+        let bingSession = session ?? Self.sharedBingSession
+        let allowWarmupRetry = (session == nil)
+        let shouldRaceTmdb = !trimmedTmdbKey.isEmpty && TmdbNetworkCoordinator.shared.canAttemptApi()
+
+        let resolved: StylizedLogoResolved?
+        if shouldRaceTmdb {
+            resolved = await raceDomesticBingAndTmdb(
                 cleanedTitle: cleanedTitle,
                 year: effectiveYear,
-                apiKey: trimmedTmdbKey,
-                session: apiSession
-            ) {
-                storeCache(resolved, forKey: key, isPrivate: false)
-                clearMiss(missKey)
-                return resolved
-            }
+                tmdbApiKey: trimmedTmdbKey,
+                apiSession: apiSession,
+                bingSession: bingSession,
+                allowWarmupRetry: allowWarmupRetry
+            )
+        } else {
+            resolved = await resolveFromBing(
+                cleanedTitle: cleanedTitle,
+                year: effectiveYear,
+                session: bingSession,
+                allowWarmupRetry: allowWarmupRetry
+            )
         }
 
-        // Tier 3: Zero-key Bing transparent wide logo search with strict pixel-level validation
-        let bingSession = session ?? Self.sharedBingSession
-        if let resolved = await resolveFromBing(
-            cleanedTitle: cleanedTitle,
-            year: effectiveYear,
-            session: bingSession,
-            allowWarmupRetry: session == nil
-        ) {
-            storeCache(resolved, forKey: key, isPrivate: false)
+        if let resolved = resolved {
+            await storeCacheAsync(resolved, forKey: key, isPrivate: false)
             clearMiss(missKey)
             return resolved
         }
 
         recordMiss(missKey)
         return nil
+    }
+
+    private func raceDomesticBingAndTmdb(
+        cleanedTitle: String,
+        year: String,
+        tmdbApiKey: String,
+        apiSession: URLSession,
+        bingSession: URLSession,
+        allowWarmupRetry: Bool
+    ) async -> StylizedLogoResolved? {
+        await withTaskGroup(of: LogoRaceEvent.self) { group in
+            group.addTask { [self] in
+                let bingHit = await self.resolveFromBing(
+                    cleanedTitle: cleanedTitle,
+                    year: year,
+                    session: bingSession,
+                    allowWarmupRetry: allowWarmupRetry
+                )
+                return .bing(bingHit)
+            }
+            group.addTask { [self] in
+                let tmdbHit = await self.resolveFromTmdb(
+                    cleanedTitle: cleanedTitle,
+                    year: year,
+                    apiKey: tmdbApiKey,
+                    session: apiSession
+                )
+                return .tmdb(tmdbHit)
+            }
+
+            var bingResult: StylizedLogoResolved?
+            var bingFinished = false
+            var tmdbFinished = false
+
+            while let event = await group.next() {
+                switch event {
+                case .tmdb(let tmdbResolved):
+                    tmdbFinished = true
+                    if let tmdbResolved = tmdbResolved {
+                        group.cancelAll()
+                        return tmdbResolved
+                    }
+                    if bingFinished {
+                        group.cancelAll()
+                        return bingResult
+                    }
+
+                case .bing(let resolved):
+                    bingFinished = true
+                    bingResult = resolved
+                    if tmdbFinished {
+                        group.cancelAll()
+                        return bingResult
+                    }
+                    if let resolved = resolved {
+                        if !TmdbNetworkCoordinator.shared.canAttemptApi() {
+                            group.cancelAll()
+                            return resolved
+                        }
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: Self.tmdbGraceWindowNs)
+                            return .graceTimeout
+                        }
+                    }
+
+                case .graceTimeout:
+                    group.cancelAll()
+                    return bingResult
+                }
+            }
+            return bingResult
+        }
     }
 
     // MARK: - Pure Static Parsers (Deterministic & Testable)
@@ -714,54 +923,64 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         apiKey: String,
         session: URLSession
     ) async -> StylizedLogoResolved? {
+        let coordinator = TmdbNetworkCoordinator.shared
+        guard coordinator.canAttemptApi() else {
+            return nil
+        }
+
         let encKey = Self.encodeQueryParam(apiKey)
         let encTitle = Self.encodeQueryParam(cleanedTitle)
-        guard let searchUrl = URL(
-            string: "https://api.themoviedb.org/3/search/multi?api_key=\(encKey)&query=\(encTitle)&language=zh-CN"
-        ) else {
-            return nil
-        }
+        let searchUrlString = "https://api.themoviedb.org/3/search/multi?api_key=\(encKey)&query=\(encTitle)&language=zh-CN"
 
-        var searchReq = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        searchReq.httpMethod = "GET"
-        searchReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (searchData, searchResp) = try? await session.marcoData(for: searchReq),
-              let searchHttp = searchResp as? HTTPURLResponse,
-              (200...299).contains(searchHttp.statusCode),
-              let match = Self.pickBestTmdbMultiMatch(data: searchData, title: cleanedTitle, year: year),
-              let imagesUrl = URL(
-                  string: "https://api.themoviedb.org/3/\(match.mediaType)/\(match.id)/images?api_key=\(encKey)&include_image_language=zh,cn,tw,en,ja,null"
-              )
+        guard let searchData = await coordinator.fetchApiData(urlString: searchUrlString, session: session),
+              let match = Self.pickBestTmdbMultiMatch(data: searchData, title: cleanedTitle, year: year)
         else {
             return nil
         }
 
-        var imgReq = URLRequest(url: imagesUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        imgReq.httpMethod = "GET"
-        imgReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        imgReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        let imagesUrlString = "https://api.themoviedb.org/3/\(match.mediaType)/\(match.id)/images?api_key=\(encKey)&include_image_language=zh,cn,tw,en,ja,null"
+        guard let imgData = await coordinator.fetchApiData(urlString: imagesUrlString, session: session) else {
+            return nil
+        }
 
-        guard let (imgData, imgResp) = try? await session.marcoData(for: imgReq),
-              let imgHttp = imgResp as? HTTPURLResponse,
-              (200...299).contains(imgHttp.statusCode)
-        else {
+        guard coordinator.isImageLikelyReachable() else {
             return nil
         }
 
         let paths = Self.parseTmdbLogoPaths(data: imgData)
         for path in paths.prefix(3) {
+            if Task.isCancelled { return nil }
             let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
-            let fullUrl = "https://image.tmdb.org/t/p/w500\(normalizedPath)"
-            if let resolved = await fetchAndValidateCandidate(
-                rawUrl: fullUrl,
-                headers: [:],
-                tier: 2,
-                strict: false,
+            let rawUrl = "https://image.tmdb.org/t/p/w500\(normalizedPath)"
+            let effectiveUrl = coordinator.normalizeTmdbImageUrl(rawUrl, preferredSize: .card)
+
+            guard let (data, resp) = await coordinator.fetchImageData(
+                rawUrl: rawUrl,
+                preferredSize: .card,
                 session: session
-            ) {
-                return resolved
+            ),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty,
+                  data.count <= Self.maxDownloadBytes
+            else {
+                if !coordinator.isImageLikelyReachable() {
+                    return nil
+                }
+                continue
+            }
+
+            let trimmed = await Task.detached(priority: .utility) {
+                TransparentLogoValidator.validateTrimAndEncodePngWithSize(imageData: data, strict: false)
+            }.value
+            if let trimmed = trimmed {
+                return StylizedLogoResolved(
+                    imageData: trimmed.data,
+                    sourceUrl: effectiveUrl,
+                    tier: 2,
+                    pixelWidth: trimmed.width,
+                    pixelHeight: trimmed.height
+                )
             }
         }
         return nil
@@ -787,7 +1006,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
 
         func fetchCandidatesHtml() async -> [String] {
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
             req.httpMethod = "GET"
             req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://cn.bing.com/", forHTTPHeaderField: "Referer")
@@ -806,7 +1025,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         var candidateUrls = await fetchCandidatesHtml()
         if candidateUrls.isEmpty && allowWarmupRetry, let warmUrl = URL(string: "https://cn.bing.com/") {
-            var warmReq = URLRequest(url: warmUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+            var warmReq = URLRequest(url: warmUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3.5)
             warmReq.httpMethod = "GET"
             warmReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
             warmReq.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
@@ -814,18 +1033,30 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             candidateUrls = await fetchCandidatesHtml()
         }
 
-        for candidateUrl in candidateUrls.prefix(Self.maxBingCandidatesToProbe) {
-            if let resolved = await fetchAndValidateCandidate(
-                rawUrl: candidateUrl,
-                headers: ["Referer": "https://cn.bing.com/"],
-                tier: 3,
-                strict: true,
-                session: session
-            ) {
-                return resolved
+        let topCandidates = Array(candidateUrls.prefix(Self.maxBingCandidatesToProbe))
+        guard !topCandidates.isEmpty else { return nil }
+
+        // Race top 4 Bing candidate downloads concurrently so a slow third-party host cannot stall resolution.
+        return await withTaskGroup(of: StylizedLogoResolved?.self) { group in
+            for candidateUrl in topCandidates {
+                group.addTask { [self] in
+                    await self.fetchAndValidateCandidate(
+                        rawUrl: candidateUrl,
+                        headers: ["Referer": "https://cn.bing.com/"],
+                        tier: 3,
+                        strict: true,
+                        session: session
+                    )
+                }
             }
+            for await outcome in group {
+                if let resolved = outcome {
+                    group.cancelAll()
+                    return resolved
+                }
+            }
+            return nil
         }
-        return nil
     }
 
     private func fetchAndValidateCandidate(
@@ -835,6 +1066,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         strict: Bool,
         session: URLSession
     ) async -> StylizedLogoResolved? {
+        if Task.isCancelled { return nil }
         let extracted = CmsParser.extractPosterUrlAndHeaders(rawUrl)
         let cleanUrl = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = cleanUrl.lowercased()
@@ -844,7 +1076,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: Self.candidateDownloadTimeoutSeconds
+        )
         req.httpMethod = "GET"
         req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("image/png,image/webp,image/*;q=0.8", forHTTPHeaderField: "Accept")
@@ -864,13 +1100,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
 
-        let validation = TransparentLogoValidator.validate(imageData: data, strict: strict)
-        guard validation.isValid,
-              let trimmed = TransparentLogoValidator.trimAndEncodePngWithSize(
-                  imageData: data,
-                  validation: validation
-              )
-        else {
+        if Task.isCancelled { return nil }
+        let trimmed = await Task.detached(priority: .utility) {
+            TransparentLogoValidator.validateTrimAndEncodePngWithSize(imageData: data, strict: strict)
+        }.value
+        guard let trimmed = trimmed else {
             return nil
         }
 
@@ -885,11 +1119,13 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     // MARK: - Private Cache & Helpers
 
-    private func storeCache(_ resolved: StylizedLogoResolved, forKey key: String, isPrivate: Bool) {
+    private func storeCacheAsync(_ resolved: StylizedLogoResolved, forKey key: String, isPrivate: Bool) async {
         guard !key.isEmpty else { return }
         storeInMemory(resolved, forKey: key, isPrivate: isPrivate)
         if !isPrivate {
-            writeDiskCache(resolved, forKey: key)
+            await Task.detached(priority: .utility) { [weak self] in
+                self?.writeDiskCache(resolved, forKey: key)
+            }.value
         }
     }
 

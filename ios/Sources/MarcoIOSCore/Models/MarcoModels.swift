@@ -2007,19 +2007,108 @@ public struct SiteOwnershipRecord: Codable, Hashable, Sendable {
 }
 
 public struct CmsConfig: Codable, Hashable, Sendable {
-    public var sites: [CmsSite]
-    public var lives: [LiveSource]
-    public var depots: [CmsDepot]
+    private final class LookupIndexBox: Sendable {
+        let effectiveOwners: [SiteOwnershipRecord]
+        let availableSites: [CmsSite]
+        let publicAvailableSites: [CmsSite]
+        let unsupportedSites: [CmsSite]
+        let allSupportedLives: [LiveSource]
+        let publicSupportedLives: [LiveSource]
+        let publicDepots: [CmsDepot]
+        let ownerPrivateByCanonical: [String: Bool]
+        let ownerPrivateByLegacy: [String: Bool]
+        let ownerPrivateBySubAndRaw: [String: Bool]
+        let rawHasPrivate: Set<String>
+        let publicOnlyRawKeys: Set<String>
+        let privateSubscriptionSuffixes: [String]
+        let publicSiteKeySet: Set<String>
+        let privateSiteKeySet: Set<String>
+        let publicDisplayAllowedKeySet: Set<String>
+        let ambiguousRawKeys: Set<String>
+        let siteByKey: [String: CmsSite]
+        let headersBySiteKey: [String: [String: String]]
+
+        init(
+            effectiveOwners: [SiteOwnershipRecord],
+            availableSites: [CmsSite],
+            publicAvailableSites: [CmsSite],
+            unsupportedSites: [CmsSite],
+            allSupportedLives: [LiveSource],
+            publicSupportedLives: [LiveSource],
+            publicDepots: [CmsDepot],
+            ownerPrivateByCanonical: [String: Bool],
+            ownerPrivateByLegacy: [String: Bool],
+            ownerPrivateBySubAndRaw: [String: Bool],
+            rawHasPrivate: Set<String>,
+            publicOnlyRawKeys: Set<String>,
+            privateSubscriptionSuffixes: [String],
+            publicSiteKeySet: Set<String>,
+            privateSiteKeySet: Set<String>,
+            publicDisplayAllowedKeySet: Set<String>,
+            ambiguousRawKeys: Set<String>,
+            siteByKey: [String: CmsSite],
+            headersBySiteKey: [String: [String: String]]
+        ) {
+            self.effectiveOwners = effectiveOwners
+            self.availableSites = availableSites
+            self.publicAvailableSites = publicAvailableSites
+            self.unsupportedSites = unsupportedSites
+            self.allSupportedLives = allSupportedLives
+            self.publicSupportedLives = publicSupportedLives
+            self.publicDepots = publicDepots
+            self.ownerPrivateByCanonical = ownerPrivateByCanonical
+            self.ownerPrivateByLegacy = ownerPrivateByLegacy
+            self.ownerPrivateBySubAndRaw = ownerPrivateBySubAndRaw
+            self.rawHasPrivate = rawHasPrivate
+            self.publicOnlyRawKeys = publicOnlyRawKeys
+            self.privateSubscriptionSuffixes = privateSubscriptionSuffixes
+            self.publicSiteKeySet = publicSiteKeySet
+            self.privateSiteKeySet = privateSiteKeySet
+            self.publicDisplayAllowedKeySet = publicDisplayAllowedKeySet
+            self.ambiguousRawKeys = ambiguousRawKeys
+            self.siteByKey = siteByKey
+            self.headersBySiteKey = headersBySiteKey
+        }
+    }
+
+    public var sites: [CmsSite] {
+        didSet { rebuildIndices() }
+    }
+    public var lives: [LiveSource] {
+        didSet { rebuildIndices() }
+    }
+    public var depots: [CmsDepot] {
+        didSet { rebuildIndices() }
+    }
     public var parses: [CmsParse]
     public var rules: [CmsSniffRule]
     public var ads: [String]
     public var spider: String
-    public var siteOwners: [SiteOwnershipRecord]
-    public var privateSubscriptionIds: Set<String>
+    public var siteOwners: [SiteOwnershipRecord] {
+        didSet { rebuildIndices() }
+    }
+    public var privateSubscriptionIds: Set<String> {
+        didSet { rebuildIndices() }
+    }
     public var publicSubscriptionIds: Set<String>
-    public var unhydratedPublicSubscriptionIds: Set<String>
-    public var knownPrivateSiteKeys: Set<String>
-    public var ambiguousLegacyRawKeys: Set<String>
+    public var unhydratedPublicSubscriptionIds: Set<String> {
+        didSet { rebuildIndices() }
+    }
+    public var knownPrivateSiteKeys: Set<String> {
+        didSet { rebuildIndices() }
+    }
+    public var ambiguousLegacyRawKeys: Set<String> {
+        didSet { rebuildIndices() }
+    }
+
+    private var indexBox: LookupIndexBox
+
+    public var publicSiteKeySet: Set<String> { indexBox.publicSiteKeySet }
+    public var privateSiteKeySet: Set<String> { indexBox.privateSiteKeySet }
+    public var headersBySiteKey: [String: [String: String]] { indexBox.headersBySiteKey }
+    public var siteByKey: [String: CmsSite] { indexBox.siteByKey }
+    public var publicDisplayAllowedKeySet: Set<String> { indexBox.publicDisplayAllowedKeySet }
+    public var ambiguousRawKeys: Set<String> { indexBox.ambiguousRawKeys }
 
     private enum CodingKeys: String, CodingKey {
         case sites, lives, depots, parses, rules, ads, spider, siteOwners, privateSubscriptionIds
@@ -2054,42 +2143,470 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         self.unhydratedPublicSubscriptionIds = unhydratedPublicSubscriptionIds
         self.knownPrivateSiteKeys = knownPrivateSiteKeys
         self.ambiguousLegacyRawKeys = ambiguousLegacyRawKeys
+        self.indexBox = Self.buildIndexBox(
+            sites: sites,
+            lives: lives,
+            depots: depots,
+            siteOwners: siteOwners,
+            privateSubscriptionIds: privateSubscriptionIds,
+            unhydratedPublicSubscriptionIds: unhydratedPublicSubscriptionIds,
+            knownPrivateSiteKeys: knownPrivateSiteKeys,
+            ambiguousLegacyRawKeys: ambiguousLegacyRawKeys
+        )
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.sites = try c.decodeIfPresent([CmsSite].self, forKey: .sites) ?? []
-        self.lives = try c.decodeIfPresent([LiveSource].self, forKey: .lives) ?? []
-        self.depots = try c.decodeIfPresent([CmsDepot].self, forKey: .depots) ?? []
-        self.parses = try c.decodeIfPresent([CmsParse].self, forKey: .parses) ?? []
-        self.rules = try c.decodeIfPresent([CmsSniffRule].self, forKey: .rules) ?? []
-        self.ads = try c.decodeIfPresent([String].self, forKey: .ads) ?? []
-        self.spider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
-        self.siteOwners = try c.decodeIfPresent([SiteOwnershipRecord].self, forKey: .siteOwners) ?? []
-        self.privateSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .privateSubscriptionIds) ?? []
-        self.publicSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .publicSubscriptionIds) ?? []
-        self.unhydratedPublicSubscriptionIds = try c.decodeIfPresent(Set<String>.self, forKey: .unhydratedPublicSubscriptionIds) ?? []
-        self.knownPrivateSiteKeys = try c.decodeIfPresent(Set<String>.self, forKey: .knownPrivateSiteKeys) ?? []
-        self.ambiguousLegacyRawKeys = try c.decodeIfPresent(Set<String>.self, forKey: .ambiguousLegacyRawKeys) ?? []
+        let decodedSites = try c.decodeIfPresent([CmsSite].self, forKey: .sites) ?? []
+        let decodedLives = try c.decodeIfPresent([LiveSource].self, forKey: .lives) ?? []
+        let decodedDepots = try c.decodeIfPresent([CmsDepot].self, forKey: .depots) ?? []
+        let decodedParses = try c.decodeIfPresent([CmsParse].self, forKey: .parses) ?? []
+        let decodedRules = try c.decodeIfPresent([CmsSniffRule].self, forKey: .rules) ?? []
+        let decodedAds = try c.decodeIfPresent([String].self, forKey: .ads) ?? []
+        let decodedSpider = try c.decodeIfPresent(String.self, forKey: .spider) ?? ""
+        let decodedOwners = try c.decodeIfPresent([SiteOwnershipRecord].self, forKey: .siteOwners) ?? []
+        let decodedPrivSubIds = try c.decodeIfPresent(Set<String>.self, forKey: .privateSubscriptionIds) ?? []
+        let decodedPubSubIds = try c.decodeIfPresent(Set<String>.self, forKey: .publicSubscriptionIds) ?? []
+        let decodedUnhydratedPub = try c.decodeIfPresent(Set<String>.self, forKey: .unhydratedPublicSubscriptionIds) ?? []
+        let decodedKnownPrivKeys = try c.decodeIfPresent(Set<String>.self, forKey: .knownPrivateSiteKeys) ?? []
+        let decodedAmbiguousRaw = try c.decodeIfPresent(Set<String>.self, forKey: .ambiguousLegacyRawKeys) ?? []
+        self.init(
+            sites: decodedSites,
+            lives: decodedLives,
+            depots: decodedDepots,
+            parses: decodedParses,
+            rules: decodedRules,
+            ads: decodedAds,
+            spider: decodedSpider,
+            siteOwners: decodedOwners,
+            privateSubscriptionIds: decodedPrivSubIds,
+            publicSubscriptionIds: decodedPubSubIds,
+            unhydratedPublicSubscriptionIds: decodedUnhydratedPub,
+            knownPrivateSiteKeys: decodedKnownPrivKeys,
+            ambiguousLegacyRawKeys: decodedAmbiguousRaw
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sites, forKey: .sites)
+        try c.encode(lives, forKey: .lives)
+        try c.encode(depots, forKey: .depots)
+        try c.encode(parses, forKey: .parses)
+        try c.encode(rules, forKey: .rules)
+        try c.encode(ads, forKey: .ads)
+        try c.encode(spider, forKey: .spider)
+        try c.encode(siteOwners, forKey: .siteOwners)
+        try c.encode(privateSubscriptionIds, forKey: .privateSubscriptionIds)
+        try c.encode(publicSubscriptionIds, forKey: .publicSubscriptionIds)
+        try c.encode(unhydratedPublicSubscriptionIds, forKey: .unhydratedPublicSubscriptionIds)
+        try c.encode(knownPrivateSiteKeys, forKey: .knownPrivateSiteKeys)
+        try c.encode(ambiguousLegacyRawKeys, forKey: .ambiguousLegacyRawKeys)
+    }
+
+    public static func == (lhs: CmsConfig, rhs: CmsConfig) -> Bool {
+        lhs.sites == rhs.sites
+            && lhs.lives == rhs.lives
+            && lhs.depots == rhs.depots
+            && lhs.parses == rhs.parses
+            && lhs.rules == rhs.rules
+            && lhs.ads == rhs.ads
+            && lhs.spider == rhs.spider
+            && lhs.siteOwners == rhs.siteOwners
+            && lhs.privateSubscriptionIds == rhs.privateSubscriptionIds
+            && lhs.publicSubscriptionIds == rhs.publicSubscriptionIds
+            && lhs.unhydratedPublicSubscriptionIds == rhs.unhydratedPublicSubscriptionIds
+            && lhs.knownPrivateSiteKeys == rhs.knownPrivateSiteKeys
+            && lhs.ambiguousLegacyRawKeys == rhs.ambiguousLegacyRawKeys
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(sites)
+        hasher.combine(lives)
+        hasher.combine(depots)
+        hasher.combine(parses)
+        hasher.combine(rules)
+        hasher.combine(ads)
+        hasher.combine(spider)
+        hasher.combine(siteOwners)
+        hasher.combine(privateSubscriptionIds)
+        hasher.combine(publicSubscriptionIds)
+        hasher.combine(unhydratedPublicSubscriptionIds)
+        hasher.combine(knownPrivateSiteKeys)
+        hasher.combine(ambiguousLegacyRawKeys)
+    }
+
+    private mutating func rebuildIndices() {
+        indexBox = Self.buildIndexBox(
+            sites: sites,
+            lives: lives,
+            depots: depots,
+            siteOwners: siteOwners,
+            privateSubscriptionIds: privateSubscriptionIds,
+            unhydratedPublicSubscriptionIds: unhydratedPublicSubscriptionIds,
+            knownPrivateSiteKeys: knownPrivateSiteKeys,
+            ambiguousLegacyRawKeys: ambiguousLegacyRawKeys
+        )
+    }
+
+    private static func stripIntraSubDisambiguator(_ rawKey: String) -> String {
+        guard let hashIdx = rawKey.lastIndex(of: "#") else { return rawKey }
+        let suffix = rawKey[rawKey.index(after: hashIdx)...]
+        guard !suffix.isEmpty, suffix.allSatisfy({ $0.isNumber }) else { return rawKey }
+        let base = String(rawKey[..<hashIdx])
+        return base.isEmpty ? rawKey : base
+    }
+
+    private static func insertWithLowercased(_ key: String, into set: inout Set<String>) {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        set.insert(clean)
+        let lower = clean.lowercased()
+        if lower != clean {
+            set.insert(lower)
+        }
+    }
+
+    private static func buildIndexBox(
+        sites: [CmsSite],
+        lives: [LiveSource],
+        depots: [CmsDepot],
+        siteOwners: [SiteOwnershipRecord],
+        privateSubscriptionIds: Set<String>,
+        unhydratedPublicSubscriptionIds: Set<String>,
+        knownPrivateSiteKeys: Set<String>,
+        ambiguousLegacyRawKeys: Set<String>
+    ) -> LookupIndexBox {
+        var available: [CmsSite] = []
+        var publicAvailable: [CmsSite] = []
+        var unsupported: [CmsSite] = []
+        var synthesizedOwners: [SiteOwnershipRecord] = []
+        available.reserveCapacity(sites.count)
+        publicAvailable.reserveCapacity(sites.count)
+        let needsSynthesizedOwners = siteOwners.isEmpty
+        if needsSynthesizedOwners {
+            synthesizedOwners.reserveCapacity(sites.count)
+        }
+
+        for site in sites {
+            let isPriv = site.isEffectivelyPrivate
+            let status = site.capabilityStatus
+            let isSupp = (status == CmsSite.statusOk)
+            if isSupp {
+                available.append(site)
+                if !isPriv {
+                    publicAvailable.append(site)
+                }
+            } else {
+                unsupported.append(site)
+            }
+            if needsSynthesizedOwners {
+                let reason: String
+                if status == CmsSite.statusNeedsJar && site.isPureP2PMagnetApi {
+                    reason = "此来源依赖 Android 私有 P2P / 磁力底层库，iOS 沙盒暂不支持直连，可配置蜘蛛网关运行"
+                } else {
+                    reason = CmsSite.capabilityReason(status)
+                }
+                synthesizedOwners.append(
+                    SiteOwnershipRecord(
+                        canonicalKey: site.key,
+                        rawKey: site.rawKey,
+                        subscriptionId: site.subscriptionId,
+                        subscriptionName: "",
+                        siteName: site.name,
+                        isEnabled: true,
+                        isPrivate: isPriv,
+                        isSupported: isSupp,
+                        unsupportedReason: reason
+                    )
+                )
+            }
+        }
+        let effectiveOwners = needsSynthesizedOwners ? synthesizedOwners : siteOwners
+
+        var allLives: [LiveSource] = []
+        var pubLives: [LiveSource] = []
+        allLives.reserveCapacity(lives.count)
+        for live in lives where live.supported {
+            allLives.append(live)
+            if !live.isEffectivelyPrivate {
+                pubLives.append(live)
+            }
+        }
+        let pubDepots = depots.filter { !$0.isPrivate }
+
+        var ownerPrivateByCanonical: [String: Bool] = [:]
+        var ownerPrivateByLegacy: [String: Bool] = [:]
+        var ownerPrivateBySubAndRaw: [String: Bool] = [:]
+        var rawOwnerCount: [String: Int] = [:]
+        var rawHasPrivate = Set<String>()
+        var rawHasPublic = Set<String>()
+        ownerPrivateByCanonical.reserveCapacity(effectiveOwners.count)
+        ownerPrivateByLegacy.reserveCapacity(effectiveOwners.count)
+        ownerPrivateBySubAndRaw.reserveCapacity(effectiveOwners.count)
+
+        for owner in effectiveOwners {
+            if ownerPrivateByCanonical[owner.canonicalKey] == nil {
+                ownerPrivateByCanonical[owner.canonicalKey] = owner.isPrivate
+            }
+            if !owner.subscriptionId.isEmpty {
+                let legacy = "\(owner.rawKey)_\(owner.subscriptionId)"
+                if ownerPrivateByLegacy[legacy] == nil {
+                    ownerPrivateByLegacy[legacy] = owner.isPrivate
+                }
+            }
+            let pairKey = "\(owner.subscriptionId)\u{0}\(owner.rawKey)"
+            if ownerPrivateBySubAndRaw[pairKey] == nil {
+                ownerPrivateBySubAndRaw[pairKey] = owner.isPrivate
+            }
+            rawOwnerCount[owner.rawKey, default: 0] += 1
+            if owner.isPrivate {
+                rawHasPrivate.insert(owner.rawKey)
+            } else {
+                rawHasPublic.insert(owner.rawKey)
+            }
+        }
+
+        let publicOnlyRawKeys = rawHasPublic.subtracting(rawHasPrivate)
+        var ambiguousRaw = ambiguousLegacyRawKeys
+        for (rawKey, count) in rawOwnerCount where count > 1 {
+            ambiguousRaw.insert(rawKey)
+        }
+        let privSubSuffixes = privateSubscriptionIds
+            .filter { !$0.isEmpty }
+            .map { "_\($0)" }
+
+        var allowedExactKeys = Set<String>()
+        allowedExactKeys.reserveCapacity(effectiveOwners.count * 2)
+        for owner in effectiveOwners where !owner.isPrivate {
+            if !owner.canonicalKey.isEmpty,
+               !knownPrivateSiteKeys.contains(owner.canonicalKey),
+               ownerPrivateByCanonical[owner.canonicalKey] == false
+            {
+                allowedExactKeys.insert(owner.canonicalKey)
+            }
+            if !owner.subscriptionId.isEmpty {
+                let legacy = "\(owner.rawKey)_\(owner.subscriptionId)"
+                if !knownPrivateSiteKeys.contains(legacy),
+                   ownerPrivateByCanonical[legacy] == nil,
+                   ownerPrivateByLegacy[legacy] == false
+                {
+                    allowedExactKeys.insert(legacy)
+                }
+            }
+        }
+        for rawKey in publicOnlyRawKeys where !rawKey.isEmpty {
+            if !knownPrivateSiteKeys.contains(rawKey),
+               ownerPrivateByCanonical[rawKey] == nil,
+               ownerPrivateByLegacy[rawKey] == nil,
+               CmsSite.parseScopedKey(rawKey) == nil,
+               !privSubSuffixes.contains(where: { rawKey.hasSuffix($0) })
+            {
+                allowedExactKeys.insert(rawKey)
+            }
+        }
+
+        var privateKeys = Set<String>()
+        privateKeys.reserveCapacity(knownPrivateSiteKeys.count * 2 + sites.count)
+        for k in knownPrivateSiteKeys {
+            insertWithLowercased(k, into: &privateKeys)
+        }
+        for owner in effectiveOwners where owner.isPrivate {
+            insertWithLowercased(owner.canonicalKey, into: &privateKeys)
+            insertWithLowercased(owner.rawKey, into: &privateKeys)
+            if !owner.subscriptionId.isEmpty && !owner.rawKey.isEmpty {
+                insertWithLowercased("\(owner.rawKey)_\(owner.subscriptionId)", into: &privateKeys)
+                insertWithLowercased(
+                    CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId),
+                    into: &privateKeys
+                )
+            }
+        }
+        for site in sites where site.isEffectivelyPrivate {
+            insertWithLowercased(site.key, into: &privateKeys)
+            insertWithLowercased(site.rawKey, into: &privateKeys)
+            insertWithLowercased(site.sourceKey, into: &privateKeys)
+            let subId = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = site.rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let src = site.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subId.isEmpty {
+                if !raw.isEmpty {
+                    insertWithLowercased("\(raw)_\(subId)", into: &privateKeys)
+                    insertWithLowercased(CmsSite.canonicalScopedKey(rawKey: raw, subscriptionId: subId), into: &privateKeys)
+                }
+                if !src.isEmpty {
+                    insertWithLowercased("\(src)_\(subId)", into: &privateKeys)
+                    insertWithLowercased(CmsSite.canonicalScopedKey(rawKey: src, subscriptionId: subId), into: &privateKeys)
+                }
+            }
+            if let parsed = CmsSite.parseScopedKey(site.key) {
+                insertWithLowercased(parsed.rawKey, into: &privateKeys)
+                insertWithLowercased("\(parsed.rawKey)_\(parsed.subscriptionId)", into: &privateKeys)
+                let baseRaw = stripIntraSubDisambiguator(parsed.rawKey)
+                if baseRaw != parsed.rawKey && !baseRaw.isEmpty {
+                    insertWithLowercased(baseRaw, into: &privateKeys)
+                    insertWithLowercased("\(baseRaw)_\(parsed.subscriptionId)", into: &privateKeys)
+                    insertWithLowercased(
+                        CmsSite.canonicalScopedKey(rawKey: baseRaw, subscriptionId: parsed.subscriptionId),
+                        into: &privateKeys
+                    )
+                }
+            }
+        }
+
+        var publicKeys = Set<String>()
+        publicKeys.reserveCapacity(sites.count * 4 + effectiveOwners.count * 2)
+        for owner in effectiveOwners where !owner.isPrivate {
+            insertWithLowercased(owner.canonicalKey, into: &publicKeys)
+            if !owner.subscriptionId.isEmpty && !owner.rawKey.isEmpty {
+                insertWithLowercased("\(owner.rawKey)_\(owner.subscriptionId)", into: &publicKeys)
+                insertWithLowercased(
+                    CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId),
+                    into: &publicKeys
+                )
+            }
+            if !owner.rawKey.isEmpty && !rawHasPrivate.contains(owner.rawKey) {
+                insertWithLowercased(owner.rawKey, into: &publicKeys)
+            }
+        }
+        for site in sites where !site.isEffectivelyPrivate {
+            insertWithLowercased(site.key, into: &publicKeys)
+            let subId = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = site.rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let src = site.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subId.isEmpty {
+                if !raw.isEmpty {
+                    insertWithLowercased("\(raw)_\(subId)", into: &publicKeys)
+                    insertWithLowercased(CmsSite.canonicalScopedKey(rawKey: raw, subscriptionId: subId), into: &publicKeys)
+                }
+                if !src.isEmpty {
+                    insertWithLowercased("\(src)_\(subId)", into: &publicKeys)
+                    insertWithLowercased(CmsSite.canonicalScopedKey(rawKey: src, subscriptionId: subId), into: &publicKeys)
+                }
+            }
+            if !raw.isEmpty && !rawHasPrivate.contains(raw) {
+                insertWithLowercased(raw, into: &publicKeys)
+            }
+            if !src.isEmpty && !rawHasPrivate.contains(src) {
+                insertWithLowercased(src, into: &publicKeys)
+            }
+            if let parsed = CmsSite.parseScopedKey(site.key) {
+                if !rawHasPrivate.contains(parsed.rawKey) {
+                    insertWithLowercased(parsed.rawKey, into: &publicKeys)
+                }
+                insertWithLowercased("\(parsed.rawKey)_\(parsed.subscriptionId)", into: &publicKeys)
+                let baseRaw = stripIntraSubDisambiguator(parsed.rawKey)
+                if baseRaw != parsed.rawKey && !baseRaw.isEmpty {
+                    if !rawHasPrivate.contains(baseRaw) {
+                        insertWithLowercased(baseRaw, into: &publicKeys)
+                    }
+                    insertWithLowercased("\(baseRaw)_\(parsed.subscriptionId)", into: &publicKeys)
+                    insertWithLowercased(
+                        CmsSite.canonicalScopedKey(rawKey: baseRaw, subscriptionId: parsed.subscriptionId),
+                        into: &publicKeys
+                    )
+                }
+            }
+        }
+        publicKeys.subtract(privateKeys)
+
+        var siteMap: [String: CmsSite] = [:]
+        var headerMap: [String: [String: String]] = [:]
+        siteMap.reserveCapacity(sites.count * 3)
+        headerMap.reserveCapacity(sites.count * 3)
+
+        // Pass 1: exact canonical site keys take highest precedence
+        for site in sites {
+            let k = site.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !k.isEmpty else { continue }
+            if siteMap[k] == nil { siteMap[k] = site }
+            if headerMap[k] == nil { headerMap[k] = site.headers }
+        }
+        // Pass 2: scoped/suffixed aliases, then rawKey and sourceKey
+        for site in sites {
+            let sub = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = site.rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let src = site.sourceKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sub.isEmpty {
+                for base in [raw, src] where !base.isEmpty {
+                    let suffixed = "\(base)_\(sub)"
+                    let scoped = CmsSite.canonicalScopedKey(rawKey: base, subscriptionId: sub)
+                    if siteMap[suffixed] == nil { siteMap[suffixed] = site }
+                    if headerMap[suffixed] == nil { headerMap[suffixed] = site.headers }
+                    if siteMap[scoped] == nil { siteMap[scoped] = site }
+                    if headerMap[scoped] == nil { headerMap[scoped] = site.headers }
+                }
+            }
+            if !raw.isEmpty {
+                if siteMap[raw] == nil { siteMap[raw] = site }
+                if headerMap[raw] == nil { headerMap[raw] = site.headers }
+            }
+            if !src.isEmpty {
+                if siteMap[src] == nil { siteMap[src] = site }
+                if headerMap[src] == nil { headerMap[src] = site.headers }
+            }
+        }
+        // Pass 3: lowercased fallbacks (never overriding exact-case entries)
+        for site in sites {
+            let sub = site.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+            for candidate in [site.key, site.rawKey, site.sourceKey] {
+                let clean = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                let lower = clean.lowercased()
+                if siteMap[lower] == nil { siteMap[lower] = site }
+                if headerMap[lower] == nil { headerMap[lower] = site.headers }
+            }
+            if !sub.isEmpty {
+                for base in [site.rawKey, site.sourceKey] {
+                    let clean = base.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { continue }
+                    let lowerSuff = "\(clean)_\(sub)".lowercased()
+                    if siteMap[lowerSuff] == nil { siteMap[lowerSuff] = site }
+                    if headerMap[lowerSuff] == nil { headerMap[lowerSuff] = site.headers }
+                    let lowerScoped = CmsSite.canonicalScopedKey(rawKey: clean, subscriptionId: sub).lowercased()
+                    if siteMap[lowerScoped] == nil { siteMap[lowerScoped] = site }
+                    if headerMap[lowerScoped] == nil { headerMap[lowerScoped] = site.headers }
+                }
+            }
+        }
+
+        return LookupIndexBox(
+            effectiveOwners: effectiveOwners,
+            availableSites: available,
+            publicAvailableSites: publicAvailable,
+            unsupportedSites: unsupported,
+            allSupportedLives: allLives,
+            publicSupportedLives: pubLives,
+            publicDepots: pubDepots,
+            ownerPrivateByCanonical: ownerPrivateByCanonical,
+            ownerPrivateByLegacy: ownerPrivateByLegacy,
+            ownerPrivateBySubAndRaw: ownerPrivateBySubAndRaw,
+            rawHasPrivate: rawHasPrivate,
+            publicOnlyRawKeys: publicOnlyRawKeys,
+            privateSubscriptionSuffixes: privSubSuffixes,
+            publicSiteKeySet: publicKeys,
+            privateSiteKeySet: privateKeys,
+            publicDisplayAllowedKeySet: allowedExactKeys,
+            ambiguousRawKeys: ambiguousRaw,
+            siteByKey: siteMap,
+            headersBySiteKey: headerMap
+        )
     }
 
     public var effectiveSiteOwners: [SiteOwnershipRecord] {
-        if !siteOwners.isEmpty {
-            return siteOwners
+        indexBox.effectiveOwners
+    }
+
+    public func headers(forSiteKey key: String) -> [String: String] {
+        let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return [:] }
+        if let exact = indexBox.headersBySiteKey[clean] {
+            return exact
         }
-        return sites.map { s in
-            SiteOwnershipRecord(
-                canonicalKey: s.key,
-                rawKey: s.rawKey,
-                subscriptionId: s.subscriptionId,
-                subscriptionName: "",
-                siteName: s.name,
-                isEnabled: true,
-                isPrivate: s.isEffectivelyPrivate,
-                isSupported: s.supported,
-                unsupportedReason: s.unsupportedReason
-            )
+        if let lower = indexBox.headersBySiteKey[clean.lowercased()] {
+            return lower
         }
+        return [:]
     }
 
     public func isPrivateSiteKey(_ recordSiteKey: String) -> Bool {
@@ -2099,32 +2616,27 @@ public struct CmsConfig: Codable, Hashable, Sendable {
         if knownPrivateSiteKeys.contains(clean) {
             return true
         }
-
-        let owners = effectiveSiteOwners
-        if let exact = owners.first(where: { $0.canonicalKey == clean }) {
-            return exact.isPrivate
+        if let exactPrivate = indexBox.ownerPrivateByCanonical[clean] {
+            return exactPrivate
         }
-        if let legacyDisambig = owners.first(where: {
-            !$0.subscriptionId.isEmpty && "\($0.rawKey)_\($0.subscriptionId)" == clean
-        }) {
-            return legacyDisambig.isPrivate
+        if let legacyPrivate = indexBox.ownerPrivateByLegacy[clean] {
+            return legacyPrivate
         }
         if let parsed = CmsSite.parseScopedKey(clean) {
             if privateSubscriptionIds.contains(parsed.subscriptionId) {
                 return true
             }
-            if let byPair = owners.first(where: {
-                $0.subscriptionId == parsed.subscriptionId && $0.rawKey == parsed.rawKey
-            }) {
-                return byPair.isPrivate
+            if let pairPrivate = indexBox.ownerPrivateBySubAndRaw["\(parsed.subscriptionId)\u{0}\(parsed.rawKey)"] {
+                return pairPrivate
             }
             return false
         }
-        for privSubId in privateSubscriptionIds where !privSubId.isEmpty && clean.hasSuffix("_\(privSubId)") {
-            return true
+        if !indexBox.privateSubscriptionSuffixes.isEmpty {
+            for suffix in indexBox.privateSubscriptionSuffixes where clean.hasSuffix(suffix) {
+                return true
+            }
         }
-        let byRaw = owners.filter { $0.rawKey == clean }
-        if !byRaw.isEmpty && byRaw.contains(where: { $0.isPrivate }) {
+        if indexBox.rawHasPrivate.contains(clean) {
             return true
         }
         return false
@@ -2133,60 +2645,59 @@ public struct CmsConfig: Codable, Hashable, Sendable {
     public func isPublicDisplayAllowed(_ recordSiteKey: String) -> Bool {
         let clean = recordSiteKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return false }
-        if isPrivateSiteKey(clean) {
+
+        if knownPrivateSiteKeys.contains(clean) {
             return false
         }
-
-        let owners = effectiveSiteOwners
-        if let exact = owners.first(where: { $0.canonicalKey == clean }) {
-            return !exact.isPrivate
+        if let exactPrivate = indexBox.ownerPrivateByCanonical[clean] {
+            return !exactPrivate
         }
-        if let legacyDisambig = owners.first(where: {
-            !$0.subscriptionId.isEmpty && "\($0.rawKey)_\($0.subscriptionId)" == clean
-        }) {
-            return !legacyDisambig.isPrivate
+        if let legacyPrivate = indexBox.ownerPrivateByLegacy[clean] {
+            return !legacyPrivate
         }
         if let parsed = CmsSite.parseScopedKey(clean) {
-            if let byPair = owners.first(where: {
-                $0.subscriptionId == parsed.subscriptionId && $0.rawKey == parsed.rawKey
-            }) {
-                return !byPair.isPrivate
+            if privateSubscriptionIds.contains(parsed.subscriptionId) {
+                return false
+            }
+            if let pairPrivate = indexBox.ownerPrivateBySubAndRaw["\(parsed.subscriptionId)\u{0}\(parsed.rawKey)"] {
+                return !pairPrivate
             }
             return unhydratedPublicSubscriptionIds.contains(parsed.subscriptionId)
         }
-        let byRaw = owners.filter { $0.rawKey == clean }
-        if !byRaw.isEmpty {
-            return !byRaw.contains(where: { $0.isPrivate })
+        if !indexBox.privateSubscriptionSuffixes.isEmpty {
+            for suffix in indexBox.privateSubscriptionSuffixes where clean.hasSuffix(suffix) {
+                return false
+            }
         }
-        return false
+        return indexBox.publicOnlyRawKeys.contains(clean)
     }
 
     public var availableSites: [CmsSite] {
-        sites.filter { $0.supported }
+        indexBox.availableSites
     }
 
     public var publicAvailableSites: [CmsSite] {
-        sites.filter { $0.supported && !$0.isEffectivelyPrivate }
+        indexBox.publicAvailableSites
     }
 
     public var unsupportedSites: [CmsSite] {
-        sites.filter { !$0.supported }
+        indexBox.unsupportedSites
     }
 
     public var allSupportedLives: [LiveSource] {
-        lives.filter { $0.supported }
+        indexBox.allSupportedLives
     }
 
     public var publicSupportedLives: [LiveSource] {
-        lives.filter { $0.supported && !$0.isEffectivelyPrivate }
+        indexBox.publicSupportedLives
     }
 
     public var supportedLives: [LiveSource] {
-        publicSupportedLives
+        indexBox.publicSupportedLives
     }
 
     public var publicDepots: [CmsDepot] {
-        depots.filter { !$0.isPrivate }
+        indexBox.publicDepots
     }
 
     public var isMultiDepotOnly: Bool {
@@ -3341,6 +3852,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var doubleTapLeftAction: DoubleTapZoneAction
     public var doubleTapCenterAction: DoubleTapZoneAction
     public var doubleTapRightAction: DoubleTapZoneAction
+    public var tmdbApiMirror: String
+    public var tmdbImageMirror: String
 
     private enum CodingKeys: String, CodingKey {
         case skipIntroSec, skipOutroSec, playSpeed, autoNext, episodesDescending, repeatMode
@@ -3353,6 +3866,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
+        case tmdbApiMirror, tmdbImageMirror
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -3429,7 +3943,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         preferredDecoderTier: IosDecoderTier? = nil,
         doubleTapLeftAction: DoubleTapZoneAction = .seekBackward10,
         doubleTapCenterAction: DoubleTapZoneAction = .togglePlayPause,
-        doubleTapRightAction: DoubleTapZoneAction = .seekForward10
+        doubleTapRightAction: DoubleTapZoneAction = .seekForward10,
+        tmdbApiMirror: String = "",
+        tmdbImageMirror: String = ""
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -3486,6 +4002,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.doubleTapLeftAction = doubleTapLeftAction
         self.doubleTapCenterAction = doubleTapCenterAction
         self.doubleTapRightAction = doubleTapRightAction
+        self.tmdbApiMirror = tmdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.tmdbImageMirror = tmdbImageMirror.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public init(from decoder: Decoder) throws {
@@ -3497,6 +4015,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedLeft = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapLeftAction)) ?? .seekBackward10
         let decodedCenter = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapCenterAction)) ?? .togglePlayPause
         let decodedRight = (try? c.decodeIfPresent(DoubleTapZoneAction.self, forKey: .doubleTapRightAction)) ?? .seekForward10
+        let decodedTmdbApiMirror = try c.decodeIfPresent(String.self, forKey: .tmdbApiMirror) ?? ""
+        let decodedTmdbImageMirror = try c.decodeIfPresent(String.self, forKey: .tmdbImageMirror) ?? ""
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -3539,7 +4059,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             preferredDecoderTier: decodedTier,
             doubleTapLeftAction: decodedLeft,
             doubleTapCenterAction: decodedCenter,
-            doubleTapRightAction: decodedRight
+            doubleTapRightAction: decodedRight,
+            tmdbApiMirror: decodedTmdbApiMirror,
+            tmdbImageMirror: decodedTmdbImageMirror
         )
     }
 }

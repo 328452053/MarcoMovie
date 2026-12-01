@@ -423,14 +423,20 @@ public final class ResilientHttpClient: @unchecked Sendable {
         maxRedirects: Int = 5,
         followRedirects: Bool = true,
         retryWithDoh: Bool = true,
-        retryUaFallback: Bool = false
+        retryUaFallback: Bool = false,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
     ) async throws -> (Data, HTTPURLResponse, URL) {
         try Task.checkCancellation()
         guard let initialUrl = request.url else {
             throw MarcoError.invalidFormat("请求缺少 URL")
         }
 
-        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: initialUrl.absoluteString),
+        if !isPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+               for: initialUrl.absoluteString,
+               storage: storage
+           ),
            let synthetic = Self.makeVirtualLocalConfigResponse(url: initialUrl, payload: virtual)
         {
             return (virtual.data, synthetic, initialUrl)
@@ -443,7 +449,12 @@ public final class ResilientHttpClient: @unchecked Sendable {
 
         while true {
             try Task.checkCancellation()
-            var (data, http) = try await performSingleAttempt(currentRequest, retryWithDoh: retryWithDoh)
+            var (data, http) = try await performSingleAttempt(
+                currentRequest,
+                retryWithDoh: retryWithDoh,
+                isPrivate: isPrivate,
+                storage: storage
+            )
 
             if retryUaFallback && Self.shouldRetryWithFallbackUa(statusCode: http.statusCode, data: data) {
                 let existingUa = currentRequest.value(forHTTPHeaderField: "User-Agent") ?? ""
@@ -451,7 +462,12 @@ public final class ResilientHttpClient: @unchecked Sendable {
                     try Task.checkCancellation()
                     var retryReq = currentRequest
                     retryReq.setValue(candidateUa, forHTTPHeaderField: "User-Agent")
-                    if let (retryData, retryHttp) = try? await performSingleAttempt(retryReq, retryWithDoh: retryWithDoh) {
+                    if let (retryData, retryHttp) = try? await performSingleAttempt(
+                        retryReq,
+                        retryWithDoh: retryWithDoh,
+                        isPrivate: isPrivate,
+                        storage: storage
+                    ) {
                         data = retryData
                         http = retryHttp
                         if (200...399).contains(retryHttp.statusCode) {
@@ -468,7 +484,9 @@ public final class ResilientHttpClient: @unchecked Sendable {
                    !location.isEmpty,
                    let nextUrl = URL(string: location, relativeTo: currentUrl)?.absoluteURL,
                    let nextScheme = nextUrl.scheme?.lowercased(),
-                   (nextScheme == "http" || nextScheme == "https" || NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(nextUrl.absoluteString))
+                   (nextScheme == "http"
+                       || nextScheme == "https"
+                       || (!isPrivate && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(nextUrl.absoluteString)))
                 {
                     let sameOrigin = Self.isSameOrigin(currentUrl, nextUrl)
                     var nextRequest = URLRequest(
@@ -511,6 +529,19 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 }
             }
 
+            if !isPrivate,
+               (200...299).contains(http.statusCode),
+               currentUrl != initialUrl,
+               !NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(currentUrl.absoluteString),
+               NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(initialUrl.absoluteString)
+            {
+                data = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                    data,
+                    urlString: initialUrl.absoluteString,
+                    isPrivate: false,
+                    storage: storage
+                )
+            }
             return (data, http, currentUrl)
         }
     }
@@ -543,14 +574,53 @@ public final class ResilientHttpClient: @unchecked Sendable {
         )
     }
 
+    private func applyRemoteConfigOverlayIfNeeded(
+        data: Data,
+        http: HTTPURLResponse,
+        requestUrl: URL,
+        isPrivate: Bool,
+        storage: IOSStorageManager
+    ) -> Data {
+        guard !isPrivate, (200...299).contains(http.statusCode) else {
+            return data
+        }
+        let reqUrlStr = requestUrl.absoluteString
+        if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(reqUrlStr) {
+            return NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                data,
+                urlString: reqUrlStr,
+                isPrivate: false,
+                storage: storage
+            )
+        }
+        if let respUrlStr = http.url?.absoluteString,
+           respUrlStr != reqUrlStr,
+           NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(respUrlStr)
+        {
+            return NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                data,
+                urlString: respUrlStr,
+                isPrivate: false,
+                storage: storage
+            )
+        }
+        return data
+    }
+
     private func performSingleAttempt(
         _ request: URLRequest,
-        retryWithDoh: Bool
+        retryWithDoh: Bool,
+        isPrivate: Bool = false,
+        storage: IOSStorageManager = .shared
     ) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url else {
             throw MarcoError.invalidFormat("请求缺少 URL")
         }
-        if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: url.absoluteString),
+        if !isPrivate,
+           let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(
+               for: url.absoluteString,
+               storage: storage
+           ),
            let synthetic = Self.makeVirtualLocalConfigResponse(url: url, payload: virtual)
         {
             return (virtual.data, synthetic)
@@ -572,7 +642,14 @@ public final class ResilientHttpClient: @unchecked Sendable {
             guard let http = resp as? HTTPURLResponse else {
                 throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
             }
-            return (data, http)
+            let overlaid = applyRemoteConfigOverlayIfNeeded(
+                data: data,
+                http: http,
+                requestUrl: url,
+                isPrivate: isPrivate,
+                storage: storage
+            )
+            return (overlaid, http)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -591,7 +668,14 @@ public final class ResilientHttpClient: @unchecked Sendable {
                     guard let http = resp as? HTTPURLResponse else {
                         throw MarcoError.networkFailure("服务器未返回有效的 HTTP 响应")
                     }
-                    return (data, http)
+                    let overlaid = applyRemoteConfigOverlayIfNeeded(
+                        data: data,
+                        http: http,
+                        requestUrl: url,
+                        isPrivate: isPrivate,
+                        storage: storage
+                    )
+                    return (overlaid, http)
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -604,11 +688,19 @@ public final class ResilientHttpClient: @unchecked Sendable {
                 let dohIps = await dohResolver.resolveViaDohOnly(host: host)
                 if !dohIps.isEmpty {
                     let timeout = request.timeoutInterval > 0 ? request.timeoutInterval : 12
-                    return try await dohResolver.fetchOverResolvedIp(
+                    let (data, http) = try await dohResolver.fetchOverResolvedIp(
                         request: request,
                         ips: dohIps,
                         timeoutSeconds: timeout
                     )
+                    let overlaid = applyRemoteConfigOverlayIfNeeded(
+                        data: data,
+                        http: http,
+                        requestUrl: url,
+                        isPrivate: isPrivate,
+                        storage: storage
+                    )
+                    return (overlaid, http)
                 }
             }
 

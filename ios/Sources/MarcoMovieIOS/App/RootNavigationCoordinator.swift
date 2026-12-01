@@ -440,6 +440,9 @@ public final class RootNavigationCoordinator: UIViewController,
     private var dockHideReasons = Set<String>()
     private var homeDockCollapseProgress: CGFloat = 0
     private var lastHomeScrollOffsetY: CGFloat = 0
+    private var lastAppliedDockHidden: Bool?
+    private var lastAppliedDockCollapseTarget: CGFloat?
+    private var hasScheduledCompactTabPrewarm = false
 
     // Cached root pages
     private var cachedControllers: [AppSection: UIViewController] = [:]
@@ -448,6 +451,11 @@ public final class RootNavigationCoordinator: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         installShellIfNeeded(for: traitCollection)
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scheduleCompactTabPrewarmIfNeeded()
     }
 
     public override func viewSafeAreaInsetsDidChange() {
@@ -658,6 +666,7 @@ public final class RootNavigationCoordinator: UIViewController,
             targetProgress = (offsetY - 24) / (172 - 24)
         }
         homeDockCollapseProgress = targetProgress
+        lastAppliedDockCollapseTarget = targetProgress
         floatingDockView?.updateScrollCollapseProgress(targetProgress)
     }
 
@@ -666,6 +675,7 @@ public final class RootNavigationCoordinator: UIViewController,
         guard currentShellMode == .compactDock, dockOwner == .home else { return }
         let snapped: CGFloat = (homeDockCollapseProgress >= 0.45 && lastHomeScrollOffsetY > 64) ? 1.0 : 0.0
         homeDockCollapseProgress = snapped
+        lastAppliedDockCollapseTarget = snapped
         floatingDockView?.settleCollapseProgress(snapped, animated: true)
     }
 
@@ -938,6 +948,9 @@ public final class RootNavigationCoordinator: UIViewController,
         compactNavControllers.removeAll()
         floatingDockView = nil
         compactDockBottomConstraint = nil
+        lastAppliedDockHidden = nil
+        lastAppliedDockCollapseTarget = nil
+        hasScheduledCompactTabPrewarm = false
         lastAutoSplitLayoutKey = nil
         cachedControllers.removeAll()
         currentShellMode = targetMode
@@ -963,6 +976,36 @@ public final class RootNavigationCoordinator: UIViewController,
         embeddedShellController = nextShell
         updateSplitDisplayMode(for: activeSection)
         updateCompactDockMetricsForSafeArea(for: traits)
+        if view.window != nil {
+            scheduleCompactTabPrewarmIfNeeded()
+        }
+    }
+
+    /// Staggers lightweight view-hierarchy prewarming for secondary compact tabs after the initial
+    /// Home frame settles so the first tab tap is instant without delaying launch or disturbing Simulator tests.
+    private func scheduleCompactTabPrewarmIfNeeded() {
+        guard !hasScheduledCompactTabPrewarm,
+              currentShellMode == .compactDock,
+              !ProcessInfo.processInfo.arguments.contains("-MarcoSimVerifyMode")
+        else { return }
+        hasScheduledCompactTabPrewarm = true
+
+        let schedule: [(AppSection, TimeInterval)] = [
+            (.live, 0.35),
+            (.library, 0.55),
+            (.settings, 0.75),
+        ]
+        for (section, delay) in schedule {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self,
+                      self.view.window != nil,
+                      self.currentShellMode == .compactDock,
+                      let controller = self.cachedControllers[section],
+                      !controller.isViewLoaded
+                else { return }
+                controller.loadViewIfNeeded()
+            }
+        }
     }
 
     // MARK: - iPad Regular Split Shell
@@ -1200,10 +1243,14 @@ public final class RootNavigationCoordinator: UIViewController,
             tabController.selectedIndex = idx
         }
 
-        // Keep floating dock above active tab content.
-        tabController.view.bringSubviewToFront(dock)
-        dock.setSelectedTab(section, animated: true)
-        reconcileDockOwner(for: targetNav, animated: true)
+        // Keep floating dock above active tab content without redundant z-order churn.
+        if tabController.view.subviews.last !== dock {
+            tabController.view.bringSubviewToFront(dock)
+        }
+        if dock.selectedTab != section || dock.isSearchSelected {
+            dock.setSelectedTab(section, animated: true)
+        }
+        reconcileDockOwner(for: targetNav, animated: !wasSameTab)
     }
 
     private func pushCompactSearch(query: String?, animated: Bool) {
@@ -1287,10 +1334,25 @@ public final class RootNavigationCoordinator: UIViewController,
             targetCollapse = 0.0
         }
 
-        dock.settleCollapseProgress(targetCollapse, animated: animated)
+        let collapseNeedsUpdate = (lastAppliedDockCollapseTarget == nil)
+            || abs((lastAppliedDockCollapseTarget ?? -1) - targetCollapse) > 0.002
+            || abs(dock.collapseProgress - targetCollapse) > 0.002
+        if collapseNeedsUpdate {
+            lastAppliedDockCollapseTarget = targetCollapse
+            dock.settleCollapseProgress(targetCollapse, animated: animated)
+        }
+
+        let expectedAlpha: CGFloat = isHiddenNow ? 0.0 : 1.0
+        let visibilityAlreadyMatches = (lastAppliedDockHidden == isHiddenNow)
+            && abs(dock.alpha - expectedAlpha) < 0.005
+            && dock.isUserInteractionEnabled == !isHiddenNow
+        if visibilityAlreadyMatches {
+            return
+        }
+        lastAppliedDockHidden = isHiddenNow
 
         let applyVisibility = {
-            dock.alpha = isHiddenNow ? 0.0 : 1.0
+            dock.alpha = expectedAlpha
             dock.transform = isHiddenNow ? CGAffineTransform(translationX: 0, y: 28) : .identity
             dock.isUserInteractionEnabled = !isHiddenNow
         }

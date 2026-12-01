@@ -68,7 +68,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
     private let progressTrackView = UIView()
     private let progressFillView = UIView()
-    private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var currentProgressFraction: CGFloat = 0
     private var ratingBottomWithProgressConstraint: NSLayoutConstraint?
     private var ratingBottomNoProgressConstraint: NSLayoutConstraint?
 
@@ -167,7 +167,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         progressTrackView.isHidden = true
         posterContainerView.addSubview(progressTrackView)
 
-        progressFillView.translatesAutoresizingMaskIntoConstraints = false
+        progressFillView.translatesAutoresizingMaskIntoConstraints = true
         progressFillView.backgroundColor = .white
         progressFillView.applyContinuousCorners(1.75)
         progressTrackView.addSubview(progressFillView)
@@ -195,9 +195,6 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
         let subtitleBottomConstraint = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor)
         subtitleBottomConstraint.priority = UILayoutPriority(950)
-
-        let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
-        progressFillWidthConstraint = widthConstraint
 
         let ratingWithProgress = ratingContainerView.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -6)
         let ratingNoProgress = ratingContainerView.bottomAnchor.constraint(equalTo: posterContainerView.bottomAnchor, constant: -8)
@@ -252,11 +249,6 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             progressTrackView.bottomAnchor.constraint(equalTo: posterContainerView.bottomAnchor, constant: -8),
             progressTrackView.heightAnchor.constraint(equalToConstant: 3.5),
 
-            progressFillView.topAnchor.constraint(equalTo: progressTrackView.topAnchor),
-            progressFillView.leadingAnchor.constraint(equalTo: progressTrackView.leadingAnchor),
-            progressFillView.bottomAnchor.constraint(equalTo: progressTrackView.bottomAnchor),
-            widthConstraint,
-
             titleLabel.topAnchor.constraint(equalTo: shadowContainerView.bottomAnchor, constant: 8),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
@@ -279,6 +271,23 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
                 roundedRect: shadowBounds,
                 cornerRadius: MarcoRadii.poster
             ).cgPath
+        }
+        layoutProgressFill()
+    }
+
+    private func layoutProgressFill() {
+        guard !progressTrackView.isHidden, currentProgressFraction > 0 else {
+            if progressFillView.frame.width > 0 {
+                progressFillView.frame = .zero
+            }
+            return
+        }
+        let trackBounds = progressTrackView.bounds
+        guard trackBounds.width > 0, trackBounds.height > 0 else { return }
+        let targetWidth = min(max(3.5, round(trackBounds.width * currentProgressFraction)), trackBounds.width)
+        let targetFrame = CGRect(x: 0, y: 0, width: targetWidth, height: trackBounds.height)
+        if progressFillView.frame != targetFrame {
+            progressFillView.frame = targetFrame
         }
     }
 
@@ -306,9 +315,13 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         posterImageView.image = nil
         badgeContainerView.isHidden = true
         ratingContainerView.isHidden = true
+        currentProgressFraction = 0
         progressTrackView.isHidden = true
-        ratingBottomWithProgressConstraint?.isActive = false
-        ratingBottomNoProgressConstraint?.isActive = true
+        progressFillView.frame = .zero
+        if ratingBottomWithProgressConstraint?.isActive == true {
+            ratingBottomWithProgressConstraint?.isActive = false
+            ratingBottomNoProgressConstraint?.isActive = true
+        }
         bottomScrimView.isHidden = true
         titleLabel.text = nil
         subtitleLabel.text = nil
@@ -348,23 +361,20 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
 
         let hasProgress: Bool
         if let progress = model.progressFraction, progress > 0.005 {
-            let clamped = CGFloat(min(max(progress, 0.02), 1.0))
+            currentProgressFraction = CGFloat(min(max(progress, 0.02), 1.0))
             progressTrackView.isHidden = false
-            progressFillWidthConstraint?.isActive = false
-            let next = progressFillView.widthAnchor.constraint(
-                equalTo: progressTrackView.widthAnchor,
-                multiplier: clamped
-            )
-            next.isActive = true
-            progressFillWidthConstraint = next
             hasProgress = true
         } else {
+            currentProgressFraction = 0
             progressTrackView.isHidden = true
             hasProgress = false
         }
+        layoutProgressFill()
 
-        ratingBottomWithProgressConstraint?.isActive = hasProgress
-        ratingBottomNoProgressConstraint?.isActive = !hasProgress
+        if ratingBottomWithProgressConstraint?.isActive != hasProgress {
+            ratingBottomWithProgressConstraint?.isActive = hasProgress
+            ratingBottomNoProgressConstraint?.isActive = !hasProgress
+        }
         bottomScrimView.isHidden = !(hasProgress || hasRating)
 
         // Synchronous memory cache fast-path: skip placeholder & cross-dissolve flash on instant hits.
@@ -373,7 +383,8 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             headers: model.headers,
             isPrivate: model.isPrivate,
             title: model.title,
-            year: model.year
+            year: model.year,
+            maxPixelDimension: 540
         ) {
             posterImageView.image = cached
             return
@@ -396,7 +407,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             isPrivate: model.isPrivate,
             title: model.title,
             year: model.year,
-            maxPixelDimension: 720
+            maxPixelDimension: 540
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID, let image = image else { return }
             if UIAccessibility.isReduceMotionEnabled {
@@ -470,7 +481,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
     private let progressTrackView = UIView()
     private let progressFillView = UIView()
-    private var progressFillWidthConstraint: NSLayoutConstraint?
+    private var currentProgressFraction: CGFloat = 0
     private var playGlyphBottomWithProgressConstraint: NSLayoutConstraint?
     private var playGlyphBottomNoProgressConstraint: NSLayoutConstraint?
 
@@ -564,7 +575,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         progressTrackView.isHidden = true
         artworkContainerView.addSubview(progressTrackView)
 
-        progressFillView.translatesAutoresizingMaskIntoConstraints = false
+        progressFillView.translatesAutoresizingMaskIntoConstraints = true
         progressFillView.backgroundColor = .white
         progressFillView.applyContinuousCorners(2)
         progressTrackView.addSubview(progressFillView)
@@ -591,9 +602,6 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
         let subtitleBottomConstraint = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor)
         subtitleBottomConstraint.priority = UILayoutPriority(950)
-
-        let widthConstraint = progressFillView.widthAnchor.constraint(equalTo: progressTrackView.widthAnchor, multiplier: 0.01)
-        progressFillWidthConstraint = widthConstraint
 
         let playWithProgress = playGlyphContainer.bottomAnchor.constraint(equalTo: progressTrackView.topAnchor, constant: -8)
         let playNoProgress = playGlyphContainer.bottomAnchor.constraint(equalTo: artworkContainerView.bottomAnchor, constant: -10)
@@ -643,11 +651,6 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             progressTrackView.bottomAnchor.constraint(equalTo: artworkContainerView.bottomAnchor, constant: -10),
             progressTrackView.heightAnchor.constraint(equalToConstant: 4),
 
-            progressFillView.topAnchor.constraint(equalTo: progressTrackView.topAnchor),
-            progressFillView.leadingAnchor.constraint(equalTo: progressTrackView.leadingAnchor),
-            progressFillView.bottomAnchor.constraint(equalTo: progressTrackView.bottomAnchor),
-            widthConstraint,
-
             titleLabel.topAnchor.constraint(equalTo: shadowContainerView.bottomAnchor, constant: 9),
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
             titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
@@ -670,6 +673,23 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
                 roundedRect: shadowBounds,
                 cornerRadius: MarcoRadii.card
             ).cgPath
+        }
+        layoutProgressFill()
+    }
+
+    private func layoutProgressFill() {
+        guard !progressTrackView.isHidden, currentProgressFraction > 0 else {
+            if progressFillView.frame.width > 0 {
+                progressFillView.frame = .zero
+            }
+            return
+        }
+        let trackBounds = progressTrackView.bounds
+        guard trackBounds.width > 0, trackBounds.height > 0 else { return }
+        let targetWidth = min(max(4.0, round(trackBounds.width * currentProgressFraction)), trackBounds.width)
+        let targetFrame = CGRect(x: 0, y: 0, width: targetWidth, height: trackBounds.height)
+        if progressFillView.frame != targetFrame {
+            progressFillView.frame = targetFrame
         }
     }
 
@@ -696,9 +716,13 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
         shadowContainerView.transform = .identity
         artworkImageView.image = nil
         badgeContainerView.isHidden = true
+        currentProgressFraction = 0
         progressTrackView.isHidden = true
-        playGlyphBottomWithProgressConstraint?.isActive = false
-        playGlyphBottomNoProgressConstraint?.isActive = true
+        progressFillView.frame = .zero
+        if playGlyphBottomWithProgressConstraint?.isActive == true {
+            playGlyphBottomWithProgressConstraint?.isActive = false
+            playGlyphBottomNoProgressConstraint?.isActive = true
+        }
         bottomScrimView.isHidden = true
         showsPlayGlyph = false
         titleLabel.text = nil
@@ -730,23 +754,20 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
 
         let hasProgress: Bool
         if let progress = model.progressFraction, progress > 0.005 {
-            let clamped = CGFloat(min(max(progress, 0.02), 1.0))
+            currentProgressFraction = CGFloat(min(max(progress, 0.02), 1.0))
             progressTrackView.isHidden = false
-            progressFillWidthConstraint?.isActive = false
-            let next = progressFillView.widthAnchor.constraint(
-                equalTo: progressTrackView.widthAnchor,
-                multiplier: clamped
-            )
-            next.isActive = true
-            progressFillWidthConstraint = next
             hasProgress = true
         } else {
+            currentProgressFraction = 0
             progressTrackView.isHidden = true
             hasProgress = false
         }
+        layoutProgressFill()
 
-        playGlyphBottomWithProgressConstraint?.isActive = hasProgress
-        playGlyphBottomNoProgressConstraint?.isActive = !hasProgress
+        if playGlyphBottomWithProgressConstraint?.isActive != hasProgress {
+            playGlyphBottomWithProgressConstraint?.isActive = hasProgress
+            playGlyphBottomNoProgressConstraint?.isActive = !hasProgress
+        }
         bottomScrimView.isHidden = !(hasProgress || showPlayGlyph)
 
         // Synchronous memory cache fast-path: skip placeholder & cross-dissolve flash on instant hits.
@@ -755,7 +776,8 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             headers: model.headers,
             isPrivate: model.isPrivate,
             title: model.title,
-            year: model.year
+            year: model.year,
+            maxPixelDimension: 780
         ) {
             artworkImageView.image = cached
             return
@@ -777,7 +799,7 @@ public final class LandscapeCardCell: UICollectionViewCell, UIPointerInteraction
             isPrivate: model.isPrivate,
             title: model.title,
             year: model.year,
-            maxPixelDimension: 960
+            maxPixelDimension: 780
         ) { [weak self] image in
             guard let self = self, self.currentModelID == expectedID, let image = image else { return }
             if UIAccessibility.isReduceMotionEnabled {
@@ -840,6 +862,15 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
     private let actionButton = UIButton(type: .system)
 
     private var actionHandler: (() -> Void)?
+    private var currentBackdropPrimaryInk: UIColor?
+    private var currentBackdropSecondaryInk: UIColor?
+
+    private static var actionFont: UIFont {
+        UIFontMetrics(forTextStyle: .footnote).scaledFont(
+            for: .systemFont(ofSize: 12.5, weight: .semibold),
+            maximumPointSize: 16
+        )
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -883,7 +914,7 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
 
         NSLayoutConstraint.activate([
             titleStack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleStack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            titleStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             titleStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             titleStack.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -12),
 
@@ -892,11 +923,26 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         ])
     }
 
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if #available(iOS 15.0, *) {
+            // Capsule corner geometry is managed by UIButton.Configuration.
+        } else if !actionButton.isHidden, actionButton.bounds.height > 0 {
+            actionButton.layer.cornerRadius = actionButton.bounds.height * 0.5
+            actionButton.layer.cornerCurve = .continuous
+            actionButton.clipsToBounds = true
+        }
+    }
+
     public override func prepareForReuse() {
         super.prepareForReuse()
         titleLabel.text = nil
         subtitleLabel.text = nil
         subtitleLabel.isHidden = true
+        currentBackdropPrimaryInk = nil
+        currentBackdropSecondaryInk = nil
+        titleLabel.textColor = MarcoColors.primaryText
+        subtitleLabel.textColor = MarcoColors.secondaryText
         actionHandler = nil
         clearActionButtonContent()
         actionButton.isHidden = true
@@ -909,8 +955,10 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         onAction: (() -> Void)? = nil
     ) {
         titleLabel.text = title
+        titleLabel.textColor = currentBackdropPrimaryInk ?? MarcoColors.primaryText
         if let subtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !subtitle.isEmpty {
             subtitleLabel.text = subtitle
+            subtitleLabel.textColor = currentBackdropSecondaryInk ?? MarcoColors.secondaryText
             subtitleLabel.isHidden = false
         } else {
             subtitleLabel.text = nil
@@ -921,9 +969,23 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         actionButton.isHidden = (onAction == nil)
         if onAction != nil {
             configureActionButton(title: actionTitle)
+            if let secondary = currentBackdropSecondaryInk {
+                applyActionButtonInk(secondary)
+            }
         } else {
             clearActionButtonContent()
         }
+    }
+
+    /// Directly updates header typography and trailing action capsule ink against a dynamic cinema backdrop
+    /// with zero subview hierarchy scanning during 120Hz scrolling.
+    public func applyBackdropInk(primary: UIColor, secondary: UIColor) {
+        currentBackdropPrimaryInk = primary
+        currentBackdropSecondaryInk = secondary
+        titleLabel.textColor = primary
+        subtitleLabel.textColor = secondary
+        guard !actionButton.isHidden else { return }
+        applyActionButtonInk(secondary)
     }
 
     private func clearActionButtonContent() {
@@ -932,36 +994,56 @@ public final class ShelfHeaderReusableView: UICollectionReusableView, UIPointerI
         }
         actionButton.setTitle(nil, for: .normal)
         actionButton.setImage(nil, for: .normal)
+        actionButton.backgroundColor = .clear
     }
 
     private func configureActionButton(title: String) {
+        let ink = currentBackdropSecondaryInk ?? MarcoColors.secondaryText
         let chevron = MarcoSymbols.image(
             "chevron.right",
-            pointSize: 12.5,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.secondaryText
+            pointSize: 11.5,
+            weight: .semibold
         )
 
         if #available(iOS 15.0, *) {
             var cfg = UIButton.Configuration.plain()
             var attr = AttributedString(title)
-            attr.font = MarcoTypography.cardSubtitle
+            attr.font = Self.actionFont
             cfg.attributedTitle = attr
             cfg.image = chevron
             cfg.imagePlacement = .trailing
-            cfg.imagePadding = 3
-            cfg.baseForegroundColor = MarcoColors.secondaryText
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 2)
+            cfg.imagePadding = 3.5
+            cfg.baseForegroundColor = ink
+            cfg.cornerStyle = .capsule
+            cfg.background.backgroundColor = MarcoColors.subtleFill
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 8)
             actionButton.configuration = cfg
         } else {
             actionButton.setTitle(title, for: .normal)
-            actionButton.setTitleColor(MarcoColors.secondaryText, for: .normal)
-            actionButton.titleLabel?.font = MarcoTypography.cardSubtitle
+            actionButton.setTitleColor(ink, for: .normal)
+            actionButton.titleLabel?.font = Self.actionFont
             actionButton.setImage(chevron, for: .normal)
-            actionButton.tintColor = MarcoColors.secondaryText
+            actionButton.tintColor = ink
+            actionButton.backgroundColor = MarcoColors.subtleFill
             actionButton.semanticContentAttribute = .forceRightToLeft
-            actionButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 2)
+            actionButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 8)
             actionButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: -4)
+            setNeedsLayout()
+        }
+    }
+
+    private func applyActionButtonInk(_ ink: UIColor) {
+        let capsuleFill = ink.withAlphaComponent(0.11)
+        if #available(iOS 15.0, *) {
+            if var cfg = actionButton.configuration {
+                cfg.baseForegroundColor = ink
+                cfg.background.backgroundColor = capsuleFill
+                actionButton.configuration = cfg
+            }
+        } else {
+            actionButton.tintColor = ink
+            actionButton.setTitleColor(ink, for: .normal)
+            actionButton.backgroundColor = capsuleFill
         }
     }
 

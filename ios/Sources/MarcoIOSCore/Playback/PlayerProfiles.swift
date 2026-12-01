@@ -79,6 +79,10 @@ public enum IosMpvProfile {
     /// ~5.2 GiB threshold cleanly separating 6 GB+ devices (~5.5-5.9 GiB reported) from 4 GB devices (~3.6-3.9 GiB).
     public static let highRamPhysicalBytesThreshold: UInt64 = 5_583_457_485
 
+    /// FFmpeg/libavformat demuxer options enabling resilient HLS retries and non-standard/disguised segment extensions.
+    public static let defaultDemuxerLavfOptions =
+        "seg_max_retry=5,strict=experimental,allowed_extensions=ALL,protocol_whitelist=[udp,rtp,tcp,tls,data,file,http,https,crypto]"
+
     public static func isHighRamDevice(_ physicalMemoryBytes: UInt64?) -> Bool {
         guard let bytes = physicalMemoryBytes, bytes > 0 else { return false }
         return bytes >= highRamPhysicalBytesThreshold
@@ -147,6 +151,11 @@ public enum IosMpvProfile {
             "dither-depth": lowPowerThermalMode ? "no" : "auto",
             "target-colorspace-hint": "yes",
         ]
+        props["demuxer-lavf-o"] = Self.defaultDemuxerLavfOptions
+        props["cache-pause-initial"] = "no"
+        props["cache-pause-wait"] = "1"
+        props["network-timeout"] = "15"
+        props["tls-verify"] = "no"
         if lowPowerThermalMode {
             props["video-sync"] = "audio"
         }
@@ -852,6 +861,7 @@ public struct AdaptivePlaybackPlan: Equatable, Hashable, Sendable {
     public let decoderTier: IosDecoderTier
     public let isAutoSelected: Bool
     public let avPreferredForwardBufferSeconds: Double
+    public let avPlayerStartupForwardBufferSeconds: Double
     public let mpvCacheMaxMiB: Int
     public let mpvCacheBackMiB: Int
     public let mpvHwdec: String
@@ -867,6 +877,7 @@ public struct AdaptivePlaybackPlan: Equatable, Hashable, Sendable {
         decoderTier: IosDecoderTier? = nil,
         isAutoSelected: Bool,
         avPreferredForwardBufferSeconds: Double,
+        avPlayerStartupForwardBufferSeconds: Double = 2.0,
         mpvCacheMaxMiB: Int,
         mpvCacheBackMiB: Int,
         mpvHwdec: String = "videotoolbox",
@@ -887,6 +898,7 @@ public struct AdaptivePlaybackPlan: Equatable, Hashable, Sendable {
         }
         self.isAutoSelected = isAutoSelected
         self.avPreferredForwardBufferSeconds = avPreferredForwardBufferSeconds
+        self.avPlayerStartupForwardBufferSeconds = avPlayerStartupForwardBufferSeconds
         self.mpvCacheMaxMiB = mpvCacheMaxMiB
         self.mpvCacheBackMiB = mpvCacheBackMiB
         self.mpvHwdec = mpvHwdec
@@ -915,11 +927,9 @@ public enum AdaptivePlaybackAutoTuner {
 
         // 1. RAM-tiered & thermal-aware libmpv demuxer cache sizing
         let mpvCacheMaxMiB: Int
-        let mpvReadaheadSecs: Int
         if stream.isLive {
             if thermalDowngradeActive {
                 mpvCacheMaxMiB = 16
-                mpvReadaheadSecs = 3
             } else {
                 switch ramClass {
                 case .compact4Gb:
@@ -929,33 +939,27 @@ public enum AdaptivePlaybackAutoTuner {
                 case .pro8GbPlus:
                     mpvCacheMaxMiB = 24
                 }
-                mpvReadaheadSecs = 5
             }
         } else {
             let baseVodMiB: Int
-            let baseReadahead: Int
             switch ramClass {
             case .compact4Gb:
                 baseVodMiB = 64
-                baseReadahead = 30
             case .standard6Gb:
                 baseVodMiB = 160
-                baseReadahead = 60
             case .pro8GbPlus:
                 baseVodMiB = 320
-                baseReadahead = 90
             }
             if thermalDowngradeActive {
                 mpvCacheMaxMiB = min(baseVodMiB, 64)
-                mpvReadaheadSecs = 20
             } else {
                 mpvCacheMaxMiB = baseVodMiB
-                mpvReadaheadSecs = baseReadahead
             }
         }
         let mpvCacheBackMiB = max(4, mpvCacheMaxMiB / 4)
 
-        // 2. AVPlayer preferred forward buffer duration
+        // 2. AVPlayer startup & steady-state preferred forward buffer durations
+        let avPlayerStartupForwardBufferSeconds: Double = 2.0
         let avPreferredForwardBufferSeconds: Double
         if stream.isLive {
             avPreferredForwardBufferSeconds = thermalDowngradeActive ? 2.0 : 3.0
@@ -1065,7 +1069,7 @@ public enum AdaptivePlaybackAutoTuner {
             "hwdec-image-format": mpvHwdecImageFormat,
             "demuxer-max-bytes": "\(maxBytes)",
             "demuxer-max-back-bytes": "\(maxBackBytes)",
-            "demuxer-readahead-secs": "\(mpvReadaheadSecs)",
+            "demuxer-readahead-secs": stream.isLive ? "5" : "20",
             "vd-lavc-threads": "0",
             "vd-lavc-dr": "yes",
             "framedrop": "vo",
@@ -1077,6 +1081,11 @@ public enum AdaptivePlaybackAutoTuner {
             "dither-depth": thermalDowngradeActive ? "no" : "auto",
             "target-colorspace-hint": "yes",
         ]
+        mpvProperties["demuxer-lavf-o"] = IosMpvProfile.defaultDemuxerLavfOptions
+        mpvProperties["cache-pause-initial"] = "no"
+        mpvProperties["cache-pause-wait"] = "1"
+        mpvProperties["network-timeout"] = "15"
+        mpvProperties["tls-verify"] = "no"
         if thermalDowngradeActive {
             mpvProperties["video-sync"] = "audio"
         }
@@ -1089,6 +1098,7 @@ public enum AdaptivePlaybackAutoTuner {
             decoderTier: selectedEngine == .mpv ? .mpvMetalHardware : .avPlayerHardware,
             isAutoSelected: isAutoSelected,
             avPreferredForwardBufferSeconds: avPreferredForwardBufferSeconds,
+            avPlayerStartupForwardBufferSeconds: avPlayerStartupForwardBufferSeconds,
             mpvCacheMaxMiB: mpvCacheMaxMiB,
             mpvCacheBackMiB: mpvCacheBackMiB,
             mpvHwdec: mpvHwdec,
@@ -1611,6 +1621,7 @@ public enum StreamQualityAutoRouter {
             decoderTier: effectiveTier,
             isAutoSelected: preferredTierOverride == nil,
             avPreferredForwardBufferSeconds: basePlan.avPreferredForwardBufferSeconds,
+            avPlayerStartupForwardBufferSeconds: basePlan.avPlayerStartupForwardBufferSeconds,
             mpvCacheMaxMiB: basePlan.mpvCacheMaxMiB,
             mpvCacheBackMiB: basePlan.mpvCacheBackMiB,
             mpvHwdec: effectiveTier.mpvHwdecValue,

@@ -51,8 +51,8 @@ public enum MarcoColors {
 
     /// Tertiary caption/footnote ink.
     public static let tertiaryText: UIColor = dynamic(
-        light: UIColor(red: 0.110, green: 0.114, blue: 0.137, alpha: 0.40),
-        dark: UIColor(red: 0.922, green: 0.933, blue: 0.973, alpha: 0.40)
+        light: UIColor(red: 0.110, green: 0.114, blue: 0.137, alpha: 0.50),
+        dark: UIColor(red: 0.922, green: 0.933, blue: 0.973, alpha: 0.50)
     )
 
     /// Hairline separator token.
@@ -65,6 +65,12 @@ public enum MarcoColors {
     public static let hairlineBorder: UIColor = dynamic(
         light: UIColor(red: 0.000, green: 0.000, blue: 0.000, alpha: 0.07),
         dark: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 0.11)
+    )
+
+    /// Polarity-aware crisp specular edge for elevated floating controls, glass fallbacks, and sheets.
+    public static let elevatedHairline: UIColor = dynamic(
+        light: UIColor(red: 0.000, green: 0.000, blue: 0.000, alpha: 0.08),
+        dark: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 0.16)
     )
 
     /// Refined Apple cinema tint (understated, never neon).
@@ -230,6 +236,16 @@ public enum MarcoTypography {
 
     /// Badge pill text.
     public static var badge: UIFont {
+        scaledFont(size: 11.0, weight: .semibold, textStyle: .caption2, maximumPointSize: 14)
+    }
+
+    /// Tabular bold metric numeral (`17pt`) for KPI counters, cache sizes, and playback stats.
+    public static var statNumber: UIFont {
+        monospacedDigits(size: 17.0, weight: .bold, textStyle: .headline)
+    }
+
+    /// Editorial eyebrow label (`11pt` semibold) for section kickers and metadata tags.
+    public static var eyebrow: UIFont {
         scaledFont(size: 11.0, weight: .semibold, textStyle: .caption2, maximumPointSize: 14)
     }
 
@@ -566,6 +582,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
     private var currentTitleText: String
     private var currentSymbolName: String?
     private var pillCornerMode: Bool
+    private var lastShadowBounds: CGRect = .zero
 
     public init(
         title: String,
@@ -617,19 +634,61 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         return CGSize(width: max(base.width, 96), height: max(base.height, 46))
     }
 
+    public override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        updateHeroElevationShadow()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
+        let cornerRadius: CGFloat
         if pillCornerMode {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *), appearanceStyle == .prominentGlass {
+                updateHeroElevationShadow()
                 return
             }
             #endif
-            layer.cornerRadius = bounds.height * 0.5
+            cornerRadius = bounds.height * 0.5
+            layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
         } else {
-            layer.cornerRadius = MarcoRadii.poster
+            cornerRadius = MarcoRadii.poster
+            layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
+        }
+        updateHeroElevationShadow(cornerRadius: cornerRadius)
+    }
+
+    private var isInsideGlassContainer: Bool {
+        var cursor = superview
+        while let current = cursor {
+            if current is MarcoGlassContainerView || current is MarcoGlassSurfaceView {
+                return true
+            }
+            cursor = current.superview
+        }
+        return false
+    }
+
+    private func updateHeroElevationShadow(cornerRadius: CGFloat? = nil) {
+        guard appearanceStyle == .heroWhite, !isInsideGlassContainer else {
+            if layer.shadowOpacity > 0 {
+                layer.shadowOpacity = 0
+                layer.shadowPath = nil
+                lastShadowBounds = .zero
+            }
+            return
+        }
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.22
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 5)
+        if bounds.width > 1 && bounds.height > 1 && bounds != lastShadowBounds {
+            lastShadowBounds = bounds
+            let radius = cornerRadius ?? (pillCornerMode ? bounds.height * 0.5 : MarcoRadii.poster)
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
         }
     }
 
@@ -713,6 +772,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
             cfg.cornerStyle = pillCornerMode ? .capsule : .large
             cfg.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16)
             self.configuration = cfg
+            updateHeroElevationShadow()
         } else {
             backgroundColor = colors.fill
             tintColor = colors.foreground
@@ -730,7 +790,8 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
                 imageEdgeInsets = .zero
                 titleEdgeInsets = .zero
             }
-            clipsToBounds = true
+            clipsToBounds = (appearanceStyle != .heroWhite || isInsideGlassContainer)
+            updateHeroElevationShadow()
         }
     }
 
@@ -941,7 +1002,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             self.configuration = cfg
             let borderTint: UIColor = (tone == .onDarkBackdrop)
                 ? UIColor.white.withAlphaComponent(0.18)
-                : UIColor.separator.withAlphaComponent(0.18)
+                : MarcoColors.elevatedHairline.resolvedColor(with: traitCollection)
             applyHairlineBorder(color: borderTint)
         } else {
             tintColor = foreground
@@ -963,7 +1024,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             }
             let borderTint: UIColor = (tone == .onDarkBackdrop)
                 ? UIColor.white.withAlphaComponent(0.18)
-                : UIColor.separator.withAlphaComponent(0.18)
+                : MarcoColors.elevatedHairline.resolvedColor(with: traitCollection)
             applyHairlineBorder(color: borderTint)
         }
     }

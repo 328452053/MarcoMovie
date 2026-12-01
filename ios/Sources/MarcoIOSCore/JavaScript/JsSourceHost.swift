@@ -120,8 +120,15 @@ public final class JsSourceHost: @unchecked Sendable {
             }
         }
         sessionLock.unlock()
-        for old in evicted {
-            old.close()
+        if !evicted.isEmpty {
+            for old in evicted {
+                old.signalImmediateAbort()
+            }
+            DispatchQueue.global(qos: .utility).async {
+                for old in evicted {
+                    old.close()
+                }
+            }
         }
     }
 
@@ -136,20 +143,33 @@ public final class JsSourceHost: @unchecked Sendable {
         }
         sessionLruOrder.removeAll { !keys.contains($0) }
         sessionLock.unlock()
-        for host in evicted {
-            host.close()
+        if !evicted.isEmpty {
+            for host in evicted {
+                host.signalImmediateAbort()
+            }
+            DispatchQueue.global(qos: .utility).async {
+                for host in evicted {
+                    host.close()
+                }
+            }
         }
     }
 
     public static func closeAll() {
-        var all: [JsSourceHost] = []
+        let all: [JsSourceHost]
         sessionLock.lock()
         all = Array(cachedSessions.values)
         cachedSessions.removeAll()
         sessionLruOrder.removeAll()
         sessionLock.unlock()
+        guard !all.isEmpty else { return }
         for host in all {
-            host.close()
+            host.signalImmediateAbort()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            for host in all {
+                host.close()
+            }
         }
     }
 
@@ -225,7 +245,8 @@ public final class JsSourceHost: @unchecked Sendable {
             memoryLimitBytes: 128 * 1024 * 1024,
             maxStackBytes: 2 * 1024 * 1024,
             httpTransport: httpTransport,
-            storageFileUrl: resolvedStorageUrl
+            storageFileUrl: resolvedStorageUrl,
+            isPrivate: site.isEffectivelyPrivate
         )
         self.bridge.configureSourceContext(
             origin: resolvedEntry,
@@ -240,14 +261,25 @@ public final class JsSourceHost: @unchecked Sendable {
         close()
     }
 
+    public func signalImmediateAbort() {
+        bridge.signalImmediateAbort()
+    }
+
     public func close() {
         stateLock.lock()
         let alreadyClosed = closed
         closed = true
         stateLock.unlock()
+        bridge.signalImmediateAbort()
         guard !alreadyClosed else { return }
-        _ = try? bridge.callGlobalFunction("__marcoDestroySpider", arguments: [], timeoutSeconds: 0.5)
-        bridge.close()
+        let bridgeRef = self.bridge
+        if Thread.isMainThread {
+            DispatchQueue.global(qos: .utility).async {
+                bridgeRef.close()
+            }
+        } else {
+            bridgeRef.close()
+        }
     }
 
     // MARK: - Initialization & BFS Module Resolution
@@ -695,7 +727,16 @@ public final class JsSourceHost: @unchecked Sendable {
         }()
         let headers = sameOrigin ? site.headers : [:]
         if let fetcher = remoteModuleFetcher {
-            return try await fetcher(url, headers)
+            let text = try await fetcher(url, headers)
+            if !site.isEffectivelyPrivate && NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(url) {
+                let overlaid = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                    Data(text.utf8),
+                    urlString: url,
+                    isPrivate: false
+                )
+                return String(decoding: overlaid, as: UTF8.self)
+            }
+            return text
         }
         guard let targetUrl = URL(string: CmsParser.normalizeUrl(url)) else {
             throw MarcoError.invalidFormat("无效的脚本依赖地址：\(url)")
@@ -710,12 +751,28 @@ public final class JsSourceHost: @unchecked Sendable {
         cfg.httpShouldSetCookies = false
         let session = URLSession(configuration: cfg)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.marcoData(for: request)
+        let (rawData, response) = try await session.marcoData(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw MarcoError.networkFailure("脚本模块下载失败（HTTP \(http.statusCode)）")
         }
-        if data.count > QuickJSBridge.maxHttpResponseBytes {
+        if rawData.count > QuickJSBridge.maxHttpResponseBytes {
             throw MarcoError.invalidFormat("脚本模块体积超过 6 MB 上限")
+        }
+        let finalUrl = (response as? HTTPURLResponse)?.url?.absoluteString ?? url
+        let data: Data
+        if !site.isEffectivelyPrivate {
+            let overlayUrl = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalUrl) ? finalUrl : url
+            if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayUrl) {
+                data = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                    rawData,
+                    urlString: overlayUrl,
+                    isPrivate: false
+                )
+            } else {
+                data = rawData
+            }
+        } else {
+            data = rawData
         }
         let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
         return ConfigDecoder.decodeText(data, contentType: contentType)

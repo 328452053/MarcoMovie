@@ -80,15 +80,15 @@ public final class CinemaDepthTitleView: UIView {
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
-        // Single foreground plane with soft optical shadow (zero duplicated ghost layer)
+        // Single foreground plane with ambient soft optical glow (paired with crisp NSShadow contact on titleLabel)
         foregroundContainer.backgroundColor = .clear
         foregroundContainer.isOpaque = false
         foregroundContainer.clipsToBounds = false
         foregroundContainer.isUserInteractionEnabled = false
         foregroundContainer.layer.shadowColor = UIColor.black.cgColor
-        foregroundContainer.layer.shadowRadius = 12
-        foregroundContainer.layer.shadowOpacity = 0.52
-        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 4)
+        foregroundContainer.layer.shadowRadius = 14
+        foregroundContainer.layer.shadowOpacity = 0.58
+        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 5)
         addSubview(foregroundContainer)
 
         logoImageView.contentMode = .scaleAspectFit
@@ -401,6 +401,22 @@ public final class CinemaDepthTitleView: UIView {
         return .geometricSciFiAction
     }
 
+    private static func makeFallbackFont(
+        pointSize: CGFloat,
+        archetype: TypographyArchetype
+    ) -> UIFont {
+        switch archetype {
+        case .serifDrama:
+            let base = UIFont.systemFont(ofSize: pointSize, weight: .bold)
+            if let serifDescriptor = base.fontDescriptor.withDesign(.serif) {
+                return UIFont(descriptor: serifDescriptor, size: pointSize)
+            }
+            return base
+        case .geometricSciFiAction:
+            return UIFont.systemFont(ofSize: pointSize, weight: .heavy)
+        }
+    }
+
     private func updateFallbackTitleLayout(title: String, availableWidth: CGFloat) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else {
@@ -416,21 +432,30 @@ public final class CinemaDepthTitleView: UIView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = configuredAlignment
         paragraph.lineBreakMode = .byTruncatingTail
-        paragraph.lineSpacing = 2.0
+        paragraph.lineSpacing = (currentArchetype == .serifDrama) ? 2.5 : 2.0
 
-        // Pick crisp bold 32pt -> 28pt (or down to 24pt only if ultra-long title exceeds maxHeight)
-        var chosenFont = UIFont.systemFont(ofSize: 28, weight: .bold)
+        // Crisp close-range contact shadow complementing foregroundContainer's broader ambient optical glow.
+        let contactShadow = NSShadow()
+        contactShadow.shadowColor = UIColor.black.withAlphaComponent(0.72)
+        contactShadow.shadowOffset = CGSize(width: 0, height: 1.5)
+        contactShadow.shadowBlurRadius = 3.0
+
+        let tracking: CGFloat = (currentArchetype == .serifDrama) ? 0.55 : 0.20
+
+        // Pick archetype-styled display title 32pt -> 28pt (or down to 24pt only if ultra-long title exceeds maxHeight)
+        var chosenFont = Self.makeFallbackFont(pointSize: 28, archetype: currentArchetype)
         var chosenMeasured = CGRect(x: 0, y: 0, width: maxW, height: 42)
         var chosenAttr = NSAttributedString(string: cleanTitle)
 
         let preferredSizes: [CGFloat] = [32, 30, 29, 28, 26, 24]
         for pt in preferredSizes {
-            let font = UIFont.systemFont(ofSize: pt, weight: .bold)
+            let font = Self.makeFallbackFont(pointSize: pt, archetype: currentArchetype)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: UIColor.white,
                 .paragraphStyle: paragraph,
-                .kern: 0.3,
+                .kern: tracking,
+                .shadow: contactShadow,
             ]
             let attr = NSAttributedString(string: cleanTitle, attributes: attrs)
             let measured = attr.boundingRect(

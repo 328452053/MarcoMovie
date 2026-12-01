@@ -43,6 +43,7 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     public func sceneDidEnterBackground(_ scene: UIScene) {
         AppStateStore.shared.handleSceneDidEnterBackground()
+        AppStateStore.shared.storage.flushPendingDiskWrites()
     }
 
     private func handleIncomingDeepLink(_ url: URL) {

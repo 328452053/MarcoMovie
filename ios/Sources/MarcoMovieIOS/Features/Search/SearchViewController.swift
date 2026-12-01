@@ -673,6 +673,8 @@ public final class SearchViewController: UIViewController,
     private var retryTasks: [String: Task<Void, Never>] = [:]
     private var pendingHitFlushWorkItem: DispatchWorkItem?
     private var hasPendingSearchHitRefresh = false
+    private var needsStateRefreshWhenVisible = false
+    private var lastKnownPrivacyUnlocked = false
 
     // MARK: - UI Controls
 
@@ -764,10 +766,29 @@ public final class SearchViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleKeyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         nc.addObserver(self, selector: #selector(handleKeyboardWillHide(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
 
+        lastKnownPrivacyUnlocked = store.isPrivacySpaceUnlocked
+        needsStateRefreshWhenVisible = false
+
         let pendingQuery = !currentQuery.isEmpty ? currentQuery : (initialQuery ?? "")
         if !pendingQuery.isEmpty {
             applySearchQuery(pendingQuery)
         } else {
+            applySnapshot()
+        }
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if needsStateRefreshWhenVisible {
+            needsStateRefreshWhenVisible = false
+            lastKnownPrivacyUnlocked = store.isPrivacySpaceUnlocked
+            syncSearchableSiteSelection(resetAll: false)
+            historyRevision &+= 1
+            if hasPerformedSearch {
+                recomputeAggregatedGroups()
+                rebuildSiteFilterStrip()
+                updateProgressPill()
+            }
             applySnapshot()
         }
     }
@@ -2039,33 +2060,59 @@ public final class SearchViewController: UIViewController,
     }
 
     @objc private func handleStateOrPrivacyChanged() {
-        syncSearchableSiteSelection(resetAll: false)
-        historyRevision &+= 1
-        if !store.isPrivacySpaceUnlocked {
+        let isPrivacyUnlocked = store.isPrivacySpaceUnlocked
+        let privacyJustLocked = lastKnownPrivacyUnlocked && !isPrivacyUnlocked
+        lastKnownPrivacyUnlocked = isPrivacyUnlocked
+
+        if !isPrivacyUnlocked {
             let hadPrivateHits = rawHits.contains { $0.site.isEffectivelyPrivate }
             let hadPrivatePending = pendingVerifications.values.contains { $0.site.isEffectivelyPrivate }
-            if hadPrivateHits || hadPrivatePending {
+            if privacyJustLocked || hadPrivateHits || hadPrivatePending {
+                syncSearchableSiteSelection(resetAll: false)
+                historyRevision &+= 1
                 for (siteKey, task) in retryTasks {
                     if store.config.isPrivateSiteKey(siteKey) {
                         task.cancel()
                         retryTasks.removeValue(forKey: siteKey)
                     }
                 }
-                rawHits.removeAll { $0.site.isEffectivelyPrivate }
-                pendingVerifications = pendingVerifications.filter { !$0.value.site.isEffectivelyPrivate }
+                if hadPrivateHits {
+                    rawHits.removeAll { $0.site.isEffectivelyPrivate }
+                }
+                if hadPrivatePending {
+                    pendingVerifications = pendingVerifications.filter { !$0.value.site.isEffectivelyPrivate }
+                }
+                if privacyJustLocked && !aiSuggestions.isEmpty {
+                    aiSuggestions.removeAll()
+                    rebuildAiSuggestionsStrip()
+                }
                 if let activeKey = activeSiteFilterKey,
                    !rawHits.contains(where: { $0.site.key == activeKey })
                 {
                     activeSiteFilterKey = nil
                 }
-                recomputeAggregatedGroups()
-                updateProgressPill()
-                rebuildSiteFilterStrip()
-                rebuildVerificationBanner()
-                applySnapshot()
+                if hadPrivateHits || hadPrivatePending {
+                    recomputeAggregatedGroups()
+                    updateProgressPill()
+                    rebuildSiteFilterStrip()
+                    rebuildVerificationBanner()
+                    applySnapshot()
+                } else if !hasPerformedSearch {
+                    applySnapshot()
+                }
+                needsStateRefreshWhenVisible = false
                 return
             }
         }
+
+        if viewIfLoaded?.window == nil {
+            needsStateRefreshWhenVisible = true
+            return
+        }
+
+        needsStateRefreshWhenVisible = false
+        syncSearchableSiteSelection(resetAll: false)
+        historyRevision &+= 1
         if !hasPerformedSearch {
             applySnapshot()
         }

@@ -400,7 +400,22 @@ public enum EpisodeScraperService {
         pattern: #"https?://baike\.so\.com/doc/\d+-\d+\.html"#,
         options: [.caseInsensitive]
     )
+    private static let baikeImgUrlRegex = try! NSRegularExpression(
+        pattern: #"<img\b[^>]*?(?:data-src|src)\s*=\s*["']((?:https?:)?//[^"'\s>]+)["']"#,
+        options: [.caseInsensitive]
+    )
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
+    private static let domesticGraceWindowNs: UInt64 = 300_000_000
+
+    private static let sharedDefaultSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6
+        cfg.timeoutIntervalForResource = 12
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: cfg)
+    }()
+
     private static let sharedBingSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 6
@@ -412,6 +427,64 @@ public enum EpisodeScraperService {
         }
         return URLSession(configuration: cfg)
     }()
+
+    private final class InFlightTaskMap<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tasks: [String: (token: UUID, task: Task<Value, Never>)] = [:]
+
+        func run(key: String, operation: @escaping @Sendable () async -> Value) async -> Value {
+            let task: Task<Value, Never>
+            lock.lock()
+            if let existing = tasks[key] {
+                task = existing.task
+                lock.unlock()
+            } else {
+                let token = UUID()
+                let newTask = Task<Value, Never> { [weak self] in
+                    let value = await operation()
+                    self?.remove(key: key, token: token)
+                    return value
+                }
+                tasks[key] = (token: token, task: newTask)
+                task = newTask
+                lock.unlock()
+            }
+            return await task.value
+        }
+
+        private func remove(key: String, token: UUID) {
+            lock.lock()
+            if let existing = tasks[key], existing.token == token {
+                tasks.removeValue(forKey: key)
+            }
+            lock.unlock()
+        }
+    }
+
+    private struct BaikeDocBundle: Sendable {
+        let episodes: [EpisodeRichMetadata]
+        let stills: [String]
+    }
+
+    private enum MetadataRaceEvent: Sendable {
+        case domestic(baike: [EpisodeRichMetadata], bilibili: [EpisodeRichMetadata], bangumi: [EpisodeRichMetadata])
+        case tmdb([Int: EpisodeRichMetadata])
+        case tmdbGraceTimeout
+    }
+
+    private enum DomesticStillsRaceEvent: Sendable {
+        case bilibili([String])
+        case douban([String])
+        case baike([String])
+        case fastPathTimeout
+    }
+
+    private static let inFlightMetadata = InFlightTaskMap<[EpisodeRichMetadata]>()
+    private static let inFlightStills = InFlightTaskMap<[String]>()
+    private static let inFlightTmdbSeason = InFlightTaskMap<[Int: EpisodeRichMetadata]>()
+    private static let inFlightBilibiliPgc = InFlightTaskMap<[EpisodeRichMetadata]>()
+    private static let inFlightBaikeBundle = InFlightTaskMap<BaikeDocBundle>()
+
     private static let bingCardRegex = try! NSRegularExpression(
         pattern: #"m=(?:"(\{[^"]*?\})"|'(\{[^']*?\})')"#,
         options: []
@@ -543,7 +616,7 @@ public enum EpisodeScraperService {
     ) async -> [SeriesMetadataCandidate] {
         let cleaned = cleanSeriesTitle(title)
         guard !cleaned.isEmpty else { return [] }
-        let activeSession = session ?? makeDefaultSession()
+        let activeSession = session ?? sharedDefaultSession
         let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
 
         async let douban = fetchDoubanCandidates(query: cleaned, session: activeSession)
@@ -574,7 +647,7 @@ public enum EpisodeScraperService {
         let normalizedKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "movie"
             ? "movie"
             : "tv"
-        let activeSession = session ?? makeDefaultSession()
+        let activeSession = session ?? sharedDefaultSession
         let bidCookie = "bid=\(randomBid())"
 
         async let detailTask = fetchDoubanSubjectDetail(
@@ -656,10 +729,11 @@ public enum EpisodeScraperService {
         )
     }
 
-    // MARK: - Live Episode Metadata Aggregation (TMDB + 360 Baike + Bangumi + Bilibili PGC)
+    // MARK: - Live Episode Metadata Aggregation (Domestic-First Parallel + Bounded TMDB)
 
     /// Fetches official TMDB TV season episodes (titles, overviews, w780 stills, air dates, runtimes, ratings)
-    /// when the user provides a personal TMDB API Key.
+    /// when the user provides a personal TMDB API Key, routed via `TmdbNetworkCoordinator` (1.8s fast timeout,
+    /// 15-minute circuit breaker, custom mirror support, and in-flight request deduplication).
     public static func fetchTmdbSeasonEpisodes(
         title: String,
         season: Int = 1,
@@ -670,45 +744,38 @@ public enum EpisodeScraperService {
         let cleaned = cleanSeriesTitle(title)
         let cleanKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, !cleanKey.isEmpty else { return [:] }
+        guard TmdbNetworkCoordinator.shared.canAttemptApi() else { return [:] }
+
         let safeSeason = max(1, season)
-        let activeSession = session ?? makeDefaultSession()
-        let encKey = encodeQueryParam(cleanKey)
-        let encQuery = encodeQueryParam(cleaned)
+        let activeSession = session ?? sharedDefaultSession
+        let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dedupKey = normalizedDedupKey(
+            title: cleaned,
+            season: safeSeason,
+            extra: "tmdb|\(trimmedYear)|\(cleanKey.hashValue)",
+            session: activeSession
+        )
 
-        guard let searchUrl = URL(
-            string: "https://api.themoviedb.org/3/search/tv?api_key=\(encKey)&query=\(encQuery)&language=zh-CN"
-        ) else {
-            return [:]
+        return await inFlightTmdbSeason.run(key: dedupKey) {
+            let coordinator = TmdbNetworkCoordinator.shared
+            guard coordinator.canAttemptApi() else { return [:] }
+
+            let encKey = Self.encodeQueryParam(cleanKey)
+            let encQuery = Self.encodeQueryParam(cleaned)
+            let searchUrlString = "https://api.themoviedb.org/3/search/tv?api_key=\(encKey)&query=\(encQuery)&language=zh-CN"
+
+            guard let searchData = await coordinator.fetchApiData(urlString: searchUrlString, session: activeSession),
+                  let tvId = Self.pickBestTmdbTvId(data: searchData, title: cleaned, year: trimmedYear)
+            else {
+                return [:]
+            }
+
+            let seasonUrlString = "https://api.themoviedb.org/3/tv/\(tvId)/season/\(safeSeason)?api_key=\(encKey)&language=zh-CN"
+            guard let seasonData = await coordinator.fetchApiData(urlString: seasonUrlString, session: activeSession) else {
+                return [:]
+            }
+            return Self.parseTmdbSeasonEpisodes(data: seasonData, season: safeSeason)
         }
-
-        var searchReq = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        searchReq.httpMethod = "GET"
-        searchReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        searchReq.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (searchData, searchResp) = try? await activeSession.marcoData(for: searchReq),
-              let searchHttp = searchResp as? HTTPURLResponse,
-              (200...299).contains(searchHttp.statusCode),
-              let tvId = pickBestTmdbTvId(data: searchData, title: cleaned, year: year),
-              let seasonUrl = URL(
-                  string: "https://api.themoviedb.org/3/tv/\(tvId)/season/\(safeSeason)?api_key=\(encKey)&language=zh-CN"
-              )
-        else {
-            return [:]
-        }
-
-        var seasonReq = URLRequest(url: seasonUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        seasonReq.httpMethod = "GET"
-        seasonReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        seasonReq.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (seasonData, seasonResp) = try? await activeSession.marcoData(for: seasonReq),
-              let seasonHttp = seasonResp as? HTTPURLResponse,
-              (200...299).contains(seasonHttp.statusCode)
-        else {
-            return [:]
-        }
-        return parseTmdbSeasonEpisodes(data: seasonData, season: safeSeason)
     }
 
     public static func fetchEpisodeMetadata(
@@ -721,82 +788,207 @@ public enum EpisodeScraperService {
         let cleaned = cleanSeriesTitle(title)
         guard !cleaned.isEmpty else { return [] }
         let safeSeason = max(1, season)
-        let activeSession = session ?? makeDefaultSession()
+        let activeSession = session ?? sharedDefaultSession
+        let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        async let tmdbTask: [Int: EpisodeRichMetadata] = trimmedTmdbKey.isEmpty
-            ? [:]
-            : fetchTmdbSeasonEpisodes(
-                title: cleaned,
-                season: safeSeason,
-                year: year,
-                tmdbApiKey: trimmedTmdbKey,
-                session: activeSession
-            )
-        async let baikeTask = fetch360BaikeEpisodes(title: cleaned, season: safeSeason, session: activeSession)
-        async let bangumiTask = fetchBangumiEpisodes(title: cleaned, season: safeSeason, year: year, session: activeSession)
-        async let bilibiliTask = fetchBilibiliPgcEpisodes(title: cleaned, season: safeSeason, year: year, session: activeSession)
+        let dedupKey = normalizedDedupKey(
+            title: cleaned,
+            season: safeSeason,
+            extra: "meta|\(trimmedYear)|\(trimmedTmdbKey.isEmpty ? "0" : "1")",
+            session: activeSession
+        )
 
-        let (tmdbMap, baikeEps, bangumiEps, bilibiliEps) = await (tmdbTask, baikeTask, bangumiTask, bilibiliTask)
+        return await inFlightMetadata.run(key: dedupKey) {
+            let shouldQueryTmdb = !trimmedTmdbKey.isEmpty && TmdbNetworkCoordinator.shared.canAttemptApi()
 
-        var mergedByEp: [Int: EpisodeRichMetadata] = [:]
-        var lockedOverviewEps = Set<Int>()
-
-        func isGenericTitle(_ value: String, epNum: Int) -> Bool {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return true }
-            return trimmed == "第 \(epNum) 集"
-                || trimmed == "第\(epNum)集"
-                || trimmed.lowercased() == "episode \(epNum)"
-        }
-
-        func upsert(_ incoming: EpisodeRichMetadata, isAuthoritativeTmdb: Bool = false) {
-            guard incoming.episodeNumber > 0 else { return }
-            if isAuthoritativeTmdb && !incoming.overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                lockedOverviewEps.insert(incoming.episodeNumber)
-            }
-            if let existing = mergedByEp[incoming.episodeNumber] {
-                let title = !isGenericTitle(existing.title, epNum: incoming.episodeNumber)
-                    ? existing.title
-                    : (!incoming.title.isEmpty ? incoming.title : existing.title)
-                let overview: String
-                if lockedOverviewEps.contains(incoming.episodeNumber) && !existing.overview.isEmpty {
-                    overview = existing.overview
-                } else {
-                    overview = existing.overview.count >= incoming.overview.count ? existing.overview : incoming.overview
+            let raceResult: (
+                baike: [EpisodeRichMetadata],
+                bilibili: [EpisodeRichMetadata],
+                bangumi: [EpisodeRichMetadata],
+                tmdb: [Int: EpisodeRichMetadata]
+            ) = await withTaskGroup(of: MetadataRaceEvent.self) { group in
+                group.addTask {
+                    async let baikeTask = Self.fetch360BaikeEpisodes(
+                        title: cleaned,
+                        season: safeSeason,
+                        session: activeSession
+                    )
+                    async let bilibiliTask = Self.coalescedBilibiliPgcEpisodes(
+                        title: cleaned,
+                        season: safeSeason,
+                        year: trimmedYear,
+                        session: activeSession
+                    )
+                    async let bangumiTask = Self.fetchBangumiEpisodes(
+                        title: cleaned,
+                        season: safeSeason,
+                        year: trimmedYear,
+                        session: activeSession
+                    )
+                    let (b, bi, bg) = await (baikeTask, bilibiliTask, bangumiTask)
+                    return .domestic(baike: b, bilibili: bi, bangumi: bg)
                 }
-                let stillUrl = !existing.stillUrl.isEmpty ? existing.stillUrl : incoming.stillUrl
-                let airDate = !existing.airDate.isEmpty ? existing.airDate : incoming.airDate
-                let runtime = existing.runtimeMinutes ?? incoming.runtimeMinutes
-                let vote = existing.voteAverage ?? incoming.voteAverage
-                mergedByEp[incoming.episodeNumber] = EpisodeRichMetadata(
-                    seasonNumber: safeSeason,
-                    episodeNumber: incoming.episodeNumber,
-                    title: title,
-                    overview: overview,
-                    stillUrl: stillUrl,
-                    airDate: airDate,
-                    runtimeMinutes: runtime,
-                    voteAverage: vote
-                )
-            } else {
-                mergedByEp[incoming.episodeNumber] = incoming
-            }
-        }
 
-        for epNum in tmdbMap.keys.sorted() {
-            if let ep = tmdbMap[epNum] {
-                upsert(ep, isAuthoritativeTmdb: true)
-            }
-        }
-        for ep in baikeEps { upsert(ep) }
-        for ep in bilibiliEps { upsert(ep) }
-        for ep in bangumiEps { upsert(ep) }
+                if shouldQueryTmdb {
+                    group.addTask {
+                        let map = await Self.fetchTmdbSeasonEpisodes(
+                            title: cleaned,
+                            season: safeSeason,
+                            year: trimmedYear,
+                            tmdbApiKey: trimmedTmdbKey,
+                            session: activeSession
+                        )
+                        return .tmdb(map)
+                    }
+                }
 
-        return mergedByEp.values.sorted { $0.episodeNumber < $1.episodeNumber }
+                var baikeEps: [EpisodeRichMetadata] = []
+                var bilibiliEps: [EpisodeRichMetadata] = []
+                var bangumiEps: [EpisodeRichMetadata] = []
+                var tmdbMap: [Int: EpisodeRichMetadata] = [:]
+                var domesticFinished = false
+                var tmdbFinished = !shouldQueryTmdb
+
+                while let event = await group.next() {
+                    switch event {
+                    case .domestic(let b, let bi, let bg):
+                        baikeEps = b
+                        bilibiliEps = bi
+                        bangumiEps = bg
+                        domesticFinished = true
+                        if tmdbFinished {
+                            group.cancelAll()
+                            return (baikeEps, bilibiliEps, bangumiEps, tmdbMap)
+                        }
+                        let hasDomesticData = !b.isEmpty || !bi.isEmpty || !bg.isEmpty
+                        if hasDomesticData {
+                            // Never let TMDB hold back already-completed domestic metadata by more than 300ms.
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: Self.domesticGraceWindowNs)
+                                return .tmdbGraceTimeout
+                            }
+                        }
+
+                    case .tmdb(let map):
+                        tmdbMap = map
+                        tmdbFinished = true
+                        if domesticFinished {
+                            group.cancelAll()
+                            return (baikeEps, bilibiliEps, bangumiEps, tmdbMap)
+                        }
+
+                    case .tmdbGraceTimeout:
+                        group.cancelAll()
+                        return (baikeEps, bilibiliEps, bangumiEps, tmdbMap)
+                    }
+                }
+                return (baikeEps, bilibiliEps, bangumiEps, tmdbMap)
+            }
+
+            let baikeEps = raceResult.baike
+            let bilibiliEps = raceResult.bilibili
+            let bangumiEps = raceResult.bangumi
+            let tmdbMap = raceResult.tmdb
+
+            let tmdbImagesReachable = TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+            var domesticStillByEp: [Int: String] = [:]
+            for ep in bilibiliEps where ep.episodeNumber > 0 && !ep.stillUrl.isEmpty {
+                if domesticStillByEp[ep.episodeNumber] == nil {
+                    domesticStillByEp[ep.episodeNumber] = ep.stillUrl
+                }
+            }
+            for ep in bangumiEps where ep.episodeNumber > 0 && !ep.stillUrl.isEmpty {
+                if domesticStillByEp[ep.episodeNumber] == nil {
+                    domesticStillByEp[ep.episodeNumber] = ep.stillUrl
+                }
+            }
+            for ep in baikeEps where ep.episodeNumber > 0 && !ep.stillUrl.isEmpty {
+                if domesticStillByEp[ep.episodeNumber] == nil {
+                    domesticStillByEp[ep.episodeNumber] = ep.stillUrl
+                }
+            }
+
+            var mergedByEp: [Int: EpisodeRichMetadata] = [:]
+            var lockedOverviewEps = Set<Int>()
+
+            func isGenericTitle(_ value: String, epNum: Int) -> Bool {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { return true }
+                return trimmed == "第 \(epNum) 集"
+                    || trimmed == "第\(epNum)集"
+                    || trimmed.lowercased() == "episode \(epNum)"
+            }
+
+            func upsert(_ incoming: EpisodeRichMetadata, isAuthoritativeTmdb: Bool = false) {
+                guard incoming.episodeNumber > 0 else { return }
+                if isAuthoritativeTmdb && !incoming.overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    lockedOverviewEps.insert(incoming.episodeNumber)
+                }
+                if let existing = mergedByEp[incoming.episodeNumber] {
+                    let title = !isGenericTitle(existing.title, epNum: incoming.episodeNumber)
+                        ? existing.title
+                        : (!incoming.title.isEmpty ? incoming.title : existing.title)
+                    let overview: String
+                    if lockedOverviewEps.contains(incoming.episodeNumber) && !existing.overview.isEmpty {
+                        overview = existing.overview
+                    } else {
+                        overview = existing.overview.count >= incoming.overview.count ? existing.overview : incoming.overview
+                    }
+                    let stillUrl = !existing.stillUrl.isEmpty ? existing.stillUrl : incoming.stillUrl
+                    let airDate = !existing.airDate.isEmpty ? existing.airDate : incoming.airDate
+                    let runtime = existing.runtimeMinutes ?? incoming.runtimeMinutes
+                    let vote = existing.voteAverage ?? incoming.voteAverage
+                    mergedByEp[incoming.episodeNumber] = EpisodeRichMetadata(
+                        seasonNumber: safeSeason,
+                        episodeNumber: incoming.episodeNumber,
+                        title: title,
+                        overview: overview,
+                        stillUrl: stillUrl,
+                        airDate: airDate,
+                        runtimeMinutes: runtime,
+                        voteAverage: vote
+                    )
+                } else {
+                    mergedByEp[incoming.episodeNumber] = incoming
+                }
+            }
+
+            for epNum in tmdbMap.keys.sorted() {
+                if let ep = tmdbMap[epNum] {
+                    let normalizedTmdbStill = ep.stillUrl.isEmpty
+                        ? ""
+                        : TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(ep.stillUrl, preferredSize: .still)
+                    let domesticStill = domesticStillByEp[epNum] ?? ""
+                    let chosenStill: String
+                    if tmdbImagesReachable {
+                        chosenStill = !normalizedTmdbStill.isEmpty ? normalizedTmdbStill : domesticStill
+                    } else {
+                        // Never overwrite an already-fetched domestic still when TMDB images are unreachable.
+                        chosenStill = !domesticStill.isEmpty ? domesticStill : normalizedTmdbStill
+                    }
+                    let adjusted = EpisodeRichMetadata(
+                        seasonNumber: safeSeason,
+                        episodeNumber: ep.episodeNumber,
+                        title: ep.title,
+                        overview: ep.overview,
+                        stillUrl: chosenStill,
+                        airDate: ep.airDate,
+                        runtimeMinutes: ep.runtimeMinutes,
+                        voteAverage: ep.voteAverage
+                    )
+                    upsert(adjusted, isAuthoritativeTmdb: true)
+                }
+            }
+            for ep in baikeEps { upsert(ep) }
+            for ep in bilibiliEps { upsert(ep) }
+            for ep in bangumiEps { upsert(ep) }
+
+            return mergedByEp.values.sorted { $0.episodeNumber < $1.episodeNumber }
+        }
     }
 
-    // MARK: - Live 16:9 Widescreen Episode Stills (4-Tier Waterfall: TMDB -> Bilibili -> Douban -> Bing)
+    // MARK: - Live 16:9 Widescreen Episode Stills (Domestic-First Race: Bilibili + Douban + 360 Baike -> TMDB -> Bing)
 
     public static func fetchEpisodeStills(
         title: String,
@@ -810,70 +1002,151 @@ public enum EpisodeScraperService {
         let targetCount = max(1, min(count, 35))
         guard !cleaned.isEmpty else { return [] }
         let safeSeason = max(1, season)
-        let activeSession = session ?? makeDefaultSession()
+        let activeSession = session ?? sharedDefaultSession
+        let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var collected: [String] = []
-        var seen = Set<String>()
-        func appendUnique(_ urls: [String]) {
-            for raw in urls {
-                if collected.count >= targetCount { break }
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-                collected.append(trimmed)
-            }
-        }
-
-        // Tier 1: Personal TMDB API Key
-        if !trimmedTmdbKey.isEmpty {
-            let tmdbMap = await fetchTmdbSeasonEpisodes(
-                title: cleaned,
-                season: safeSeason,
-                year: year,
-                tmdbApiKey: trimmedTmdbKey,
-                session: activeSession
-            )
-            let tmdbStills = tmdbMap.keys.sorted().compactMap { tmdbMap[$0]?.stillUrl }.filter { !$0.isEmpty }
-            appendUnique(tmdbStills)
-            if collected.count >= targetCount { return collected }
-        }
-
-        // Tier 2: Bilibili PGC per-episode covers
-        let bilibiliEps = await fetchBilibiliPgcEpisodes(
+        let dedupKey = normalizedDedupKey(
             title: cleaned,
             season: safeSeason,
-            year: year,
+            extra: "stills|\(targetCount)|\(trimmedYear)|\(trimmedTmdbKey.isEmpty ? "0" : "1")",
             session: activeSession
         )
-        let bilibiliStills = bilibiliEps
-            .sorted { $0.episodeNumber < $1.episodeNumber }
-            .map(\.stillUrl)
-            .filter { !$0.isEmpty }
-        appendUnique(bilibiliStills)
-        if collected.count >= targetCount { return collected }
 
-        // Tier 3: Douban Official Stills Library (photos?type=S)
-        let doubanStills = await fetchDoubanOfficialStills(
-            title: cleaned,
-            year: year,
-            count: targetCount - collected.count,
-            session: activeSession
-        )
-        appendUnique(doubanStills)
-        if collected.count >= targetCount { return collected }
+        return await inFlightStills.run(key: dedupKey) {
+            var collected: [String] = []
+            var seen = Set<String>()
+            func appendUnique(_ urls: [String]) {
+                for raw in urls {
+                    if collected.count >= targetCount { break }
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+                    collected.append(trimmed)
+                }
+            }
 
-        // Tier 4: Bing Widescreen Stills with ephemeral in-memory cookie session
-        let bingSession = session ?? sharedBingSession
-        let bingStills = await fetchBingWidescreenStills(
-            cleanedTitle: cleaned,
-            year: year,
-            count: targetCount - collected.count,
-            session: bingSession,
-            allowWarmupRetry: session == nil
-        )
-        appendUnique(bingStills)
+            // Tier 1 (Domestic Fast Path): Race Bilibili PGC + Douban Official Stills + 360 Baike concurrently.
+            let domesticResult: (bilibili: [String], douban: [String], baike: [String]) =
+                await withTaskGroup(of: DomesticStillsRaceEvent.self) { group in
+                    group.addTask {
+                        let eps = await Self.coalescedBilibiliPgcEpisodes(
+                            title: cleaned,
+                            season: safeSeason,
+                            year: trimmedYear,
+                            session: activeSession
+                        )
+                        let urls = eps
+                            .sorted { $0.episodeNumber < $1.episodeNumber }
+                            .map(\.stillUrl)
+                            .filter { !$0.isEmpty }
+                        return .bilibili(urls)
+                    }
+                    group.addTask {
+                        let urls = await Self.fetchDoubanOfficialStills(
+                            title: cleaned,
+                            year: trimmedYear,
+                            count: targetCount,
+                            session: activeSession
+                        )
+                        return .douban(urls)
+                    }
+                    group.addTask {
+                        let urls = await Self.fetch360BaikeStills(
+                            title: cleaned,
+                            season: safeSeason,
+                            count: targetCount,
+                            session: activeSession
+                        )
+                        return .baike(urls)
+                    }
 
-        return collected
+                    var bilibiliStills: [String] = []
+                    var doubanStills: [String] = []
+                    var baikeStills: [String] = []
+                    var finishedSources = 0
+                    var bilibiliFinished = false
+                    var graceScheduled = false
+
+                    while let event = await group.next() {
+                        switch event {
+                        case .bilibili(let urls):
+                            bilibiliStills = urls
+                            bilibiliFinished = true
+                            finishedSources += 1
+                        case .douban(let urls):
+                            doubanStills = urls
+                            finishedSources += 1
+                        case .baike(let urls):
+                            baikeStills = urls
+                            finishedSources += 1
+                        case .fastPathTimeout:
+                            group.cancelAll()
+                            return (bilibiliStills, doubanStills, baikeStills)
+                        }
+
+                        if finishedSources >= 3 {
+                            group.cancelAll()
+                            return (bilibiliStills, doubanStills, baikeStills)
+                        }
+                        if bilibiliFinished && bilibiliStills.count >= targetCount {
+                            group.cancelAll()
+                            return (bilibiliStills, doubanStills, baikeStills)
+                        }
+
+                        var uniqueSoFar = Set<String>()
+                        for u in bilibiliStills { uniqueSoFar.insert(u) }
+                        for u in doubanStills { uniqueSoFar.insert(u) }
+                        for u in baikeStills { uniqueSoFar.insert(u) }
+                        let fastThreshold = min(targetCount, 4)
+                        if !graceScheduled && uniqueSoFar.count >= fastThreshold {
+                            graceScheduled = true
+                            group.addTask {
+                                try? await Task.sleep(nanoseconds: Self.domesticGraceWindowNs)
+                                return .fastPathTimeout
+                            }
+                        }
+                    }
+                    return (bilibiliStills, doubanStills, baikeStills)
+                }
+
+            appendUnique(domesticResult.bilibili)
+            appendUnique(domesticResult.douban)
+            appendUnique(domesticResult.baike)
+            if collected.count >= targetCount { return collected }
+
+            // Tier 2 Fallback: Personal TMDB API Key (only if API can be attempted AND images are likely reachable)
+            if !trimmedTmdbKey.isEmpty
+                && TmdbNetworkCoordinator.shared.canAttemptApi()
+                && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+            {
+                let tmdbMap = await Self.fetchTmdbSeasonEpisodes(
+                    title: cleaned,
+                    season: safeSeason,
+                    year: trimmedYear,
+                    tmdbApiKey: trimmedTmdbKey,
+                    session: activeSession
+                )
+                let tmdbStills = tmdbMap.keys.sorted().compactMap { key -> String? in
+                    guard let raw = tmdbMap[key]?.stillUrl, !raw.isEmpty else { return nil }
+                    return TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(raw, preferredSize: .still)
+                }
+                appendUnique(tmdbStills)
+                if collected.count >= targetCount { return collected }
+            }
+
+            // Tier 3 Fallback: Bing Widescreen Stills with ephemeral in-memory cookie session
+            let bingSession = session ?? Self.sharedBingSession
+            let bingStills = await Self.fetchBingWidescreenStills(
+                cleanedTitle: cleaned,
+                year: trimmedYear,
+                count: targetCount - collected.count,
+                session: bingSession,
+                allowWarmupRetry: session == nil
+            )
+            appendUnique(bingStills)
+
+            return collected
+        }
     }
 
     // MARK: - Pure Static Parsers (Deterministic & Testable)
@@ -1357,7 +1630,8 @@ public enum EpisodeScraperService {
             let stillUrl: String
             if !rawStillPath.isEmpty {
                 let normalizedPath = rawStillPath.hasPrefix("/") ? rawStillPath : "/\(rawStillPath)"
-                stillUrl = "https://image.tmdb.org/t/p/w780\(normalizedPath)"
+                let rawTmdbUrl = "https://image.tmdb.org/t/p/w780\(normalizedPath)"
+                stillUrl = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(rawTmdbUrl, preferredSize: .still)
             } else {
                 stillUrl = ""
             }
@@ -1464,14 +1738,52 @@ public enum EpisodeScraperService {
         return stills
     }
 
+    /// Extracts clean HTTPS drama/still image URLs from a 360 Baike document page,
+    /// filtering out icons, logos, avatars, QR codes, and tiny placeholder graphics.
+    public static func parse360BaikeStills(html: String, count: Int = 20) -> [String] {
+        guard !html.isEmpty, count > 0 else { return [] }
+        let blockedTokens = [
+            "logo", "icon", "avatar", "qrcode", "blank", "placeholder",
+            "default", "loading", "1x1", "pixel", "sprite", "badge", "emoji",
+        ]
+        var stills: [String] = []
+        var seen = Set<String>()
+        let fullRange = NSRange(html.startIndex..., in: html)
+        for match in baikeImgUrlRegex.matches(in: html, range: fullRange) {
+            if stills.count >= count { break }
+            guard let urlRange = Range(match.range(at: 1), in: html) else { continue }
+            let raw = decodeHtmlEntities(String(html[urlRange])).trimmingCharacters(in: .whitespacesAndNewlines)
+            let upgraded = SeriesScraperService.upgradeCoverUrl(raw)
+            let lower = upgraded.lowercased()
+            guard lower.hasPrefix("https://") else { continue }
+            let pathLower = (URLComponents(string: upgraded)?.path ?? lower).lowercased()
+            let isPhotoExt = pathLower.hasSuffix(".jpg")
+                || pathLower.hasSuffix(".jpeg")
+                || pathLower.hasSuffix(".webp")
+                || pathLower.hasSuffix(".png")
+            guard isPhotoExt else { continue }
+            if blockedTokens.contains(where: { lower.contains($0) }) {
+                continue
+            }
+            if seen.insert(upgraded).inserted {
+                stills.append(upgraded)
+            }
+        }
+        return stills
+    }
+
     // MARK: - Private Network Fetchers
 
-    private static func makeDefaultSession() -> URLSession {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 6
-        cfg.timeoutIntervalForResource = 12
-        cfg.httpShouldSetCookies = false
-        return URLSession(configuration: cfg)
+    private static func normalizedDedupKey(
+        title: String,
+        season: Int,
+        extra: String,
+        session: URLSession
+    ) -> String {
+        let normTitle = CuratedDiscoveryService.normalizeMatchKey(title)
+        let titlePart = normTitle.isEmpty ? title.lowercased() : normTitle
+        let sessionId = String(UInt(bitPattern: ObjectIdentifier(session)))
+        return "\(titlePart)|s\(season)|\(extra)|\(sessionId)"
     }
 
     private static func randomBid() -> String {
@@ -1748,42 +2060,79 @@ public enum EpisodeScraperService {
         return out
     }
 
-    private static func fetch360BaikeEpisodes(title: String, season: Int, session: URLSession) async -> [EpisodeRichMetadata] {
-        for sq in ["\(title) 分集剧情", title] {
-            guard let searchUrl = URL(string: "https://baike.so.com/search/?q=\(encodeQueryParam(sq))") else { continue }
-            var req = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-            req.httpMethod = "GET"
-            req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-            req.setValue("text/html,*/*;q=0.8", forHTTPHeaderField: "Accept")
-            guard let (data, resp) = try? await session.marcoData(for: req),
-                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
-            else { continue }
-            let searchHtml = String(decoding: data, as: UTF8.self)
-            var links: [String] = []
-            var seen = Set<String>()
-            for m in baikeDocLinkRegex.matches(in: searchHtml, range: NSRange(searchHtml.startIndex..., in: searchHtml)) {
-                if let r = Range(m.range, in: searchHtml) {
-                    var link = String(searchHtml[r])
-                    if link.hasPrefix("http://") { link = "https://" + link.dropFirst(7) }
-                    if seen.insert(link).inserted { links.append(link) }
-                    if links.count >= 2 { break }
+    private static func coalesced360BaikeBundle(
+        title: String,
+        season: Int,
+        session: URLSession
+    ) async -> BaikeDocBundle {
+        let dedupKey = normalizedDedupKey(title: title, season: season, extra: "baike", session: session)
+        return await inFlightBaikeBundle.run(key: dedupKey) {
+            var bestEpisodes: [EpisodeRichMetadata] = []
+            var collectedStills: [String] = []
+            var seenStills = Set<String>()
+
+            for sq in ["\(title) 分集剧情", title] {
+                guard let searchUrl = URL(string: "https://baike.so.com/search/?q=\(Self.encodeQueryParam(sq))") else { continue }
+                var req = URLRequest(url: searchUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                req.httpMethod = "GET"
+                req.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                req.setValue("text/html,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                guard let (data, resp) = try? await session.marcoData(for: req),
+                      let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
+                else { continue }
+                let searchHtml = String(decoding: data, as: UTF8.self)
+                var links: [String] = []
+                var seen = Set<String>()
+                for m in Self.baikeDocLinkRegex.matches(in: searchHtml, range: NSRange(searchHtml.startIndex..., in: searchHtml)) {
+                    if let r = Range(m.range, in: searchHtml) {
+                        var link = String(searchHtml[r])
+                        if link.hasPrefix("http://") { link = "https://" + link.dropFirst(7) }
+                        if seen.insert(link).inserted { links.append(link) }
+                        if links.count >= 2 { break }
+                    }
+                }
+                for docLink in links {
+                    guard let docUrl = URL(string: docLink) else { continue }
+                    var docReq = URLRequest(url: docUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                    docReq.httpMethod = "GET"
+                    docReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+                    docReq.setValue("text/html,*/*;q=0.8", forHTTPHeaderField: "Accept")
+                    guard let (docData, docResp) = try? await session.marcoData(for: docReq),
+                          let docHttp = docResp as? HTTPURLResponse, (200...299).contains(docHttp.statusCode)
+                    else { continue }
+                    let docHtml = String(decoding: docData, as: UTF8.self)
+                    let docStills = Self.parse360BaikeStills(html: docHtml, count: 20)
+                    for still in docStills where seenStills.insert(still).inserted {
+                        collectedStills.append(still)
+                    }
+                    if bestEpisodes.isEmpty {
+                        let parsed = Self.parse360BaikeEpisodes(html: docHtml, season: season)
+                        if !parsed.isEmpty {
+                            bestEpisodes = parsed
+                        }
+                    }
+                    if !bestEpisodes.isEmpty {
+                        return BaikeDocBundle(episodes: bestEpisodes, stills: collectedStills)
+                    }
                 }
             }
-            for docLink in links {
-                guard let docUrl = URL(string: docLink) else { continue }
-                var docReq = URLRequest(url: docUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-                docReq.httpMethod = "GET"
-                docReq.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-                docReq.setValue("text/html,*/*;q=0.8", forHTTPHeaderField: "Accept")
-                guard let (docData, docResp) = try? await session.marcoData(for: docReq),
-                      let docHttp = docResp as? HTTPURLResponse, (200...299).contains(docHttp.statusCode)
-                else { continue }
-                let docHtml = String(decoding: docData, as: UTF8.self)
-                let parsed = parse360BaikeEpisodes(html: docHtml, season: season)
-                if !parsed.isEmpty { return parsed }
-            }
+            return BaikeDocBundle(episodes: bestEpisodes, stills: collectedStills)
         }
-        return []
+    }
+
+    private static func fetch360BaikeEpisodes(title: String, season: Int, session: URLSession) async -> [EpisodeRichMetadata] {
+        await coalesced360BaikeBundle(title: title, season: season, session: session).episodes
+    }
+
+    private static func fetch360BaikeStills(
+        title: String,
+        season: Int,
+        count: Int,
+        session: URLSession
+    ) async -> [String] {
+        guard count > 0 else { return [] }
+        let stills = await coalesced360BaikeBundle(title: title, season: season, session: session).stills
+        return Array(stills.prefix(count))
     }
 
     private static func fetchBangumiEpisodes(title: String, season: Int, year: String, session: URLSession) async -> [EpisodeRichMetadata] {
@@ -1799,6 +2148,24 @@ public enum EpisodeScraperService {
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode)
         else { return [] }
         return parseBangumiEpisodes(data: data, season: season)
+    }
+
+    private static func coalescedBilibiliPgcEpisodes(
+        title: String,
+        season: Int,
+        year: String,
+        session: URLSession
+    ) async -> [EpisodeRichMetadata] {
+        let trimmedYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dedupKey = normalizedDedupKey(
+            title: title,
+            season: season,
+            extra: "bili|\(trimmedYear)",
+            session: session
+        )
+        return await inFlightBilibiliPgc.run(key: dedupKey) {
+            await Self.fetchBilibiliPgcEpisodes(title: title, season: season, year: trimmedYear, session: session)
+        }
     }
 
     private static func fetchBilibiliPgcEpisodes(title: String, season: Int, year: String, session: URLSession) async -> [EpisodeRichMetadata] {

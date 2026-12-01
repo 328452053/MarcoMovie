@@ -41,12 +41,17 @@ public final class MarcoSharedPlaybackSession {
     public var currentDurationMs: Int64 = 0
     public var currentBufferedMs: Int64 = 0
     public var isPlaying: Bool = false
+    public var isBuffering: Bool = false
     public var isMuted: Bool = false
 
     public var currentResolvedPlayback: ResolvedPlayback?
     public var currentResolvedURL: URL?
     public var currentOriginalStreamURL: String = ""
     public var currentResolvedHeaders: [String: String] = [:]
+    public var currentStreamHeaders: [String: String] {
+        get { currentResolvedHeaders }
+        set { currentResolvedHeaders = newValue }
+    }
     public var currentResolutionBadge: String = ""
 
     public var activeTrackSpec: MediaTrackSpec = MediaTrackSpec()
@@ -275,10 +280,14 @@ public final class MarcoSharedPlaybackSession {
         revokeActiveProxyLeases()
 
         isPlaying = false
+        isBuffering = false
         isStreamLoaded = false
         loadedStreamKey = ""
         currentResolvedPlayback = nil
         currentResolvedURL = nil
+        currentOriginalStreamURL = ""
+        currentResolvedHeaders = [:]
+        currentResolutionBadge = ""
         fallbackEscalator = nil
 
         NSLayoutConstraint.deactivate(stageConstraints)

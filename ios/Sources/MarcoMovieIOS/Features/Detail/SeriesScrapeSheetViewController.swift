@@ -17,6 +17,7 @@ private final class SeriesCandidateCell: UITableViewCell {
     private let sourceBadge = UILabel()
     private let kindBadge = UILabel()
     private var imageToken: PosterImageLoadToken?
+    private var currentCandidateId: String = ""
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -98,6 +99,7 @@ private final class SeriesCandidateCell: UITableViewCell {
         super.prepareForReuse()
         imageToken?.cancel()
         imageToken = nil
+        currentCandidateId = ""
         posterView.image = nil
     }
 
@@ -138,16 +140,41 @@ private final class SeriesCandidateCell: UITableViewCell {
         accessoryType = isBound ? .checkmark : .disclosureIndicator
         tintColor = MarcoColors.accentTint
 
-        posterView.image = PosterImageLoader.makeStudioPlaceholder(
-            title: candidate.title,
-            subtitle: candidate.year,
-            seed: candidate.id,
-            aspectRatio: 2.0 / 3.0,
-            includeText: false
-        )
-        if !candidate.posterUrl.isEmpty {
-            imageToken = PosterImageLoader.shared.loadImage(urlString: candidate.posterUrl, isPrivate: false) { [weak self] img in
-                if let img = img { self?.posterView.image = img }
+        imageToken?.cancel()
+        imageToken = nil
+        let targetCandidateId = candidate.id
+        currentCandidateId = targetCandidateId
+
+        if !candidate.posterUrl.isEmpty,
+           let cached = PosterImageLoader.shared.cachedImage(
+               urlString: candidate.posterUrl,
+               isPrivate: false,
+               maxPixelDimension: 220
+           )
+        {
+            posterView.image = cached
+        } else {
+            posterView.image = PosterImageLoader.makeStudioPlaceholder(
+                title: candidate.title,
+                subtitle: candidate.year,
+                seed: candidate.id,
+                aspectRatio: 2.0 / 3.0,
+                includeText: false
+            )
+            if !candidate.posterUrl.isEmpty {
+                imageToken = PosterImageLoader.shared.loadImage(
+                    urlString: candidate.posterUrl,
+                    isPrivate: false,
+                    maxPixelDimension: 220
+                ) { [weak self] img in
+                    guard let self = self,
+                          self.currentCandidateId == targetCandidateId,
+                          let img = img
+                    else {
+                        return
+                    }
+                    self.posterView.image = img
+                }
             }
         }
     }
@@ -190,6 +217,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
     private var episodeDraft: EpisodeScrapeOverride
     private var scrapedResult: LineEpisodeScrapeResult = LineEpisodeScrapeResult()
     private var searchTask: Task<Void, Never>?
+    private var bindTask: Task<Void, Never>?
     private var isHydratingCandidate = false
 
     // MARK: - Shared Storage Key Helpers
@@ -279,6 +307,7 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
 
     deinit {
         searchTask?.cancel()
+        bindTask?.cancel()
     }
 
     // MARK: - Lifecycle
@@ -627,10 +656,12 @@ public final class SeriesScrapeSheetViewController: UIViewController, UISearchBa
         workSpinner.startAnimating()
         workStatusLabel.text = "正在拉取《\(candidate.title)》完整详情与宽屏剧照…"
 
-        Task { [weak self] in
+        bindTask?.cancel()
+        bindTask = Task { [weak self] in
             let hydrated = await EpisodeScraperService.hydrateCandidate(candidate)
+            guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, !Task.isCancelled else { return }
                 self.isHydratingCandidate = false
                 self.workSpinner.stopAnimating()
 

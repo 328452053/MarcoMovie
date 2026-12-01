@@ -32,7 +32,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
-        stack.spacing = 4
+        stack.spacing = 3.5
         stack.alignment = .center
         stack.isUserInteractionEnabled = false
         glassView.contentView.addSubview(stack)
@@ -43,7 +43,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        label.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
         label.numberOfLines = 1
         label.lineBreakMode = .byClipping
 
@@ -68,11 +68,11 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
             stack.topAnchor.constraint(equalTo: glassView.contentView.topAnchor, constant: 5),
             stack.bottomAnchor.constraint(equalTo: glassView.contentView.bottomAnchor, constant: -5),
-            stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: glassView.contentView.leadingAnchor, constant: 7),
+            stack.trailingAnchor.constraint(equalTo: glassView.contentView.trailingAnchor, constant: -7),
 
-            iconView.widthAnchor.constraint(equalToConstant: 12),
-            iconView.heightAnchor.constraint(equalToConstant: 12),
+            iconView.widthAnchor.constraint(equalToConstant: 11.5),
+            iconView.heightAnchor.constraint(equalToConstant: 11.5),
             chevronView.widthAnchor.constraint(equalToConstant: 10),
             chevronView.heightAnchor.constraint(equalToConstant: 10),
         ])
@@ -105,7 +105,7 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
 
         if currentSymbolName != symbol {
             currentSymbolName = symbol
-            iconView.image = MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold)?
+            iconView.image = MarcoSymbols.image(symbol, pointSize: 11.5, weight: .semibold)?
                 .withRenderingMode(.alwaysTemplate)
         }
 
@@ -178,6 +178,50 @@ private final class HomeFloatingGlassPill: UIView, UIContextMenuInteractionDeleg
     }
 }
 
+// MARK: - Hero Capsule Badge Label
+
+private final class PaddedBadgeLabel: UILabel {
+    var contentInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10) {
+        didSet {
+            if oldValue != contentInsets {
+                invalidateIntrinsicContentSize()
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: contentInsets))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let base = super.intrinsicContentSize
+        guard base.width > 0 || base.height > 0 else { return base }
+        return CGSize(
+            width: ceil(base.width + contentInsets.left + contentInsets.right),
+            height: ceil(base.height + contentInsets.top + contentInsets.bottom)
+        )
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let availableW = max(0, size.width - contentInsets.left - contentInsets.right)
+        let availableH = max(0, size.height - contentInsets.top - contentInsets.bottom)
+        let base = super.sizeThatFits(CGSize(width: availableW, height: availableH))
+        return CGSize(
+            width: ceil(base.width + contentInsets.left + contentInsets.right),
+            height: ceil(base.height + contentInsets.top + contentInsets.bottom)
+        )
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let capsuleRadius = bounds.height * 0.5
+        if abs(layer.cornerRadius - capsuleRadius) > 0.25 {
+            layer.cornerRadius = capsuleRadius
+        }
+    }
+}
+
 // MARK: - Hero Billboard Slide Cell (Full-Bleed y = 0, Native Orthogonal Section Item)
 
 private final class HomeHeroSlideCell: UICollectionViewCell {
@@ -196,24 +240,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private let artworkContainer = UIView()
     private let artworkView = UIImageView()
     private let topVignetteLayer = CAGradientLayer()
-    private let editorialReadabilityScrimLayer = CAGradientLayer()
     private let artworkAlphaMaskLayer = CAGradientLayer()
+    private let editorialReadabilityScrimLayer = CAGradientLayer()
+    private let editorialBackdropGlowLayer = CAGradientLayer()
 
     private let editorialStack = UIStackView()
     private let badgeRow = UIStackView()
-    private let remarksPill = UILabel()
-    private let ratingPill = UILabel()
+    private let remarksPill = PaddedBadgeLabel()
+    private let ratingPill = PaddedBadgeLabel()
     private let depthTitleView = CinemaDepthTitleView()
     private let metaLabel = UILabel()
     private let castLabel = UILabel()
     private let overviewLabel = UILabel()
-    private let ctaRow = UIStackView()
-    private let playButton = MarcoPrimaryButton(
-        title: "播放",
-        symbolName: "play.fill",
-        appearance: .heroWhite,
-        isPill: true
-    )
 
     private var overviewMaxWidthConstraint: NSLayoutConstraint?
     private var editorialBottomConstraint: NSLayoutConstraint?
@@ -225,7 +263,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var scrollParallaxOffsetY: CGFloat = 0
     private var horizontalParallaxX: CGFloat = 0
 
-    var onPlayTapped: (() -> Void)?
     var onDominantColorResolved: ((String, UIColor) -> Void)?
 
     var zoomSourceView: UIView { artworkView }
@@ -266,20 +303,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         topVignetteLayer.locations = [0.0, 0.32, 0.66, 1.0]
         artworkContainer.layer.addSublayer(topVignetteLayer)
 
-        // Soft readability scrim inside artworkContainer fading cleanly to `.clear` well before y = heroHeight
-        // so typography stays razor-crisp without leaving a dark dirty band at the bottom.
-        editorialReadabilityScrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        editorialReadabilityScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        editorialReadabilityScrimLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.20).cgColor,
-            UIColor.black.withAlphaComponent(0.36).cgColor,
-            UIColor.black.withAlphaComponent(0.10).cgColor,
-            UIColor.clear.cgColor,
-        ]
-        editorialReadabilityScrimLayer.locations = [0.0, 0.36, 0.58, 0.78, 0.90]
-        artworkContainer.layer.addSublayer(editorialReadabilityScrimLayer)
-
         // Seamless multi-stop alpha mask melts poster directly into Layer-0 full-screen cinema backdrop
         // with ZERO horizontal seam and ZERO dark edge transition.
         artworkAlphaMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
@@ -296,27 +319,71 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         artworkAlphaMaskLayer.locations = [0.0, 0.44, 0.58, 0.70, 0.82, 0.92, 1.0]
         artworkContainer.layer.mask = artworkAlphaMaskLayer
 
+        // 6-stop smooth easing readability scrim mounted directly on `contentView.layer` (outside the
+        // alpha-masked artworkContainer) so bright/white posters never double-attenuate text legibility,
+        // fading completely to 0.0 well before the cell bottom edge for zero horizontal seam.
+        editorialReadabilityScrimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        editorialReadabilityScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        editorialReadabilityScrimLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.08).cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
+            UIColor.black.withAlphaComponent(0.38).cgColor,
+            UIColor.black.withAlphaComponent(0.16).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        editorialReadabilityScrimLayer.locations = [0.0, 0.24, 0.44, 0.64, 0.82, 0.96]
+        contentView.layer.addSublayer(editorialReadabilityScrimLayer)
+
+        // Feathered radial optical cushion centered behind `editorialStack` to guarantee crystal-clear
+        // contrast over bright-sky / pure-white posters without any boxy edge or bottom seam.
+        editorialBackdropGlowLayer.type = .radial
+        editorialBackdropGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        editorialBackdropGlowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        editorialBackdropGlowLayer.colors = [
+            UIColor.black.withAlphaComponent(0.34).cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
+            UIColor.black.withAlphaComponent(0.12).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        editorialBackdropGlowLayer.locations = [0.0, 0.42, 0.74, 1.0]
+        contentView.layer.addSublayer(editorialBackdropGlowLayer)
+
         editorialStack.translatesAutoresizingMaskIntoConstraints = false
         editorialStack.axis = .vertical
         editorialStack.spacing = 8
         editorialStack.alignment = .center
+        editorialStack.clipsToBounds = false
         contentView.addSubview(editorialStack)
 
         badgeRow.axis = .horizontal
-        badgeRow.spacing = 6
+        badgeRow.spacing = 7
         badgeRow.alignment = .center
 
         remarksPill.font = MarcoTypography.badge
-        remarksPill.textColor = .white
-        remarksPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.88)
-        remarksPill.applyContinuousCorners(6)
+        remarksPill.textColor = UIColor.white.withAlphaComponent(0.94)
+        remarksPill.backgroundColor = UIColor.black.withAlphaComponent(0.44)
+        remarksPill.layer.cornerCurve = .continuous
+        remarksPill.clipsToBounds = true
+        remarksPill.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        remarksPill.layer.borderWidth = 0.75
+        remarksPill.contentInsets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
         remarksPill.textAlignment = .center
+        remarksPill.lineBreakMode = .byTruncatingTail
+        remarksPill.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
+        let heroRatingGold = UIColor(red: 0.976, green: 0.769, blue: 0.278, alpha: 1.0)
+        ratingPill.overrideUserInterfaceStyle = .dark
         ratingPill.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .bold, textStyle: .caption2)
         ratingPill.textColor = MarcoColors.ratingGold
-        ratingPill.backgroundColor = UIColor.black.withAlphaComponent(0.44)
-        ratingPill.applyContinuousCorners(6)
+        ratingPill.backgroundColor = UIColor(red: 0.14, green: 0.10, blue: 0.03, alpha: 0.56)
+        ratingPill.layer.cornerCurve = .continuous
+        ratingPill.clipsToBounds = true
+        ratingPill.layer.borderColor = heroRatingGold.withAlphaComponent(0.38).cgColor
+        ratingPill.layer.borderWidth = 0.75
+        ratingPill.contentInsets = UIEdgeInsets(top: 3, left: 9, bottom: 3, right: 9)
         ratingPill.textAlignment = .center
+        ratingPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         badgeRow.addArrangedSubview(remarksPill)
         badgeRow.addArrangedSubview(ratingPill)
@@ -325,45 +392,37 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
         metaLabel.font = MarcoTypography.cardSubtitle
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.90)
+        metaLabel.textColor = UIColor.white.withAlphaComponent(0.92)
         metaLabel.textAlignment = .center
         metaLabel.numberOfLines = 1
         metaLabel.lineBreakMode = .byTruncatingTail
         metaLabel.accessibilityIdentifier = "marco.home.hero.meta"
+        Self.configureAtmosphericTextShadow(on: metaLabel)
 
         castLabel.translatesAutoresizingMaskIntoConstraints = false
         castLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        castLabel.textColor = UIColor.white.withAlphaComponent(0.86)
+        castLabel.textColor = UIColor.white.withAlphaComponent(0.88)
         castLabel.textAlignment = .center
         castLabel.numberOfLines = 1
         castLabel.lineBreakMode = .byTruncatingTail
         castLabel.isHidden = true
         castLabel.accessibilityIdentifier = "marco.home.hero.cast"
+        Self.configureAtmosphericTextShadow(on: castLabel)
 
         overviewLabel.translatesAutoresizingMaskIntoConstraints = false
         overviewLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
-        overviewLabel.textColor = UIColor.white.withAlphaComponent(0.82)
+        overviewLabel.textColor = UIColor.white.withAlphaComponent(0.84)
         overviewLabel.textAlignment = .center
         overviewLabel.numberOfLines = 2
         overviewLabel.lineBreakMode = .byTruncatingTail
         overviewLabel.accessibilityIdentifier = "marco.home.hero.overview"
-
-        playButton.accessibilityIdentifier = "marco.home.hero.play_button"
-        playButton.accessibilityLabel = "播放"
-        playButton.addTarget(self, action: #selector(handlePlay), for: .touchUpInside)
-        applyCompactPlayButtonChrome()
-
-        ctaRow.axis = .horizontal
-        ctaRow.spacing = 10
-        ctaRow.alignment = .center
-        ctaRow.addArrangedSubview(playButton)
+        Self.configureAtmosphericTextShadow(on: overviewLabel)
 
         editorialStack.addArrangedSubview(badgeRow)
         editorialStack.addArrangedSubview(depthTitleView)
         editorialStack.addArrangedSubview(metaLabel)
         editorialStack.addArrangedSubview(castLabel)
         editorialStack.addArrangedSubview(overviewLabel)
-        editorialStack.addArrangedSubview(ctaRow)
 
         let preferredStackWidth = editorialStack.widthAnchor.constraint(
             equalTo: contentView.widthAnchor,
@@ -374,7 +433,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let overviewMaxW = overviewLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 330)
         overviewMaxWidthConstraint = overviewMaxW
 
-        let bottomConstraint = editorialStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -22)
+        let bottomConstraint = editorialStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -28)
         editorialBottomConstraint = bottomConstraint
 
         let topGuardConstraint = editorialStack.topAnchor.constraint(
@@ -384,11 +443,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         topGuardConstraint.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            remarksPill.heightAnchor.constraint(equalToConstant: 22),
-            ratingPill.heightAnchor.constraint(equalToConstant: 22),
-
-            playButton.heightAnchor.constraint(equalToConstant: 37),
-            playButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            remarksPill.heightAnchor.constraint(equalToConstant: 23),
+            ratingPill.heightAnchor.constraint(equalToConstant: 23),
+            badgeRow.widthAnchor.constraint(lessThanOrEqualTo: editorialStack.widthAnchor),
 
             editorialStack.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             editorialStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 20),
@@ -406,24 +463,42 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         updateTraitMetrics()
     }
 
-    private func applyCompactPlayButtonChrome() {
-        let icon = MarcoSymbols.image("play.fill", pointSize: 12.5, weight: .semibold)
-        if #available(iOS 15.0, *) {
-            if var cfg = playButton.configuration {
-                var attrTitle = AttributedString("播放")
-                attrTitle.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-                cfg.attributedTitle = attrTitle
-                cfg.image = icon
-                cfg.imagePadding = 5
-                cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 18, bottom: 7, trailing: 18)
-                playButton.configuration = cfg
-            }
-        } else {
-            playButton.setTitle("播放", for: .normal)
-            playButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-            playButton.setImage(icon, for: .normal)
-            playButton.contentEdgeInsets = UIEdgeInsets(top: 7, left: 18, bottom: 7, right: 18)
+    private static func configureAtmosphericTextShadow(on label: UILabel) {
+        label.clipsToBounds = false
+        label.layer.masksToBounds = false
+        label.layer.shadowColor = UIColor.black.cgColor
+        label.layer.shadowOffset = CGSize(width: 0, height: 2)
+        label.layer.shadowRadius = 7.0
+        label.layer.shadowOpacity = 0.62
+    }
+
+    private static func makeEditorialAttributedText(
+        _ text: String,
+        font: UIFont,
+        color: UIColor,
+        lineSpacing: CGFloat = 0
+    ) -> NSAttributedString {
+        let contactShadow = NSShadow()
+        contactShadow.shadowColor = UIColor.black.withAlphaComponent(0.72)
+        contactShadow.shadowOffset = CGSize(width: 0, height: 1)
+        contactShadow.shadowBlurRadius = 2.0
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        if lineSpacing > 0 {
+            paragraph.lineSpacing = lineSpacing
         }
+
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .shadow: contactShadow,
+                .paragraphStyle: paragraph,
+            ]
+        )
     }
 
     override func prepareForReuse() {
@@ -436,18 +511,24 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         overscrollAmount = 0
         scrollParallaxOffsetY = 0
         horizontalParallaxX = 0
+        metaLabel.attributedText = nil
+        metaLabel.text = nil
+        castLabel.attributedText = nil
         castLabel.text = nil
         castLabel.isHidden = true
+        overviewLabel.attributedText = nil
         overviewLabel.text = nil
         overviewLabel.isHidden = true
         depthTitleView.prepareForReuse()
-        onPlayTapped = nil
         onDominantColorResolved = nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         updateTraitMetrics()
+        if contentView.bounds.width > 1 && contentView.bounds.height > 1 {
+            contentView.layoutIfNeeded()
+        }
         layoutArtworkForOverscroll()
     }
 
@@ -457,9 +538,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             || previousTraitCollection?.verticalSizeClass != traitCollection.verticalSizeClass
         {
             updateTraitMetrics()
-        }
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            applyCompactPlayButtonChrome()
         }
     }
 
@@ -472,12 +550,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             overviewMaxWidthConstraint?.constant = targetOverviewW
         }
 
-        let targetBottom: CGFloat = isCompactVertical ? -12 : -22
+        let targetBottom: CGFloat = isCompactVertical ? -16 : -28
         if editorialBottomConstraint?.constant != targetBottom {
             editorialBottomConstraint?.constant = targetBottom
         }
 
-        let targetSpacing: CGFloat = isCompactVertical ? 4 : 8
+        let targetSpacing: CGFloat = isCompactVertical ? 5 : 8
         if abs(editorialStack.spacing - targetSpacing) > 0.1 {
             editorialStack.spacing = targetSpacing
         }
@@ -488,12 +566,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func updateEditorialCustomSpacing() {
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
-        let ctaLeadGap: CGFloat = isCompactVertical ? 8 : 13
-        let metaCastGap: CGFloat = isCompactVertical ? 2 : 4
-
-        editorialStack.setCustomSpacing(castLabel.isHidden && overviewLabel.isHidden ? ctaLeadGap : metaCastGap, after: metaLabel)
-        editorialStack.setCustomSpacing(overviewLabel.isHidden ? ctaLeadGap : (isCompactVertical ? 4 : 6), after: castLabel)
-        editorialStack.setCustomSpacing(ctaLeadGap, after: overviewLabel)
+        editorialStack.setCustomSpacing(isCompactVertical ? 4 : 6, after: badgeRow)
+        editorialStack.setCustomSpacing(isCompactVertical ? 6 : 9, after: depthTitleView)
+        editorialStack.setCustomSpacing(isCompactVertical ? 3 : 5, after: metaLabel)
+        editorialStack.setCustomSpacing(isCompactVertical ? 4 : 6, after: castLabel)
     }
 
     func applyVerticalScrollOffset(_ effectiveOffsetY: CGFloat) {
@@ -543,8 +619,26 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             .scaledBy(x: effectiveScale, y: effectiveScale)
         let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
         topVignetteLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: safeTop + 86.0)
-        editorialReadabilityScrimLayer.frame = artworkContainer.bounds
         artworkAlphaMaskLayer.frame = artworkContainer.bounds
+        editorialReadabilityScrimLayer.frame = b
+
+        let stackFrame = editorialStack.frame
+        if stackFrame.width > 1, stackFrame.height > 1, b.width > 1, b.height > 1 {
+            var glowRect = stackFrame.insetBy(dx: -44, dy: -28)
+            if glowRect.minX < 0 || glowRect.maxX > b.width {
+                let clampedWidth = min(glowRect.width, b.width)
+                glowRect.origin.x = floor((b.width - clampedWidth) * 0.5)
+                glowRect.size.width = clampedWidth
+            }
+            if glowRect.maxY > b.height {
+                let overflow = glowRect.maxY - b.height
+                glowRect.size.height = max(stackFrame.height, glowRect.height - overflow)
+            }
+            editorialBackdropGlowLayer.frame = glowRect
+            editorialBackdropGlowLayer.isHidden = false
+        } else {
+            editorialBackdropGlowLayer.isHidden = true
+        }
         CATransaction.commit()
     }
 
@@ -555,9 +649,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func applyEditorialMetadata(video: CmsVideo) {
         if let score = video.doubanScore, score > 0 {
-            ratingPill.text = String(format: "  ★ %.1f  ", score)
+            ratingPill.text = String(format: "★ %.1f", score)
             ratingPill.isHidden = false
         } else {
+            ratingPill.text = nil
             ratingPill.isHidden = true
         }
 
@@ -578,7 +673,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         if !resolvedArea.isEmpty { metaParts.append(resolvedArea) }
         if !resolvedGenre.isEmpty { metaParts.append(resolvedGenre) }
         let metaText = metaParts.isEmpty ? "精选高清影院" : metaParts.joined(separator: " · ")
-        metaLabel.text = metaText
+        metaLabel.attributedText = Self.makeEditorialAttributedText(
+            metaText,
+            font: MarcoTypography.cardSubtitle,
+            color: UIColor.white.withAlphaComponent(0.92)
+        )
 
         let rawActor = Self.firstNonEmpty(video.actor, cardSubParsed?.actor)
         let rawDirector = Self.firstNonEmpty(video.director, cardSubParsed?.director)
@@ -586,12 +685,21 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let directors = Self.parsePersonNames(from: rawDirector, limit: 3)
 
         if !actors.isEmpty {
-            castLabel.text = "主演：" + actors.joined(separator: " · ")
+            castLabel.attributedText = Self.makeEditorialAttributedText(
+                "主演：" + actors.joined(separator: " · "),
+                font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                color: UIColor.white.withAlphaComponent(0.88)
+            )
             castLabel.isHidden = false
         } else if !directors.isEmpty {
-            castLabel.text = "导演：" + directors.joined(separator: " · ")
+            castLabel.attributedText = Self.makeEditorialAttributedText(
+                "导演：" + directors.joined(separator: " · "),
+                font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
+                color: UIColor.white.withAlphaComponent(0.88)
+            )
             castLabel.isHidden = false
         } else {
+            castLabel.attributedText = nil
             castLabel.text = nil
             castLabel.isHidden = true
         }
@@ -604,14 +712,21 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             directorRaw: rawDirector
         )
         if !cleanSynopsis.isEmpty {
-            overviewLabel.text = cleanSynopsis
+            overviewLabel.attributedText = Self.makeEditorialAttributedText(
+                cleanSynopsis,
+                font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                color: UIColor.white.withAlphaComponent(0.84),
+                lineSpacing: 2.0
+            )
             overviewLabel.isHidden = false
         } else {
+            overviewLabel.attributedText = nil
             overviewLabel.text = nil
             overviewLabel.isHidden = true
         }
 
         updateEditorialCustomSpacing()
+        setNeedsLayout()
     }
 
     func configure(
@@ -627,8 +742,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         hasLoadedRealImage = false
         horizontalParallaxX = 0
 
-        let badge = video.remarks.isEmpty ? "影院推荐" : video.remarks
-        remarksPill.text = "  \(badge)  "
+        let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
+        remarksPill.text = rawBadge.isEmpty ? "影院推荐" : rawBadge
 
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
@@ -958,11 +1073,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
         return text
-    }
-
-    @objc private func handlePlay() {
-        MarcoHaptics.medium()
-        onPlayTapped?()
     }
 }
 
@@ -1662,11 +1772,14 @@ public final class HomeViewController: UIViewController,
     private let sidebarToggleGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let sidebarToggleIcon = UIImageView()
     private let brandHeaderView = MarcoBrandHeaderView()
-    private let rightPillsContainer = MarcoGlassContainerView(spacing: 5)
+    private let rightPillsContainer = MarcoGlassContainerView(spacing: 4)
     private let rightPillsStack = UIStackView()
     private let depotPill = HomeFloatingGlassPill()
     private let sitePill = HomeFloatingGlassPill()
     private let configPill = HomeFloatingGlassPill()
+    private var leftHeaderLeadingConstraint: NSLayoutConstraint?
+    private var rightPillsTrailingConstraint: NSLayoutConstraint?
+    private var headerMidGapConstraint: NSLayoutConstraint?
 
     // Floating Pull-to-Refresh Pill
     private let pullRefreshPill = MarcoGlassSurfaceView(style: .capsule, isInteractive: false)
@@ -1692,6 +1805,9 @@ public final class HomeViewController: UIViewController,
     private var curatedItemsByModule: [String: [CmsVideo]] = [:]
     private var lastLoadedSiteKey: String?
     private var cachedTmdbApiKey: String = ""
+    private var needsStateRefreshWhenVisible: Bool = false
+    private var lastAppliedTmdbApiKey: String = ""
+    private var lastAppliedTmdbMirrors: String = ""
 
     // Hero Dominant Color Cache, Orthogonal Paging & Auto-Scroll Timer
     private var dominantColorByVideoId: [String: UIColor] = [:]
@@ -1722,7 +1838,6 @@ public final class HomeViewController: UIViewController,
     private var loadTask: Task<Void, Never>?
     private var curatedTask: Task<Void, Never>?
     private var heroEnrichmentTask: Task<Void, Never>?
-    private var quickPlayTask: Task<Void, Never>?
     private var enrichedHeroVideoKeys = Set<String>()
     private lazy var heroEnrichmentSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -1747,7 +1862,6 @@ public final class HomeViewController: UIViewController,
         loadTask?.cancel()
         curatedTask?.cancel()
         heroEnrichmentTask?.cancel()
-        quickPlayTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1755,6 +1869,8 @@ public final class HomeViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = MarcoColors.canvasBackground
         cachedTmdbApiKey = store.storage.tmdbApiKey()
+        lastAppliedTmdbApiKey = cachedTmdbApiKey
+        lastAppliedTmdbMirrors = "\(store.storage.tmdbApiMirror())|\(store.storage.tmdbImageMirror())"
         let initialPrefs = store.storage.preferences()
         lastAppliedGridDensity = initialPrefs.gridDensity
         lastAppliedCardSubtitleMode = initialPrefs.cardSubtitleMode
@@ -1769,7 +1885,13 @@ public final class HomeViewController: UIViewController,
         super.viewWillAppear(animated)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         isHomeScreenVisible = true
-        updateFloatingHeaderControls()
+        if needsStateRefreshWhenVisible {
+            needsStateRefreshWhenVisible = false
+            syncTmdbConfigurationChangesIfNeeded()
+            performStoreStateRefresh()
+        } else {
+            updateFloatingHeaderControls()
+        }
         updateBrandTitleVisibility()
         restartHeroAutoScrollTimer()
     }
@@ -1857,6 +1979,23 @@ public final class HomeViewController: UIViewController,
         brandHeaderView.compact = (traitCollection.horizontalSizeClass == .compact || traitCollection.verticalSizeClass == .compact)
         brandHeaderView.showsWordmark = (view.bounds.width <= 0 || view.bounds.width >= 340)
         brandHeaderView.refreshState()
+
+        let horizontalInset: CGFloat = isRegular ? 16 : 10
+        let pillGap: CGFloat = isRegular ? 6 : 4
+        let midGap: CGFloat = isRegular ? -10 : -6
+        if leftHeaderLeadingConstraint?.constant != horizontalInset {
+            leftHeaderLeadingConstraint?.constant = horizontalInset
+        }
+        if rightPillsTrailingConstraint?.constant != -horizontalInset {
+            rightPillsTrailingConstraint?.constant = -horizontalInset
+        }
+        if headerMidGapConstraint?.constant != midGap {
+            headerMidGapConstraint?.constant = midGap
+        }
+        if abs(rightPillsStack.spacing - pillGap) > 0.1 {
+            rightPillsStack.spacing = pillGap
+            rightPillsContainer.spacing = pillGap
+        }
     }
 
     public func refreshHomeContent() {
@@ -1908,7 +2047,7 @@ public final class HomeViewController: UIViewController,
 
     public var heroHasDetailButtonForTesting: Bool { false }
 
-    public var heroPlayButtonTitleForTesting: String { "播放" }
+    public var heroPlayButtonTitleForTesting: String? { nil }
 
     internal var collectionViewForTesting: UICollectionView { collectionView }
 
@@ -2058,7 +2197,7 @@ public final class HomeViewController: UIViewController,
 
         rightPillsStack.translatesAutoresizingMaskIntoConstraints = false
         rightPillsStack.axis = .horizontal
-        rightPillsStack.spacing = 5
+        rightPillsStack.spacing = 4
         rightPillsStack.alignment = .center
         rightPillsContainer.contentView.addSubview(rightPillsStack)
 
@@ -2093,6 +2232,22 @@ public final class HomeViewController: UIViewController,
         rightPillsStack.addArrangedSubview(sitePill)
         rightPillsStack.addArrangedSubview(configPill)
 
+        let leftLeading = leftHeaderStack.leadingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.leadingAnchor,
+            constant: 10
+        )
+        let rightTrailing = rightPillsContainer.trailingAnchor.constraint(
+            equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+            constant: -10
+        )
+        let midGap = leftHeaderStack.trailingAnchor.constraint(
+            lessThanOrEqualTo: rightPillsContainer.leadingAnchor,
+            constant: -6
+        )
+        leftHeaderLeadingConstraint = leftLeading
+        rightPillsTrailingConstraint = rightTrailing
+        headerMidGapConstraint = midGap
+
         NSLayoutConstraint.activate([
             ambientGlowView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -2121,12 +2276,12 @@ public final class HomeViewController: UIViewController,
             sidebarToggleIcon.heightAnchor.constraint(equalToConstant: 17),
 
             leftHeaderStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            leftHeaderStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            leftLeading,
             leftHeaderStack.bottomAnchor.constraint(equalTo: floatingHeaderBar.bottomAnchor, constant: -8),
-            leftHeaderStack.trailingAnchor.constraint(lessThanOrEqualTo: rightPillsContainer.leadingAnchor, constant: -6),
+            midGap,
 
             rightPillsContainer.centerYAnchor.constraint(equalTo: leftHeaderStack.centerYAnchor),
-            rightPillsContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            rightTrailing,
 
             rightPillsStack.topAnchor.constraint(equalTo: rightPillsContainer.contentView.topAnchor),
             rightPillsStack.leadingAnchor.constraint(equalTo: rightPillsContainer.contentView.leadingAnchor),
@@ -2327,44 +2482,26 @@ public final class HomeViewController: UIViewController,
 
         header.overrideUserInterfaceStyle = useLightInk ? .dark : .unspecified
 
-        let primaryBlended: UIColor
-        let secondaryBlended: UIColor
+        let primaryInk: UIColor
+        let secondaryInk: UIColor
         if t <= 0.001 {
-            primaryBlended = .white
-            secondaryBlended = UIColor.white.withAlphaComponent(0.76)
+            primaryInk = .white
+            secondaryInk = UIColor.white.withAlphaComponent(0.76)
         } else if t >= 0.999 {
-            primaryBlended = MarcoColors.primaryText
-            secondaryBlended = MarcoColors.secondaryText
+            primaryInk = MarcoColors.primaryText
+            secondaryInk = MarcoColors.secondaryText
         } else {
             let resolvedPrimary = MarcoColors.primaryText.resolvedColor(with: traitCollection)
             let resolvedSecondary = MarcoColors.secondaryText.resolvedColor(with: traitCollection)
-            primaryBlended = AmbientGlowView.interpolateColor(from: .white, to: resolvedPrimary, progress: t)
-            secondaryBlended = AmbientGlowView.interpolateColor(
+            primaryInk = AmbientGlowView.interpolateColor(from: .white, to: resolvedPrimary, progress: t)
+            secondaryInk = AmbientGlowView.interpolateColor(
                 from: UIColor.white.withAlphaComponent(0.76),
                 to: resolvedSecondary,
                 progress: t
             )
         }
 
-        for subview in header.subviews {
-            if let stack = subview as? UIStackView {
-                let labels = stack.arrangedSubviews.compactMap { $0 as? UILabel }
-                if let titleLbl = labels.first {
-                    titleLbl.textColor = primaryBlended
-                }
-                if labels.count > 1 {
-                    labels[1].textColor = secondaryBlended
-                }
-            } else if let button = subview as? UIButton, !button.isHidden {
-                button.tintColor = secondaryBlended
-                if #available(iOS 15.0, *), var cfg = button.configuration {
-                    cfg.baseForegroundColor = secondaryBlended
-                    button.configuration = cfg
-                } else {
-                    button.setTitleColor(secondaryBlended, for: .normal)
-                }
-            }
-        }
+        header.applyBackdropInk(primary: primaryInk, secondary: secondaryInk)
     }
 
     /// 120Hz-safe scroll header update: drives borderless 4-stop top-edge readability gradient and smooth cinema backdrop ink fade.
@@ -2744,15 +2881,6 @@ public final class HomeViewController: UIViewController,
                     isPrivate: effectivePrivate
                 )
                 cell.applyVerticalScrollOffset(self.currentHeroScrollOffsetY)
-                cell.onPlayTapped = { [weak self] in
-                    guard let self = self else { return }
-                    let latest = self.resolvedHeroVideo(at: slideIndex, fallback: video)
-                    if slideIsCurated {
-                        self.openCuratedVideo(latest, sourceView: nil)
-                    } else {
-                        self.quickPlay(video: latest)
-                    }
-                }
                 cell.onDominantColorResolved = { [weak self] videoId, color in
                     self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
                 }
@@ -3541,8 +3669,34 @@ public final class HomeViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStoreChanged), name: .marcoPrivacyDidChange, object: nil)
     }
 
+    private func syncTmdbConfigurationChangesIfNeeded() {
+        let currentTmdbKey = store.storage.tmdbApiKey()
+        let currentTmdbMirrors = "\(store.storage.tmdbApiMirror())|\(store.storage.tmdbImageMirror())"
+        cachedTmdbApiKey = currentTmdbKey
+        if currentTmdbKey != lastAppliedTmdbApiKey || currentTmdbMirrors != lastAppliedTmdbMirrors {
+            lastAppliedTmdbApiKey = currentTmdbKey
+            lastAppliedTmdbMirrors = currentTmdbMirrors
+            heroDataVersion &+= 1
+        }
+    }
+
     @objc private func handleStoreChanged() {
-        cachedTmdbApiKey = store.storage.tmdbApiKey()
+        syncTmdbConfigurationChangesIfNeeded()
+
+        if viewIfLoaded?.window == nil {
+            needsStateRefreshWhenVisible = true
+            return
+        }
+
+        needsStateRefreshWhenVisible = false
+        performStoreStateRefresh()
+    }
+
+    private func performStoreStateRefresh() {
+        guard dataSource != nil else {
+            needsStateRefreshWhenVisible = true
+            return
+        }
         let prefs = store.storage.preferences()
         let densityChanged = prefs.gridDensity != lastAppliedGridDensity
         let subtitleModeChanged = prefs.cardSubtitleMode != lastAppliedCardSubtitleMode
@@ -4334,45 +4488,6 @@ public final class HomeViewController: UIViewController,
             on: navigationController,
             from: { [weak sourceView] in sourceView }
         )
-    }
-
-    private func quickPlay(video: CmsVideo) {
-        guard let site = resolveActiveSite() else { return }
-        if !video.lines.isEmpty {
-            store.presentPlayer(from: self, video: video, site: site, lines: video.lines)
-            return
-        }
-        #if DEBUG || targetEnvironment(simulator)
-        if store.isSimulatorDemoMode {
-            openDetail(for: video, site: site, sourceView: nil)
-            return
-        }
-        #endif
-        quickPlayTask?.cancel()
-        let expectedVideoId = video.id
-        let expectedSiteKey = site.key
-        quickPlayTask = Task { [weak self] in
-            guard let self = self else { return }
-            let detailed = try? await self.store.cmsClient.fetchDetail(
-                site: site,
-                video: video,
-                storage: self.store.storage
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
-                guard let self = self,
-                      self.isHomeScreenVisible,
-                      self.store.activeSite?.key == expectedSiteKey
-                else { return }
-                if let detailed = detailed, !detailed.lines.isEmpty {
-                    self.applyEnrichedHeroVideoInPlace(detailed)
-                    self.store.presentPlayer(from: self, video: detailed, site: site, lines: detailed.lines)
-                } else {
-                    let target = (detailed?.id == expectedVideoId ? detailed : nil) ?? video
-                    self.openDetail(for: target, site: site, sourceView: nil)
-                }
-            }
-        }
     }
 
     private func resumeHistory(_ item: WatchHistoryItem, autoResume: Bool, sourceView: UIView? = nil) {

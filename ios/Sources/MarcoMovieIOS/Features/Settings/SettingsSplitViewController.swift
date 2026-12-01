@@ -154,7 +154,7 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "弹幕屏蔽词与自定义弹弹服务器", subtitle: "管理关键词 / 正则屏蔽规则与 DandanPlay 服务器", category: .danmu, keywords: ["弹幕", "屏蔽", "正则", "弹弹", "dandan", "服务器"], action: .categoryOnly),
 
         // 3. 外观与定制
-        SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb"], action: .categoryOnly),
+        SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"], action: .categoryOnly),
         SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "home"], action: .openHomeSectionsOrder),
 
         // 4. 同步、AI 与安全
@@ -174,6 +174,7 @@ private final class SettingsCategoryCell: UITableViewCell {
     static let reuseIdentifier = "SettingsCategoryCell"
 
     private let iconBadge = UIView()
+    private let badgeDepthLayer = CAGradientLayer()
     private let iconView = UIImageView()
     private let textStack = UIStackView()
     private let titleLabel = UILabel()
@@ -190,11 +191,29 @@ private final class SettingsCategoryCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        badgeDepthLayer.frame = iconBadge.bounds
+        CATransaction.commit()
+    }
+
     private func setup() {
         backgroundColor = MarcoColors.cardSurface
 
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.applyContinuousCorners(8)
+        iconBadge.applyContinuousCorners(9)
+        iconBadge.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
+        badgeDepthLayer.colors = [
+            UIColor.white.withAlphaComponent(0.22).cgColor,
+            UIColor.clear.cgColor,
+            UIColor.black.withAlphaComponent(0.12).cgColor,
+        ]
+        badgeDepthLayer.locations = [0.0, 0.52, 1.0]
+        badgeDepthLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        badgeDepthLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        iconBadge.layer.insertSublayer(badgeDepthLayer, at: 0)
         contentView.addSubview(iconBadge)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -223,7 +242,7 @@ private final class SettingsCategoryCell: UITableViewCell {
         textStack.addArrangedSubview(searchSubtitleLabel)
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.font = MarcoTypography.cardSubtitle
+        statusLabel.font = MarcoTypography.monospacedDigits(size: 13, weight: .medium)
         statusLabel.textColor = MarcoColors.secondaryText
         statusLabel.textAlignment = .right
         statusLabel.numberOfLines = 1
@@ -240,8 +259,8 @@ private final class SettingsCategoryCell: UITableViewCell {
 
             iconBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             iconBadge.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            iconBadge.widthAnchor.constraint(equalToConstant: 30),
-            iconBadge.heightAnchor.constraint(equalToConstant: 30),
+            iconBadge.widthAnchor.constraint(equalToConstant: 32),
+            iconBadge.heightAnchor.constraint(equalToConstant: 32),
 
             iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
@@ -266,7 +285,7 @@ private final class SettingsCategoryCell: UITableViewCell {
         iconBadge.backgroundColor = category.badgeColor
         iconView.image = MarcoSymbols.image(
             category.symbolName,
-            pointSize: 15,
+            pointSize: 16,
             weight: .semibold,
             hierarchicalColor: .white
         )
@@ -292,7 +311,7 @@ private final class SettingsCategoryCell: UITableViewCell {
         iconBadge.backgroundColor = searchHit.category.badgeColor
         iconView.image = MarcoSymbols.image(
             searchHit.category.symbolName,
-            pointSize: 15,
+            pointSize: 16,
             weight: .semibold,
             hierarchicalColor: .white
         )
@@ -348,17 +367,31 @@ public final class SettingsSplitViewController: UIViewController,
 
     private var searchQuery: String = ""
     private var filteredSearchHits: [SettingsSearchEntry] = []
+    private var needsStateRefreshWhenVisible = false
+
+    private func visibleGroupedSections() -> [(title: String, items: [SettingsCategory])] {
+        let unlocked = store.isPrivacySpaceUnlocked
+        return SettingsCategory.groupedSections.map { group in
+            if unlocked {
+                return group
+            }
+            return (
+                title: group.title,
+                items: group.items.filter { $0 != .privacy }
+            )
+        }
+    }
 
     public var pageTitleTopViewForTesting: UIView {
         inlineHeaderView.isHidden ? view : inlineHeaderView.titleLabelForTesting
     }
 
     public var settingsGroupCountForTesting: Int {
-        SettingsCategory.groupedSections.count
+        visibleGroupedSections().count
     }
 
     public var settingsGroupTitlesForTesting: [String] {
-        SettingsCategory.groupedSections.map(\.title)
+        visibleGroupedSections().map(\.title)
     }
 
     public init(store: AppStateStore = .shared) {
@@ -392,7 +425,21 @@ public final class SettingsSplitViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        masterTableView.reloadData()
+        if !store.isPrivacySpaceUnlocked && selectedCategory == .privacy {
+            selectedCategory = .sources
+            if isRegularSplitActive == true,
+               detailNavController.viewControllers.contains(where: { $0 is PrivacySpaceSettingsViewController })
+            {
+                showDetailInPlace(for: selectedCategory)
+            }
+        }
+        let shouldRebuildSearch = needsStateRefreshWhenVisible && isSearching
+        needsStateRefreshWhenVisible = false
+        if shouldRebuildSearch {
+            applySearchQuery(searchQuery, forceReload: true)
+        } else {
+            masterTableView.reloadData()
+        }
     }
 
     public override func viewDidLayoutSubviews() {
@@ -429,13 +476,45 @@ public final class SettingsSplitViewController: UIViewController,
     private func observeStatusUpdates() {
         let nc = NotificationCenter.default
         nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoStateDidChange, object: nil)
-        nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoPrivacyDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handlePrivacyDidChange), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: .marcoThemeDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleLiveStatusChanged), name: MarcoThemeManager.didChangeThemeNotification, object: nil)
     }
 
     @objc private func handleLiveStatusChanged() {
+        guard viewIfLoaded?.window != nil else {
+            needsStateRefreshWhenVisible = true
+            return
+        }
+        needsStateRefreshWhenVisible = false
         masterTableView.reloadData()
+    }
+
+    @objc private func handlePrivacyDidChange() {
+        needsStateRefreshWhenVisible = false
+        let unlocked = store.isPrivacySpaceUnlocked
+        if !unlocked {
+            if selectedCategory == .privacy {
+                selectedCategory = .sources
+            }
+            if isViewLoaded,
+               detailNavController.viewControllers.contains(where: { $0 is PrivacySpaceSettingsViewController })
+            {
+                showDetailInPlace(for: selectedCategory)
+            }
+            if let nav = navigationController,
+               let privacyIdx = nav.viewControllers.firstIndex(where: { $0 is PrivacySpaceSettingsViewController })
+            {
+                let targetVC = privacyIdx > 0 ? nav.viewControllers[privacyIdx - 1] : self
+                nav.popToViewController(targetVC, animated: true)
+            }
+        }
+        guard isViewLoaded else { return }
+        if isSearching {
+            applySearchQuery(searchQuery, forceReload: true)
+        } else {
+            masterTableView.reloadData()
+        }
     }
 
     private func setupSearchController() {
@@ -505,8 +584,8 @@ public final class SettingsSplitViewController: UIViewController,
             inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
 
             inlineSearchBar.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 10),
-            inlineSearchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 8),
-            inlineSearchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
+            inlineSearchBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 12),
+            inlineSearchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
             inlineSearchBar.heightAnchor.constraint(equalToConstant: 38),
         ])
 
@@ -569,6 +648,9 @@ public final class SettingsSplitViewController: UIViewController,
         detailContainerView.isHidden = !isRegular
 
         if isRegular {
+            if !store.isPrivacySpaceUnlocked && selectedCategory == .privacy {
+                selectedCategory = .sources
+            }
             showDetailInPlace(for: selectedCategory)
             view.setNeedsLayout()
         }
@@ -613,13 +695,16 @@ public final class SettingsSplitViewController: UIViewController,
     // MARK: - Locked Public API
 
     public func openCategory(_ category: SettingsCategory) {
-        selectedCategory = category
+        let effectiveCategory: SettingsCategory = (category == .privacy && !store.isPrivacySpaceUnlocked)
+            ? .sources
+            : category
+        selectedCategory = effectiveCategory
         guard isViewLoaded else { return }
         if isRegularSplitActive == true {
-            showDetailInPlace(for: category)
+            showDetailInPlace(for: effectiveCategory)
             masterTableView.reloadData()
         } else {
-            let detail = makeDetailController(for: category)
+            let detail = makeDetailController(for: effectiveCategory)
             navigationController?.pushViewController(detail, animated: true)
         }
     }
@@ -655,14 +740,17 @@ public final class SettingsSplitViewController: UIViewController,
         !searchQuery.isEmpty
     }
 
-    private func applySearchQuery(_ rawText: String) {
+    private func applySearchQuery(_ rawText: String, forceReload: Bool = false) {
         let q = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard q != searchQuery else { return }
+        guard forceReload || q != searchQuery else { return }
         searchQuery = q
         if q.isEmpty {
             filteredSearchHits = []
         } else {
-            filteredSearchHits = SettingsSearchEntry.index.filter { $0.matches(q) }
+            let unlocked = store.isPrivacySpaceUnlocked
+            filteredSearchHits = SettingsSearchEntry.index.filter {
+                (unlocked || $0.category != .privacy) && $0.matches(q)
+            }
         }
         masterTableView.reloadData()
     }
@@ -718,7 +806,7 @@ public final class SettingsSplitViewController: UIViewController,
     // MARK: - UITableViewDataSource & Delegate
 
     public func numberOfSections(in tableView: UITableView) -> Int {
-        isSearching ? 1 : SettingsCategory.groupedSections.count
+        isSearching ? 1 : visibleGroupedSections().count
     }
 
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -727,14 +815,18 @@ public final class SettingsSplitViewController: UIViewController,
                 ? "未找到与「\(searchQuery)」匹配的设置项"
                 : "搜索结果（\(filteredSearchHits.count) 项）"
         }
-        return SettingsCategory.groupedSections[section].title
+        let sections = visibleGroupedSections()
+        guard section < sections.count else { return nil }
+        return sections[section].title
     }
 
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if isSearching {
             return filteredSearchHits.count
         }
-        return SettingsCategory.groupedSections[section].items.count
+        let sections = visibleGroupedSections()
+        guard section < sections.count else { return 0 }
+        return sections[section].items.count
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -749,7 +841,8 @@ public final class SettingsSplitViewController: UIViewController,
             )
             return cell
         }
-        let category = SettingsCategory.groupedSections[indexPath.section].items[indexPath.row]
+        let sections = visibleGroupedSections()
+        let category = sections[indexPath.section].items[indexPath.row]
         cell.configure(
             category: category,
             statusText: liveStatusText(for: category),
@@ -767,7 +860,11 @@ public final class SettingsSplitViewController: UIViewController,
             handleSearchHit(filteredSearchHits[indexPath.row])
             return
         }
-        let category = SettingsCategory.groupedSections[indexPath.section].items[indexPath.row]
+        let sections = visibleGroupedSections()
+        guard indexPath.section < sections.count,
+              indexPath.row < sections[indexPath.section].items.count
+        else { return }
+        let category = sections[indexPath.section].items[indexPath.row]
         openCategory(category)
     }
 }

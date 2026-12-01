@@ -683,6 +683,949 @@ def sync_js_host_assets(
     return copied
 
 
+_IOS_CATPAW_PATCH_MARKER = "/* MARCO_IOS_CATPAW_PATCHED_V1 */"
+
+_IOS_PAN_HOST_REGEX_SRC = (
+    r"(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com"
+    r"|(?:www\.)?(?:aliyundrive|alipan)\.com"
+    r"|(?:www\.)?(?:115\.com|115cdn\.com|anxia\.com)"
+    r"|pan\.xunlei\.com|(?:[a-z0-9-]+\.)?guangyapan\.com"
+    r"|cloud\.189\.cn|(?:caiyun|yun)\.139\.com"
+    r"|(?:www\.)?(?:123pan\.com|123pan\.cn|123684\.com|123865\.com|123912\.com|123592\.com)"
+    r"|(?:www\.)?(?:mypikpak\.com|pikpak\.me))"
+)
+
+
+def _patch_replace_once(content: str, anchor: str, replacement: str, label: str) -> str:
+    count = content.count(anchor)
+    if count != 1:
+        raise RuntimeError(f"iOS CatPaw patch anchor '{label}' matched {count} time(s); expected exactly 1")
+    return content.replace(anchor, replacement, 1)
+
+
+def _patch_ios_catpaw_host(host_path: Path) -> None:
+    if not host_path.is_file():
+        return
+    text = host_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    # 1. Worker thread: expose MARCO_CATPAW_ROOT and intercept :9978/file/... & clan://localhost/... in globalThis.fetch
+    worker_anchor = (
+        "    Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: fetch.default });\n"
+        "  }\n"
+        "  // A separate Node isolate gives each subscription its own globals and module cache."
+    )
+    worker_replacement = (
+        "    Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: fetch.default });\n"
+        "  }\n"
+        "  if (workerData && workerData.root) {\n"
+        "    process.env.MARCO_CATPAW_ROOT = workerData.root;\n"
+        "  }\n"
+        "  if (typeof globalThis.fetch === 'function') {\n"
+        "    const __iosOrigWorkerFetch = globalThis.fetch;\n"
+        "    const __iosReadLocalConfig = (rawUrl) => {\n"
+        "      if (typeof rawUrl !== 'string') return null;\n"
+        "      const trimmed = rawUrl.trim();\n"
+        "      if (!trimmed || trimmed.length > 8192 || /[\\x00-\\x1f\\x7f\\\\]/.test(trimmed)) return null;\n"
+        "      let rel = null;\n"
+        "      if (/^clan:\\/\\/localhost\\//i.test(trimmed)) {\n"
+        "        rel = trimmed.slice('clan://localhost/'.length);\n"
+        "      } else {\n"
+        "        try {\n"
+        "          const u = new URL(trimmed);\n"
+        "          if ((u.protocol === 'http:' || u.protocol === 'https:') &&\n"
+        "              (u.hostname === '127.0.0.1' || u.hostname === 'localhost') &&\n"
+        "              u.port === '9978' && /^\\/file\\//i.test(u.pathname)) {\n"
+        "            rel = u.pathname.slice('/file/'.length);\n"
+        "          }\n"
+        "        } catch (_) {}\n"
+        "      }\n"
+        "      if (!rel) return null;\n"
+        "      rel = rel.split(/[?#]/)[0];\n"
+        "      try { rel = decodeURIComponent(rel); } catch (_) {}\n"
+        "      const segs = rel.replace(/^\\/+/, '').split('/').filter(Boolean);\n"
+        "      if (!segs.length || segs.some(s => s === '.' || s === '..' || /[\\x00-\\x1f\\x7f\\\\]/.test(s))) return null;\n"
+        "      const baseName = segs[segs.length - 1];\n"
+        "      const roots = [];\n"
+        "      if (workerData && workerData.state) roots.push(workerData.state);\n"
+        "      const catpawRoot = (workerData && workerData.root) || process.env.MARCO_CATPAW_ROOT || process.cwd();\n"
+        "      if (catpawRoot) {\n"
+        "        roots.push(path.join(catpawRoot, 'TVBox'));\n"
+        "        roots.push(catpawRoot);\n"
+        "      }\n"
+        "      const candidates = [];\n"
+        "      for (const rDir of roots) {\n"
+        "        candidates.push(path.join(rDir, ...segs));\n"
+        "        candidates.push(path.join(rDir, baseName));\n"
+        "      }\n"
+        "      for (const cand of candidates) {\n"
+        "        try {\n"
+        "          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {\n"
+        "            const bytes = fs.readFileSync(cand);\n"
+        "            const contentType = /\\.json$/i.test(cand) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';\n"
+        "            return { bytes, contentType };\n"
+        "          }\n"
+        "        } catch (_) {}\n"
+        "      }\n"
+        "      const lowerBase = baseName.toLowerCase();\n"
+        "      for (const rDir of roots) {\n"
+        "        try {\n"
+        "          if (!fs.existsSync(rDir) || !fs.statSync(rDir).isDirectory()) continue;\n"
+        "          for (const entry of fs.readdirSync(rDir)) {\n"
+        "            if (entry.toLowerCase() === lowerBase) {\n"
+        "              const cand = path.join(rDir, entry);\n"
+        "              if (fs.statSync(cand).isFile()) {\n"
+        "                const bytes = fs.readFileSync(cand);\n"
+        "                const contentType = /\\.json$/i.test(entry) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';\n"
+        "                return { bytes, contentType };\n"
+        "              }\n"
+        "            }\n"
+        "          }\n"
+        "        } catch (_) {}\n"
+        "      }\n"
+        "      return null;\n"
+        "    };\n"
+        "    const __iosWrappedWorkerFetch = async function (input, init) {\n"
+        "      const rawUrl = typeof input === 'string' ? input : (input && typeof input.url === 'string' ? input.url : (input && typeof input.href === 'string' ? input.href : ''));\n"
+        "      const hit = __iosReadLocalConfig(rawUrl);\n"
+        "      if (hit && typeof globalThis.Response === 'function') {\n"
+        "        return new globalThis.Response(hit.bytes, {\n"
+        "          status: 200,\n"
+        "          statusText: 'OK',\n"
+        "          headers: { 'Content-Type': hit.contentType, 'Cache-Control': 'no-store' },\n"
+        "        });\n"
+        "      }\n"
+        "      return __iosOrigWorkerFetch.call(this, input, init);\n"
+        "    };\n"
+        "    Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: __iosWrappedWorkerFetch });\n"
+        "  }\n"
+        "  // A separate Node isolate gives each subscription its own globals and module cache."
+    )
+    text = _patch_replace_once(text, worker_anchor, worker_replacement, "host.cjs worker fetch interceptor")
+
+    # 2. Main thread: export MARCO_CATPAW_ROOT for drpy-http.cjs / workers
+    root_anchor = (
+        "  const root = path.resolve(process.argv[2]);\n"
+        "  const readyFile = path.resolve(process.argv[3]);"
+    )
+    root_replacement = (
+        "  const root = path.resolve(process.argv[2]);\n"
+        "  process.env.MARCO_CATPAW_ROOT = root;\n"
+        "  const readyFile = path.resolve(process.argv[3]);"
+    )
+    text = _patch_replace_once(text, root_anchor, root_replacement, "host.cjs MARCO_CATPAW_ROOT")
+
+    # 3. Main thread: pass root inside workerData
+    worker_data_anchor = "      workerData: kind === 'drpy' ? {manifest,state} : { script, state }, stdout: true, stderr: true,"
+    worker_data_replacement = "      workerData: kind === 'drpy' ? {manifest,state,root} : { script, state, root }, stdout: true, stderr: true,"
+    text = _patch_replace_once(text, worker_data_anchor, worker_data_replacement, "host.cjs workerData.root")
+
+    # 4. Main thread: expand syncPanConfigToState to all 11 drives + add reload/push/body helpers
+    sync_pan_anchor = """  function syncPanConfigToState(stateDir) {
+    try {
+      const srcFile = path.join(root, 'wexfnwconfig.json');
+      if (!fs.existsSync(srcFile)) return null;
+      const incoming = JSON.parse(fs.readFileSync(srcFile, 'utf8'));
+      const pan = incoming?.pan;
+      if (!pan || typeof pan !== 'object') return null;
+      const dstFile = path.join(stateDir, 'wexfnwconfig.json');
+      let existing = {};
+      if (fs.existsSync(dstFile)) {
+        try { existing = JSON.parse(fs.readFileSync(dstFile, 'utf8')) || {}; } catch (_) {}
+      }
+      if (!existing.pan || typeof existing.pan !== 'object') existing.pan = {};
+      for (const [k, v] of Object.entries(pan)) {
+        if (v && typeof v === 'object') {
+          existing.pan[k] = { ...(existing.pan[k] || {}), ...v };
+        }
+      }
+      fs.writeFileSync(dstFile, JSON.stringify(existing, null, 2) + '\\n', 'utf8');
+      return pan;
+    } catch (_) {
+      return null;
+    }
+  }"""
+    sync_pan_replacement = """  const IOS_ALL_PAN_DRIVES = ['quark', 'uc', 'baidu', 'ali', '115', 'xunlei', 'guangya', 'tianyi', 'yidong', 'pan123', 'pikpak'];
+
+  function getPanConfigMtime() {
+    let latest = 0;
+    for (const name of ['wexfnwconfig.json', 'tokenm.json', 'token.json']) {
+      try {
+        const p = path.join(root, name);
+        if (fs.existsSync(p)) {
+          const mt = fs.statSync(p).mtimeMs;
+          if (mt > latest) latest = mt;
+        }
+      } catch (_) {}
+    }
+    return latest;
+  }
+
+  function syncPanConfigToState(stateDir) {
+    try {
+      let incoming = null;
+      for (const name of ['wexfnwconfig.json', 'tokenm.json', 'token.json']) {
+        const srcFile = path.join(root, name);
+        if (fs.existsSync(srcFile)) {
+          try {
+            incoming = JSON.parse(fs.readFileSync(srcFile, 'utf8'));
+            if (incoming && typeof incoming === 'object') break;
+          } catch (_) {}
+        }
+      }
+      if (!incoming || typeof incoming !== 'object') return null;
+      const mergedPan = {};
+      if (incoming.pan && typeof incoming.pan === 'object') {
+        for (const [k, v] of Object.entries(incoming.pan)) {
+          if (v && typeof v === 'object') mergedPan[k] = { ...v };
+        }
+      }
+      const topFallbacks = {
+        quark: incoming.quark_cookie || incoming.cookie || '',
+        uc: incoming.uc_cookie || '',
+        baidu: incoming.baidu_cookie || '',
+        ali: incoming.ali_token || incoming.token || '',
+        '115': incoming['115_cookie'] || incoming.cookie115 || '',
+        xunlei: incoming.xunlei_cookie || incoming.xl_cookie || incoming.xunlei_token || '',
+        guangya: incoming.guangya_cookie || incoming.gy_cookie || incoming.guangya_token || '',
+        tianyi: incoming.tianyi_cookie || incoming['189_cookie'] || incoming.ty_cookie || '',
+        yidong: incoming.yidong_cookie || incoming['139_cookie'] || incoming.yd_cookie || '',
+        pan123: incoming.pan123_cookie || incoming['123_cookie'] || incoming.pan123_token || '',
+        pikpak: incoming.pikpak_token || incoming.pikpak_cookie || '',
+      };
+      for (const p of IOS_ALL_PAN_DRIVES) {
+        const cur = mergedPan[p] && typeof mergedPan[p] === 'object' ? mergedPan[p] : {};
+        const fallbackVal = String(topFallbacks[p] || '');
+        const ck = String(cur.cookie || cur.token || fallbackVal || '');
+        const tk = String(cur.token || cur.cookie || fallbackVal || '');
+        mergedPan[p] = { ...cur, cookie: ck, token: tk };
+      }
+      const dstFile = path.join(stateDir, 'wexfnwconfig.json');
+      let existing = {};
+      if (fs.existsSync(dstFile)) {
+        try { existing = JSON.parse(fs.readFileSync(dstFile, 'utf8')) || {}; } catch (_) {}
+      }
+      if (!existing.pan || typeof existing.pan !== 'object') existing.pan = {};
+      for (const [k, v] of Object.entries(mergedPan)) {
+        if (v && typeof v === 'object') {
+          existing.pan[k] = { ...(existing.pan[k] || {}), ...v };
+        }
+      }
+      fs.writeFileSync(dstFile, JSON.stringify(existing, null, 2) + '\\n', 'utf8');
+      for (const mirrorName of ['tokenm.json', 'token.json', 'tokentemplate.json', 'config_center.json']) {
+        try {
+          const srcMirror = path.join(root, mirrorName);
+          if (fs.existsSync(srcMirror)) {
+            fs.copyFileSync(srcMirror, path.join(stateDir, mirrorName));
+          }
+        } catch (_) {}
+      }
+      return mergedPan;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function pushAllPanCredentialsToBackend(backend, pan) {
+    if (!backend || !pan || typeof pan !== 'object') return;
+    for (const p of IOS_ALL_PAN_DRIVES) {
+      const entry = pan[p] && typeof pan[p] === 'object' ? pan[p] : {};
+      const ck = String(entry.cookie || entry.token || '');
+      await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
+      if (p === 'ali' || p === 'pikpak') {
+        const tk = String(entry.token || entry.cookie || '');
+        await requestBackend(backend, 'PUT', `/website/api/credential/${p}/token`, { value: tk }).catch(() => {});
+      }
+    }
+  }
+
+  async function syncInstancePanIfNeeded(hash, instance, backend, force = false) {
+    const mtime = getPanConfigMtime();
+    if (!force && !(mtime > 0 && instance.syncedPanMtime !== mtime)) {
+      return;
+    }
+    instance.syncedPanMtime = mtime || Date.now();
+    const stateDir = instance.kind === 'drpy' && instance.sourceId
+      ? path.join(root, 'drpy-state', instance.sourceId)
+      : path.join(root, hash, 'state');
+    const pan = syncPanConfigToState(stateDir);
+    if (instance.initedSpiders && typeof instance.initedSpiders.clear === 'function') {
+      instance.initedSpiders.clear();
+    }
+    if (pan && instance.kind === 'catpaw' && backend) {
+      await pushAllPanCredentialsToBackend(backend, pan);
+    }
+  }
+
+  function readJsonRequestBody(req, maxBytes = 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      let done = false;
+      const finish = (err, val) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const timer = setTimeout(() => finish(Error('body_timeout')), 5000);
+      req.on('data', chunk => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          req.resume();
+          finish(Error('body_too_large'));
+        } else {
+          chunks.push(chunk);
+        }
+      });
+      req.once('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        if (!raw) return finish(null, {});
+        try {
+          const parsed = JSON.parse(raw);
+          finish(null, parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
+        } catch (_) {
+          finish(Error('invalid_json'));
+        }
+      });
+      req.once('error', err => finish(err));
+    });
+  }"""
+    text = _patch_replace_once(text, sync_pan_anchor, sync_pan_replacement, "host.cjs syncPanConfigToState 11-drive")
+
+    # 5. Main thread: add POST /<secret>/_reload_config route
+    reload_anchor = "      if (route === '_port-bootstrap' && req.method === 'POST') return portBootstrap(req, res);"
+    reload_replacement = (
+        "      if (route === '_port-bootstrap' && req.method === 'POST') return portBootstrap(req, res);\n"
+        "      if (route === '_reload_config' && req.method === 'POST') {\n"
+        "        req.resume();\n"
+        "        let reloaded = 0;\n"
+        "        for (const [h, inst] of runtimes.entries()) {\n"
+        "          try {\n"
+        "            const instBackend = inst.port > 0 ? `http://127.0.0.1:${inst.port}` : '';\n"
+        "            await syncInstancePanIfNeeded(h, inst, instBackend, true);\n"
+        "            reloaded++;\n"
+        "          } catch (_) {}\n"
+        "        }\n"
+        "        return respond(res, 200, { reloaded: true, runtimes: reloaded });\n"
+        "      }"
+    )
+    text = _patch_replace_once(text, reload_anchor, reload_replacement, "host.cjs _reload_config route")
+
+    # 6. Main thread: allow direct POST /<secret>/<hash>/(home|homeVod|category|detail|search|play|verify)
+    whitelist_anchor = (
+        "      if (!mediaProxy && !/^\\/(t4(?:\\?|$)|api\\/|videos\\/|stream\\.)/.test(resource)) {\n"
+        "        return respond(res, 403, { error: 'route_not_exposed' });\n"
+        "      }"
+    )
+    whitelist_replacement = (
+        "      const isDirectEndpoint = req.method === 'POST' && /^\\/(?:home|homeVod|category|detail|search|play|verify)$/.test(resource);\n"
+        "      if (!mediaProxy && !isDirectEndpoint && !/^\\/(t4(?:\\?|$)|api\\/|videos\\/|stream\\.)/.test(resource)) {\n"
+        "        return respond(res, 403, { error: 'route_not_exposed' });\n"
+        "      }"
+    )
+    text = _patch_replace_once(text, whitelist_anchor, whitelist_replacement, "host.cjs direct endpoint whitelist")
+
+    # 7. Main thread: replace 3-drive loop in GET /api/spider/... with 11-drive syncInstancePanIfNeeded
+    three_drive_anchor = """        try {
+          const srcFile = path.join(root, 'wexfnwconfig.json');
+          const mtime = fs.existsSync(srcFile) ? fs.statSync(srcFile).mtimeMs : 0;
+          if (mtime > 0 && instance.syncedPanMtime !== mtime) {
+            instance.syncedPanMtime = mtime;
+            const pan = syncPanConfigToState(path.join(root, hash, 'state'));
+            if (pan) {
+              for (const p of ['quark', 'uc', 'baidu']) {
+                const ck = String(pan[p]?.cookie || '');
+                await requestBackend(backend, 'PUT', `/website/api/credential/${p}/cookie`, { value: ck }).catch(() => {});
+              }
+            }
+          }
+        } catch (_) {}"""
+    three_drive_replacement = """        try {
+          await syncInstancePanIfNeeded(hash, instance, backend, false);
+        } catch (_) {}"""
+    text = _patch_replace_once(text, three_drive_anchor, three_drive_replacement, "host.cjs 11-drive credential push")
+
+    # 8. Main thread: handle direct POST /<secret>/<hash>/(home|homeVod|category|detail|search|play|verify)
+    direct_dispatch_anchor = (
+        "        return;\n"
+        "      }\n"
+        "      const headers = { ...req.headers, host: `127.0.0.1:${instance.port}` };"
+    )
+    direct_dispatch_replacement = """        return;
+      }
+      if (isDirectEndpoint) {
+        let reqBody;
+        try {
+          reqBody = await readJsonRequestBody(req);
+        } catch (_) {
+          return respond(res, 400, { error: 'invalid_request_body' });
+        }
+        try {
+          await syncInstancePanIfNeeded(hash, instance, backend, false);
+        } catch (_) {}
+        const endpoint = resource.slice(1);
+        try {
+          if (instance.kind === 'drpy') {
+            if (endpoint === 'verify') {
+              return respond(res, 404, { error: 'verify_not_supported' });
+            }
+            const drpyPayload = (() => {
+              if (endpoint === 'home') return { method: 'home', args: [] };
+              if (endpoint === 'homeVod') return { method: 'homeVod', args: [] };
+              if (endpoint === 'category') {
+                const extObj = reqBody.ext && typeof reqBody.ext === 'object' && !Array.isArray(reqBody.ext) ? reqBody.ext : {};
+                return { method: 'category', args: [String(reqBody.tid ?? ''), String(reqBody.pg ?? 1), true, extObj] };
+              }
+              if (endpoint === 'detail') return { method: 'detail', args: [String(reqBody.id ?? '')] };
+              if (endpoint === 'search') return { method: 'search', args: [String(reqBody.wd ?? ''), false, String(reqBody.pg ?? 1)] };
+              if (endpoint === 'play') return { method: 'play', args: [String(reqBody.flag ?? ''), String(reqBody.id ?? ''), []] };
+              return null;
+            })();
+            if (!drpyPayload) return respond(res, 404, { error: 'route' });
+            const resp = await requestBackend(backend, 'POST', '/api/drpy', drpyPayload);
+            if (!res.destroyed) {
+              const rewritten = rewrite(resp.text);
+              if (endpoint === 'play') recordPlayedUrls(instance, rewritten, publicBase);
+              res.writeHead(resp.status, {
+                'Content-Type': resp.headers['content-type'] || 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+              });
+              res.end(rewritten);
+            }
+            return;
+          }
+
+          let spiderPath = '';
+          const candidateRaw = String(reqBody.spiderPath || reqBody.site?.api || '').trim();
+          if (candidateRaw) {
+            let p = candidateRaw;
+            if (/^catpaw:\\/\\//i.test(p)) {
+              try { p = new URL(p).pathname; } catch (_) { p = ''; }
+            }
+            if (p.startsWith('/api/spider/')) p = p.slice(4);
+            if (/^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(p)) {
+              spiderPath = p;
+            }
+          }
+          if (!spiderPath) {
+            let cfgResp = await requestBackend(backend, 'GET', '/config').catch(() => null);
+            if (!cfgResp || cfgResp.status !== 200) {
+              cfgResp = await requestBackend(backend, 'GET', '/full-config').catch(() => null);
+            }
+            if (cfgResp && cfgResp.status === 200) {
+              try {
+                const cfg = JSON.parse(cfgResp.text);
+                const rawSites = Array.isArray(cfg?.video?.sites)
+                  ? cfg.video.sites
+                  : (Array.isArray(cfg?.sites) ? cfg.sites : []);
+                const wantedKey = String(reqBody.site?.key || '').trim();
+                const strippedKey = wantedKey.startsWith('paw_') ? wantedKey.slice(4) : wantedKey;
+                const matched = rawSites.find(s =>
+                  s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api) &&
+                  (s.key === wantedKey || s.key === strippedKey)
+                ) || rawSites.find(s => s && typeof s.api === 'string' && /^\\/spider\\/[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$/.test(s.api));
+                if (matched) spiderPath = matched.api;
+              } catch (_) {}
+            }
+          }
+          if (!spiderPath) {
+            return respond(res, 404, { error: 'spider_not_found' });
+          }
+
+          if (!instance.initedSpiders) instance.initedSpiders = new Set();
+          if (!instance.initedSpiders.has(spiderPath)) {
+            instance.initedSpiders.add(spiderPath);
+            const initBody = reqBody.site && reqBody.site.ext !== undefined ? { ext: reqBody.site.ext } : {};
+            try { await requestBackend(backend, 'POST', spiderPath + '/init', initBody); } catch (_) {}
+          }
+
+          let resp;
+          if (endpoint === 'home') {
+            resp = await requestBackend(backend, 'POST', spiderPath + '/home', { filter: true });
+            try {
+              const homeObj = JSON.parse(resp.text);
+              if (homeObj && typeof homeObj === 'object' && (!Array.isArray(homeObj.list) || homeObj.list.length === 0)) {
+                const vodResp = await requestBackend(backend, 'POST', spiderPath + '/homeVod', {});
+                if (vodResp.status === 200) {
+                  const vodObj = JSON.parse(vodResp.text);
+                  if (Array.isArray(vodObj?.list) && vodObj.list.length > 0) {
+                    homeObj.list = vodObj.list;
+                    resp.text = JSON.stringify(homeObj);
+                  }
+                }
+              }
+            } catch (_) {}
+          } else if (endpoint === 'homeVod') {
+            resp = await requestBackend(backend, 'POST', spiderPath + '/homeVod', {});
+          } else if (endpoint === 'category') {
+            const tid = String(reqBody.tid ?? '');
+            const pg = parseInt(String(reqBody.pg ?? '1'), 10) || 1;
+            const extend = reqBody.ext && typeof reqBody.ext === 'object' && !Array.isArray(reqBody.ext) ? reqBody.ext : {};
+            resp = await requestBackend(backend, 'POST', spiderPath + '/category', {
+              id: tid, tid, page: pg, pg, filter: true, extend,
+            });
+          } else if (endpoint === 'detail') {
+            resp = await requestBackend(backend, 'POST', spiderPath + '/detail', {
+              id: String(reqBody.id ?? ''),
+            });
+          } else if (endpoint === 'search') {
+            const wd = String(reqBody.wd ?? '');
+            const pg = parseInt(String(reqBody.pg ?? '1'), 10) || 1;
+            resp = await requestBackend(backend, 'POST', spiderPath + '/search', {
+              wd, key: wd, quick: false, page: pg, pg,
+            });
+          } else if (endpoint === 'play') {
+            resp = await requestBackend(backend, 'POST', spiderPath + '/play', {
+              flag: String(reqBody.flag ?? ''),
+              id: String(reqBody.id ?? ''),
+              flags: [],
+            });
+          } else if (endpoint === 'verify') {
+            resp = await requestBackend(backend, 'POST', spiderPath + '/verify', {
+              operation: String(reqBody.operation ?? ''),
+              challengeId: String(reqBody.challengeId ?? ''),
+              answer: String(reqBody.answer ?? ''),
+            });
+          } else {
+            return respond(res, 404, { error: 'route' });
+          }
+
+          if (!res.destroyed) {
+            const rewritten = rewrite(resp.text);
+            if (endpoint === 'play') recordPlayedUrls(instance, rewritten, publicBase);
+            res.writeHead(resp.status, {
+              'Content-Type': resp.headers['content-type'] || 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            });
+            res.end(rewritten);
+          }
+        } catch (err) {
+          if (err?.deadBackend && runtimes.get(hash) === instance) {
+            runtimes.delete(hash); stop(instance);
+          }
+          if (!res.headersSent) respond(res, 502, { error: 'source_request_failed' });
+          else res.destroy();
+        }
+        return;
+      }
+      const headers = { ...req.headers, host: `127.0.0.1:${instance.port}` };"""
+    text = _patch_replace_once(text, direct_dispatch_anchor, direct_dispatch_replacement, "host.cjs direct endpoint dispatch")
+
+    host_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_drpy_http(drpy_http_path: Path) -> None:
+    if not drpy_http_path.is_file():
+        return
+    text = drpy_http_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    imports_anchor = "const dns = require('node:dns');\nconst http = require('node:http');"
+    imports_replacement = """const dns = require('node:dns');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+
+function resolveIosLocalVirtualConfig(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 8192 || /[\\x00-\\x1f\\x7f\\\\]/.test(trimmed)) return null;
+  let rel = null;
+  if (/^clan:\\/\\/localhost\\//i.test(trimmed)) {
+    rel = trimmed.slice('clan://localhost/'.length);
+  } else {
+    try {
+      const u = new URL(trimmed);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') &&
+          (u.hostname === '127.0.0.1' || u.hostname === 'localhost') &&
+          u.port === '9978' && /^\\/file\\//i.test(u.pathname)) {
+        rel = u.pathname.slice('/file/'.length);
+      }
+    } catch (_) {}
+  }
+  if (!rel) return null;
+  rel = rel.split(/[?#]/)[0];
+  try { rel = decodeURIComponent(rel); } catch (_) {}
+  const segs = rel.replace(/^\\/+/, '').split('/').filter(Boolean);
+  if (!segs.length || segs.some(s => s === '.' || s === '..' || /[\\x00-\\x1f\\x7f\\\\]/.test(s))) return null;
+  const baseName = segs[segs.length - 1];
+  const baseRoot = process.env.MARCO_CATPAW_ROOT || process.cwd();
+  const tvboxDir = path.join(baseRoot, 'TVBox');
+  const candidates = [
+    path.join(baseRoot, ...segs),
+    path.join(tvboxDir, ...segs),
+    path.join(tvboxDir, baseName),
+    path.join(baseRoot, baseName),
+  ];
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        const bytes = fs.readFileSync(cand);
+        if (bytes.length > MAX_RESULT) return null;
+        const contentType = /\\.json$/i.test(cand) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+        return { bytes, contentType, url: trimmed };
+      }
+    } catch (_) {}
+  }
+  const lowerBase = baseName.toLowerCase();
+  for (const dir of [tvboxDir, baseRoot]) {
+    try {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      for (const entry of fs.readdirSync(dir)) {
+        if (entry.toLowerCase() === lowerBase) {
+          const cand = path.join(dir, entry);
+          if (fs.statSync(cand).isFile()) {
+            const bytes = fs.readFileSync(cand);
+            if (bytes.length > MAX_RESULT) return null;
+            const contentType = /\\.json$/i.test(entry) ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8';
+            return { bytes, contentType, url: trimmed };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}"""
+    text = _patch_replace_once(text, imports_anchor, imports_replacement, "drpy-http.cjs virtual config helper")
+
+    url_anchor = (
+        "      entry.timer=setTimeout(()=>fail('drpy_http_timeout'),duration);\n"
+        "      let url=new URL(message.url,this.manifest.origin);"
+    )
+    url_replacement = (
+        "      entry.timer=setTimeout(()=>fail('drpy_http_timeout'),duration);\n"
+        "      const iosLocalHit=resolveIosLocalVirtualConfig(String(message.url||''));\n"
+        "      if(iosLocalHit){\n"
+        "        const content=options.buffer===2?iosLocalHit.bytes.toString('base64'):decodeText(iosLocalHit.bytes,String(options.encoding||'utf-8'));\n"
+        "        return finish({code:200,content,headers:{'content-type':iosLocalHit.contentType,'cache-control':'no-store'},url:iosLocalHit.url});\n"
+        "      }\n"
+        "      let url=new URL(message.url,this.manifest.origin);"
+    )
+    text = _patch_replace_once(text, url_anchor, url_replacement, "drpy-http.cjs local intercept")
+
+    drpy_http_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_fetch(fetch_path: Path) -> None:
+    if not fetch_path.is_file():
+        return
+    text = fetch_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    fetch_anchor = (
+        'var supportedSchemas = /* @__PURE__ */ new Set(["data:", "http:", "https:"]);\n'
+        "async function fetch(url, options_) {\n"
+        "  return new Promise((resolve, reject) => {"
+    )
+    fetch_replacement = """var supportedSchemas = /* @__PURE__ */ new Set(["data:", "http:", "https:"]);
+function __iosResolveLocalVirtualConfig(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 8192 || /[\\x00-\\x1f\\x7f\\\\]/.test(trimmed)) return null;
+  let rel = null;
+  if (/^clan:\\/\\/localhost\\//i.test(trimmed)) {
+    rel = trimmed.slice("clan://localhost/".length);
+  } else {
+    try {
+      const u = new URL(trimmed);
+      if ((u.protocol === "http:" || u.protocol === "https:") &&
+          (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
+          u.port === "9978" && /^\\/file\\//i.test(u.pathname)) {
+        rel = u.pathname.slice("/file/".length);
+      }
+    } catch (_) {}
+  }
+  if (!rel) return null;
+  rel = rel.split(/[?#]/)[0];
+  try { rel = decodeURIComponent(rel); } catch (_) {}
+  const segs = rel.replace(/^\\/+/, "").split("/").filter(Boolean);
+  if (!segs.length || segs.some(s => s === "." || s === ".." || /[\\x00-\\x1f\\x7f\\\\]/.test(s))) return null;
+  const fsMod = require("node:fs");
+  const pathMod = require("node:path");
+  const baseName = segs[segs.length - 1];
+  const baseRoot = process.env.MARCO_CATPAW_ROOT || process.cwd();
+  const tvboxDir = pathMod.join(baseRoot, "TVBox");
+  const candidates = [
+    pathMod.join(baseRoot, ...segs),
+    pathMod.join(tvboxDir, ...segs),
+    pathMod.join(tvboxDir, baseName),
+    pathMod.join(baseRoot, baseName),
+  ];
+  for (const cand of candidates) {
+    try {
+      if (fsMod.existsSync(cand) && fsMod.statSync(cand).isFile()) {
+        const bytes = fsMod.readFileSync(cand);
+        const contentType = /\\.json$/i.test(cand) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+        return { bytes, contentType };
+      }
+    } catch (_) {}
+  }
+  const lowerBase = baseName.toLowerCase();
+  for (const dir of [tvboxDir, baseRoot]) {
+    try {
+      if (!fsMod.existsSync(dir) || !fsMod.statSync(dir).isDirectory()) continue;
+      for (const entry of fsMod.readdirSync(dir)) {
+        if (entry.toLowerCase() === lowerBase) {
+          const cand = pathMod.join(dir, entry);
+          if (fsMod.statSync(cand).isFile()) {
+            const bytes = fsMod.readFileSync(cand);
+            const contentType = /\\.json$/i.test(entry) ? "application/json; charset=utf-8" : "text/plain; charset=utf-8";
+            return { bytes, contentType };
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+async function fetch(url, options_) {
+  const __iosRawUrl = typeof url === "string"
+    ? url
+    : (url && typeof url.url === "string" ? url.url : (url && typeof url.href === "string" ? url.href : ""));
+  const __iosLocalHit = __iosResolveLocalVirtualConfig(__iosRawUrl);
+  if (__iosLocalHit) {
+    return new Response(__iosLocalHit.bytes, {
+      status: 200,
+      statusText: "OK",
+      headers: {
+        "Content-Type": __iosLocalHit.contentType,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+  return new Promise((resolve, reject) => {"""
+    text = _patch_replace_once(text, fetch_anchor, fetch_replacement, "fetch.cjs virtual config intercept")
+
+    fetch_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_wex_pan_adapter(wex_pan_path: Path) -> None:
+    if not wex_pan_path.is_file():
+        return
+    text = wex_pan_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    host_pat_js = json.dumps(_IOS_PAN_HOST_REGEX_SRC)
+
+    # 1. Expand hasVodMarkup to recognize all 11 cloud share domains
+    vod_markup_anchor = (
+        r"    return /(?:\/voddetail\/|\/vodplay\/|\/vod\/detail\/|\/vod\/type\/id\/|\/vod\/show\/id\/|\/vodshow\/|"
+        r"module-item|module-search|vod-item|vodlist|myui-vodlist|stui-vodlist|video-info|content-list|posts-item|"
+        r'"vod_id"\s*:|"code"\s*:\s*1\b[\s\S]{0,160}"list"\s*:\s*\[|<title>[^<]*搜索结果|'
+        r"pan\.quark\.cn|drive\.uc\.cn|pan\.baidu\.com|aliyundrive\.com|alipan\.com)/i.test(t);"
+    )
+    vod_markup_replacement = (
+        r"    return /(?:\/voddetail\/|\/vodplay\/|\/vod\/detail\/|\/vod\/type\/id\/|\/vod\/show\/id\/|\/vodshow\/|"
+        r"module-item|module-search|vod-item|vodlist|myui-vodlist|stui-vodlist|video-info|content-list|posts-item|"
+        r'"vod_id"\s*:|"code"\s*:\s*1\b[\s\S]{0,160}"list"\s*:\s*\[|<title>[^<]*搜索结果|'
+        r"pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com|aliyundrive\.com|alipan\.com|"
+        r"115\.com|115cdn\.com|anxia\.com|pan\.xunlei\.com|guangyapan\.com|cloud\.189\.cn|"
+        r"caiyun\.139\.com|yun\.139\.com|123pan\.com|123pan\.cn|123684\.com|123865\.com|123912\.com|123592\.com|"
+        r"mypikpak\.com|pikpak\.me)/i.test(t);"
+    )
+    text = _patch_replace_once(text, vod_markup_anchor, vod_markup_replacement, "drpy-wex-pan-adapter hasVodMarkup")
+
+    # 2. Expand isSupportedCloudShare / isUnsupportedCloudShare / panProviderName to all 11 drives
+    share_helpers_anchor = """  function isSupportedCloudShare(u) {
+    return /^https?:\\/\\/(?:pan\\.quark\\.cn|drive\\.uc\\.cn|fast\\.uc\\.cn|pan\\.baidu\\.com|(?:www\\.)?(?:aliyundrive|alipan)\\.com)\\//i.test(str(u).trim());
+  }
+  function isUnsupportedCloudShare(u) {
+    return /^https?:\\/\\/(?:(?:www\\.)?(?:115\\.com|115cdn\\.com|anxia\\.com)|(?:www\\.)?(?:123pan\\.com|123pan\\.cn|123684\\.com|123865\\.com|123912\\.com)|cloud\\.189\\.cn|caiyun\\.139\\.com|pan\\.xunlei\\.com)\\//i.test(str(u).trim());
+  }
+  function panProviderName(u) {
+    var s = str(u).toLowerCase();
+    if (s.indexOf('pan.quark.cn') >= 0) return '夸克网盘';
+    if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'UC网盘';
+    if (s.indexOf('pan.baidu.com') >= 0) return '百度网盘';
+    if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return '阿里云盘';
+    if (s.indexOf('115.com') >= 0 || s.indexOf('115cdn.com') >= 0 || s.indexOf('anxia.com') >= 0) return '115网盘';
+    if (s.indexOf('123pan') >= 0 || s.indexOf('123684') >= 0 || s.indexOf('123865') >= 0 || s.indexOf('123912') >= 0) return '123云盘';
+    if (s.indexOf('cloud.189.cn') >= 0) return '天翼云盘';
+    if (s.indexOf('caiyun.139.com') >= 0) return '移动云盘';
+    if (s.indexOf('pan.xunlei.com') >= 0) return '迅雷云盘';
+    return '网盘分享';
+  }"""
+    share_helpers_replacement = f"""  var IOS_PAN_HOST_PAT = {host_pat_js};
+  var IOS_PAN_HOST_PREFIX_RE = new RegExp('^' + IOS_PAN_HOST_PAT + '\\\\/', 'i');
+  function isSupportedCloudShare(u) {{
+    var t = str(u).trim();
+    if (!/^https?:\\/\\//i.test(t)) return false;
+    return IOS_PAN_HOST_PREFIX_RE.test(t.replace(/^https?:\\/\\//i, ''));
+  }}
+  function isUnsupportedCloudShare(u) {{
+    return false;
+  }}
+  function panProviderName(u) {{
+    var s = str(u).toLowerCase();
+    if (s.indexOf('pan.quark.cn') >= 0) return '夸克网盘';
+    if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'UC网盘';
+    if (s.indexOf('pan.baidu.com') >= 0) return '百度网盘';
+    if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return '阿里云盘';
+    if (s.indexOf('115.com') >= 0 || s.indexOf('115cdn.com') >= 0 || s.indexOf('anxia.com') >= 0) return '115网盘';
+    if (s.indexOf('pan.xunlei.com') >= 0) return '迅雷云盘';
+    if (s.indexOf('guangyapan.com') >= 0) return '光鸭云盘';
+    if (s.indexOf('cloud.189.cn') >= 0) return '天翼云盘';
+    if (s.indexOf('caiyun.139.com') >= 0 || s.indexOf('yun.139.com') >= 0) return '移动云盘';
+    if (s.indexOf('123pan') >= 0 || s.indexOf('123684') >= 0 || s.indexOf('123865') >= 0 || s.indexOf('123912') >= 0 || s.indexOf('123592') >= 0) return '123云盘';
+    if (s.indexOf('mypikpak.com') >= 0 || s.indexOf('pikpak.me') >= 0) return 'PikPak';
+    return '网盘分享';
+  }}"""
+    text = _patch_replace_once(text, share_helpers_anchor, share_helpers_replacement, "drpy-wex-pan-adapter share helpers")
+
+    # 3. Expand HTML share URL regex scanners in extractSharesFromHtml to all 11 drives
+    enc_raw_anchor = r"""    var encRe = /https?%3A%2F%2F(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com|(?:www\.)?(?:aliyundrive|alipan)\.com)%2F[^\s"'<>&#]+/gi, em;
+    while ((em = encRe.exec(scanHtml)) !== null) {
+      try { add(decodeURIComponent(em[0]), '', ''); } catch (_) {}
+    }
+    var rawRe = /https?:\/\/(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com|(?:www\.)?(?:aliyundrive|alipan)\.com)\/[^\s"'<>\\]+/gi, rm;"""
+    enc_raw_replacement = r"""    var encRe = new RegExp('https?%3A%2F%2F' + IOS_PAN_HOST_PAT + '%2F[^\\s"\'<>&#]+', 'gi'), em;
+    while ((em = encRe.exec(scanHtml)) !== null) {
+      try { add(decodeURIComponent(em[0]), '', ''); } catch (_) {}
+    }
+    var rawRe = new RegExp('https?' + '://' + IOS_PAN_HOST_PAT + '\\/[^\\s"\'<>\\\\]+', 'gi'), rm;"""
+    text = _patch_replace_once(text, enc_raw_anchor, enc_raw_replacement, "drpy-wex-pan-adapter HTML share regexes")
+
+    # 4. Expand wexhaiyin/wexquanpan bucketOrder to all 11 drives
+    bucket_anchor = "        var buckets = {}, bucketOrder = ['quark', 'baidu', 'uc', 'aliyun'];"
+    bucket_replacement = (
+        "        var buckets = {}, bucketOrder = ['quark', 'baidu', 'uc', 'aliyun', "
+        "'115', 'xunlei', 'guangya', 'tianyi', 'yidong', 'pan123', 'pikpak'];"
+    )
+    text = _patch_replace_once(text, bucket_anchor, bucket_replacement, "drpy-wex-pan-adapter bucketOrder")
+
+    wex_pan_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def _patch_ios_catpaw_fty_pan_adapter(fty_pan_path: Path) -> None:
+    if not fty_pan_path.is_file():
+        return
+    text = fty_pan_path.read_text(encoding="utf-8")
+    if _IOS_CATPAW_PATCH_MARKER in text:
+        return
+
+    host_pat_js = json.dumps(_IOS_PAN_HOST_REGEX_SRC)
+
+    # 1. Expand isPanShare / isSupportedCloudShare / panProviderName to all 11 drives
+    share_helpers_anchor = """  function isPanShare(u) {
+    return /^https?:\\/\\/(?:pan\\.quark\\.cn|drive\\.uc\\.cn|fast\\.uc\\.cn|pan\\.baidu\\.com|(?:www\\.)?(?:aliyundrive|alipan)\\.com|cloud\\.189\\.cn|(?:www\\.)?123(?:pan|684|865|912)\\.com|115(?:cdn)?\\.com|caiyun\\.139\\.com)\\//i.test(str(u).trim());
+  }
+  function isSupportedCloudShare(u) {
+    return /^https?:\\/\\/(?:pan\\.quark\\.cn|drive\\.uc\\.cn|fast\\.uc\\.cn|pan\\.baidu\\.com|(?:www\\.)?(?:aliyundrive|alipan)\\.com)\\//i.test(str(u).trim());
+  }
+  function panProviderName(u) {
+    var s = str(u).toLowerCase();
+    if (s.indexOf('pan.quark.cn') >= 0) return '夸克网盘';
+    if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'UC网盘';
+    if (s.indexOf('pan.baidu.com') >= 0) return '百度网盘';
+    if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return '阿里云盘';
+    if (s.indexOf('cloud.189.cn') >= 0) return '天翼云盘';
+    if (s.indexOf('123pan.com') >= 0 || s.indexOf('123684.com') >= 0 || s.indexOf('123865.com') >= 0 || s.indexOf('123912.com') >= 0) return '123云盘';
+    if (s.indexOf('115.com') >= 0 || s.indexOf('115cdn.com') >= 0) return '115网盘';
+    if (s.indexOf('caiyun.139.com') >= 0) return '移动云盘';
+    return '网盘分享';
+  }"""
+    share_helpers_replacement = f"""  var IOS_PAN_HOST_PAT = {host_pat_js};
+  var IOS_PAN_HOST_PREFIX_RE = new RegExp('^' + IOS_PAN_HOST_PAT + '\\\\/', 'i');
+  function isPanShare(u) {{
+    var t = str(u).trim();
+    if (!/^https?:\\/\\//i.test(t)) return false;
+    return IOS_PAN_HOST_PREFIX_RE.test(t.replace(/^https?:\\/\\//i, ''));
+  }}
+  function isSupportedCloudShare(u) {{
+    return isPanShare(u);
+  }}
+  function panProviderName(u) {{
+    var s = str(u).toLowerCase();
+    if (s.indexOf('pan.quark.cn') >= 0) return '夸克网盘';
+    if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'UC网盘';
+    if (s.indexOf('pan.baidu.com') >= 0) return '百度网盘';
+    if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return '阿里云盘';
+    if (s.indexOf('115.com') >= 0 || s.indexOf('115cdn.com') >= 0 || s.indexOf('anxia.com') >= 0) return '115网盘';
+    if (s.indexOf('pan.xunlei.com') >= 0) return '迅雷云盘';
+    if (s.indexOf('guangyapan.com') >= 0) return '光鸭云盘';
+    if (s.indexOf('cloud.189.cn') >= 0) return '天翼云盘';
+    if (s.indexOf('caiyun.139.com') >= 0 || s.indexOf('yun.139.com') >= 0) return '移动云盘';
+    if (s.indexOf('123pan') >= 0 || s.indexOf('123684') >= 0 || s.indexOf('123865') >= 0 || s.indexOf('123912') >= 0 || s.indexOf('123592') >= 0) return '123云盘';
+    if (s.indexOf('mypikpak.com') >= 0 || s.indexOf('pikpak.me') >= 0) return 'PikPak';
+    return '网盘分享';
+  }}"""
+    text = _patch_replace_once(text, share_helpers_anchor, share_helpers_replacement, "drpy-fty-pan-adapter share helpers")
+
+    # 2. Expand seedhub redirect regex
+    m3_anchor = r"""        var m3 = /(https?:\/\/(?:pan\.quark\.cn|drive\.uc\.cn|pan\.baidu\.com|(?:www\.)?(?:aliyundrive|alipan)\.com)\/[^\s"'<>\\]+)/i.exec(html);"""
+    m3_replacement = r"""        var m3 = new RegExp('(https?' + '://' + IOS_PAN_HOST_PAT + '\\/[^\\s"\'<>\\\\]+)', 'i').exec(html);"""
+    text = _patch_replace_once(text, m3_anchor, m3_replacement, "drpy-fty-pan-adapter seedhub redirect regex")
+
+    # 3. Expand seedhub directRe regex
+    direct_re_anchor = r"""      var directRe = /(https?:\/\/(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com|(?:www\.)?(?:aliyundrive|alipan)\.com)\/[^\s"'<>\\]+)/ig;"""
+    direct_re_replacement = r"""      var directRe = new RegExp('(https?' + '://' + IOS_PAN_HOST_PAT + '\\/[^\\s"\'<>\\\\]+)', 'ig');"""
+    text = _patch_replace_once(text, direct_re_anchor, direct_re_replacement, "drpy-fty-pan-adapter seedhub directRe")
+
+    # 4. Expand szps-v1 cloud_types & buckets to all 11 drives
+    szps_anchor = """      if (rel.indexOf('api/search') >= 0 && rel.indexOf('cloud_types=') < 0) {
+        rel += (rel.indexOf('?') >= 0 ? '&' : '?') + 'cloud_types=baidu,quark,uc,aliyun&res=merge';
+      }"""
+    szps_replacement = """      if (rel.indexOf('api/search') >= 0 && rel.indexOf('cloud_types=') < 0) {
+        rel += (rel.indexOf('?') >= 0 ? '&' : '?') + 'cloud_types=baidu,quark,uc,aliyun,115,xunlei,tianyi,mobile,123,pikpak&res=merge';
+      }"""
+    text = _patch_replace_once(text, szps_anchor, szps_replacement, "drpy-fty-pan-adapter szps cloud_types")
+
+    szps_buckets_anchor = """      var bucketOrder = ['quark', 'baidu', 'uc', 'aliyun'];
+      var rawBuckets = { quark: [], baidu: [], uc: [], aliyun: [], other: [] };
+      var seenBase = Object.create(null);
+      var anyKwMatch = false;
+      var bucketKeyForUrl = function (u) {
+        var s = str(u).toLowerCase();
+        if (s.indexOf('pan.quark.cn') >= 0) return 'quark';
+        if (s.indexOf('pan.baidu.com') >= 0) return 'baidu';
+        if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'uc';
+        if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return 'aliyun';
+        return 'other';
+      };"""
+    szps_buckets_replacement = """      var bucketOrder = ['quark', 'baidu', 'uc', 'aliyun', '115', 'xunlei', 'guangya', 'tianyi', 'yidong', 'pan123', 'pikpak'];
+      var rawBuckets = { quark: [], baidu: [], uc: [], aliyun: [], '115': [], xunlei: [], guangya: [], tianyi: [], yidong: [], pan123: [], pikpak: [], other: [] };
+      var seenBase = Object.create(null);
+      var anyKwMatch = false;
+      var bucketKeyForUrl = function (u) {
+        var s = str(u).toLowerCase();
+        if (s.indexOf('pan.quark.cn') >= 0) return 'quark';
+        if (s.indexOf('pan.baidu.com') >= 0) return 'baidu';
+        if (s.indexOf('drive.uc.cn') >= 0 || s.indexOf('fast.uc.cn') >= 0) return 'uc';
+        if (s.indexOf('aliyundrive.com') >= 0 || s.indexOf('alipan.com') >= 0) return 'aliyun';
+        if (s.indexOf('115.com') >= 0 || s.indexOf('115cdn.com') >= 0 || s.indexOf('anxia.com') >= 0) return '115';
+        if (s.indexOf('pan.xunlei.com') >= 0) return 'xunlei';
+        if (s.indexOf('guangyapan.com') >= 0) return 'guangya';
+        if (s.indexOf('cloud.189.cn') >= 0) return 'tianyi';
+        if (s.indexOf('caiyun.139.com') >= 0 || s.indexOf('yun.139.com') >= 0) return 'yidong';
+        if (s.indexOf('123pan') >= 0 || s.indexOf('123684') >= 0 || s.indexOf('123865') >= 0 || s.indexOf('123912') >= 0 || s.indexOf('123592') >= 0) return 'pan123';
+        if (s.indexOf('mypikpak.com') >= 0 || s.indexOf('pikpak.me') >= 0) return 'pikpak';
+        return 'other';
+      };"""
+    text = _patch_replace_once(text, szps_buckets_anchor, szps_buckets_replacement, "drpy-fty-pan-adapter szps buckets")
+
+    # 5. Expand kkss/uuss panRe regex
+    pan_re_anchor = r"""      var panRe = /(https?:\/\/(?:pan\.quark\.cn|drive\.uc\.cn|fast\.uc\.cn|pan\.baidu\.com|(?:www\.)?(?:aliyundrive|alipan)\.com)\/[^\s"'<>\\]+)/ig;"""
+    pan_re_replacement = r"""      var panRe = new RegExp('(https?' + '://' + IOS_PAN_HOST_PAT + '\\/[^\\s"\'<>\\\\]+)', 'ig');"""
+    text = _patch_replace_once(text, pan_re_anchor, pan_re_replacement, "drpy-fty-pan-adapter kkss/uuss panRe")
+
+    fty_pan_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
+
+
+def apply_ios_catpaw_patches(dst_dir: Path) -> None:
+    """Apply iOS-scoped runtime patches to staged CatPaw assets without modifying shared/."""
+    _patch_ios_catpaw_host(dst_dir / "host.cjs")
+    _patch_ios_catpaw_drpy_http(dst_dir / "drpy-http.cjs")
+    _patch_ios_catpaw_fetch(dst_dir / "fetch.cjs")
+    _patch_ios_catpaw_wex_pan_adapter(dst_dir / "drpy-wex-pan-adapter.cjs")
+    _patch_ios_catpaw_fty_pan_adapter(dst_dir / "drpy-fty-pan-adapter.cjs")
+
+
 def sync_catpaw_assets(
     shared_catpaw_dir: Path = SHARED_CATPAW_DIR,
     dst_dir: Path = IOS_CATPAW_DST_DIR,
@@ -712,6 +1655,7 @@ def sync_catpaw_assets(
         shutil.copy2(src, dst)
         copied.append(dst)
 
+    apply_ios_catpaw_patches(dst_dir)
     return copied
 
 

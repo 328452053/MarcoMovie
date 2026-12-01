@@ -3,6 +3,9 @@
 import CoreFoundation
 import CQuickJS
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 public struct JsHttpResponse: Sendable {
     public var statusCode: Int
@@ -71,14 +74,202 @@ private final class QuickJsNoRedirectDelegate: NSObject, URLSessionTaskDelegate,
     }
 }
 
+private final class QuickJsInterruptState: @unchecked Sendable {
+    #if canImport(os)
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock>
+    #else
+    private let lock = NSLock()
+    #endif
+    private var deadlineNs: UInt64 = 0
+    private var aborted: Bool = false
+
+    init() {
+        #if canImport(os)
+        lockPtr = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        lockPtr.initialize(to: os_unfair_lock())
+        #endif
+    }
+
+    deinit {
+        #if canImport(os)
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
+        #endif
+    }
+
+    @inline(__always)
+    private func lockState() {
+        #if canImport(os)
+        os_unfair_lock_lock(lockPtr)
+        #else
+        lock.lock()
+        #endif
+    }
+
+    @inline(__always)
+    private func unlockState() {
+        #if canImport(os)
+        os_unfair_lock_unlock(lockPtr)
+        #else
+        lock.unlock()
+        #endif
+    }
+
+    func setDeadline(_ value: UInt64) {
+        lockState()
+        deadlineNs = aborted ? 1 : value
+        unlockState()
+    }
+
+    func clearDeadline() {
+        lockState()
+        if !aborted {
+            deadlineNs = 0
+        }
+        unlockState()
+    }
+
+    func currentDeadline() -> UInt64 {
+        lockState()
+        let val = deadlineNs
+        unlockState()
+        return val
+    }
+
+    func markAborted() {
+        lockState()
+        aborted = true
+        deadlineNs = 1
+        unlockState()
+    }
+
+    func isAborted() -> Bool {
+        lockState()
+        let flag = aborted
+        unlockState()
+        return flag
+    }
+
+    func shouldInterrupt() -> Bool {
+        lockState()
+        let flag = aborted
+        let d = deadlineNs
+        unlockState()
+        if flag { return true }
+        if d == 0 { return false }
+        return DispatchTime.now().uptimeNanoseconds > d
+    }
+}
+
+private final class AbortableWaiter: @unchecked Sendable {
+    private let sema = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var signaled = false
+
+    func signalOnce() {
+        lock.lock()
+        if signaled {
+            lock.unlock()
+            return
+        }
+        signaled = true
+        lock.unlock()
+        sema.signal()
+    }
+
+    func wait() {
+        sema.wait()
+    }
+
+    func wait(timeout: DispatchTime) -> DispatchTimeoutResult {
+        sema.wait(timeout: timeout)
+    }
+}
+
+private final class QuickJsAbortCoordinator: @unchecked Sendable {
+    private let lock = NSLock()
+    private var aborted = false
+    private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
+    private var activeWaiters: [ObjectIdentifier: AbortableWaiter] = [:]
+    private var ownedSessions: [URLSession] = []
+
+    func registerSession(_ session: URLSession) {
+        lock.lock()
+        let alreadyAborted = aborted
+        if !alreadyAborted {
+            ownedSessions.append(session)
+        }
+        lock.unlock()
+        if alreadyAborted {
+            session.invalidateAndCancel()
+        }
+    }
+
+    func registerTask(_ task: URLSessionDataTask) -> Bool {
+        lock.lock()
+        if aborted {
+            lock.unlock()
+            task.cancel()
+            return false
+        }
+        activeTasks[ObjectIdentifier(task)] = task
+        lock.unlock()
+        return true
+    }
+
+    func unregisterTask(_ task: URLSessionDataTask) {
+        lock.lock()
+        activeTasks.removeValue(forKey: ObjectIdentifier(task))
+        lock.unlock()
+    }
+
+    func registerWaiter(_ waiter: AbortableWaiter) -> Bool {
+        lock.lock()
+        if aborted {
+            lock.unlock()
+            return false
+        }
+        activeWaiters[ObjectIdentifier(waiter)] = waiter
+        lock.unlock()
+        return true
+    }
+
+    func unregisterWaiter(_ waiter: AbortableWaiter) {
+        lock.lock()
+        activeWaiters.removeValue(forKey: ObjectIdentifier(waiter))
+        lock.unlock()
+    }
+
+    func abortAll() {
+        lock.lock()
+        aborted = true
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        let waiters = Array(activeWaiters.values)
+        activeWaiters.removeAll()
+        let sessions = ownedSessions
+        ownedSessions.removeAll()
+        lock.unlock()
+
+        for task in tasks {
+            task.cancel()
+        }
+        for session in sessions {
+            session.invalidateAndCancel()
+        }
+        for waiter in waiters {
+            waiter.signalOnce()
+        }
+    }
+}
+
 private func quickJsInterruptCallback(
     _ rt: OpaquePointer?,
     _ opaque: UnsafeMutableRawPointer?
 ) -> Int32 {
     guard let opaque = opaque else { return 0 }
-    let deadlineNs = opaque.assumingMemoryBound(to: UInt64.self).pointee
-    if deadlineNs == 0 { return 0 }
-    return DispatchTime.now().uptimeNanoseconds > deadlineNs ? 1 : 0
+    let state = Unmanaged<QuickJsInterruptState>.fromOpaque(opaque).takeUnretainedValue()
+    return state.shouldInterrupt() ? 1 : 0
 }
 
 private func quickJsNativeClosureCallback(
@@ -128,11 +319,14 @@ public final class QuickJSBridge: @unchecked Sendable {
     public static let maxRequestsPerOperation = 32
     public static let maxActiveTimers = 128
 
+    public let isPrivate: Bool
+
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.quickjs")
     private let httpQueue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.quickjs.http", attributes: .concurrent)
     private var runtime: OpaquePointer?
     private var context: OpaquePointer?
-    private let deadlinePtr: UnsafeMutablePointer<UInt64>
+    private let interruptState = QuickJsInterruptState()
+    private let abortCoordinator = QuickJsAbortCoordinator()
     private var kvStorage: [String: Any] = [:]
     private let storageFileUrl: URL?
     private let internalHttpTransport: InternalJsHttpTransport
@@ -151,10 +345,10 @@ public final class QuickJSBridge: @unchecked Sendable {
         memoryLimitBytes: Int = 96 * 1024 * 1024,
         maxStackBytes: Int = 2 * 1024 * 1024,
         httpTransport: JsHttpTransport? = nil,
-        storageFileUrl: URL? = nil
+        storageFileUrl: URL? = nil,
+        isPrivate: Bool = false
     ) throws {
-        self.deadlinePtr = UnsafeMutablePointer<UInt64>.allocate(capacity: 1)
-        self.deadlinePtr.initialize(to: 0)
+        self.isPrivate = isPrivate
         self.storageFileUrl = storageFileUrl
 
         if let storageFileUrl = storageFileUrl,
@@ -182,9 +376,19 @@ public final class QuickJSBridge: @unchecked Sendable {
             )
             self.ownedDefaultSession = defaultSession
             self.ownedNoRedirectSession = noRedirectSession
+            self.abortCoordinator.registerSession(defaultSession)
+            self.abortCoordinator.registerSession(noRedirectSession)
 
+            let isPrivateSite = isPrivate
+            let interruptRef = self.interruptState
+            let coordinator = self.abortCoordinator
             self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects in
-                if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString) {
+                if interruptRef.isAborted() {
+                    throw MarcoError.cancelled
+                }
+                if !isPrivateSite,
+                   let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: urlString)
+                {
                     return JsHttpResponse(
                         statusCode: 200,
                         headers: ["content-type": virtual.contentType],
@@ -209,20 +413,34 @@ public final class QuickJSBridge: @unchecked Sendable {
                 req.httpBody = bodyData
 
                 let activeSession = followRedirects ? defaultSession : noRedirectSession
-                let sema = DispatchSemaphore(value: 0)
+                let waiter = AbortableWaiter()
                 let box = LockedResultBox<JsHttpResponse>()
                 let task = activeSession.dataTask(with: req) { data, resp, err in
-                    defer { sema.signal() }
+                    defer { waiter.signalOnce() }
                     if let err = err {
                         box.store(.failure(err))
                         return
                     }
-                    let payload = data ?? Data()
+                    var payload = data ?? Data()
                     if payload.count > QuickJSBridge.maxHttpResponseBytes {
                         box.store(.failure(MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")))
                         return
                     }
                     let http = resp as? HTTPURLResponse
+                    let statusCode = http?.statusCode ?? 200
+                    let finalUrl = http?.url?.absoluteString ?? urlString
+                    if !isPrivateSite && (200...299).contains(statusCode) {
+                        let overlayTarget = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(finalUrl)
+                            ? finalUrl
+                            : urlString
+                        if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayTarget) {
+                            payload = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                                payload,
+                                urlString: overlayTarget,
+                                isPrivate: false
+                            )
+                        }
+                    }
                     var respHeaders: [String: String] = [:]
                     if let all = http?.allHeaderFields {
                         for (rk, rv) in all {
@@ -232,16 +450,32 @@ public final class QuickJSBridge: @unchecked Sendable {
                     box.store(
                         .success(
                             JsHttpResponse(
-                                statusCode: http?.statusCode ?? 200,
+                                statusCode: statusCode,
                                 headers: respHeaders,
                                 body: payload,
-                                finalUrl: http?.url?.absoluteString ?? urlString
+                                finalUrl: finalUrl
                             )
                         )
                     )
                 }
+                guard coordinator.registerTask(task) else {
+                    throw MarcoError.cancelled
+                }
+                guard coordinator.registerWaiter(waiter) else {
+                    coordinator.unregisterTask(task)
+                    task.cancel()
+                    throw MarcoError.cancelled
+                }
+                defer {
+                    coordinator.unregisterWaiter(waiter)
+                    coordinator.unregisterTask(task)
+                }
                 task.resume()
-                let waitResult = sema.wait(timeout: .now() + timeoutSec + 0.5)
+                let waitResult = waiter.wait(timeout: .now() + timeoutSec + 0.5)
+                if interruptRef.isAborted() {
+                    task.cancel()
+                    throw MarcoError.cancelled
+                }
                 if waitResult == .timedOut {
                     task.cancel()
                     throw MarcoError.networkFailure("JS HTTP request timed out")
@@ -256,12 +490,14 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
             JS_SetMemoryLimit(rt, memoryLimitBytes)
             JS_SetMaxStackSize(rt, maxStackBytes)
-            JS_SetInterruptHandler(rt, quickJsInterruptCallback, deadlinePtr)
+            let interruptOpaque = Unmanaged.passUnretained(interruptState).toOpaque()
+            JS_SetInterruptHandler(rt, quickJsInterruptCallback, interruptOpaque)
 
             let opaqueSelf = Unmanaged.passUnretained(self).toOpaque()
             JS_SetModuleLoaderFunc(rt, quickjsModuleNormalize, quickjsModuleLoader, opaqueSelf)
 
             guard let ctx = JS_NewContext(rt) else {
+                JS_SetInterruptHandler(rt, nil, nil)
                 JS_SetModuleLoaderFunc(rt, nil, nil, nil)
                 JS_FreeRuntime(rt)
                 throw MarcoError.scriptExecutionFailed("Failed to allocate QuickJS context")
@@ -274,22 +510,29 @@ public final class QuickJSBridge: @unchecked Sendable {
 
     deinit {
         close()
-        deadlinePtr.deinitialize(count: 1)
-        deadlinePtr.deallocate()
+    }
+
+    /// Lock-free immediate abort signal: interrupts JS execution, cancels active URLSession tasks & sessions,
+    /// and wakes all waiting `.httpReq` semaphores without acquiring `queue`.
+    public func signalImmediateAbort() {
+        interruptState.markAborted()
+        abortCoordinator.abortAll()
     }
 
     public func close() {
+        signalImmediateAbort()
         queue.sync {
             guard !disposed else { return }
             disposed = true
             assetReader = nil
             artifactBytes = nil
             moduleRegistry.removeAll()
-            ownedDefaultSession?.finishTasksAndInvalidate()
+            ownedDefaultSession?.invalidateAndCancel()
             ownedDefaultSession = nil
-            ownedNoRedirectSession?.finishTasksAndInvalidate()
+            ownedNoRedirectSession?.invalidateAndCancel()
             ownedNoRedirectSession = nil
             if let rt = runtime {
+                JS_SetInterruptHandler(rt, nil, nil)
                 JS_SetModuleLoaderFunc(rt, nil, nil, nil)
             }
             if let ctx = context {
@@ -496,16 +739,16 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 8.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, let rt = runtime, let ctx = context else {
+            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
             JS_UpdateStackTop(rt)
             operationRequestCount = 0
             let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
             defer {
                 clearAllTimers(ctx: ctx)
-                deadlinePtr.pointee = 0
+                interruptState.clearDeadline()
             }
 
             let cleanScript = asModule ? Self.stripShebang(script) : script
@@ -532,16 +775,16 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 10.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, let rt = runtime, let ctx = context else {
+            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
             JS_UpdateStackTop(rt)
             operationRequestCount = 0
             let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
             defer {
                 clearAllTimers(ctx: ctx)
-                deadlinePtr.pointee = 0
+                interruptState.clearDeadline()
             }
 
             let cleanSource = Self.stripShebang(source)
@@ -590,16 +833,16 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 10.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, let rt = runtime, let ctx = context else {
+            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
                 throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
             }
             JS_UpdateStackTop(rt)
             operationRequestCount = 0
             let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            deadlinePtr.pointee = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
             defer {
                 clearAllTimers(ctx: ctx)
-                deadlinePtr.pointee = 0
+                interruptState.clearDeadline()
             }
 
             let global = JS_GetGlobalObject(ctx)
@@ -1339,7 +1582,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             let options = (try? JSONSerialization.jsonObject(with: Data(optionsRaw.utf8))) as? [String: Any] ?? [:]
 
             let resolvedUrlStr: String
-            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawUrlStr) {
+            if !isPrivate && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(rawUrlStr) {
                 resolvedUrlStr = rawUrlStr.trimmingCharacters(in: .whitespacesAndNewlines)
             } else if originUrlString.isEmpty {
                 resolvedUrlStr = rawUrlStr
@@ -1347,7 +1590,9 @@ public final class QuickJSBridge: @unchecked Sendable {
                 resolvedUrlStr = CmsParser.resolveUrl(base: originUrlString, relative: rawUrlStr)
             }
 
-            if let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: resolvedUrlStr) {
+            if !isPrivate,
+               let virtual = NetdiskCredentialSyncBridge.virtualLocalConfigResponse(for: resolvedUrlStr)
+            {
                 let bufferMode = (options["buffer"] as? NSNumber)?.intValue ?? 0
                 let explicitEncoding = (options["encoding"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let syntheticResp = JsHttpResponse(
@@ -1524,20 +1769,44 @@ public final class QuickJSBridge: @unchecked Sendable {
                 ?? (options["callTimeout"] as? NSNumber)?.doubleValue
                 ?? 10_000
             let remainingSec: TimeInterval = {
-                let d = deadlinePtr.pointee
+                let d = interruptState.currentDeadline()
                 guard d > 0 else { return min(max(timeoutMs / 1000.0, 0.5), 15.0) }
                 let now = DispatchTime.now().uptimeNanoseconds
                 if now >= d { return 0.05 }
                 return min(Double(d - now) / 1_000_000_000.0, timeoutMs / 1000.0)
             }()
 
+            if interruptState.isAborted() {
+                let errObj: [String: Any] = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Script execution aborted",
+                ]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
+
             let bufferMode = (options["buffer"] as? NSNumber)?.intValue ?? 0
             let explicitEncoding = (options["encoding"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let transport = self.internalHttpTransport
-            var responseDict: [String: Any] = ["code": 0, "headers": [:], "content": "", "url": resolvedUrlStr]
-            let sema = DispatchSemaphore(value: 0)
+            let isPrivateSite = self.isPrivate
+            let responseBox = LockedResultBox<[String: Any]>()
+            let waiter = AbortableWaiter()
+            guard abortCoordinator.registerWaiter(waiter) else {
+                let errObj: [String: Any] = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Script execution aborted",
+                ]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
             httpQueue.async {
-                defer { sema.signal() }
+                defer { waiter.signalOnce() }
                 do {
                     let resp = try transport(
                         resolvedUrlStr,
@@ -1549,6 +1818,24 @@ public final class QuickJSBridge: @unchecked Sendable {
                     )
                     if resp.body.count > Self.maxHttpResponseBytes {
                         throw MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")
+                    }
+                    let effectiveFinalUrl = resp.finalUrl.isEmpty ? resolvedUrlStr : resp.finalUrl
+                    let effectiveBody: Data
+                    if !isPrivateSite && (200...299).contains(resp.statusCode) {
+                        let overlayTarget = NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(effectiveFinalUrl)
+                            ? effectiveFinalUrl
+                            : resolvedUrlStr
+                        if NetdiskCredentialSyncBridge.isRemoteNetdiskConfigUrl(overlayTarget) {
+                            effectiveBody = NetdiskCredentialSyncBridge.overlayRemoteConfigData(
+                                resp.body,
+                                urlString: overlayTarget,
+                                isPrivate: false
+                            )
+                        } else {
+                            effectiveBody = resp.body
+                        }
+                    } else {
+                        effectiveBody = resp.body
                     }
                     var cleanHeaders: [String: String] = [:]
                     for (hk, hv) in resp.headers {
@@ -1562,11 +1849,11 @@ public final class QuickJSBridge: @unchecked Sendable {
                     }
                     let contentVal: Any
                     if bufferMode == 1 {
-                        contentVal = resp.body.map { Int($0) }
+                        contentVal = effectiveBody.map { Int($0) }
                     } else if bufferMode == 2 {
-                        contentVal = resp.body.base64EncodedString()
+                        contentVal = effectiveBody.base64EncodedString()
                     } else if bufferMode == 3 {
-                        let inflated = ConfigDecoder.gunzipIfNeeded(resp.body)
+                        let inflated = ConfigDecoder.gunzipIfNeeded(effectiveBody)
                         if inflated.count > Self.maxHttpResponseBytes {
                             throw MarcoError.networkFailure("JS HTTP decompressed response exceeds 6 MiB limit")
                         }
@@ -1577,28 +1864,51 @@ public final class QuickJSBridge: @unchecked Sendable {
                             ? explicitEncoding
                             : (!sourceEncoding.isEmpty ? sourceEncoding : nil)
                         contentVal = ConfigDecoder.decodeText(
-                            resp.body,
+                            effectiveBody,
                             preferredEncoding: preferred,
                             contentType: contentType
                         )
                     }
-                    responseDict = [
-                        "code": resp.statusCode,
-                        "headers": cleanHeaders,
-                        "content": contentVal,
-                        "url": resp.finalUrl.isEmpty ? resolvedUrlStr : resp.finalUrl,
-                    ]
+                    responseBox.store(
+                        .success([
+                            "code": resp.statusCode,
+                            "headers": cleanHeaders,
+                            "content": contentVal,
+                            "url": effectiveFinalUrl,
+                        ])
+                    )
                 } catch {
-                    responseDict = [
-                        "code": 0,
-                        "headers": [:],
-                        "content": "",
-                        "url": resolvedUrlStr,
-                        "error": error.localizedDescription,
-                    ]
+                    responseBox.store(
+                        .success([
+                            "code": 0,
+                            "headers": [:],
+                            "content": "",
+                            "url": resolvedUrlStr,
+                            "error": error.localizedDescription,
+                        ])
+                    )
                 }
             }
-            sema.wait()
+            waiter.wait()
+            abortCoordinator.unregisterWaiter(waiter)
+            let responseDict: [String: Any]
+            if interruptState.isAborted() {
+                responseDict = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Script execution aborted",
+                ]
+            } else {
+                responseDict = (try? responseBox.load()) ?? [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Empty HTTP transport result",
+                ]
+            }
             let jsonData = (try? JSONSerialization.data(withJSONObject: responseDict)) ?? Data("{}".utf8)
             return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
 
@@ -1647,7 +1957,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         case .joinUrl:
             let base = argString(0)
             let part = argString(1)
-            if NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(part) {
+            if !isPrivate && NetdiskCredentialSyncBridge.isVirtualLocalConfigUrl(part) {
                 return newJsString(ctx: ctx, part.trimmingCharacters(in: .whitespacesAndNewlines))
             }
             let effectiveBase = base.isEmpty ? originUrlString : base
@@ -1752,8 +2062,11 @@ public final class QuickJSBridge: @unchecked Sendable {
             if !ms.isFinite || ms < 0 || ms > 5000 {
                 return cquickjs_throw_plain_error(ctx, "sleep duration out of allowed range (0..5000ms)")
             }
+            if interruptState.isAborted() {
+                return cquickjs_throw_plain_error(ctx, "Script execution aborted")
+            }
             if ms > 0 {
-                let d = deadlinePtr.pointee
+                let d = interruptState.currentDeadline()
                 var sleepSec = ms / 1000.0
                 if d > 0 {
                     let now = DispatchTime.now().uptimeNanoseconds
@@ -1762,8 +2075,9 @@ public final class QuickJSBridge: @unchecked Sendable {
                     }
                     sleepSec = min(sleepSec, Double(d - now) / 1_000_000_000.0)
                 }
-                if sleepSec > 0 {
-                    Thread.sleep(forTimeInterval: sleepSec)
+                if sleepSec > 0 && !sleepInterruptibly(seconds: sleepSec) {
+                    let reason = interruptState.isAborted() ? "Script execution aborted" : "Script execution timeout"
+                    return cquickjs_throw_plain_error(ctx, reason)
                 }
             }
             return cquickjs_undefined()
@@ -1897,9 +2211,40 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
     }
 
+    private func sleepInterruptibly(seconds: TimeInterval) -> Bool {
+        guard seconds > 0 else { return !interruptState.isAborted() }
+        let targetNs = DispatchTime.now().uptimeNanoseconds &+ UInt64(seconds * 1_000_000_000)
+        while true {
+            if interruptState.isAborted() {
+                return false
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            let deadline = interruptState.currentDeadline()
+            if deadline > 0 && now >= deadline {
+                return false
+            }
+            if now >= targetNs {
+                return true
+            }
+            let remainingToTargetSec = Double(targetNs - now) / 1_000_000_000.0
+            var slice = min(0.02, remainingToTargetSec)
+            if deadline > 0 && deadline > now {
+                let remainingToDeadlineSec = Double(deadline - now) / 1_000_000_000.0
+                slice = min(slice, remainingToDeadlineSec)
+            }
+            if slice <= 0 {
+                return false
+            }
+            Thread.sleep(forTimeInterval: slice)
+        }
+    }
+
     private func drainJobs(rt: OpaquePointer) throws {
         var safety = 0
         while JS_IsJobPending(rt) {
+            if interruptState.isAborted() {
+                throw MarcoError.cancelled
+            }
             var jobCtx: OpaquePointer?
             let rc = JS_ExecutePendingJob(rt, &jobCtx)
             if rc < 0 {
@@ -1933,6 +2278,9 @@ public final class QuickJSBridge: @unchecked Sendable {
 
         var rounds = 0
         while rounds < 512 {
+            if interruptState.isAborted() {
+                throw MarcoError.cancelled
+            }
             let delayVal = JS_Call(ctx, nextFn, global, 0, nil)
             if JS_IsException(delayVal) {
                 throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
@@ -1946,20 +2294,28 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
 
             if delayMs > 0 {
-                let d = deadlinePtr.pointee
+                let d = interruptState.currentDeadline()
+                let sleepSec: TimeInterval
                 if d > 0 {
                     let now = DispatchTime.now().uptimeNanoseconds
                     if now >= d {
                         throw MarcoError.scriptExecutionFailed("Script execution timed out waiting for timer")
                     }
-                    let remainingMs = Double(d - now) / 1_000_000.0
-                    let sleepMs = min(Double(delayMs), remainingMs)
-                    if sleepMs > 0 {
-                        Thread.sleep(forTimeInterval: sleepMs / 1000.0)
-                    }
+                    let remainingSec = Double(d - now) / 1_000_000_000.0
+                    sleepSec = min(Double(delayMs) / 1000.0, remainingSec)
                 } else {
-                    Thread.sleep(forTimeInterval: min(Double(delayMs), 5000.0) / 1000.0)
+                    sleepSec = min(Double(delayMs), 5000.0) / 1000.0
                 }
+                if sleepSec > 0 && !sleepInterruptibly(seconds: sleepSec) {
+                    if interruptState.isAborted() {
+                        throw MarcoError.cancelled
+                    }
+                    throw MarcoError.scriptExecutionFailed("Script execution timed out waiting for timer")
+                }
+            }
+
+            if interruptState.isAborted() {
+                throw MarcoError.cancelled
             }
 
             let fireVal = JS_Call(ctx, fireFn, global, 0, nil)

@@ -1070,6 +1070,127 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "FavoritePostcardFlightOverlay must anchor expanded toast via DynamicIslandDockingMath.favoriteExpandedCapsuleRect",
         )
 
+        # V7 guardrails: singleton storage unification, bounded TMDB coordinator, zero-CTA Home Hero + radial glow,
+        # prewarmer liveness handoff, MPV/AVPlayer diagnostics, QuickJS immediate abort & 11-drive CatPaw iOS patches
+        v7_required_sources = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift",
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V7PerfPlaybackAndCookieSyncTests.swift",
+        )
+        for v7_src in v7_required_sources:
+            self.assertTrue(v7_src.is_file(), f"Missing required V7 source file: {v7_src.relative_to(IOS_DIR)}")
+
+        app_state_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "AppStateStore.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "IOSStorageManager.shared",
+            app_state_src,
+            "AppStateStore must unify on IOSStorageManager.shared singleton",
+        )
+        self.assertNotIn(
+            "let storage = IOSStorageManager()",
+            app_state_src,
+            "AppStateStore must NOT instantiate a second IOSStorageManager()",
+        )
+
+        self.assertIn(
+            "editorialBackdropGlowLayer",
+            home_src,
+            "HomeViewController hero must retain editorialBackdropGlowLayer optical cushion",
+        )
+        self.assertNotIn(
+            "marco.home.hero.play_button",
+            home_src,
+            "V7 HomeViewController hero must NOT mount removed marco.home.hero.play_button CTA",
+        )
+
+        prewarmer_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlaybackStreamPrewarmer.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "hasActiveSession",
+            prewarmer_src,
+            "PlaybackStreamPrewarmer must validate headerProxy.hasActiveSession liveness",
+        )
+        self.assertIn(
+            "hasActiveResource",
+            prewarmer_src,
+            "PlaybackStreamPrewarmer must validate rangeProxy.hasActiveResource liveness",
+        )
+
+        mpv_metal_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "demuxer-lavf-o",
+            mpv_metal_src,
+            "MarcoMpvMetalView must configure demuxer-lavf-o network reconnect options",
+        )
+        self.assertIn(
+            "cache-pause-initial",
+            mpv_metal_src,
+            "MarcoMpvMetalView must configure cache-pause-initial for steady initial buffering",
+        )
+
+        self.assertIn(
+            "AVPlayerItemNewErrorLogEntry",
+            av_engine_src,
+            "MarcoAvPlayerEngine must observe AVPlayerItemNewErrorLogEntry for stream failure diagnostics",
+        )
+
+        qjs_bridge_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "JavaScript" / "QuickJSBridge.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "signalImmediateAbort",
+            qjs_bridge_src,
+            "QuickJSBridge must expose signalImmediateAbort for instant JS cancellation/teardown",
+        )
+
+        catpaw_synced_dir = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw"
+        catpaw_host_src = (catpaw_synced_dir / "host.cjs").read_text(encoding="utf-8")
+        self.assertIn(
+            "'pikpak'",
+            catpaw_host_src,
+            "Synced catpaw/host.cjs must include 'pikpak' in 11-drive credential sync",
+        )
+        self.assertIn(
+            "initedSpiders.clear()",
+            catpaw_host_src,
+            "Synced catpaw/host.cjs must clear initedSpiders when pan credentials reload",
+        )
+
+        for local_intercept_name in ("drpy-http.cjs", "fetch.cjs"):
+            local_intercept_src = (catpaw_synced_dir / local_intercept_name).read_text(encoding="utf-8")
+            self.assertIn(
+                "9978",
+                local_intercept_src,
+                f"Synced catpaw/{local_intercept_name} must intercept loopback :9978 /file/ virtual config URLs",
+            )
+            self.assertIn(
+                "/file/",
+                local_intercept_src,
+                f"Synced catpaw/{local_intercept_name} must intercept /file/ virtual config path",
+            )
+            self.assertIn(
+                "clan://",
+                local_intercept_src,
+                f"Synced catpaw/{local_intercept_name} must intercept clan:// virtual config URLs",
+            )
+
+        for pan_adapter_name in ("drpy-wex-pan-adapter.cjs", "drpy-fty-pan-adapter.cjs"):
+            pan_adapter_src = (catpaw_synced_dir / pan_adapter_name).read_text(encoding="utf-8")
+            self.assertIn(
+                "guangyapan",
+                pan_adapter_src,
+                f"Synced catpaw/{pan_adapter_name} must recognize guangyapan cloud share URLs",
+            )
+            self.assertIn(
+                "mypikpak",
+                pan_adapter_src,
+                f"Synced catpaw/{pan_adapter_name} must recognize mypikpak cloud share URLs",
+            )
+
         # Verify Info.plist generator keeps 120Hz ProMotion, photo library description & all native netdisk URL schemes
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
         self.assertIn("CADisableMinimumFrameDurationOnPhone", prep_src)

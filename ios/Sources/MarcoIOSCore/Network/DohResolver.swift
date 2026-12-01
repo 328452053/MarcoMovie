@@ -15,20 +15,68 @@ public final class DohResolver: @unchecked Sendable {
     public struct DohProvider: Hashable, Sendable {
         public let endpoint: String
         public let bootstrapIp: String
+        public let isDomestic: Bool
 
-        public init(endpoint: String, bootstrapIp: String) {
+        public init(endpoint: String, bootstrapIp: String, isDomestic: Bool = false) {
             self.endpoint = endpoint
             self.bootstrapIp = bootstrapIp
+            self.isDomestic = isDomestic
         }
     }
 
     public static let shared = DohResolver()
 
-    public static let defaultProviders: [DohProvider] = [
-        DohProvider(endpoint: "https://dns.alidns.com/resolve", bootstrapIp: "223.5.5.5"),
-        DohProvider(endpoint: "https://cloudflare-dns.com/dns-query", bootstrapIp: "1.1.1.1"),
-        DohProvider(endpoint: "https://dns.google/resolve", bootstrapIp: "8.8.8.8"),
+    /// Fast timeout applied when racing domestic DoH resolvers in parallel.
+    public static let domesticRaceTimeoutSeconds: TimeInterval = 1.5
+
+    /// Constructs an HTTPS IP-literal DoH endpoint URL cleanly via `URLComponents`.
+    public static func makeIpDohEndpointUrl(bootstrapIp: String, path: String) -> String {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = bootstrapIp
+        components.path = path.hasPrefix("/") ? path : "/\(path)"
+        return components.url?.absoluteString ?? ""
+    }
+
+    /// Domestic fast DoH tier (Alibaba Public DNS IP/domain + Tencent DNSPod Public DNS IP).
+    public static let domesticProviders: [DohProvider] = [
+        DohProvider(
+            endpoint: makeIpDohEndpointUrl(bootstrapIp: "223.5.5.5", path: "/resolve"),
+            bootstrapIp: "223.5.5.5",
+            isDomestic: true
+        ),
+        DohProvider(
+            endpoint: "https://dns.alidns.com/resolve",
+            bootstrapIp: "223.5.5.5",
+            isDomestic: true
+        ),
+        DohProvider(
+            endpoint: makeIpDohEndpointUrl(bootstrapIp: "1.12.12.12", path: "/resolve"),
+            bootstrapIp: "1.12.12.12",
+            isDomestic: true
+        ),
+        DohProvider(
+            endpoint: makeIpDohEndpointUrl(bootstrapIp: "1.12.12.12", path: "/dns-query"),
+            bootstrapIp: "1.12.12.12",
+            isDomestic: true
+        ),
     ]
+
+    /// Secondary international DoH fallback tier.
+    public static let secondaryProviders: [DohProvider] = [
+        DohProvider(
+            endpoint: "https://cloudflare-dns.com/dns-query",
+            bootstrapIp: "1.1.1.1",
+            isDomestic: false
+        ),
+        DohProvider(
+            endpoint: "https://dns.google/resolve",
+            bootstrapIp: "8.8.8.8",
+            isDomestic: false
+        ),
+    ]
+
+    public static let defaultProviders: [DohProvider] = domesticProviders + secondaryProviders
 
     private static let maxCacheEntries = 128
     private static let maxDohResponseBytes = 65_536
@@ -38,6 +86,12 @@ public final class DohResolver: @unchecked Sendable {
     private struct CacheEntry {
         let ips: [String]
         let expiresAt: Date
+    }
+
+    private struct DohQueryOutcome: Sendable {
+        let ips: [String]
+        let minTtl: TimeInterval
+        let sawRecord: Bool
     }
 
     private let systemLookup: SystemLookupHandler
@@ -50,6 +104,8 @@ public final class DohResolver: @unchecked Sendable {
     private let cacheLock = NSLock()
     private var cache: [String: CacheEntry] = [:]
     private var cacheOrder: [String] = []
+    private let inFlightLock = NSLock()
+    private var inFlightLookups: [String: (token: UUID, task: Task<[String], Never>)] = [:]
     private let networkQueue = DispatchQueue(label: "com.pilipala.marcomovie.doh", qos: .utility, attributes: .concurrent)
 
     public init(
@@ -83,8 +139,8 @@ public final class DohResolver: @unchecked Sendable {
     /// 1. IP literal fast-path.
     /// 2. System DNS via `getaddrinfo` (2s timeout), rejecting bogon/poisoned IPs for public hosts.
     /// 3. Private/LAN leak guard (skips public DoH for single-label / `.local` / `.localhost` / `.lan` / `.invalid` / `.test` / `.example`).
-    /// 4. FIFO cache (128 entries, TTL clamped 0...300s).
-    /// 5. Sequential DoH providers over TLS+SNI to bootstrap IP with parallel A + AAAA queries and 8-hop CNAME chaining.
+    /// 4. FIFO cache (128 entries, TTL clamped 0...300s) + in-flight coalescing.
+    /// 5. Parallel domestic DoH race (1.5s fast timeout) before falling back to secondary international DoH providers.
     public func resolve(host: String) async -> [String] {
         let cleanHost = Self.stripHostBrackets(host.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !cleanHost.isEmpty else { return [] }
@@ -96,32 +152,34 @@ public final class DohResolver: @unchecked Sendable {
         let normalized = Self.normalizeDnsName(cleanHost)
         let isPrivate = Self.isPrivateOrLocalHost(normalized)
 
-        // 1. System DNS first (bounded timeout)
-        if let systemIps = try? await runWithTimeout(seconds: lookupTimeoutSeconds, operation: { [systemLookup] in
-            try await systemLookup(cleanHost)
-        }) {
-            if isPrivate {
-                let valid = Self.dedupePreservingOrder(systemIps.filter { Self.isIpLiteral($0) })
-                if !valid.isEmpty { return valid }
-            } else {
-                let valid = Self.dedupePreservingOrder(systemIps.filter {
-                    Self.isIpLiteral($0) && !Self.isBogonOrPoisonedIp($0)
-                })
-                if !valid.isEmpty { return valid }
+        return await coalesceInFlight(key: "sys|\(normalized)") { [self] in
+            // 1. System DNS first (bounded timeout)
+            if let systemIps = try? await self.runWithTimeout(seconds: self.lookupTimeoutSeconds, operation: { [systemLookup = self.systemLookup] in
+                try await systemLookup(cleanHost)
+            }) {
+                if isPrivate {
+                    let valid = Self.dedupePreservingOrder(systemIps.filter { Self.isIpLiteral($0) })
+                    if !valid.isEmpty { return valid }
+                } else {
+                    let valid = Self.dedupePreservingOrder(systemIps.filter {
+                        Self.isIpLiteral($0) && !Self.isPoisonedIp($0, forHost: normalized)
+                    })
+                    if !valid.isEmpty { return valid }
+                }
             }
-        }
 
-        // 2. Private/LAN names must never leak to public DoH resolvers.
-        if isPrivate {
-            return []
-        }
+            // 2. Private/LAN names must never leak to public DoH resolvers.
+            if isPrivate {
+                return []
+            }
 
-        // 3. Public DoH resolution (with FIFO cache)
-        return await resolveViaDohOnly(host: normalized)
+            // 3. Public DoH resolution (with FIFO cache & in-flight coalescing)
+            return await self.resolveViaDohOnly(host: normalized)
+        }
     }
 
     /// Queries public DoH providers directly (bypassing system DNS), respecting the
-    /// private/LAN leak guard and FIFO cache.
+    /// private/LAN leak guard, FIFO cache, in-flight coalescing, and domestic-first parallel racing.
     public func resolveViaDohOnly(host: String) async -> [String] {
         let cleanHost = Self.stripHostBrackets(host.trimmingCharacters(in: .whitespacesAndNewlines))
         guard !cleanHost.isEmpty else { return [] }
@@ -137,53 +195,160 @@ public final class DohResolver: @unchecked Sendable {
             return cached
         }
 
-        for provider in providers {
-            if Task.isCancelled { return [] }
-            guard let baseEndpoint = URL(string: provider.endpoint) else { continue }
+        return await coalesceInFlight(key: "doh|\(normalized)") { [self] in
+            await self.performResolveViaDohOnly(normalized: normalized)
+        }
+    }
 
-            let queryA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "A")
-            let queryAAAA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "AAAA")
+    private func performResolveViaDohOnly(normalized: String) async -> [String] {
+        if let cached = readCache(for: normalized) {
+            return cached
+        }
 
-            async let rawA: Data? = {
-                guard let url = queryA else { return nil }
-                return try? await self.executeDohQuery(url: url, bootstrapIp: provider.bootstrapIp)
-            }()
-            async let rawAAAA: Data? = {
-                guard let url = queryAAAA else { return nil }
-                return try? await self.executeDohQuery(url: url, bootstrapIp: provider.bootstrapIp)
-            }()
+        let domesticTier = providers.filter { $0.isDomestic }
+        let secondaryTier = providers.filter { !$0.isDomestic }
 
-            let payloads = [await rawA, await rawAAAA].compactMap { $0 }
-            if Task.isCancelled { return [] }
-
-            var resolvedIps: [String] = []
-            var seen = Set<String>()
-            var minTtl = Self.maxTtlSeconds
-            var sawRecord = false
-
-            for payload in payloads {
-                let parsed = Self.parseDohJsonResponse(payload, queriedName: normalized)
-                for item in parsed {
-                    sawRecord = true
-                    if seen.insert(item.ip).inserted {
-                        resolvedIps.append(item.ip)
-                    }
-                    let clamped = min(max(0, item.ttl), Self.maxTtlSeconds)
-                    if clamped < minTtl {
-                        minTtl = clamped
-                    }
+        // Tier 1: Race domestic DoH providers concurrently with fast 1.5s cap.
+        if !domesticTier.isEmpty {
+            let domesticTimeout = min(queryTimeoutSeconds, Self.domesticRaceTimeoutSeconds)
+            if let outcome = await raceProviders(domesticTier, normalized: normalized, timeoutSeconds: domesticTimeout),
+               !outcome.ips.isEmpty
+            {
+                if outcome.sawRecord && outcome.minTtl > 0 {
+                    writeCache(for: normalized, ips: outcome.ips, ttlSeconds: outcome.minTtl)
                 }
+                return outcome.ips
             }
+        }
 
-            if !resolvedIps.isEmpty {
-                if sawRecord && minTtl > 0 {
-                    writeCache(for: normalized, ips: resolvedIps, ttlSeconds: minTtl)
+        if Task.isCancelled { return [] }
+
+        // Tier 2: Secondary fallback providers (international or custom non-domestic providers).
+        if !secondaryTier.isEmpty {
+            if let outcome = await raceProviders(secondaryTier, normalized: normalized, timeoutSeconds: queryTimeoutSeconds),
+               !outcome.ips.isEmpty
+            {
+                if outcome.sawRecord && outcome.minTtl > 0 {
+                    writeCache(for: normalized, ips: outcome.ips, ttlSeconds: outcome.minTtl)
                 }
-                return resolvedIps
+                return outcome.ips
             }
         }
 
         return []
+    }
+
+    private func raceProviders(
+        _ tierProviders: [DohProvider],
+        normalized: String,
+        timeoutSeconds: TimeInterval
+    ) async -> DohQueryOutcome? {
+        guard !tierProviders.isEmpty else { return nil }
+        if tierProviders.count == 1 {
+            return await querySingleProvider(tierProviders[0], normalized: normalized, timeoutSeconds: timeoutSeconds)
+        }
+
+        return await withTaskGroup(of: DohQueryOutcome?.self) { group in
+            for provider in tierProviders {
+                group.addTask { [self] in
+                    await self.querySingleProvider(provider, normalized: normalized, timeoutSeconds: timeoutSeconds)
+                }
+            }
+            for await candidate in group {
+                if let valid = candidate, !valid.ips.isEmpty {
+                    group.cancelAll()
+                    return valid
+                }
+            }
+            return nil
+        }
+    }
+
+    private func querySingleProvider(
+        _ provider: DohProvider,
+        normalized: String,
+        timeoutSeconds: TimeInterval
+    ) async -> DohQueryOutcome? {
+        if Task.isCancelled { return nil }
+        guard let baseEndpoint = URL(string: provider.endpoint) else { return nil }
+
+        let queryA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "A")
+        let queryAAAA = Self.buildDohQueryUrl(base: baseEndpoint, name: normalized, recordType: "AAAA")
+
+        async let rawA: Data? = {
+            guard let url = queryA else { return nil }
+            return try? await self.executeDohQuery(
+                url: url,
+                bootstrapIp: provider.bootstrapIp,
+                timeoutSeconds: timeoutSeconds
+            )
+        }()
+        async let rawAAAA: Data? = {
+            guard let url = queryAAAA else { return nil }
+            return try? await self.executeDohQuery(
+                url: url,
+                bootstrapIp: provider.bootstrapIp,
+                timeoutSeconds: timeoutSeconds
+            )
+        }()
+
+        let payloads = [await rawA, await rawAAAA].compactMap { $0 }
+        if Task.isCancelled || payloads.isEmpty { return nil }
+
+        var resolvedIps: [String] = []
+        var seen = Set<String>()
+        var minTtl = Self.maxTtlSeconds
+        var sawRecord = false
+
+        for payload in payloads {
+            let parsed = Self.parseDohJsonResponse(payload, queriedName: normalized)
+            for item in parsed {
+                sawRecord = true
+                if seen.insert(item.ip).inserted {
+                    resolvedIps.append(item.ip)
+                }
+                let clamped = min(max(0, item.ttl), Self.maxTtlSeconds)
+                if clamped < minTtl {
+                    minTtl = clamped
+                }
+            }
+        }
+
+        guard !resolvedIps.isEmpty else { return nil }
+        return DohQueryOutcome(ips: resolvedIps, minTtl: minTtl, sawRecord: sawRecord)
+    }
+
+    private func coalesceInFlight(
+        key: String,
+        operation: @escaping @Sendable () async -> [String]
+    ) async -> [String] {
+        let task: Task<[String], Never>
+        inFlightLock.lock()
+        if let existing = inFlightLookups[key] {
+            task = existing.task
+            inFlightLock.unlock()
+        } else {
+            let token = UUID()
+            let newTask = Task<[String], Never> { [weak self] in
+                let result = await operation()
+                self?.removeInFlight(key: key, token: token)
+                return result
+            }
+            inFlightLookups[key] = (token: token, task: newTask)
+            task = newTask
+            inFlightLock.unlock()
+        }
+
+        let resolved = await task.value
+        return Task.isCancelled ? [] : resolved
+    }
+
+    private func removeInFlight(key: String, token: UUID) {
+        inFlightLock.lock()
+        if let existing = inFlightLookups[key], existing.token == token {
+            inFlightLookups.removeValue(forKey: key)
+        }
+        inFlightLock.unlock()
     }
 
     // MARK: - Direct IP HTTP/1.1 Fetch Over NWConnection (TLS SNI + Host Header)
@@ -220,7 +385,7 @@ public final class DohResolver: @unchecked Sendable {
 
         let wireRequest = Self.buildHttp11RequestData(request: request, url: url, host: host, isHttps: isHttps, port: Int(portNumber))
         let isHead = (request.httpMethod ?? "GET").uppercased() == "HEAD"
-        let perAttemptTimeout = max(2.0, timeoutSeconds)
+        let perAttemptTimeout = max(0.5, timeoutSeconds)
 
         var lastError: Error = MarcoError.networkFailure("DoH 直连目标服务器失败")
         for ip in candidates {
@@ -229,6 +394,7 @@ public final class DohResolver: @unchecked Sendable {
                 let rawResponse = try await sendOverSingleIp(
                     ip: ip,
                     port: nwPort,
+                    useTls: isHttps,
                     sniHost: isHttps ? host : nil,
                     wireRequest: wireRequest,
                     maxBytes: Self.maxHttpResponseBytes,
@@ -285,16 +451,26 @@ public final class DohResolver: @unchecked Sendable {
         return stripped.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
     }
 
-    /// Rejects bogon/poisoned DNS answers: `0.0.0.0/8`, `127.0.0.0/8`, `198.18.0.0/15`,
-    /// `240.0.0.0/4`, `::`, `::1`, and IPv4-mapped IPv6 equivalents.
+    /// Rejects bogon, private/RFC1918, link-local, CGNAT, multicast, reserved, and known GFW
+    /// DNS-poisoning blackhole IP answers (plus IPv4-mapped IPv6 equivalents).
     public static func isBogonOrPoisonedIp(_ ip: String) -> Bool {
+        isPoisonedIp(ip, forHost: "")
+    }
+
+    /// Evaluates whether `ip` is bogon, non-globally-routable, a known DNS-poisoning blackhole,
+    /// or a Meta/Twitter/Dropbox sinkhole IP returned for an unrelated `host`.
+    public static func isPoisonedIp(_ ip: String, forHost host: String = "") -> Bool {
         let clean = stripHostBrackets(ip.trimmingCharacters(in: .whitespacesAndNewlines))
+        let normalizedHost = normalizeDnsName(host)
+
         var v4 = in_addr()
         if clean.withCString({ inet_pton(AF_INET, $0, &v4) == 1 }) {
             let hostOrder = UInt32(bigEndian: v4.s_addr)
             let b0 = UInt8((hostOrder >> 24) & 0xFF)
             let b1 = UInt8((hostOrder >> 16) & 0xFF)
-            return isBogonIPv4(b0: b0, b1: b1)
+            let b2 = UInt8((hostOrder >> 8) & 0xFF)
+            let b3 = UInt8(hostOrder & 0xFF)
+            return isPoisonedIPv4(b0: b0, b1: b1, b2: b2, b3: b3, normalizedHost: normalizedHost)
         }
 
         var v6 = in6_addr()
@@ -305,21 +481,107 @@ public final class DohResolver: @unchecked Sendable {
             if allZero { return true } // ::
             let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
             if isLoopback { return true } // ::1
+            if (bytes[0] & 0xFE) == 0xFC { return true } // fc00::/7 (ULA)
+            if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true } // fe80::/10 (link-local)
+            if bytes[0] == 0xFF { return true } // ff00::/8 (multicast)
             // IPv4-mapped IPv6 (::ffff:a.b.c.d)
             let isV4Mapped = bytes[0..<10].allSatisfy { $0 == 0 } && bytes[10] == 0xFF && bytes[11] == 0xFF
             if isV4Mapped {
-                return isBogonIPv4(b0: bytes[12], b1: bytes[13])
+                return isPoisonedIPv4(
+                    b0: bytes[12],
+                    b1: bytes[13],
+                    b2: bytes[14],
+                    b3: bytes[15],
+                    normalizedHost: normalizedHost
+                )
             }
             return false
         }
         return true
     }
 
-    private static func isBogonIPv4(b0: UInt8, b1: UInt8) -> Bool {
+    private static let knownGfwSinkholeIPv4s: Set<UInt32> = [
+        packIPv4(159, 106, 121, 75),
+        packIPv4(203, 98, 7, 65),
+        packIPv4(8, 7, 198, 45),
+        packIPv4(37, 61, 54, 158),
+        packIPv4(46, 82, 174, 68),
+        packIPv4(59, 24, 3, 173),
+        packIPv4(93, 46, 8, 89),
+        packIPv4(243, 185, 187, 39),
+    ]
+
+    private static let metaTrustedSuffixes: [String] = [
+        "facebook.com", "fbcdn.net", "instagram.com", "cdninstagram.com",
+        "whatsapp.com", "whatsapp.net", "meta.com", "threads.net",
+    ]
+    private static let twitterTrustedSuffixes: [String] = [
+        "twitter.com", "twimg.com", "t.co", "x.com",
+    ]
+    private static let dropboxTrustedSuffixes: [String] = [
+        "dropbox.com", "dropboxapi.com", "dropboxusercontent.com",
+    ]
+
+    private static func packIPv4(_ a: UInt8, _ b: UInt8, _ c: UInt8, _ d: UInt8) -> UInt32 {
+        (UInt32(a) << 24) | (UInt32(b) << 16) | (UInt32(c) << 8) | UInt32(d)
+    }
+
+    private static func hostMatchesAnySuffix(_ normalizedHost: String, suffixes: [String]) -> Bool {
+        guard !normalizedHost.isEmpty else { return false }
+        for suffix in suffixes {
+            if normalizedHost == suffix || normalizedHost.hasSuffix(".\(suffix)") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isPoisonedIPv4(
+        b0: UInt8,
+        b1: UInt8,
+        b2: UInt8,
+        b3: UInt8,
+        normalizedHost: String
+    ) -> Bool {
+        // Non-globally-routable / bogon / private / link-local / CGNAT / multicast / reserved
         if b0 == 0 { return true } // 0.0.0.0/8
-        if b0 == 127 { return true } // 127.0.0.0/8
-        if b0 == 198 && (b1 == 18 || b1 == 19) { return true } // 198.18.0.0/15
-        if b0 >= 240 { return true } // 240.0.0.0/4
+        if b0 == 10 { return true } // 10.0.0.0/8 (RFC1918 class A)
+        if b0 == 100 && (b1 & 0xC0) == 64 { return true } // 100.64.0.0/10 (CGNAT)
+        if b0 == 127 { return true } // 127.0.0.0/8 (loopback)
+        if b0 == 169 && b1 == 254 { return true } // 169.254.0.0/16 (link-local)
+        if b0 == 172 && (b1 & 0xF0) == 16 { return true } // 172.16.0.0/12 (RFC1918 class B)
+        if b0 == 192 && b1 == 168 { return true } // RFC1918 class C /16 private block
+        if b0 == 198 && (b1 == 18 || b1 == 19) { return true } // 198.18.0.0/15 (benchmarking)
+        if b0 >= 224 { return true } // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved)
+
+        // Known GFW DNS poisoning single blackhole IPv4 addresses
+        let packed = packIPv4(b0, b1, b2, b3)
+        if knownGfwSinkholeIPv4s.contains(packed) {
+            return true
+        }
+
+        // Meta sinkhole subnets (31.13.64.0/18, 69.171.224.0/19, 157.240.0.0/16)
+        let isMetaRange = (b0 == 31 && b1 == 13 && (b2 & 0xC0) == 64)
+            || (b0 == 69 && b1 == 171 && (b2 & 0xE0) == 224)
+            || (b0 == 157 && b1 == 240)
+        if isMetaRange && !hostMatchesAnySuffix(normalizedHost, suffixes: metaTrustedSuffixes) {
+            return true
+        }
+
+        // Twitter/X sinkhole subnet (199.59.148.0/22)
+        if b0 == 199 && b1 == 59 && (b2 & 0xFC) == 148
+            && !hostMatchesAnySuffix(normalizedHost, suffixes: twitterTrustedSuffixes)
+        {
+            return true
+        }
+
+        // Dropbox / common sinkhole subnet (108.160.160.0/20)
+        if b0 == 108 && b1 == 160 && (b2 & 0xF0) == 160
+            && !hostMatchesAnySuffix(normalizedHost, suffixes: dropboxTrustedSuffixes)
+        {
+            return true
+        }
+
         return false
     }
 
@@ -335,7 +597,8 @@ public final class DohResolver: @unchecked Sendable {
             return []
         }
 
-        var owners: Set<String> = [normalizeDnsName(queriedName)]
+        let normalizedQuery = normalizeDnsName(queriedName)
+        var owners: Set<String> = [normalizedQuery]
         // Follow CNAME chains up to 8 hops
         for _ in 0..<8 {
             var addedAny = false
@@ -364,7 +627,7 @@ public final class DohResolver: @unchecked Sendable {
             guard !rawIp.isEmpty else { continue }
             if recordType == 1 && !isIPv4Literal(rawIp) { continue }
             if recordType == 28 && !isIPv6Literal(rawIp) { continue }
-            if isBogonOrPoisonedIp(rawIp) { continue }
+            if isPoisonedIp(rawIp, forHost: normalizedQuery) { continue }
 
             let ttlValue: TimeInterval
             if let num = record["TTL"] as? NSNumber {
@@ -383,9 +646,9 @@ public final class DohResolver: @unchecked Sendable {
 
     // MARK: - Internal Transport & Cache Helpers
 
-    private func executeDohQuery(url: URL, bootstrapIp: String) async throws -> Data {
+    private func executeDohQuery(url: URL, bootstrapIp: String, timeoutSeconds: TimeInterval) async throws -> Data {
         if let dohQuery = dohQuery {
-            return try await runWithTimeout(seconds: queryTimeoutSeconds) {
+            return try await runWithTimeout(seconds: timeoutSeconds) {
                 try await dohQuery(url, bootstrapIp)
             }
         }
@@ -399,7 +662,7 @@ public final class DohResolver: @unchecked Sendable {
             throw MarcoError.invalidFormat("DoH 端口无效")
         }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: queryTimeoutSeconds)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds)
         req.httpMethod = "GET"
         req.setValue("application/dns-json", forHTTPHeaderField: "Accept")
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -408,10 +671,11 @@ public final class DohResolver: @unchecked Sendable {
         let raw = try await sendOverSingleIp(
             ip: bootstrapIp,
             port: nwPort,
+            useTls: isHttps,
             sniHost: isHttps ? host : nil,
             wireRequest: wire,
             maxBytes: Self.maxDohResponseBytes + 8192,
-            timeoutSeconds: queryTimeoutSeconds
+            timeoutSeconds: timeoutSeconds
         )
         let (body, http) = try Self.parseHttp11Response(raw, requestUrl: url, isHead: false)
         guard http.statusCode == 200, body.count <= Self.maxDohResponseBytes else {
@@ -516,6 +780,7 @@ public final class DohResolver: @unchecked Sendable {
     private func sendOverSingleIp(
         ip: String,
         port: NWEndpoint.Port,
+        useTls: Bool,
         sniHost: String?,
         wireRequest: Data,
         maxBytes: Int,
@@ -526,10 +791,12 @@ public final class DohResolver: @unchecked Sendable {
         tcpOptions.connectionTimeout = max(1, Int(ceil(timeoutSeconds)))
 
         let parameters: NWParameters
-        if let sniHost = sniHost, !sniHost.isEmpty {
+        if useTls {
             let tlsOptions = NWProtocolTLS.Options()
-            sniHost.withCString { cHost in
-                sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, cHost)
+            if let sniHost = sniHost, !sniHost.isEmpty, !Self.isIpLiteral(sniHost) {
+                sniHost.withCString { cHost in
+                    sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, cHost)
+                }
             }
             parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
         } else {

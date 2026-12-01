@@ -783,7 +783,14 @@ public final class ConfigCenterViewController: UIViewController {
     private var filterAllPillButton: UIButton?
     private var filterProviderPillButtons: [NetdiskProvider: UIButton] = [:]
 
+    private struct DriveCredentialSnapshot {
+        let credential: String
+        let isLoggedIn: Bool
+        let isUsable: Bool
+    }
+
     private var driveCards: [NetdiskProvider: ExpandableNetdiskCardView] = [:]
+    private var lastDriveSnapshots: [NetdiskProvider: DriveCredentialSnapshot] = [:]
     private var expandedProviders: Set<NetdiskProvider> = []
     private var feedbackByProvider: [NetdiskProvider: (text: String, isError: Bool)] = [:]
     private var activeQrProvider: NetdiskProvider?
@@ -1226,8 +1233,37 @@ public final class ConfigCenterViewController: UIViewController {
         return btn
     }
 
-    private func updateFilterPillStyles() {
-        let totalLogged = Self.displayProviders.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+    private func snapshotDriveCredential(for provider: NetdiskProvider) -> DriveCredentialSnapshot {
+        let cred = store.storage.netdiskCredential(for: provider.rawValue)
+        let loggedIn = !cred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let usable = loggedIn && NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred)
+        return DriveCredentialSnapshot(credential: cred, isLoggedIn: loggedIn, isUsable: usable)
+    }
+
+    private func snapshotDriveCredentials(for providers: [NetdiskProvider]) -> [NetdiskProvider: DriveCredentialSnapshot] {
+        var snapshots: [NetdiskProvider: DriveCredentialSnapshot] = [:]
+        snapshots.reserveCapacity(providers.count)
+        for provider in providers {
+            snapshots[provider] = snapshotDriveCredential(for: provider)
+        }
+        return snapshots
+    }
+
+    private func updateFilterPillStyles(
+        snapshots: [NetdiskProvider: DriveCredentialSnapshot]? = nil
+    ) {
+        let resolvedSnapshots: [NetdiskProvider: DriveCredentialSnapshot]
+        if let provided = snapshots {
+            resolvedSnapshots = provided
+        } else if !lastDriveSnapshots.isEmpty {
+            resolvedSnapshots = lastDriveSnapshots
+        } else {
+            let fresh = snapshotDriveCredentials(for: Self.displayProviders)
+            lastDriveSnapshots = fresh
+            resolvedSnapshots = fresh
+        }
+
+        let totalLogged = resolvedSnapshots.values.filter(\.isLoggedIn).count
         if let allBtn = filterAllPillButton {
             let isSelected = (selectedFilterProvider == nil)
             allBtn.setTitle("全部 (\(totalLogged)/\(Self.displayProviders.count))", for: .normal)
@@ -1244,7 +1280,7 @@ public final class ConfigCenterViewController: UIViewController {
         for provider in Self.displayProviders {
             guard let btn = filterProviderPillButtons[provider] else { continue }
             let isSelected = (selectedFilterProvider == provider)
-            let isLoggedIn = store.storage.isNetdiskLoggedIn(provider.rawValue)
+            let isLoggedIn = resolvedSnapshots[provider]?.isLoggedIn ?? false
             let shortName = IOSDrivePrioritySheetViewController.driveShortName(for: provider.rawValue)
             let title = isLoggedIn ? "● \(shortName)" : shortName
             let brand = NetdiskBrandStyle.style(for: provider)
@@ -1271,7 +1307,10 @@ public final class ConfigCenterViewController: UIViewController {
 
     private func refreshAllUI() {
         let providers = Self.displayProviders
-        let loggedCount = providers.filter { store.storage.isNetdiskLoggedIn($0.rawValue) }.count
+        let snapshots = snapshotDriveCredentials(for: providers)
+        lastDriveSnapshots = snapshots
+
+        let loggedCount = snapshots.values.filter(\.isLoggedIn).count
         let visibleSubs = store.storage.subscriptions().filter { store.isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
         let mediaCount = store.storage.embyAccounts().count + store.storage.mediaLibraryAccounts().count
 
@@ -1285,28 +1324,41 @@ public final class ConfigCenterViewController: UIViewController {
             : orderNames.joined(separator: " > ")
         prioritySummaryLabel.text = "当前网盘优先序：\(orderText)"
 
-        updateFilterPillStyles()
+        updateFilterPillStyles(snapshots: snapshots)
 
         for provider in providers {
             let visible = (selectedFilterProvider == nil) || (selectedFilterProvider == provider)
             driveCards[provider]?.isHidden = !visible
-            refreshCard(for: provider)
+            refreshCard(for: provider, snapshot: snapshots[provider])
         }
     }
 
-    private func refreshCard(for provider: NetdiskProvider) {
+    private func refreshCard(
+        for provider: NetdiskProvider,
+        snapshot: DriveCredentialSnapshot? = nil
+    ) {
         guard let card = driveCards[provider] else { return }
-        let cred = store.storage.netdiskCredential(for: provider.rawValue)
-        let loggedIn = !cred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let usable = loggedIn && NetdiskSessionValidator.isUsable(driveKey: provider.rawValue, credential: cred)
-        let summary = buildAccountSummary(provider: provider, credential: cred, isLoggedIn: loggedIn, isUsable: usable)
+        let resolved: DriveCredentialSnapshot
+        if let provided = snapshot {
+            resolved = provided
+        } else {
+            let fresh = snapshotDriveCredential(for: provider)
+            lastDriveSnapshots[provider] = fresh
+            resolved = fresh
+        }
+        let summary = buildAccountSummary(
+            provider: provider,
+            credential: resolved.credential,
+            isLoggedIn: resolved.isLoggedIn,
+            isUsable: resolved.isUsable
+        )
 
         card.update(
-            isLoggedIn: loggedIn,
-            isUsable: usable,
+            isLoggedIn: resolved.isLoggedIn,
+            isUsable: resolved.isUsable,
             accountSummary: summary,
             expanded: expandedProviders.contains(provider),
-            existingCredential: cred,
+            existingCredential: resolved.credential,
             validationNote: feedbackByProvider[provider]
         )
 
@@ -1400,11 +1452,8 @@ public final class ConfigCenterViewController: UIViewController {
 
     @objc private func syncAllNetdiskCredentialsTapped() {
         MarcoHaptics.success()
-        let report = store.syncAllNetdiskCredentials()
+        let report = syncAllCredentialsAfterMutation()
         let message = formatSyncReceipt(report)
-        showSyncReceiptBanner(message)
-        syncCatPawIfAvailable()
-        refreshAllUI()
 
         let alert = UIAlertController(
             title: "凭证同步完成",
@@ -1463,7 +1512,6 @@ public final class ConfigCenterViewController: UIViewController {
                 }
             }
             self.syncAllCredentialsAfterMutation()
-            self.refreshAllUI()
         }
     }
 
@@ -1647,11 +1695,7 @@ public final class ConfigCenterViewController: UIViewController {
                 MarcoHaptics.success()
                 feedbackByProvider[provider] = ("\(provider.displayName)授权成功，凭证已安全存入钥匙串并同步至全部订阅源", false)
                 cancelActiveQr()
-                let report = store.syncAllNetdiskCredentials()
-                showSyncReceiptBanner("\(provider.displayName)授权成功 · \(formatSyncReceipt(report))")
-                syncCatPawIfAvailable()
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
-                refreshAllUI()
+                syncAllCredentialsAfterMutation(receiptPrefix: "\(provider.displayName)授权成功")
             } catch {
                 feedbackByProvider[provider] = ("凭据保存失败：\(error.localizedDescription)", true)
                 refreshCard(for: provider)
@@ -1740,8 +1784,6 @@ public final class ConfigCenterViewController: UIViewController {
                 MarcoHaptics.success()
                 self.feedbackByProvider[provider] = ("验证通过并已加密保存，已同步至全部订阅源", false)
                 self.syncAllCredentialsAfterMutation()
-                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-                self.refreshAllUI()
             } catch {
                 MarcoHaptics.error()
                 self.feedbackByProvider[provider] = (error.localizedDescription, true)
@@ -1785,23 +1827,16 @@ public final class ConfigCenterViewController: UIViewController {
             try? self.store.storage.removeNetdiskCredential(for: provider.rawValue)
             self.feedbackByProvider[provider] = ("已清除本地授权凭证并刷新订阅源配置", false)
             self.syncAllCredentialsAfterMutation()
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
-            self.refreshAllUI()
         })
         present(alert, animated: true)
     }
 
-    private func syncAllCredentialsAfterMutation() {
+    @discardableResult
+    private func syncAllCredentialsAfterMutation(receiptPrefix: String? = nil) -> NetdiskSyncAuditReport {
         let report = store.syncAllNetdiskCredentials()
-        showSyncReceiptBanner(formatSyncReceipt(report))
-        syncCatPawIfAvailable()
-    }
-
-    private func syncCatPawIfAvailable() {
-        Task { [storage = store.storage] in
-            if MarcoBuildCapabilities.hasCatpaw {
-                await CatpawSourceHost.shared.syncNetdiskConfig(from: storage)
-            }
-        }
+        let receipt = formatSyncReceipt(report)
+        let bannerText = (receiptPrefix?.isEmpty == false) ? "\(receiptPrefix!) · \(receipt)" : receipt
+        showSyncReceiptBanner(bannerText)
+        return report
     }
 }

@@ -236,6 +236,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private let scaleLock = NSLock()
     private var cachedDisplayScale: CGFloat = 2.0
+    private var hasCapturedDisplayScale: Bool = false
 
     private let strictDelegate = PosterSessionDelegate(allowInvalidCert: false)
     private let insecureDelegate = PosterSessionDelegate(allowInvalidCert: true)
@@ -248,6 +249,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     private init() {
         if Thread.isMainThread {
             self.cachedDisplayScale = Self.readMainThreadScreenScale()
+            self.hasCapturedDisplayScale = true
         }
 
         let stdConfig = URLSessionConfiguration.default
@@ -317,20 +319,32 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     private func captureDisplayScaleIfOnMainThread() {
-        guard Thread.isMainThread else { return }
+        scaleLock.lock()
+        let alreadyCaptured = hasCapturedDisplayScale
+        scaleLock.unlock()
+        guard !alreadyCaptured, Thread.isMainThread else { return }
         let scale = Self.readMainThreadScreenScale()
         scaleLock.lock()
         cachedDisplayScale = scale
+        hasCapturedDisplayScale = true
         scaleLock.unlock()
     }
 
     private func currentDisplayScale() -> CGFloat {
+        scaleLock.lock()
+        if hasCapturedDisplayScale {
+            let scale = cachedDisplayScale
+            scaleLock.unlock()
+            return max(scale, 1.0)
+        }
+        scaleLock.unlock()
         if Thread.isMainThread {
             let scale = Self.readMainThreadScreenScale()
             scaleLock.lock()
             cachedDisplayScale = scale
+            hasCapturedDisplayScale = true
             scaleLock.unlock()
-            return scale
+            return max(scale, 1.0)
         }
         scaleLock.lock()
         let scale = cachedDisplayScale
@@ -396,114 +410,110 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 1280
     ) -> UIImage? {
-        captureDisplayScaleIfOnMainThread()
         let bucket = Self.resolutionBucket(for: maxPixelDimension, preferHighRes: preferHighRes)
         let targetMemoryCache = isPrivate ? privateMemoryCache : standardMemoryCache
 
         if let raw = urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let comps = Self.normalizedKeyComponents(urlString: raw, headers: headers)
+            let prefix = isPrivate ? "priv|" : "std|"
+            let suffix = comps.authSuffix
+            let variesByHd = comps.isHttpUrl && Self.urlVariesWithHighResFlag(comps.baseUrl)
+
+            var cachedStdUrl: String?
+            var cachedHdUrl: String?
+            func resolveUrl(preferHighRes: Bool) -> String {
+                if !comps.isHttpUrl {
+                    return comps.baseUrl
+                }
+                if !variesByHd {
+                    if let existing = cachedStdUrl { return existing }
+                    let upgraded = Self.upgradeUrlToHd(comps.baseUrl, preferHighRes: false)
+                    cachedStdUrl = upgraded
+                    cachedHdUrl = upgraded
+                    return upgraded
+                }
+                if preferHighRes {
+                    if let existing = cachedHdUrl { return existing }
+                    let upgraded = Self.upgradeUrlToHd(comps.baseUrl, preferHighRes: true)
+                    cachedHdUrl = upgraded
+                    return upgraded
+                } else {
+                    if let existing = cachedStdUrl { return existing }
+                    let upgraded = Self.upgradeUrlToHd(comps.baseUrl, preferHighRes: false)
+                    cachedStdUrl = upgraded
+                    return upgraded
+                }
+            }
+
             switch bucket {
             case .heroUhd:
                 // Strict UHD isolation: never return a thumb or card decode as a final Hero/Detail hit.
-                let uhdKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: true,
-                    bucket: .heroUhd
-                ) as NSString
+                let hdUrl = resolveUrl(preferHighRes: true)
+                let uhdKey = "\(prefix)heroUhd|hd|\(hdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: uhdKey) {
                     return hit
                 }
             case .card:
-                let uhdKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: true,
-                    bucket: .heroUhd
-                ) as NSString
+                let hdUrl = resolveUrl(preferHighRes: true)
+                let uhdKey = "\(prefix)heroUhd|hd|\(hdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: uhdKey) {
                     return hit
                 }
-                let cardHdKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: true,
-                    bucket: .card
-                ) as NSString
+                let cardHdKey = "\(prefix)card|hd|\(hdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: cardHdKey) {
                     return hit
                 }
-                let cardStdKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: false,
-                    bucket: .card
-                ) as NSString
+                let stdUrl = resolveUrl(preferHighRes: false)
+                let cardStdKey = "\(prefix)card|\(stdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: cardStdKey) {
                     return hit
                 }
             case .thumb:
-                let thumbKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: false,
-                    bucket: .thumb
-                ) as NSString
+                let stdUrl = resolveUrl(preferHighRes: false)
+                let thumbKey = "\(prefix)thumb|\(stdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: thumbKey) {
                     return hit
                 }
-                let cardKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: false,
-                    bucket: .card
-                ) as NSString
+                let cardKey = "\(prefix)card|\(stdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: cardKey) {
                     return hit
                 }
-                let uhdKey = Self.cacheKey(
-                    urlString: raw,
-                    headers: headers,
-                    isPrivate: isPrivate,
-                    preferHighRes: true,
-                    bucket: .heroUhd
-                ) as NSString
+                let hdUrl = resolveUrl(preferHighRes: true)
+                let uhdKey = "\(prefix)heroUhd|hd|\(hdUrl)\(suffix)" as NSString
                 if let hit = targetMemoryCache.object(forKey: uhdKey) {
                     return hit
                 }
             }
         }
 
-        if !isPrivate {
-            switch bucket {
-            case .heroUhd:
-                if let bKey = Self.backfillCacheKey(title: title, year: year, bucket: .heroUhd),
-                   let hit = standardMemoryCache.object(forKey: bKey as NSString)
-                {
-                    return hit
-                }
-            case .card:
-                if let uhdBKey = Self.backfillCacheKey(title: title, year: year, bucket: .heroUhd),
-                   let hit = standardMemoryCache.object(forKey: uhdBKey as NSString)
-                {
-                    return hit
-                }
-                if let cardBKey = Self.backfillCacheKey(title: title, year: year, bucket: .card),
-                   let hit = standardMemoryCache.object(forKey: cardBKey as NSString)
-                {
-                    return hit
-                }
-            case .thumb:
-                for candidateBucket in [PosterResolutionBucket.thumb, .card, .heroUhd] {
-                    if let bKey = Self.backfillCacheKey(title: title, year: year, bucket: candidateBucket),
-                       let hit = standardMemoryCache.object(forKey: bKey as NSString)
-                    {
+        if !isPrivate,
+           let rawTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawTitle.isEmpty
+        {
+            let normTitle = CuratedDiscoveryService.normalizeMatchKey(rawTitle)
+            if !normTitle.isEmpty {
+                let cleanYear = String((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+                switch bucket {
+                case .heroUhd:
+                    let key = "std|backfill|heroUhd|\(normTitle)|\(cleanYear)" as NSString
+                    if let hit = standardMemoryCache.object(forKey: key) {
                         return hit
+                    }
+                case .card:
+                    let uhdKey = "std|backfill|heroUhd|\(normTitle)|\(cleanYear)" as NSString
+                    if let hit = standardMemoryCache.object(forKey: uhdKey) {
+                        return hit
+                    }
+                    let cardKey = "std|backfill|card|\(normTitle)|\(cleanYear)" as NSString
+                    if let hit = standardMemoryCache.object(forKey: cardKey) {
+                        return hit
+                    }
+                case .thumb:
+                    for candidateTag in ["thumb", "card", "heroUhd"] {
+                        let key = "std|backfill|\(candidateTag)|\(normTitle)|\(cleanYear)" as NSString
+                        if let hit = standardMemoryCache.object(forKey: key) {
+                            return hit
+                        }
                     }
                 }
             }
@@ -1088,19 +1098,16 @@ public final class PosterImageLoader: @unchecked Sendable {
             return attempts
         }
 
-        // 1b. TMDB (`image.tmdb.org`)
-        if host == "image.tmdb.org" {
+        // 1b. TMDB (`image.tmdb.org` or custom TMDB image mirror — bounded w1280/w780/w500 tiers)
+        if isTmdbImageHost(host, path: primaryUrl.path) {
             let tmdbHeaders = mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": mobileSafariUA,
                 "Accept": modernAccept,
             ])
-            addAttempt(rewriteURL(primaryUrl, scheme: "https"), tmdbHeaders)
-            if preferHighRes && primaryUrl.path.contains("/t/p/original/") {
-                let w1280Path = primaryUrl.path.replacingOccurrences(of: "/t/p/original/", with: "/t/p/w1280/")
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", path: w1280Path), tmdbHeaders)
-            }
-            if let orig = originalUrl, orig != primaryUrl {
-                addAttempt(rewriteURL(orig, scheme: "https"), tmdbHeaders)
+            addAttempt(primaryUrl, tmdbHeaders)
+            if preferHighRes && primaryUrl.path.contains("/t/p/w1280/") {
+                let w780Path = primaryUrl.path.replacingOccurrences(of: "/t/p/w1280/", with: "/t/p/w780/")
+                addAttempt(rewriteURL(primaryUrl, path: w780Path), tmdbHeaders)
             }
             return attempts
         }
@@ -1502,22 +1509,55 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func executeFetchAttempts(
         _ attempts: [PosterFetchAttempt],
         isPrivate: Bool,
-        policy: MediaServerPolicy,
+        policy: MediaServerPolicy?,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> (image: UIImage, data: Data)? {
+        let allowInvalidCert = policy?.allowInvalidCert ?? false
+        let scopedHeaders = policy?.scopedHeaders ?? [:]
         let session: URLSession
         if isPrivate {
-            session = policy.allowInvalidCert ? privateInsecureSession : privateSession
+            session = allowInvalidCert ? privateInsecureSession : privateSession
         } else {
-            session = policy.allowInvalidCert ? standardInsecureSession : standardSession
+            session = allowInvalidCert ? standardInsecureSession : standardSession
         }
 
         for attempt in attempts {
             if Task.isCancelled { return nil }
+
+            // Route TMDB image URLs (official or custom mirror) through TmdbNetworkCoordinator
+            // for 1.8s fast probe timeout, DoH direct-IP fallback, custom mirror routing & 15-min circuit breaker.
+            if Self.isTmdbImageURL(attempt.url) {
+                let preferredSize = Self.preferredTmdbImageSize(for: attempt.url, maxPixelDimension: maxPixelDimension)
+                if let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
+                    rawUrl: attempt.url.absoluteString,
+                    preferredSize: preferredSize,
+                    session: session
+                ) {
+                    guard !Task.isCancelled else { return nil }
+                    guard !data.isEmpty, data.count <= Self.maxImageBytes else { continue }
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        continue
+                    }
+                    if let image = Self.decodeDownsampledImage(
+                        from: data,
+                        maxPixelDimension: maxPixelDimension,
+                        scale: displayScale
+                    ) {
+                        return (image, data)
+                    }
+                }
+                if !TmdbNetworkCoordinator.shared.isImageLikelyReachable() {
+                    return nil
+                }
+                continue
+            }
+
             var request = URLRequest(url: attempt.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
             request.httpMethod = "GET"
-            let finalHeaders = Self.mergeHeaders(base: attempt.headers, override: policy.scopedHeaders)
+            let finalHeaders = scopedHeaders.isEmpty
+                ? attempt.headers
+                : Self.mergeHeaders(base: attempt.headers, override: scopedHeaders)
             for (k, v) in finalHeaders {
                 request.setValue(v, forHTTPHeaderField: k)
             }
@@ -1566,99 +1606,48 @@ public final class PosterImageLoader: @unchecked Sendable {
             return
         }
 
-        let tmdbKey = await MainActor.run {
-            AppStateStore.shared.storage.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        let tmdbKey = IOSStorageManager.shared.tmdbApiKey().trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Domestic-first HD poster resolution: start Douban immediately and give it a 300ms priority head start;
+        // only query TMDB concurrently when both API & image endpoints are likely reachable (or mirrored).
+        let doubanTask = Task<String?, Never> { [weak self] in
+            guard let self = self else { return nil }
+            return await self.queryDoubanSuggestPoster(title: plan.title, year: plan.year, preferHighRes: true)
         }
 
-        var candidateUrls: [String] = []
-        if !tmdbKey.isEmpty {
-            if let tmdbUrl = await queryTmdbOriginalPoster(title: plan.title, year: plan.year, apiKey: tmdbKey) {
-                candidateUrls.append(tmdbUrl)
+        let canUseTmdb = !tmdbKey.isEmpty
+            && TmdbNetworkCoordinator.shared.canAttemptApi()
+            && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+
+        let tmdbTask: Task<String?, Never>? = canUseTmdb ? Task<String?, Never> { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self = self else { return nil }
+            guard TmdbNetworkCoordinator.shared.canAttemptApi()
+                && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+            else {
+                return nil
             }
-        }
-        if !Task.isCancelled,
-           let doubanUrl = await queryDoubanSuggestPoster(title: plan.title, year: plan.year, preferHighRes: true)
-        {
-            candidateUrls.append(doubanUrl)
-        }
+            return await self.queryTmdbHeroPoster(title: plan.title, year: plan.year, apiKey: tmdbKey)
+        } : nil
 
-        let defaultPolicy = MediaServerPolicy(allowInvalidCert: false, scopedHeaders: [:])
-        for candidateUrl in candidateUrls {
-            guard !Task.isCancelled else {
+        if let doubanUrl = await doubanTask.value {
+            if Task.isCancelled {
+                tmdbTask?.cancel()
                 finishUhdUpgrade(plan: plan, upgraded: nil)
                 return
             }
-            let attempts = Self.buildFetchAttempts(
-                rawUrlString: candidateUrl,
-                callerHeaders: [:],
-                preferHighRes: true
-            )
-            guard !attempts.isEmpty else { continue }
-            if let fetched = await executeFetchAttempts(
-                attempts,
-                isPrivate: false,
-                policy: defaultPolicy,
-                maxPixelDimension: plan.maxPixelDimension,
-                displayScale: plan.displayScale
-            ), Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth {
-                let resolvedUhdKey = Self.cacheKey(
-                    urlString: candidateUrl,
-                    headers: [:],
-                    isPrivate: false,
-                    preferHighRes: true,
-                    bucket: .heroUhd
-                )
-                var memKeys = [plan.primaryKey, resolvedUhdKey]
-                if let bKey = plan.backfillKey { memKeys.append(bKey) }
-                storeInMemory(fetched.image, keys: memKeys, isPrivate: false)
+            if await commitUhdUpgradeCandidate(doubanUrl, plan: plan, upgradeFailureKey: upgradeFailureKey) {
+                tmdbTask?.cancel()
+                return
+            }
+        }
 
-                // Invalidate cached color for the low-res original URL so Hero recomputes fresh cinema tone
-                if !plan.rawUrlString.isEmpty {
-                    let oldDomKey = Self.cacheKey(
-                        urlString: plan.rawUrlString,
-                        headers: plan.callerHeaders,
-                        isPrivate: false,
-                        preferHighRes: false,
-                        bucket: .card
-                    ) as NSString
-                    let oldCinemaKey = Self.cinemaColorCacheKey(
-                        urlString: plan.rawUrlString,
-                        headers: plan.callerHeaders,
-                        isPrivate: false
-                    )
-                    standardColorCache.removeObject(forKey: oldDomKey)
-                    standardColorCache.removeObject(forKey: oldCinemaKey)
-                }
-
-                let rawDiskKey = Self.diskCacheKey(
-                    urlString: plan.rawUrlString,
-                    headers: plan.callerHeaders,
-                    preferHighRes: true
-                )
-                let resolvedDiskKey = Self.diskCacheKey(
-                    urlString: candidateUrl,
-                    headers: [:],
-                    preferHighRes: true
-                )
-                let backfillDiskKey = Self.backfillDiskCacheKey(
-                    title: plan.title,
-                    year: plan.year,
-                    preferHighRes: true
-                )
-                let dataToSave = fetched.data
-                diskQueue.async { [weak self] in
-                    if !plan.rawUrlString.isEmpty {
-                        self?.writeToDisk(data: dataToSave, cacheKey: rawDiskKey)
-                    }
-                    self?.writeToDisk(data: dataToSave, cacheKey: resolvedDiskKey)
-                    if let bDiskKey = backfillDiskKey {
-                        self?.writeToDisk(data: dataToSave, cacheKey: bDiskKey)
-                    }
-                }
-                stateQueue.async { [weak self] in
-                    self?.uhdUpgradeFailedAt.removeValue(forKey: upgradeFailureKey)
-                }
-                finishUhdUpgrade(plan: plan, upgraded: fetched.image)
+        if let tmdbUrl = await tmdbTask?.value {
+            if Task.isCancelled {
+                finishUhdUpgrade(plan: plan, upgraded: nil)
+                return
+            }
+            if await commitUhdUpgradeCandidate(tmdbUrl, plan: plan, upgradeFailureKey: upgradeFailureKey) {
                 return
             }
         }
@@ -1669,6 +1658,88 @@ public final class PosterImageLoader: @unchecked Sendable {
         // Cache the fallback image transiently under `.heroUhd` after a failed search to avoid redundant refetches.
         storeInMemory(plan.fallbackImage, keys: [plan.primaryKey], isPrivate: false)
         finishUhdUpgrade(plan: plan, upgraded: nil)
+    }
+
+    private func commitUhdUpgradeCandidate(
+        _ candidateUrl: String,
+        plan: UhdUpgradePlan,
+        upgradeFailureKey: String
+    ) async -> Bool {
+        let attempts = Self.buildFetchAttempts(
+            rawUrlString: candidateUrl,
+            callerHeaders: [:],
+            preferHighRes: true
+        )
+        guard !attempts.isEmpty else { return false }
+        guard let fetched = await executeFetchAttempts(
+            attempts,
+            isPrivate: false,
+            policy: nil,
+            maxPixelDimension: plan.maxPixelDimension,
+            displayScale: plan.displayScale
+        ), Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth else {
+            return false
+        }
+
+        let resolvedUhdKey = Self.cacheKey(
+            urlString: candidateUrl,
+            headers: [:],
+            isPrivate: false,
+            preferHighRes: true,
+            bucket: .heroUhd
+        )
+        var memKeys = [plan.primaryKey, resolvedUhdKey]
+        if let bKey = plan.backfillKey { memKeys.append(bKey) }
+        storeInMemory(fetched.image, keys: memKeys, isPrivate: false)
+
+        // Invalidate cached color for the low-res original URL so Hero recomputes fresh cinema tone
+        if !plan.rawUrlString.isEmpty {
+            let oldDomKey = Self.cacheKey(
+                urlString: plan.rawUrlString,
+                headers: plan.callerHeaders,
+                isPrivate: false,
+                preferHighRes: false,
+                bucket: .card
+            ) as NSString
+            let oldCinemaKey = Self.cinemaColorCacheKey(
+                urlString: plan.rawUrlString,
+                headers: plan.callerHeaders,
+                isPrivate: false
+            )
+            standardColorCache.removeObject(forKey: oldDomKey)
+            standardColorCache.removeObject(forKey: oldCinemaKey)
+        }
+
+        let rawDiskKey = Self.diskCacheKey(
+            urlString: plan.rawUrlString,
+            headers: plan.callerHeaders,
+            preferHighRes: true
+        )
+        let resolvedDiskKey = Self.diskCacheKey(
+            urlString: candidateUrl,
+            headers: [:],
+            preferHighRes: true
+        )
+        let backfillDiskKey = Self.backfillDiskCacheKey(
+            title: plan.title,
+            year: plan.year,
+            preferHighRes: true
+        )
+        let dataToSave = fetched.data
+        diskQueue.async { [weak self] in
+            if !plan.rawUrlString.isEmpty {
+                self?.writeToDisk(data: dataToSave, cacheKey: rawDiskKey)
+            }
+            self?.writeToDisk(data: dataToSave, cacheKey: resolvedDiskKey)
+            if let bDiskKey = backfillDiskKey {
+                self?.writeToDisk(data: dataToSave, cacheKey: bDiskKey)
+            }
+        }
+        stateQueue.async { [weak self] in
+            self?.uhdUpgradeFailedAt.removeValue(forKey: upgradeFailureKey)
+        }
+        finishUhdUpgrade(plan: plan, upgraded: fetched.image)
+        return true
     }
 
     private func finishUhdUpgrade(plan: UhdUpgradePlan, upgraded: UIImage?) {
@@ -1686,8 +1757,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    private func queryTmdbOriginalPoster(title: String, year: String?, apiKey: String) async -> String? {
+    private func queryTmdbHeroPoster(title: String, year: String?, apiKey: String) async -> String? {
         guard !apiKey.isEmpty,
+              TmdbNetworkCoordinator.shared.canAttemptApi(),
+              TmdbNetworkCoordinator.shared.isImageLikelyReachable(),
               var comps = URLComponents(string: "https://api.themoviedb.org/3/search/multi")
         else {
             return nil
@@ -1700,14 +1773,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         ]
         guard let url = comps.url else { return nil }
 
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
-        request.httpMethod = "GET"
-        request.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        guard let (data, response) = try? await standardSession.marcoData(for: request),
-              let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
+        guard let data = await TmdbNetworkCoordinator.shared.fetchApiData(
+            urlString: url.absoluteString,
+            session: standardSession
+        ),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let results = root["results"] as? [[String: Any]]
         else {
@@ -1756,7 +1825,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         guard bestScore >= 60, let winnerPath = bestPosterPath else { return nil }
-        return "https://image.tmdb.org/t/p/original\(winnerPath)"
+        return TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+            "https://image.tmdb.org/t/p/w1280\(winnerPath)",
+            preferredSize: .hero
+        )
     }
 
     private func resolveBackfillByMetadata(
@@ -1818,7 +1890,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let fetched = await executeFetchAttempts(
             attempts,
             isPrivate: false,
-            policy: MediaServerPolicy(allowInvalidCert: false, scopedHeaders: [:]),
+            policy: nil,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
         ) {
@@ -1903,13 +1975,69 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     // MARK: - Emby / Jellyfin / Plex / WebDAV / AList Scoped Auth & Self-Signed TLS Matching
 
-    private func resolveMediaServerPolicy(for url: URL) async -> MediaServerPolicy {
+    private static let knownPublicImageHostSuffixes: [String] = [
+        "doubanio.com",
+        "tmdb.org",
+        "hdslb.com",
+        "bing.net",
+        "bgm.tv",
+        "douban.com",
+    ]
+
+    private static func isKnownPublicImageHost(_ host: String) -> Bool {
+        for suffix in knownPublicImageHostSuffixes {
+            if host == suffix || host.hasSuffix(".\(suffix)") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isTmdbImageHost(_ host: String, path: String) -> Bool {
+        let lowerHost = host.lowercased()
+        if lowerHost == TmdbHostKind.image.officialHost {
+            return true
+        }
+        if lowerHost == "www.themoviedb.org" && path.contains("/t/p/") {
+            return true
+        }
+        if TmdbNetworkCoordinator.shared.hasCustomImageMirror(),
+           let mirrorHost = URLComponents(string: TmdbNetworkCoordinator.shared.effectiveImageBaseUrl())?.host?.lowercased(),
+           !mirrorHost.isEmpty,
+           lowerHost == mirrorHost,
+           path.contains("/t/p/")
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func isTmdbImageURL(_ url: URL) -> Bool {
+        guard let host = url.host, !host.isEmpty else { return false }
+        return isTmdbImageHost(host, path: url.path)
+    }
+
+    private static func preferredTmdbImageSize(for url: URL, maxPixelDimension: CGFloat) -> TmdbImageSize {
+        let path = url.path.lowercased()
+        if path.contains("/t/p/w1280/") { return .hero }
+        if path.contains("/t/p/w780/") { return .still }
+        if path.contains("/t/p/w500/") { return .card }
+        if maxPixelDimension >= 1000 { return .hero }
+        if maxPixelDimension >= 700 { return .still }
+        return .card
+    }
+
+    private func resolveMediaServerPolicy(for url: URL) async -> MediaServerPolicy? {
         guard let urlHost = url.host?.lowercased(), !urlHost.isEmpty else {
-            return MediaServerPolicy(allowInvalidCert: false, scopedHeaders: [:])
+            return nil
+        }
+        // Fast-path: known public image CDNs never require private Emby/Jellyfin/Plex/WebDAV credentials.
+        if Self.isKnownPublicImageHost(urlHost) {
+            return nil
         }
         let urlPort = url.port
 
-        let storage = await MainActor.run { AppStateStore.shared.storage }
+        let storage = IOSStorageManager.shared
         let embyAccounts = storage.embyAccounts()
         for acc in embyAccounts {
             guard Self.matchesServer(urlHost: urlHost, urlPort: urlPort, baseUrl: acc.baseUrl, fallbackHost: "", fallbackPort: nil) else {
@@ -1953,7 +2081,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             return MediaServerPolicy(allowInvalidCert: acc.allowInvalidCert, scopedHeaders: headers)
         }
 
-        return MediaServerPolicy(allowInvalidCert: false, scopedHeaders: [:])
+        return nil
     }
 
     private static func matchesServer(
@@ -1984,6 +2112,9 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static func extractUrlAndInlineHeaders(from raw: String) -> (url: String, headers: [String: String]) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ("", [:]) }
+        guard trimmed.contains("@") || trimmed.contains("|") else {
+            return (trimmed, [:])
+        }
 
         let ns = trimmed as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
@@ -2069,18 +2200,12 @@ public final class PosterImageLoader: @unchecked Sendable {
             return comps.url?.absoluteString ?? u
         }
 
-        // TMDB (`image.tmdb.org`)
-        if host == "image.tmdb.org" {
-            comps.scheme = "https"
-            if preferHighRes {
-                let p = comps.path
-                comps.path = tmdbSizeSegmentRegex.stringByReplacingMatches(
-                    in: p,
-                    range: NSRange(p.startIndex..., in: p),
-                    withTemplate: "/t/p/original/"
-                )
-            }
-            return comps.url?.absoluteString ?? u
+        // TMDB (`image.tmdb.org` or custom TMDB image mirror — w1280 for hero / w500 for cards, never /original/)
+        if isTmdbImageHost(host, path: comps.path) {
+            return TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+                u,
+                preferredSize: preferHighRes ? .hero : .card
+            )
         }
 
         // Douban CDN (`*.doubanio.com`)
@@ -2383,6 +2508,53 @@ public final class PosterImageLoader: @unchecked Sendable {
         return "disk|\(tier)\(cleanUrl)|\(authPairs)"
     }
 
+    private struct NormalizedKeyComponents {
+        let baseUrl: String
+        let isHttpUrl: Bool
+        let authSuffix: String
+    }
+
+    private static func urlVariesWithHighResFlag(_ urlString: String) -> Bool {
+        let lower = urlString.lowercased()
+        if lower.contains("doubanio.com")
+            || lower.contains("tmdb.org")
+            || lower.contains("themoviedb.org")
+            || lower.contains("/t/p/")
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func normalizedKeyComponents(
+        urlString: String,
+        headers: [String: String]
+    ) -> NormalizedKeyComponents {
+        let extracted = extractUrlAndInlineHeaders(from: urlString)
+        var baseUrl = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if baseUrl.hasPrefix("//") {
+            baseUrl = "https:" + baseUrl
+        }
+        let lower = baseUrl.lowercased()
+        let isHttp = lower.hasPrefix("http://") || lower.hasPrefix("https://")
+
+        let authSuffix: String
+        if headers.isEmpty && extracted.headers.isEmpty {
+            authSuffix = ""
+        } else {
+            let merged = extracted.headers.isEmpty
+                ? headers
+                : mergeHeaders(base: headers, override: extracted.headers)
+            let authPairs = merged
+                .filter { authSensitiveHeaderKeys.contains($0.key.lowercased()) && !$0.value.isEmpty }
+                .sorted { $0.key.lowercased() < $1.key.lowercased() }
+                .map { "\($0.key.lowercased())=\($0.value)" }
+                .joined(separator: "&")
+            authSuffix = authPairs.isEmpty ? "" : "|\(authPairs)"
+        }
+        return NormalizedKeyComponents(baseUrl: baseUrl, isHttpUrl: isHttp, authSuffix: authSuffix)
+    }
+
     /// Produces a normalized bucketed memory cache key so identical URLs with/without redundant headers
     /// share cache entries safely within the same resolution tier while keeping `.thumb`, `.card`, `.heroUhd`,
     /// auth-sensitive headers, and Privacy Space strictly isolated.
@@ -2396,26 +2568,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         let prefix = isPrivate ? "priv|" : "std|"
         let bucketTag = "\(bucket.rawValue)|"
         let resTag = preferHighRes ? "hd|" : ""
-        let extracted = extractUrlAndInlineHeaders(from: urlString)
-        var cleanUrl = extracted.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanUrl.hasPrefix("//") {
-            cleanUrl = "https:" + cleanUrl
-        }
-        if cleanUrl.lowercased().hasPrefix("http://") || cleanUrl.lowercased().hasPrefix("https://") {
-            cleanUrl = upgradeUrlToHd(cleanUrl, preferHighRes: preferHighRes)
-        }
-
-        let merged = mergeHeaders(base: headers, override: extracted.headers)
-        let authPairs = merged
-            .filter { authSensitiveHeaderKeys.contains($0.key.lowercased()) && !$0.value.isEmpty }
-            .sorted { $0.key.lowercased() < $1.key.lowercased() }
-            .map { "\($0.key.lowercased())=\($0.value)" }
-            .joined(separator: "&")
-
-        if authPairs.isEmpty {
-            return "\(prefix)\(bucketTag)\(resTag)\(cleanUrl)"
-        }
-        return "\(prefix)\(bucketTag)\(resTag)\(cleanUrl)|\(authPairs)"
+        let comps = normalizedKeyComponents(urlString: urlString, headers: headers)
+        let cleanUrl = comps.isHttpUrl
+            ? upgradeUrlToHd(comps.baseUrl, preferHighRes: preferHighRes)
+            : comps.baseUrl
+        return "\(prefix)\(bucketTag)\(resTag)\(cleanUrl)\(comps.authSuffix)"
     }
 
     private static func sha256Hex(_ input: String) -> String {
@@ -2626,7 +2783,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     ]
 
     /// Generates an editorial studio-grade poster image for empty/demo/fallback states (never a flat gray box).
-    /// Pass `includeText: false` when UIKit overlays or labels already display title/rating chrome over the artwork.
+    /// Pass `includeText: false` when UIKit overlays or labels already display title/rating chrome over the artwork
+    /// (shares a lightweight 16-image gradient cache keyed strictly by `(paletteIndex % 8, orientation)`).
     public static func makeStudioPlaceholder(
         title: String,
         subtitle: String? = nil,
@@ -2636,18 +2794,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         includeText: Bool = true
     ) -> UIImage {
         let clampedRatio = min(max(aspectRatio, 0.5), 2.4)
-        let targetSize: CGSize
-        if let explicit = size {
-            targetSize = explicit
-        } else if clampedRatio >= 1.1 {
-            targetSize = CGSize(width: 480, height: round(480 / clampedRatio))
-        } else {
-            targetSize = CGSize(width: 300, height: round(300 / clampedRatio))
-        }
+        let isLandscape = clampedRatio >= 1.1
 
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = cleanTitle.isEmpty ? "Marco Cinema" : cleanTitle
-        let cleanSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let paletteSeed = (seed?.isEmpty == false ? seed! : displayTitle)
 
         var hash: UInt64 = 14695981039346656037
@@ -2657,14 +2807,55 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
         let paletteIndex = Int(hash % UInt64(studioPalettes.count))
         let palette = studioPalettes[paletteIndex]
-        let firstChar = String(displayTitle.prefix(1)).uppercased()
 
-        let cacheKey: NSString
-        if includeText {
-            cacheKey = "\(displayTitle)|\(cleanSubtitle ?? "")|\(paletteIndex)|\(Int(targetSize.width))x\(Int(targetSize.height))|1" as NSString
-        } else {
-            cacheKey = "\(firstChar)|\(paletteIndex)|\(Int(targetSize.width))x\(Int(targetSize.height))|0" as NSString
+        // Fast-path for scroll cards (`includeText == false`): share strictly at most 16 compact gradient placeholders.
+        if !includeText {
+            let orientTag = isLandscape ? "L" : "P"
+            let sharedKey = "placeholder|\(paletteIndex % 8)|\(orientTag)" as NSString
+            if let cached = placeholderCache.object(forKey: sharedKey) {
+                return cached
+            }
+
+            let compactSize = isLandscape ? CGSize(width: 240, height: 135) : CGSize(width: 144, height: 216)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = true
+
+            let midColor = Self.blendedPlaceholderMidColor(top: palette.top, bottom: palette.bottom, glow: palette.glow)
+            let renderer = UIGraphicsImageRenderer(size: compactSize, format: format)
+            let image = renderer.image { ctx in
+                let cg = ctx.cgContext
+                let rect = CGRect(origin: .zero, size: compactSize)
+                let space = CGColorSpaceCreateDeviceRGB()
+                if let gradient = CGGradient(
+                    colorsSpace: space,
+                    colors: [palette.top.cgColor, midColor.cgColor, palette.bottom.cgColor] as CFArray,
+                    locations: [0.0, 0.46, 1.0]
+                ) {
+                    cg.drawLinearGradient(
+                        gradient,
+                        start: CGPoint(x: rect.width * 0.18, y: 0),
+                        end: CGPoint(x: rect.width * 0.72, y: rect.height),
+                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                    )
+                }
+            }
+            placeholderCache.setObject(image, forKey: sharedKey)
+            return image
         }
+
+        let targetSize: CGSize
+        if let explicit = size {
+            targetSize = explicit
+        } else if isLandscape {
+            targetSize = CGSize(width: 480, height: round(480 / clampedRatio))
+        } else {
+            targetSize = CGSize(width: 300, height: round(300 / clampedRatio))
+        }
+
+        let cleanSubtitle = subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let firstChar = String(displayTitle.prefix(1)).uppercased()
+        let cacheKey = "\(displayTitle)|\(cleanSubtitle ?? "")|\(paletteIndex)|\(Int(targetSize.width))x\(Int(targetSize.height))|1" as NSString
         if let cached = placeholderCache.object(forKey: cacheKey) {
             return cached
         }
@@ -2744,36 +2935,6 @@ public final class PosterImageLoader: @unchecked Sendable {
                     endRadius: hypot(rect.width, rect.height) * 0.56,
                     options: [.drawsAfterEndLocation]
                 )
-            }
-
-            if !includeText {
-                // Tasteful large faded geometric watermark monogram centered cleanly with zero bottom text clash.
-                let watermarkSize = min(rect.width, rect.height) * 0.44
-                let monogramAttrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: watermarkSize, weight: .bold),
-                    .foregroundColor: UIColor.white.withAlphaComponent(0.085),
-                ]
-                let monoSize = (firstChar as NSString).size(withAttributes: monogramAttrs)
-                let ringRadius = min(rect.width, rect.height) * 0.24
-                let circleRect = CGRect(
-                    x: rect.midX - ringRadius,
-                    y: rect.midY - ringRadius,
-                    width: ringRadius * 2,
-                    height: ringRadius * 2
-                )
-                let circlePath = UIBezierPath(ovalIn: circleRect)
-                palette.accent.withAlphaComponent(0.11).setStroke()
-                circlePath.lineWidth = 1.0
-                circlePath.stroke()
-
-                (firstChar as NSString).draw(
-                    at: CGPoint(
-                        x: rect.midX - monoSize.width * 0.5,
-                        y: rect.midY - monoSize.height * 0.5
-                    ),
-                    withAttributes: monogramAttrs
-                )
-                return
             }
 
             // Monogram watermark in upper right (when editorial text is enabled).
@@ -2858,5 +3019,27 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         placeholderCache.setObject(image, forKey: cacheKey)
         return image
+    }
+
+    private static func blendedPlaceholderMidColor(
+        top: UIColor,
+        bottom: UIColor,
+        glow: UIColor
+    ) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        var r3: CGFloat = 0, g3: CGFloat = 0, b3: CGFloat = 0, a3: CGFloat = 0
+        top.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        bottom.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        glow.getRed(&r3, green: &g3, blue: &b3, alpha: &a3)
+        let baseR = r1 * 0.58 + r2 * 0.42
+        let baseG = g1 * 0.58 + g2 * 0.42
+        let baseB = b1 * 0.58 + b2 * 0.42
+        return UIColor(
+            red: min(1.0, baseR * 0.82 + r3 * 0.18),
+            green: min(1.0, baseG * 0.82 + g3 * 0.18),
+            blue: min(1.0, baseB * 0.82 + b3 * 0.18),
+            alpha: 1.0
+        )
     }
 }

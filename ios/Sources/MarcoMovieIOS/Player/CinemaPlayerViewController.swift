@@ -214,6 +214,9 @@ public final class CinemaPlayerViewController: UIViewController,
     private var danmuTask: Task<Void, Never>?
     private var lastHistoryPersistTime: CFTimeInterval = 0
     private var isDismissing = false
+    private var isReturningToMiniPortrait = false
+    private var pendingPortraitReturnCompletion: (() -> Void)?
+    private var pendingPortraitReturnFallbackWorkItem: DispatchWorkItem?
     private var thermalPowerObservers: [NSObjectProtocol] = []
 
     // Demo preview simulation
@@ -541,6 +544,8 @@ public final class CinemaPlayerViewController: UIViewController,
         liveEpgTimer?.invalidate()
         hudAutoHideWorkItem?.cancel()
         toastHideWorkItem?.cancel()
+        pendingPortraitReturnFallbackWorkItem?.cancel()
+        pendingPortraitReturnCompletion = nil
         for token in thermalPowerObservers {
             NotificationCenter.default.removeObserver(token)
         }
@@ -645,6 +650,45 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    public override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        if isReturningToMiniPortrait {
+            let isNowPortrait = size.height >= size.width
+            coordinator.animate(alongsideTransition: { [weak self] _ in
+                guard let self = self else { return }
+                if isNowPortrait {
+                    let safeTop = self.view.safeAreaInsets.top
+                    let miniHeight = floor(size.width * 9.0 / 16.0)
+                    self.stageTopConstraint?.constant = safeTop
+                    self.stageHeightConstraint?.constant = miniHeight
+                    self.stageContainer.frame = CGRect(
+                        x: 0,
+                        y: safeTop,
+                        width: size.width,
+                        height: miniHeight
+                    )
+                    self.view.backgroundColor = UIColor.black.withAlphaComponent(0.01)
+                    self.portraitAmbientGlowView.alpha = 0
+                    self.view.layoutIfNeeded()
+                }
+            }, completion: { [weak self] _ in
+                guard let self = self else { return }
+                if self.isReturningToMiniPortrait && isNowPortrait {
+                    self.completePendingPortraitMiniReturnIfNeeded()
+                }
+            })
+            return
+        }
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self else { return }
+            self.updateStageLayoutForPresentationMode(force: true)
+            self.view.layoutIfNeeded()
+        })
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateResponsiveHudMetrics()
@@ -730,12 +774,16 @@ public final class CinemaPlayerViewController: UIViewController,
             playbackSession.setMuted(false)
         }
 
+        activeDecoderTier = playbackSession.activeDecoderTier
+        activeHeaderProxySessionId = playbackSession.activeHeaderProxySessionId
+        activeRangeProxyResourceId = playbackSession.activeRangeProxyResourceId
+        activeOfflineHlsLease = playbackSession.activeOfflineHlsLease
         activeEngineMode = playbackSession.activeEngineMode
         activeAdaptivePlan = playbackSession.activeAdaptivePlan
         currentTrackSpec = playbackSession.activeTrackSpec
         currentResolvedURL = playbackSession.currentResolvedURL
         currentOriginalStreamURL = playbackSession.currentOriginalStreamURL
-        currentResolvedHeaders = playbackSession.currentResolvedHeaders
+        currentResolvedHeaders = playbackSession.currentStreamHeaders
         currentResolutionBadge = playbackSession.currentResolutionBadge
         currentPositionMs = playbackSession.currentPositionMs
         currentDurationMs = playbackSession.currentDurationMs
@@ -752,8 +800,24 @@ public final class CinemaPlayerViewController: UIViewController,
             fallbackEscalator = SilentFallbackEscalator(initialTier: activeDecoderTier)
         }
 
+        let engineActuallyPlaying: Bool = (activeEngineMode == .avplayer)
+            ? avEngine.state.isPlaying
+            : mpvMetalView.isPlaying
+        let engineActuallyBuffering: Bool = (activeEngineMode == .avplayer)
+            ? avEngine.state.isBuffering
+            : mpvMetalView.isBuffering
+        if engineActuallyPlaying {
+            isPlaying = true
+            playbackSession.isPlaying = true
+        }
+        let liveBuffering = playbackSession.isBuffering && !isPlaying && engineActuallyBuffering
+        playbackSession.isBuffering = liveBuffering
+
         demoBackdropView.isHidden = true
-        setBufferingOverlay(visible: false, text: nil)
+        setBufferingOverlay(
+            visible: liveBuffering,
+            text: liveBuffering ? (activeEngineMode == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...") : nil
+        )
         syncPlayPauseButtons(playing: isPlaying)
         updateScrubberUI()
         refreshMetadataLabels()
@@ -770,6 +834,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func syncStateToSharedSession() {
         playbackSession.currentContext = context
+        playbackSession.activeDecoderTier = activeDecoderTier
         playbackSession.activeEngineMode = activeEngineMode
         playbackSession.activeAdaptivePlan = activeAdaptivePlan
         playbackSession.currentLineIndex = currentLineIndex
@@ -778,6 +843,7 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.currentDurationMs = currentDurationMs
         playbackSession.currentBufferedMs = currentBufferedMs
         playbackSession.isPlaying = isPlaying
+        playbackSession.isBuffering = isBuffering
         playbackSession.currentResolvedURL = currentResolvedURL
         playbackSession.currentOriginalStreamURL = currentOriginalStreamURL
         playbackSession.currentResolvedHeaders = currentResolvedHeaders
@@ -896,6 +962,18 @@ public final class CinemaPlayerViewController: UIViewController,
     private func updateStageLayoutForPresentationMode(force: Bool = false) {
         let bounds = view.bounds
         guard bounds.width > 1, bounds.height > 1 else { return }
+
+        if isReturningToMiniPortrait {
+            let safeTop = view.safeAreaInsets.top
+            let miniHeight = floor(bounds.width * 9.0 / 16.0)
+            stageTopConstraint?.constant = safeTop
+            stageHeightConstraint?.constant = miniHeight
+            portraitSubtitleDanmakuDeck.isHidden = true
+            portraitToLandscapeButton.isHidden = true
+            stageContainer.layer.borderWidth = 0
+            stageContainer.layer.borderColor = nil
+            return
+        }
 
         let safeTop = view.safeAreaInsets.top
         let safeBottom = view.safeAreaInsets.bottom
@@ -2420,7 +2498,15 @@ public final class CinemaPlayerViewController: UIViewController,
         }
 
         setBufferingOverlay(visible: true, text: "正在解析片源...")
-        revokeActiveProxyLeases()
+
+        // Capture previous proxy leases WITHOUT revoking yet so takeOrAwaitPrewarmed liveness checks
+        // never revoke a live lease out from under a same-episode handoff.
+        let previousHeaderSid = activeHeaderProxySessionId
+        let previousRangeRid = activeRangeProxyResourceId
+        let previousOfflineLease = activeOfflineHlsLease
+        activeHeaderProxySessionId = nil
+        activeRangeProxyResourceId = nil
+        activeOfflineHlsLease = nil
 
         let line = currentLine()
         let episode = currentEpisode()
@@ -2428,6 +2514,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         resolveTask = Task { [weak self] in
             guard let self = self else { return }
+            var didRevokePreviousLeases = false
             do {
                 var resolvedURL: URL
                 var resolvedHeaders: [String: String]
@@ -2446,14 +2533,16 @@ public final class CinemaPlayerViewController: UIViewController,
                         siteKey: site.key,
                         lineId: line?.id ?? "",
                         episodeUrl: ep.url,
-                        timeoutSeconds: 2.5
+                        timeoutSeconds: 2.5,
+                        headerProxy: self.headerProxy,
+                        rangeProxy: self.rangeProxy
                     )
                     try Task.checkCancellation()
                     let resolved: ResolvedPlayback
                     if let hit = prewarmed {
                         resolved = hit
                     } else {
-                        let configParses = self.storage.mergedConfig().parses
+                        let configParses = AppStateStore.shared.config.parses
                         resolved = try await self.cmsClient.resolvePlayableStream(
                             site: site,
                             lineName: line?.name ?? "",
@@ -2481,6 +2570,17 @@ public final class CinemaPlayerViewController: UIViewController,
                 } else {
                     throw MarcoError.invalidFormat("当前剧集缺少可播放地址")
                 }
+
+                // Revoke ONLY previous leases whose IDs differ from the newly adopted ones.
+                didRevokePreviousLeases = true
+                self.revokePreviousProxyLeases(
+                    headerSid: previousHeaderSid,
+                    rangeRid: previousRangeRid,
+                    offlineLease: previousOfflineLease,
+                    keepingHeaderSid: self.activeHeaderProxySessionId,
+                    keepingRangeRid: self.activeRangeProxyResourceId,
+                    keepingOfflineLease: self.activeOfflineHlsLease
+                )
 
                 // Automatic headless WKWebView sniff when stream resolution yields a non-direct HTML/web page URL.
                 if Self.isLikelyWebPageURL(originalUrlStr) {
@@ -2517,8 +2617,29 @@ public final class CinemaPlayerViewController: UIViewController,
                     self.fetchDanmakuForCurrentEpisode()
                 }
             } catch is CancellationError {
+                if !didRevokePreviousLeases {
+                    self.revokePreviousProxyLeases(
+                        headerSid: previousHeaderSid,
+                        rangeRid: previousRangeRid,
+                        offlineLease: previousOfflineLease,
+                        keepingHeaderSid: self.activeHeaderProxySessionId,
+                        keepingRangeRid: self.activeRangeProxyResourceId,
+                        keepingOfflineLease: self.activeOfflineHlsLease
+                    )
+                }
                 return
             } catch {
+                if !didRevokePreviousLeases {
+                    didRevokePreviousLeases = true
+                    self.revokePreviousProxyLeases(
+                        headerSid: previousHeaderSid,
+                        rangeRid: previousRangeRid,
+                        offlineLease: previousOfflineLease,
+                        keepingHeaderSid: self.activeHeaderProxySessionId,
+                        keepingRangeRid: self.activeRangeProxyResourceId,
+                        keepingOfflineLease: self.activeOfflineHlsLease
+                    )
+                }
                 // Automatic headless web sniffer fallback when resolvePlayableStream fails on a web-wrapped URL.
                 if !self.hasSniffedFallbackForCurrentLoad {
                     let fallbackCandidates = self.buildWebSniffCandidates(
@@ -2563,11 +2684,85 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func revokePreviousProxyLeases(
+        headerSid: String?,
+        rangeRid: String?,
+        offlineLease: OfflineHlsLease?,
+        keepingHeaderSid: String? = nil,
+        keepingRangeRid: String? = nil,
+        keepingOfflineLease: OfflineHlsLease? = nil
+    ) {
+        if let prevLease = offlineLease, prevLease !== keepingOfflineLease {
+            prevLease.close()
+        }
+        if let prevSid = headerSid, !prevSid.isEmpty, prevSid != keepingHeaderSid {
+            headerProxy.revokeSession(prevSid)
+        }
+        if let prevRid = rangeRid, !prevRid.isEmpty, prevRid != keepingRangeRid {
+            let proxy = rangeProxy
+            Task {
+                await proxy.revokeResource(prevRid)
+            }
+        }
+    }
+
     private static func isLoopbackHost(_ host: String?) -> Bool {
         guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
             return false
         }
         return h == "127.0.0.1" || h == "localhost" || h == "::1"
+    }
+
+    /// Unified unwrap helper for Tier 1 (AVPlayer direct), Tier 3 (libmpv Metal hardware),
+    /// and Tier 4 (libmpv multi-core software): preserves active netdisk range proxy or offline
+    /// HLS leases, otherwise always unwraps back to `currentOriginalStreamURL` + original headers
+    /// and revokes any stale `LocalHeaderProxyServer` `<SID>`.
+    private func unwrappedTargetForDirectOrMpv() -> (url: URL, headers: [String: String])? {
+        if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
+            guard let retained = currentResolvedURL else { return nil }
+            return (retained, currentResolvedHeaders)
+        }
+        if let sid = activeHeaderProxySessionId {
+            headerProxy.revokeSession(sid)
+            activeHeaderProxySessionId = nil
+        }
+        let trimmedOriginal = currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOriginal.isEmpty, let directUrl = URL(string: trimmedOriginal) {
+            return (directUrl, currentResolvedHeaders)
+        }
+        guard let fallback = currentResolvedURL else { return nil }
+        return (fallback, currentResolvedHeaders)
+    }
+
+    /// Registers a fresh active `<SID>` on `headerProxy` from the original upstream HTTP(S) URL
+    /// using cached `AppStateStore.shared.config.ads`, revoking any previous header-proxy session first.
+    private func registerFreshProxyWashURL(
+        from rawUrl: URL,
+        headers: [String: String]
+    ) async -> URL? {
+        guard let scheme = rawUrl.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              !Self.isLoopbackHost(rawUrl.host)
+        else {
+            return nil
+        }
+        if let oldSid = activeHeaderProxySessionId {
+            headerProxy.revokeSession(oldSid)
+            activeHeaderProxySessionId = nil
+        }
+        let prefs = storage.preferences()
+        let adHosts = AppStateStore.shared.config.ads
+        if let (sid, proxied) = try? await headerProxy.registerStreamWithId(
+            url: rawUrl,
+            headers: headers,
+            isLive: context.isLive,
+            stripHlsAds: prefs.hlsAdStripEnabled,
+            adHosts: adHosts
+        ) {
+            activeHeaderProxySessionId = sid
+            return proxied
+        }
+        return nil
     }
 
     /// Runs 200ms first-packet magic-byte probe + deterministic 4-tier `StreamQualityAutoRouter`
@@ -2612,38 +2807,55 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvAvailable: MarcoMpvMetalView.isRuntimeAvailable
         )
 
+        self.currentOriginalStreamURL = effectiveOriginal
+        self.currentResolvedHeaders = headers
+        self.currentResolvedURL = resolvedURL
+
+        var effectiveTier = decision.effectiveExecutionTier
+        var effectiveEngine = decision.engineMode
+        var effectivePlan = decision.adaptivePlan
         var finalPlayableURL = resolvedURL
-        if decision.requiresProxyWash,
-           !Self.isLoopbackHost(finalPlayableURL.host),
-           let scheme = finalPlayableURL.scheme?.lowercased(),
-           scheme == "http" || scheme == "https"
-        {
-            if let oldSid = activeHeaderProxySessionId {
-                headerProxy.revokeSession(oldSid)
-                activeHeaderProxySessionId = nil
-            }
-            if let (sid, proxied) = try? await headerProxy.registerStreamWithId(
-                url: finalPlayableURL,
-                headers: headers,
-                isLive: context.isLive,
-                stripHlsAds: prefs.hlsAdStripEnabled,
-                adHosts: storage.mergedConfig().ads
-            ) {
-                activeHeaderProxySessionId = sid
+
+        if decision.requiresProxyWash {
+            if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
+                finalPlayableURL = resolvedURL
+            } else if let rawUpstream = URL(string: effectiveOriginal) ?? (Self.isLoopbackHost(resolvedURL.host) ? nil : resolvedURL),
+                      let proxied = await registerFreshProxyWashURL(from: rawUpstream, headers: headers)
+            {
                 finalPlayableURL = proxied
+            } else if MarcoMpvMetalView.isRuntimeAvailable,
+                      let unwrapped = unwrappedTargetForDirectOrMpv()
+            {
+                effectiveTier = .mpvMetalHardware
+                effectiveEngine = .mpv
+                effectivePlan = buildAdaptivePlan(for: effectiveOriginal, tierOverride: .mpvMetalHardware)
+                finalPlayableURL = unwrapped.url
+            } else if let unwrapped = unwrappedTargetForDirectOrMpv() {
+                // Clean fallback instead of stalling silently if proxy registration fails.
+                finalPlayableURL = unwrapped.url
             }
+        } else if let unwrapped = unwrappedTargetForDirectOrMpv() {
+            // Tier 1 (without wash), Tier 3 (.mpvMetalHardware), and Tier 4 (.mpvMultiCoreSoftware)
+            // ALWAYS unwrap back to direct upstream URL + headers and revoke any stale Tier-2 proxy session.
+            finalPlayableURL = unwrapped.url
         }
+
         if Task.isCancelled { return }
+
+        let chosenTier = effectiveTier
+        let chosenEngine = effectiveEngine
+        let chosenPlan = effectivePlan
+        let chosenURL = finalPlayableURL
 
         await MainActor.run {
             self.playbackSession.currentResolvedPlayback = resolvedPlayback
-            self.currentResolvedURL = finalPlayableURL
+            self.currentResolvedURL = chosenURL
             self.currentOriginalStreamURL = effectiveOriginal
             self.currentResolvedHeaders = headers
             self.currentResolutionBadge = badge
-            self.activeDecoderTier = decision.effectiveExecutionTier
-            self.activeAdaptivePlan = decision.adaptivePlan
-            self.fallbackEscalator = SilentFallbackEscalator(initialTier: decision.effectiveExecutionTier)
+            self.activeDecoderTier = chosenTier
+            self.activeAdaptivePlan = chosenPlan
+            self.fallbackEscalator = SilentFallbackEscalator(initialTier: chosenTier)
             self.isEscalatingSilently = false
 
             let epUrl = self.currentEpisode()?.url ?? self.context.directStreamURL ?? effectiveOriginal
@@ -2657,8 +2869,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
             self.refreshMetadataLabels()
             self.startPlayback(
-                on: decision.engineMode,
-                url: finalPlayableURL,
+                on: chosenEngine,
+                url: chosenURL,
                 headers: headers,
                 startPositionMs: startPositionMs
             )
@@ -2705,7 +2917,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 appendIfHttp(wrapped, headers: epHeaders)
             }
             if candidates.count < 2 {
-                let webParses = storage.mergedConfig().parses.filter { $0.type == 0 || $0.type == 2 }
+                let webParses = AppStateStore.shared.config.parses.filter { $0.type == 0 || $0.type == 2 }
                 for parse in webParses where candidates.count < 2 {
                     if let wrapped = Self.composeWebParseURL(base: parse.url, target: ep.url) {
                         let parseHeaders = LiveCatalogParser.mergeHeaders([epHeaders, parse.headers])
@@ -2761,7 +2973,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     headers: mergedHeaders,
                     isLive: context.isLive,
                     stripHlsAds: prefs.hlsAdStripEnabled,
-                    adHosts: storage.mergedConfig().ads
+                    adHosts: AppStateStore.shared.config.ads
                 ) {
                     activeHeaderProxySessionId = sessionId
                     return (proxiedUrl, mergedHeaders, rawMediaURL.absoluteString)
@@ -3134,62 +3346,61 @@ public final class CinemaPlayerViewController: UIViewController,
         if step.nextTier == .avPlayerProxyWash, let rawUrl = originalUrlObj {
             isEscalatingSilently = true
             let headersCopy = currentResolvedHeaders
-            let prefs = storage.preferences()
-            let adHosts = storage.mergedConfig().ads
             Task { [weak self] in
                 guard let self = self else { return }
-                if let oldSid = self.activeHeaderProxySessionId {
-                    self.headerProxy.revokeSession(oldSid)
-                    self.activeHeaderProxySessionId = nil
-                }
-                let nextUrl: URL
-                if let (sid, proxied) = try? await self.headerProxy.registerStreamWithId(
-                    url: rawUrl,
-                    headers: headersCopy,
-                    isLive: self.context.isLive,
-                    stripHlsAds: prefs.hlsAdStripEnabled,
-                    adHosts: adHosts
-                ) {
-                    self.activeHeaderProxySessionId = sid
-                    nextUrl = proxied
-                } else {
-                    nextUrl = rawUrl
-                }
+                let proxied = await self.registerFreshProxyWashURL(from: rawUrl, headers: headersCopy)
                 await MainActor.run {
-                    guard !self.isDismissing else { return }
                     self.isEscalatingSilently = false
-                    self.currentResolvedURL = nextUrl
-                    self.updateEngineBadge(animated: false)
-                    self.startPlayback(
-                        on: .avplayer,
-                        url: nextUrl,
-                        headers: headersCopy,
-                        startPositionMs: carryPosMs
-                    )
+                    guard !self.isDismissing else { return }
+                    if let proxied = proxied {
+                        self.currentResolvedURL = proxied
+                        self.updateEngineBadge(animated: false)
+                        self.startPlayback(
+                            on: .avplayer,
+                            url: proxied,
+                            headers: headersCopy,
+                            startPositionMs: carryPosMs
+                        )
+                    } else if MarcoMpvMetalView.isRuntimeAvailable,
+                              let unwrapped = self.unwrappedTargetForDirectOrMpv()
+                    {
+                        self.activeDecoderTier = .mpvMetalHardware
+                        self.activeAdaptivePlan = self.buildAdaptivePlan(for: streamRef, tierOverride: .mpvMetalHardware)
+                        self.currentResolvedURL = unwrapped.url
+                        self.mpvMetalView.applyDecoderTier(.mpvMetalHardware)
+                        self.updateEngineBadge(animated: false)
+                        self.startPlayback(
+                            on: .mpv,
+                            url: unwrapped.url,
+                            headers: unwrapped.headers,
+                            startPositionMs: carryPosMs
+                        )
+                    } else if let unwrapped = self.unwrappedTargetForDirectOrMpv() {
+                        self.currentResolvedURL = unwrapped.url
+                        self.updateEngineBadge(animated: false)
+                        self.startPlayback(
+                            on: .avplayer,
+                            url: unwrapped.url,
+                            headers: unwrapped.headers,
+                            startPositionMs: carryPosMs
+                        )
+                    }
                 }
             }
             return true
         }
 
-        // Immediate < 80ms silent escalation into libmpv Metal Hardware (Tier 3) or Multi-Core Software (Tier 4)
-        let targetUrl: URL? = {
-            if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
-                return currentResolvedURL
-            }
-            if let orig = URL(string: currentOriginalStreamURL), !currentOriginalStreamURL.isEmpty {
-                return orig
-            }
-            return currentResolvedURL
-        }()
-        guard let playable = targetUrl else { return false }
+        // Immediate < 80ms silent escalation into libmpv Metal Hardware (Tier 3) or Multi-Core Software (Tier 4):
+        // ALWAYS unwrap back to direct upstream URL + headers and revoke any stale Tier-2 header-proxy session.
+        guard let unwrapped = unwrappedTargetForDirectOrMpv() else { return false }
 
-        currentResolvedURL = playable
+        currentResolvedURL = unwrapped.url
         mpvMetalView.applyDecoderTier(step.nextTier)
         updateEngineBadge(animated: false)
         startPlayback(
             on: step.nextTier.engineMode,
-            url: playable,
-            headers: currentResolvedHeaders,
+            url: unwrapped.url,
+            headers: unwrapped.headers,
             startPositionMs: carryPosMs
         )
         return true
@@ -3229,33 +3440,46 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             if explicitTier == .avPlayerProxyWash {
                 let carryPos = currentPositionMs
+                let wasPlaying = isPlaying
                 let rawUrl = URL(string: currentOriginalStreamURL) ?? currentResolvedURL
-                if let rawUrl = rawUrl,
+                if activeRangeProxyResourceId == nil && activeOfflineHlsLease == nil,
+                   let rawUrl = rawUrl,
                    let scheme = rawUrl.scheme?.lowercased(),
                    (scheme == "http" || scheme == "https"),
                    !Self.isLoopbackHost(rawUrl.host)
                 {
                     let headersCopy = currentResolvedHeaders
-                    let prefs = storage.preferences()
-                    let adHosts = storage.mergedConfig().ads
                     Task { [weak self] in
                         guard let self = self else { return }
-                        if let oldSid = self.activeHeaderProxySessionId {
-                            self.headerProxy.revokeSession(oldSid)
-                            self.activeHeaderProxySessionId = nil
-                        }
-                        if let (sid, proxied) = try? await self.headerProxy.registerStreamWithId(
-                            url: rawUrl,
-                            headers: headersCopy,
-                            isLive: self.context.isLive,
-                            stripHlsAds: prefs.hlsAdStripEnabled,
-                            adHosts: adHosts
-                        ) {
-                            self.activeHeaderProxySessionId = sid
-                            await MainActor.run {
+                        let proxied = await self.registerFreshProxyWashURL(from: rawUrl, headers: headersCopy)
+                        await MainActor.run {
+                            guard !self.isDismissing else { return }
+                            if let proxied = proxied {
                                 self.currentResolvedURL = proxied
                                 self.updateEngineBadge(animated: true)
                                 self.startPlayback(on: .avplayer, url: proxied, headers: headersCopy, startPositionMs: carryPos)
+                                if !wasPlaying {
+                                    self.pausePlayback()
+                                }
+                            } else if MarcoMpvMetalView.isRuntimeAvailable,
+                                      let unwrapped = self.unwrappedTargetForDirectOrMpv()
+                            {
+                                self.activeDecoderTier = .mpvMetalHardware
+                                self.activeAdaptivePlan = self.buildAdaptivePlan(for: streamRef, tierOverride: .mpvMetalHardware)
+                                self.currentResolvedURL = unwrapped.url
+                                self.mpvMetalView.applyDecoderTier(.mpvMetalHardware)
+                                self.updateEngineBadge(animated: true)
+                                self.startPlayback(on: .mpv, url: unwrapped.url, headers: unwrapped.headers, startPositionMs: carryPos)
+                                if !wasPlaying {
+                                    self.pausePlayback()
+                                }
+                            } else if let unwrapped = self.unwrappedTargetForDirectOrMpv() {
+                                self.currentResolvedURL = unwrapped.url
+                                self.updateEngineBadge(animated: true)
+                                self.startPlayback(on: .avplayer, url: unwrapped.url, headers: unwrapped.headers, startPositionMs: carryPos)
+                                if !wasPlaying {
+                                    self.pausePlayback()
+                                }
                             }
                         }
                     }
@@ -3264,7 +3488,7 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             hotSwitchEngine(to: explicitTier.engineMode, persistPreference: false, reason: nil)
         } else {
-            // Re-run intelligent automatic 4-tier routing
+            // Re-run intelligent automatic 4-tier routing cleanly from unwrapped target (never stale Tier-2 proxy).
             if context.demoPreviewMode {
                 activeDecoderTier = .avPlayerHardware
                 activeEngineMode = .avplayer
@@ -3273,17 +3497,16 @@ public final class CinemaPlayerViewController: UIViewController,
                 rebuildMenus()
                 return
             }
-            guard let url = currentResolvedURL else { return }
+            guard let unwrapped = unwrappedTargetForDirectOrMpv() else { return }
             let carryPos = currentPositionMs
             let orig = currentOriginalStreamURL
-            let hdrs = currentResolvedHeaders
             let badge = currentResolutionBadge
             resolveTask?.cancel()
             resolveTask = Task { [weak self] in
                 await self?.routeAndStartResolvedStream(
-                    resolvedURL: url,
+                    resolvedURL: unwrapped.url,
                     originalUrlStr: orig,
-                    headers: hdrs,
+                    headers: unwrapped.headers,
                     badge: badge,
                     resolvedPlayback: self?.playbackSession.currentResolvedPlayback,
                     startPositionMs: carryPos
@@ -3327,7 +3550,21 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
 
-        guard let url = currentResolvedURL else {
+        let resolvedTarget: (url: URL, headers: [String: String])?
+        if activeDecoderTier == .avPlayerProxyWash,
+           let currentUrl = currentResolvedURL,
+           (activeRangeProxyResourceId != nil
+               || activeOfflineHlsLease != nil
+               || (activeHeaderProxySessionId.map { headerProxy.hasActiveSession($0) } ?? false))
+        {
+            resolvedTarget = (currentUrl, currentResolvedHeaders)
+        } else {
+            // Tier 1 (without wash), Tier 3 (.mpvMetalHardware), and Tier 4 (.mpvMultiCoreSoftware)
+            // ALWAYS unwrap back to direct upstream URL + headers and revoke stale Tier-2 proxy sessions.
+            resolvedTarget = unwrappedTargetForDirectOrMpv()
+        }
+
+        guard let targetPair = resolvedTarget else {
             activeEngineMode = target
             updateEngineBadge(animated: true)
             rebuildMenus()
@@ -3343,12 +3580,13 @@ public final class CinemaPlayerViewController: UIViewController,
             mpvMetalView.stop()
         }
 
+        currentResolvedURL = targetPair.url
         activeEngineMode = target
         updateEngineBadge(animated: true)
         startPlayback(
             on: target,
-            url: url,
-            headers: currentResolvedHeaders,
+            url: targetPair.url,
+            headers: targetPair.headers,
             startPositionMs: exactPositionMs
         )
         if !wasPlaying {
@@ -4967,83 +5205,160 @@ public final class CinemaPlayerViewController: UIViewController,
         closePlayer()
     }
 
+    private func completePendingPortraitMiniReturnIfNeeded() {
+        pendingPortraitReturnFallbackWorkItem?.cancel()
+        pendingPortraitReturnFallbackWorkItem = nil
+        guard let completion = pendingPortraitReturnCompletion else { return }
+        pendingPortraitReturnCompletion = nil
+        completion()
+    }
+
     private func closePlayer() {
         guard !isDismissing else { return }
         isDismissing = true
         persistWatchHistoryIfAllowed(force: true)
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
 
-        // Strictly restore portrait orientation on iPhone BEFORE dismissing (for BOTH VOD and Live TV).
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        let restoreMask: UIInterfaceOrientationMask = {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return preferredOrientationMask }
             let rootVC = view.window?.rootViewController ?? presentingViewController?.view.window?.rootViewController
-            let restoreMask: UIInterfaceOrientationMask
             if let root = rootVC, !(root is RootNavigationCoordinator) {
-                restoreMask = root.supportedInterfaceOrientations
-            } else {
-                restoreMask = .portrait
+                return root.supportedInterfaceOrientations
             }
+            return .portrait
+        }()
+
+        let canReturnToMiniDetail = (onReturnToMiniDetail != nil) || (!context.isLive && !context.demoPreviewMode)
+        if canReturnToMiniDetail {
+            shouldPreserveSharedSessionOnDismiss = true
+
+            let performSeamlessMiniReturn: () -> Void = { [weak self] in
+                guard let self = self else { return }
+                self.isReturningToMiniPortrait = false
+                self.pendingPortraitReturnFallbackWorkItem?.cancel()
+                self.pendingPortraitReturnFallbackWorkItem = nil
+                self.pendingPortraitReturnCompletion = nil
+
+                self.syncStateToSharedSession()
+                self.cleanupLocalChromeWithoutStoppingSession()
+
+                let presentingVC = self.presentingViewController
+                let sessionToReturn = self.playbackSession
+                let returnHandler = self.onReturnToMiniDetail
+                let fallbackSite = self.context.site
+                let fallbackVideo = self.context.video
+                let fallbackLineIdx = self.currentLineIndex
+                let fallbackEpIdx = self.currentEpisodeIndex
+                let fallbackPosMs = self.currentPositionMs
+                let isLiveStream = self.context.isLive
+
+                if let returnHandler = returnHandler {
+                    // Transfer live stageContainerView into SplitMiniPlayerViewController before
+                    // non-animated dismiss so there is zero .coverVertical slide-down & zero black frame.
+                    returnHandler(sessionToReturn)
+                    self.dismiss(animated: false)
+                } else {
+                    self.dismiss(animated: false) {
+                        if !isLiveStream, let presenter = presentingVC, let site = fallbackSite {
+                            let nav: UINavigationController? = {
+                                if let coord = presenter as? RootNavigationCoordinator {
+                                    return coord.currentActiveNavigationController()
+                                }
+                                if let coord = presenter.marcoRootCoordinator {
+                                    return coord.currentActiveNavigationController()
+                                }
+                                if let directNav = presenter as? UINavigationController {
+                                    return directNav
+                                }
+                                if let tab = presenter as? UITabBarController {
+                                    return tab.selectedViewController as? UINavigationController
+                                }
+                                return presenter.navigationController
+                            }()
+                            if let nav = nav {
+                                let splitStage2VC = SplitMiniPlayerViewController(
+                                    store: AppStateStore.shared,
+                                    site: site,
+                                    video: fallbackVideo,
+                                    selectedLineIndex: fallbackLineIdx,
+                                    selectedEpisodeIndex: fallbackEpIdx,
+                                    startPositionMs: fallbackPosMs,
+                                    existingSharedSession: sessionToReturn
+                                )
+                                nav.pushViewController(splitStage2VC, animated: false)
+                            } else {
+                                sessionToReturn.teardown()
+                            }
+                        } else {
+                            sessionToReturn.teardown()
+                        }
+                    }
+                }
+            }
+
+            if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
+                // 1. Immediately fade HUD chrome out so video stays unobstructed during return.
+                let fadeChrome = {
+                    self.hudContainerView.alpha = 0
+                    self.subtitleBackdropView.alpha = 0
+                    self.portraitSubtitleDanmakuDeck.alpha = 0
+                    self.portraitToLandscapeButton.alpha = 0
+                    self.toastPill.alpha = 0
+                    self.gestureHudSurface.alpha = 0
+                    self.skipBannerSurface.alpha = 0
+                    self.alwaysClockSurface.alpha = 0
+                    self.bufferingContainer.alpha = 0
+                }
+                if UIAccessibility.isReduceMotionEnabled {
+                    fadeChrome()
+                } else {
+                    UIView.animate(
+                        withDuration: 0.10,
+                        delay: 0,
+                        options: [.curveEaseOut, .beginFromCurrentState],
+                        animations: fadeChrome
+                    )
+                }
+
+                // 2. If currently landscape, rotate to portrait FIRST while docking stageContainer to the
+                //    exact top 16:9 mini-player frame, then hand off & dismiss(animated: false).
+                if view.bounds.width > view.bounds.height {
+                    isReturningToMiniPortrait = true
+                    preferredOrientationMask = .portrait
+                    pendingPortraitReturnCompletion = performSeamlessMiniReturn
+                    requestDeviceOrientation(.portrait)
+
+                    let fallbackWork = DispatchWorkItem { [weak self] in
+                        self?.completePendingPortraitMiniReturnIfNeeded()
+                    }
+                    pendingPortraitReturnFallbackWorkItem = fallbackWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: fallbackWork)
+                    return
+                }
+
+                preferredOrientationMask = restoreMask
+                requestDeviceOrientation(restoreMask)
+                performSeamlessMiniReturn()
+                return
+            }
+
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                preferredOrientationMask = restoreMask
+                if !context.demoPreviewMode || restoreMask != .portrait {
+                    requestDeviceOrientation(restoreMask)
+                }
+            }
+            performSeamlessMiniReturn()
+            return
+        }
+
+        // Non-mini-return dismissal (Live TV without mini return / demo preview without mini return)
+        if UIDevice.current.userInterfaceIdiom == .phone {
             preferredOrientationMask = restoreMask
             if !context.demoPreviewMode || restoreMask != .portrait {
                 requestDeviceOrientation(restoreMask)
             }
         }
-
-        let canReturnToMiniDetail = (onReturnToMiniDetail != nil) || (!context.isLive && !context.demoPreviewMode)
-        if canReturnToMiniDetail {
-            shouldPreserveSharedSessionOnDismiss = true
-            syncStateToSharedSession()
-            cleanupLocalChromeWithoutStoppingSession()
-
-            let presentingVC = self.presentingViewController
-            let sessionToReturn = self.playbackSession
-            let returnHandler = self.onReturnToMiniDetail
-            let fallbackSite = self.context.site
-            let fallbackVideo = self.context.video
-            let fallbackLineIdx = self.currentLineIndex
-            let fallbackEpIdx = self.currentEpisodeIndex
-            let fallbackPosMs = self.currentPositionMs
-            let isLiveStream = self.context.isLive
-
-            dismiss(animated: !context.demoPreviewMode) {
-                if let returnHandler = returnHandler {
-                    returnHandler(sessionToReturn)
-                } else if !isLiveStream, let presenter = presentingVC, let site = fallbackSite {
-                    let nav: UINavigationController? = {
-                        if let coord = presenter as? RootNavigationCoordinator {
-                            return coord.currentActiveNavigationController()
-                        }
-                        if let coord = presenter.marcoRootCoordinator {
-                            return coord.currentActiveNavigationController()
-                        }
-                        if let directNav = presenter as? UINavigationController {
-                            return directNav
-                        }
-                        if let tab = presenter as? UITabBarController {
-                            return tab.selectedViewController as? UINavigationController
-                        }
-                        return presenter.navigationController
-                    }()
-                    if let nav = nav {
-                        let splitStage2VC = SplitMiniPlayerViewController(
-                            store: AppStateStore.shared,
-                            site: site,
-                            video: fallbackVideo,
-                            selectedLineIndex: fallbackLineIdx,
-                            selectedEpisodeIndex: fallbackEpIdx,
-                            startPositionMs: fallbackPosMs,
-                            existingSharedSession: sessionToReturn
-                        )
-                        nav.pushViewController(splitStage2VC, animated: true)
-                    } else {
-                        sessionToReturn.teardown()
-                    }
-                } else {
-                    sessionToReturn.teardown()
-                }
-            }
-            return
-        }
-
         shouldPreserveSharedSessionOnDismiss = false
         teardownAllResources()
         dismiss(animated: !context.demoPreviewMode)
@@ -5527,6 +5842,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func setBufferingOverlay(visible: Bool, text: String?) {
         isBuffering = visible
+        playbackSession.isBuffering = visible
         if let text = text {
             bufferingLabel.text = text
         }
@@ -6124,11 +6440,12 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onUnavailable reason: String) {
         activeDecoderTier = .avPlayerHardware
-        if let url = currentResolvedURL {
+        if let unwrapped = unwrappedTargetForDirectOrMpv() {
+            currentResolvedURL = unwrapped.url
             startPlayback(
                 on: .avplayer,
-                url: url,
-                headers: currentResolvedHeaders,
+                url: unwrapped.url,
+                headers: unwrapped.headers,
                 startPositionMs: currentPositionMs
             )
         }
@@ -6165,6 +6482,9 @@ public final class CinemaPlayerViewController: UIViewController,
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
+        pendingPortraitReturnFallbackWorkItem?.cancel()
+        pendingPortraitReturnFallbackWorkItem = nil
+        pendingPortraitReturnCompletion = nil
 
         for token in thermalPowerObservers {
             NotificationCenter.default.removeObserver(token)
@@ -6234,6 +6554,8 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
         tintColor = .white
         backgroundColor = UIColor.white.withAlphaComponent(0.10)
         layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
         setSymbol(symbolName, pointSize: pointSize)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
@@ -6285,6 +6607,11 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
         backgroundColor = UIColor.white.withAlphaComponent(0.92)
         tintColor = UIColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
         layer.cornerCurve = .continuous
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.34
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 4)
         setPlaying(false)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 64),
@@ -6306,6 +6633,7 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height * 0.5
+        layer.shadowPath = UIBezierPath(ovalIn: bounds).cgPath
     }
 
     override var isHighlighted: Bool {
@@ -6385,12 +6713,17 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
         }
         let horizontalInset: CGFloat = isCompact ? 8 : 11
         let imagePadding: CGFloat = isCompact ? 4 : 5
+        let labelFont: UIFont = isCompact
+            ? MarcoTypography.badge
+            : UIFont.systemFont(ofSize: 12.0, weight: .semibold)
 
         if #available(iOS 15.0, *) {
             var attr = AttributedString(currentTitleText)
-            attr.font = MarcoTypography.badge
+            attr.font = labelFont
             #if compiler(>=6.2)
             if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+                layer.borderWidth = 0
+                layer.borderColor = nil
                 var cfg = UIButton.Configuration.glass()
                 cfg.attributedTitle = attr
                 cfg.titleLineBreakMode = .byClipping
@@ -6410,6 +6743,8 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
                 return
             }
             #endif
+            layer.borderWidth = 0
+            layer.borderColor = nil
             var cfg = UIButton.Configuration.filled()
             cfg.attributedTitle = attr
             cfg.titleLineBreakMode = .byClipping
@@ -6417,6 +6752,8 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             cfg.imagePadding = imagePadding
             cfg.baseForegroundColor = .white
             cfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.14)
+            cfg.background.strokeColor = UIColor.white.withAlphaComponent(0.16)
+            cfg.background.strokeWidth = 0.5
             cfg.cornerStyle = .capsule
             cfg.contentInsets = NSDirectionalEdgeInsets(
                 top: 6,
@@ -6427,10 +6764,12 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             self.configuration = cfg
         } else {
             backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            layer.borderWidth = 0.5
+            layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
             tintColor = .white
             setTitleColor(.white, for: .normal)
             setTitle(currentTitleText, for: .normal)
-            titleLabel?.font = MarcoTypography.badge
+            titleLabel?.font = labelFont
             titleLabel?.numberOfLines = 1
             titleLabel?.lineBreakMode = .byClipping
             setImage(symbol, for: .normal)
@@ -7167,11 +7506,11 @@ private final class CinemaLivePulseBadgeView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor(red: 0.94, green: 0.22, blue: 0.22, alpha: 0.28)
+        backgroundColor = UIColor(red: 0.94, green: 0.22, blue: 0.22, alpha: 0.30)
         layer.cornerCurve = .continuous
         layer.cornerRadius = 7
-        layer.borderWidth = 0.85
-        layer.borderColor = UIColor(red: 1.0, green: 0.34, blue: 0.34, alpha: 0.72).cgColor
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor(red: 1.0, green: 0.34, blue: 0.34, alpha: 0.64).cgColor
         clipsToBounds = true
         isUserInteractionEnabled = false
         accessibilityLabel = "实时直播"
@@ -7236,7 +7575,7 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
         translatesAutoresizingMaskIntoConstraints = false
         layer.cornerCurve = .continuous
         layer.cornerRadius = 7
-        layer.borderWidth = 0.8
+        layer.borderWidth = 0.75
         clipsToBounds = true
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
@@ -7276,13 +7615,13 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
         let bg: UIColor
         let border: UIColor
         if isThermalWarning {
-            fg = UIColor(red: 1.0, green: 0.85, blue: 0.45, alpha: 1.0)
-            bg = UIColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 0.25)
-            border = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 0.65)
+            fg = UIColor(red: 1.0, green: 0.88, blue: 0.50, alpha: 1.0)
+            bg = UIColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 0.28)
+            border = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 0.64)
         } else {
-            fg = UIColor(red: 0.68, green: 0.90, blue: 1.0, alpha: 1.0)
-            bg = UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 0.24)
-            border = UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 0.54)
+            fg = UIColor(red: 0.72, green: 0.92, blue: 1.0, alpha: 1.0)
+            bg = UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 0.26)
+            border = UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 0.60)
         }
         let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11, weight: .bold, hierarchicalColor: fg)
         backgroundColor = bg

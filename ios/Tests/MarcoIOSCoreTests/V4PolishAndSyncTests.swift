@@ -440,7 +440,18 @@ final class V4PolishAndSyncTests: XCTestCase {
         XCTAssertEqual(tokenJson["pikpak_token"] as? String, pikpakToken)
         XCTAssertEqual(tokenJson["uc_cookie"] as? String, "")
         let panMap = try XCTUnwrap(tokenJson["pan"] as? [String: [String: String]])
-        XCTAssertEqual(panMap.count, 11)
+        XCTAssertGreaterThanOrEqual(panMap.count, 11)
+        for canonicalKey in ["ali", "quark", "uc", "baidu", "115", "xunlei", "guangya", "tianyi", "yidong", "pan123", "pikpak"] {
+            XCTAssertNotNil(panMap[canonicalKey], "Expected canonical drive key '\(canonicalKey)' in pan map")
+        }
+        for aliasKey in ["aliyun", "alipan", "189", "139", "123"] {
+            XCTAssertNotNil(panMap[aliasKey], "Expected logged-in alias key '\(aliasKey)' in pan map")
+        }
+        XCTAssertEqual(panMap["aliyun"]?["token"], aliToken)
+        XCTAssertEqual(panMap["alipan"]?["token"], aliToken)
+        XCTAssertEqual(panMap["189"]?["cookie"], tianyiCookie)
+        XCTAssertEqual(panMap["139"]?["cookie"], yidongCookie)
+        XCTAssertEqual(panMap["123"]?["cookie"], pan123Cookie)
         XCTAssertEqual(panMap["xunlei"]?["cookie"], xunleiCookie)
         XCTAssertEqual(panMap["pikpak"]?["token"], pikpakToken)
 
