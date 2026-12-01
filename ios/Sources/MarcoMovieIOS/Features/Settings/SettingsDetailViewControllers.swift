@@ -133,7 +133,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "资源库向导"
+        case 0: return "资源库与片源管理"
         case 1: return "导入订阅源"
         case 2: return "已配置订阅（\(subscriptions.count)）"
         case 3: return "蜘蛛网关（BYO Spider Gateway）"
@@ -152,7 +152,7 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 1
+        case 0: return 2
         case 1: return 2
         case 2: return max(subscriptions.count, 1)
         case 3: return 3
@@ -164,11 +164,27 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch indexPath.section {
         case 0:
-            return makeSubtitleCell(
-                title: "添加资源库向导",
-                subtitle: "一键添加 Emby / Jellyfin / Plex / WebDAV / SMB / AList / 本地文件",
+            if indexPath.row == 0 {
+                return makeSubtitleCell(
+                    title: "添加资源库向导",
+                    subtitle: "一键添加 Emby / Jellyfin / Plex / WebDAV / SMB / AList / 本地文件",
+                    accessory: .disclosureIndicator
+                )
+            }
+            let cell = makeSubtitleCell(
+                title: "片源与线路批量管理",
+                subtitle: "多选批量开启/停用、置顶、删除与恢复已删线路",
                 accessory: .disclosureIndicator
             )
+            cell.imageView?.image = MarcoSymbols.image(
+                "slider.horizontal.3",
+                pointSize: 18,
+                weight: .medium,
+                hierarchicalColor: MarcoColors.accentTint
+            )
+            cell.imageView?.tintColor = MarcoColors.accentTint
+            cell.accessibilityIdentifier = "marco.settings.sources.batch_site_manager"
+            return cell
 
         case 1:
             if indexPath.row == 0 {
@@ -250,7 +266,16 @@ public final class SourcesSettingsViewController: MarcoBaseSettingsTableControll
         let tappedCell = tableView.cellForRow(at: indexPath)
         switch indexPath.section {
         case 0:
-            AddResourceLibraryViewController.presentSheet(from: self, store: store)
+            if indexPath.row == 0 {
+                AddResourceLibraryViewController.presentSheet(from: self, store: store)
+            } else {
+                let picker = SitePickerViewController(store: store)
+                if let nav = navigationController {
+                    nav.pushViewController(picker, animated: true)
+                } else {
+                    SitePickerViewController.presentSheet(from: self, store: store)
+                }
+            }
         case 1:
             indexPath.row == 0 ? promptAddUrlSubscription() : promptAddJsonSubscription()
         case 2:

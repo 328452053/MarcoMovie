@@ -211,6 +211,7 @@ public final class PlaybackRouteControlCardView: UIView {
     // MARK: - Callbacks
 
     public var onSelectDepot: ((CmsDepot, SubscriptionEntry) -> Void)?
+    public var onSelectDepotOption: ((AppStateStore.SelectableDepotOption) -> Void)?
     public var onSelectSource: ((WorkSourceRef) -> Void)?
     public var onSelectLine: ((Int) -> Void)?
     public var onOpenMultiDepotManager: (() -> Void)?
@@ -221,6 +222,8 @@ public final class PlaybackRouteControlCardView: UIView {
 
     private var activeDepotSubscription: SubscriptionEntry?
     private var visibleDepots: [CmsDepot] = []
+    private var depotOptions: [AppStateStore.SelectableDepotOption] = []
+    private var selectedDepotOptionId: String = ""
     private var activeDepotName: String = "默认仓库"
     private var activeSiteName: String = ""
     private var isSwitchingDepot: Bool = false
@@ -233,6 +236,8 @@ public final class PlaybackRouteControlCardView: UIView {
     private var lines: [CmsLine] = []
     private var selectedLineIndex: Int = 0
     private var isResolvingLines: Bool = false
+    private var isLoadingSelectedSourceLines: Bool = false
+    private var loadingSourceName: String?
     private var placeholderLineTitle: String?
     private var loggedInDrives: Set<String> = []
 
@@ -292,8 +297,40 @@ public final class PlaybackRouteControlCardView: UIView {
         headerBar.bounds.height > 1.0 ? headerBar.bounds.height : Self.collapsedBarHeight
     }
 
+    public var renderedDepotOptionIdsForTesting: [String] {
+        if !depotOptions.isEmpty {
+            return depotOptions.map(\.id)
+        }
+        return visibleDepots.map(\.id)
+    }
+
+    public var renderedSourceIdsForTesting: [String] {
+        sources.map(\.id)
+    }
+
+    public var renderedLineTitlesForTesting: [String] {
+        lines.map(\.name)
+    }
+
+    public var isShowingLineLoadingIndicatorForTesting: Bool {
+        activeExpandedSegment == .line && (isLoadingSelectedSourceLines || isResolvingLines) && lines.isEmpty
+    }
+
     public func toggleSegmentForTesting(_ segment: Segment) {
         toggleSegment(segment, animated: false)
+    }
+
+    public func selectDepotOptionForTesting(at index: Int) {
+        if depotOptions.indices.contains(index) {
+            handleDepotOptionSelected(depotOptions[index], animated: false)
+        } else if let sub = activeDepotSubscription, visibleDepots.indices.contains(index) {
+            handleLegacyDepotSelected(visibleDepots[index], subscription: sub, animated: false)
+        }
+    }
+
+    public func selectSourceForTesting(at index: Int) {
+        guard sources.indices.contains(index) else { return }
+        handleSourceSelected(sources[index], animated: false)
     }
 
     public func selectLineForTesting(at index: Int) {
@@ -331,20 +368,39 @@ public final class PlaybackRouteControlCardView: UIView {
         selectedLineIndex: Int,
         isResolvingLines: Bool,
         placeholderLineTitle: String? = nil,
-        loggedInDrives: Set<String>
+        loggedInDrives: Set<String>,
+        depotOptions: [AppStateStore.SelectableDepotOption] = [],
+        selectedDepotOptionId: String = "",
+        onSelectDepotOption: ((AppStateStore.SelectableDepotOption) -> Void)? = nil,
+        loadingSourceName: String? = nil,
+        isLoadingSelectedSourceLines: Bool = false
     ) {
         self.activeDepotSubscription = activeDepotSubscription
         self.visibleDepots = visibleDepots
+        self.depotOptions = depotOptions
+        if let onSelectDepotOption = onSelectDepotOption {
+            self.onSelectDepotOption = onSelectDepotOption
+        }
         self.activeSiteName = activeSiteName
         self.isSwitchingDepot = isSwitchingDepot
 
-        let rawDepotName = activeDepotSubscription?.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !rawDepotName.isEmpty {
-            self.activeDepotName = rawDepotName
-        } else if let firstDepot = visibleDepots.first, !firstDepot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.activeDepotName = firstDepot.name
+        if !depotOptions.isEmpty {
+            let matchedOption = depotOptions.first(where: { $0.id == selectedDepotOptionId })
+                ?? depotOptions.first(where: { $0.isActive })
+                ?? depotOptions.first
+            self.selectedDepotOptionId = matchedOption?.id ?? selectedDepotOptionId
+            let optionTitle = matchedOption?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.activeDepotName = optionTitle.isEmpty ? "默认仓库" : optionTitle
         } else {
-            self.activeDepotName = "默认仓库"
+            self.selectedDepotOptionId = selectedDepotOptionId
+            let rawDepotName = activeDepotSubscription?.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawDepotName.isEmpty {
+                self.activeDepotName = rawDepotName
+            } else if let firstDepot = visibleDepots.first, !firstDepot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.activeDepotName = firstDepot.name
+            } else {
+                self.activeDepotName = "默认仓库"
+            }
         }
 
         self.sources = sources
@@ -354,6 +410,8 @@ public final class PlaybackRouteControlCardView: UIView {
         self.lines = lines
         self.selectedLineIndex = lines.isEmpty ? 0 : min(max(0, selectedLineIndex), lines.count - 1)
         self.isResolvingLines = isResolvingLines
+        self.isLoadingSelectedSourceLines = isLoadingSelectedSourceLines
+        self.loadingSourceName = loadingSourceName
         self.placeholderLineTitle = placeholderLineTitle
         self.loggedInDrives = loggedInDrives
 
@@ -582,22 +640,34 @@ public final class PlaybackRouteControlCardView: UIView {
     private func refreshHeaderSummaries() {
         // Segment 0: Depot
         let depotDisplay = isSwitchingDepot ? "切换中…" : activeDepotName
+        let depotCount = !depotOptions.isEmpty ? depotOptions.count : visibleDepots.count
+        let depotCaption = depotCount > 1 ? "仓库 (\(depotCount))" : "仓库"
         depotSegmentControl.configure(
-            caption: "仓库",
+            caption: depotCaption,
             value: depotDisplay,
             statusDot: nil,
             accessibilitySummary: "仓库: \(depotDisplay)"
         )
 
-        // Segment 1: Source
+        // Segment 1: Source (strictly scoped to selected depot)
         let activeSourceRef = sources.first(where: { $0.id == activeSourceId }) ?? sources.first
         let sourceName: String = {
             if let ref = activeSourceRef, !ref.sourceLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return ref.sourceLabel
             }
+            if isDiscoveringSources {
+                return "检索中…"
+            }
+            if !depotOptions.isEmpty && sources.isEmpty {
+                return "暂无片源"
+            }
             return activeSiteName.isEmpty ? "当前片源" : activeSiteName
         }()
-        let sourceCount = max(sources.count, activeSiteName.isEmpty ? 0 : 1)
+        let sourceCount: Int = {
+            if !sources.isEmpty { return sources.count }
+            if !depotOptions.isEmpty { return 0 }
+            return activeSiteName.isEmpty ? 0 : 1
+        }()
         let sourceCaption = sourceCount > 0 ? "片源 (\(sourceCount))" : "片源"
         sourceSegmentControl.configure(
             caption: sourceCaption,
@@ -621,6 +691,9 @@ public final class PlaybackRouteControlCardView: UIView {
             } else {
                 dotSpec = ("●", MarcoColors.success)
             }
+        } else if isLoadingSelectedSourceLines {
+            lineDisplayName = "加载线路中…"
+            dotSpec = ("○", UIColor.systemOrange)
         } else if let placeholder = placeholderLineTitle, !placeholder.isEmpty {
             lineDisplayName = placeholder
             dotSpec = ("○", UIColor.systemOrange)
@@ -641,7 +714,7 @@ public final class PlaybackRouteControlCardView: UIView {
         )
     }
 
-    // MARK: - Expansion / Collapse State Machine
+    // MARK: - Expansion / Collapse & Cascading State Machine
 
     @objc private func handleDepotSegmentTapped() {
         MarcoHaptics.selection()
@@ -658,6 +731,39 @@ public final class PlaybackRouteControlCardView: UIView {
         toggleSegment(.line, animated: true)
     }
 
+    private func handleDepotOptionSelected(_ option: AppStateStore.SelectableDepotOption, animated: Bool) {
+        let title = option.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedDepotOptionId = option.id
+        activeDepotName = title.isEmpty ? "默认仓库" : title
+        refreshHeaderSummaries()
+        // Smoothly cascade Level 1 (.depot) -> Level 2 (.source) instead of collapsing!
+        setExpandedSegment(.source, animated: animated)
+        if let onSelectDepotOption = onSelectDepotOption {
+            onSelectDepotOption(option)
+        } else if let depot = option.depot {
+            onSelectDepot?(depot, option.subscription)
+        }
+    }
+
+    private func handleLegacyDepotSelected(_ depot: CmsDepot, subscription: SubscriptionEntry, animated: Bool) {
+        let title = depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeDepotName = title.isEmpty ? "子仓" : title
+        refreshHeaderSummaries()
+        // Smoothly cascade Level 1 (.depot) -> Level 2 (.source) instead of collapsing!
+        setExpandedSegment(.source, animated: animated)
+        onSelectDepot?(depot, subscription)
+    }
+
+    private func handleSourceSelected(_ ref: WorkSourceRef, animated: Bool) {
+        activeSourceId = ref.id
+        activeSiteName = ref.sourceLabel
+        loadingSourceName = ref.sourceLabel
+        refreshHeaderSummaries()
+        // Smoothly cascade Level 2 (.source) -> Level 3 (.line) instead of collapsing!
+        setExpandedSegment(.line, animated: animated)
+        onSelectSource?(ref)
+    }
+
     private func toggleSegment(_ segment: Segment, animated: Bool) {
         if activeExpandedSegment == segment {
             setExpandedSegment(nil, animated: animated)
@@ -669,6 +775,7 @@ public final class PlaybackRouteControlCardView: UIView {
     private func setExpandedSegment(_ next: Segment?, animated: Bool) {
         let wasExpanded = (activeExpandedSegment != nil)
         let willExpand = (next != nil)
+        let segmentChanged = (activeExpandedSegment != next)
         activeExpandedSegment = next
 
         depotSegmentControl.setExpanded(next == .depot, animated: animated)
@@ -677,6 +784,9 @@ public final class PlaybackRouteControlCardView: UIView {
 
         if willExpand {
             rebuildDrawerPills()
+            if segmentChanged {
+                drawerScrollView.setContentOffset(.zero, animated: false)
+            }
             drawerContainer.isHidden = false
             drawerCollapsedHeightConstraint.isActive = false
             drawerExpandedHeightConstraint.isActive = true
@@ -736,19 +846,41 @@ public final class PlaybackRouteControlCardView: UIView {
 
         switch segment {
         case .depot:
-            drawerSectionLabel.text = visibleDepots.isEmpty
+            let totalDepots = !depotOptions.isEmpty ? depotOptions.count : visibleDepots.count
+            drawerSectionLabel.text = totalDepots == 0
                 ? "多仓 / 换仓"
-                : "切换仓库（\(visibleDepots.count) 仓）"
+                : "切换仓库（\(totalDepots) 仓）"
             if isSwitchingDepot {
                 drawerSpinner.startAnimating()
             } else {
                 drawerSpinner.stopAnimating()
             }
 
-            if let sub = activeDepotSubscription, !visibleDepots.isEmpty {
+            if !depotOptions.isEmpty {
+                for (idx, option) in depotOptions.prefix(40).enumerated() {
+                    let isSelected = !selectedDepotOptionId.isEmpty
+                        ? (option.id == selectedDepotOptionId)
+                        : option.isActive
+                    let label = option.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "默认仓库"
+                        : option.title
+                    let pill = makeChipButton(
+                        title: label,
+                        isSelected: isSelected,
+                        accentColor: MarcoColors.accentTint
+                    ) { [weak self] in
+                        guard let self = self else { return }
+                        MarcoHaptics.selection()
+                        self.handleDepotOptionSelected(option, animated: true)
+                    }
+                    pill.accessibilityIdentifier = "marco.route_card.depot_chip.\(idx)"
+                    pill.isEnabled = !isSwitchingDepot
+                    drawerPillsStack.addArrangedSubview(pill)
+                }
+            } else if let sub = activeDepotSubscription, !visibleDepots.isEmpty {
                 let activeUrl = sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                 let activeName = sub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
-                for depot in visibleDepots.prefix(20) {
+                for (idx, depot) in visibleDepots.prefix(20).enumerated() {
                     let isSelected = (!activeUrl.isEmpty && depot.url == activeUrl)
                         || (!activeName.isEmpty && depot.name == activeName)
                     let pill = makeChipButton(
@@ -758,11 +890,9 @@ public final class PlaybackRouteControlCardView: UIView {
                     ) { [weak self] in
                         guard let self = self else { return }
                         MarcoHaptics.selection()
-                        self.activeDepotName = depot.name.isEmpty ? "子仓" : depot.name
-                        self.refreshHeaderSummaries()
-                        self.collapse(animated: true)
-                        self.onSelectDepot?(depot, sub)
+                        self.handleLegacyDepotSelected(depot, subscription: sub, animated: true)
                     }
+                    pill.accessibilityIdentifier = "marco.route_card.depot_chip.\(idx)"
                     pill.isEnabled = !isSwitchingDepot
                     drawerPillsStack.addArrangedSubview(pill)
                 }
@@ -786,26 +916,47 @@ public final class PlaybackRouteControlCardView: UIView {
             drawerPillsStack.addArrangedSubview(managePill)
 
         case .source:
-            drawerSectionLabel.text = sources.count > 1
-                ? "切换片源（共 \(sources.count) 源）"
-                : "当前片源"
             if isDiscoveringSources {
+                drawerSectionLabel.text = sources.isEmpty
+                    ? "正在当前仓库检索片源…"
+                    : "本仓匹配片源（共 \(sources.count) 源 · 检索中…）"
                 drawerSpinner.startAnimating()
             } else {
                 drawerSpinner.stopAnimating()
+                if sources.isEmpty {
+                    drawerSectionLabel.text = "当前仓库暂无匹配片源"
+                } else {
+                    drawerSectionLabel.text = sources.count > 1
+                        ? "切换片源（共 \(sources.count) 源）"
+                        : "当前片源"
+                }
             }
 
             if sources.isEmpty {
-                let currentChip = makeChipButton(
-                    title: activeSiteName.isEmpty ? "检索中…" : activeSiteName,
-                    isSelected: true,
-                    accentColor: MarcoColors.accentTint
-                ) { [weak self] in
-                    self?.collapse(animated: true)
+                if isDiscoveringSources || isSwitchingDepot {
+                    let loadingPill = makeInlineLoadingPill(text: "正在当前仓库检索片源…")
+                    loadingPill.accessibilityIdentifier = "marco.route_card.source_loading_pill"
+                    drawerPillsStack.addArrangedSubview(loadingPill)
+                } else if !depotOptions.isEmpty {
+                    let emptyChip = makeChipButton(
+                        title: "当前仓库暂无匹配片源",
+                        isSelected: false,
+                        accentColor: MarcoColors.accentTint
+                    ) {}
+                    emptyChip.isEnabled = false
+                    drawerPillsStack.addArrangedSubview(emptyChip)
+                } else {
+                    let currentChip = makeChipButton(
+                        title: activeSiteName.isEmpty ? "检索中…" : activeSiteName,
+                        isSelected: true,
+                        accentColor: MarcoColors.accentTint
+                    ) { [weak self] in
+                        self?.setExpandedSegment(.line, animated: true)
+                    }
+                    drawerPillsStack.addArrangedSubview(currentChip)
                 }
-                drawerPillsStack.addArrangedSubview(currentChip)
             } else {
-                for ref in sources {
+                for (idx, ref) in sources.enumerated() {
                     let isSelected = ref.id == activeSourceId
                     var title = ref.sourceLabel
                     if let lineCount = sourceLineCounts[ref.id], lineCount > 0 {
@@ -825,28 +976,46 @@ public final class PlaybackRouteControlCardView: UIView {
                     ) { [weak self] in
                         guard let self = self else { return }
                         MarcoHaptics.selection()
-                        self.activeSourceId = ref.id
-                        self.refreshHeaderSummaries()
-                        self.collapse(animated: true)
-                        self.onSelectSource?(ref)
+                        self.handleSourceSelected(ref, animated: true)
                     }
+                    chip.accessibilityIdentifier = "marco.route_card.source_chip.\(idx)"
                     drawerPillsStack.addArrangedSubview(chip)
                 }
             }
 
         case .line:
-            drawerSectionLabel.text = lines.count > 1
-                ? "选择播放线路（\(lines.count) 条）"
-                : "播放线路"
-            if isResolvingLines {
+            let sourceDisplay: String = {
+                if let name = loadingSourceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                    return name
+                }
+                if let ref = sources.first(where: { $0.id == activeSourceId }), !ref.sourceLabel.isEmpty {
+                    return ref.sourceLabel
+                }
+                return activeSiteName.isEmpty ? "当前片源" : activeSiteName
+            }()
+            let isLineLoading = (isLoadingSelectedSourceLines || isResolvingLines) && lines.isEmpty
+
+            if isLineLoading {
+                drawerSectionLabel.text = "正在加载「\(sourceDisplay)」线路…"
                 drawerSpinner.startAnimating()
             } else {
-                drawerSpinner.stopAnimating()
+                drawerSectionLabel.text = lines.count > 1
+                    ? "选择播放线路（\(lines.count) 条）"
+                    : "播放线路"
+                if isResolvingLines {
+                    drawerSpinner.startAnimating()
+                } else {
+                    drawerSpinner.stopAnimating()
+                }
             }
 
-            if lines.isEmpty {
+            if isLineLoading {
+                let loadingPill = makeInlineLoadingPill(text: "正在加载「\(sourceDisplay)」线路…")
+                loadingPill.accessibilityIdentifier = "marco.route_card.line_loading_pill"
+                drawerPillsStack.addArrangedSubview(loadingPill)
+            } else if lines.isEmpty {
                 let placeholder = makeChipButton(
-                    title: placeholderLineTitle ?? (isResolvingLines ? "正在展开剧集…" : "暂无可用线路"),
+                    title: placeholderLineTitle ?? "暂无可用线路",
                     isSelected: false,
                     accentColor: MarcoColors.accentTint
                 ) {}
@@ -884,9 +1053,10 @@ public final class PlaybackRouteControlCardView: UIView {
                         MarcoHaptics.selection()
                         self.selectedLineIndex = idx
                         self.refreshHeaderSummaries()
-                        self.collapse(animated: true)
+                        self.setExpandedSegment(nil, animated: true)
                         self.onSelectLine?(idx)
                     }
+                    chip.accessibilityIdentifier = "marco.route_card.line_chip.\(idx)"
                     drawerPillsStack.addArrangedSubview(chip)
                 }
             }
@@ -898,6 +1068,49 @@ public final class PlaybackRouteControlCardView: UIView {
             }
             drawerPillsStack.addArrangedSubview(driveSortPill)
         }
+    }
+
+    private func makeInlineLoadingPill(text: String) -> UIView {
+        let pill = UIView()
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.applyContinuousCorners(15)
+        if isOverDarkBackdrop {
+            pill.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+            pill.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
+        } else {
+            pill.backgroundColor = MarcoColors.elevatedSurface
+            pill.applyHairlineBorder()
+        }
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.color = isOverDarkBackdrop ? .white : MarcoColors.accentTint
+        spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        spinner.startAnimating()
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = text
+        label.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        label.textColor = isOverDarkBackdrop ? UIColor.white.withAlphaComponent(0.92) : MarcoColors.secondaryText
+        label.numberOfLines = 1
+
+        let row = UIStackView(arrangedSubviews: [spinner, label])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 6
+        pill.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: pill.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -12),
+            spinner.widthAnchor.constraint(equalToConstant: 16),
+            spinner.heightAnchor.constraint(equalToConstant: 16),
+        ])
+        return pill
     }
 
     private func makeChipButton(

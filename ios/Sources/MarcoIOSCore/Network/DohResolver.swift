@@ -28,6 +28,14 @@ public final class DohResolver: @unchecked Sendable {
 
     /// Fast timeout applied when racing domestic DoH resolvers in parallel.
     public static let domesticRaceTimeoutSeconds: TimeInterval = 1.5
+    /// Strict total wall-clock cap for `resolveViaDohOnly(host:)` across all tiers.
+    public static let dohOnlyTotalCapSeconds: TimeInterval = 1.5
+    /// Maximum number of resolved IP literals raced concurrently during Happy-Eyeballs fallback.
+    public static let happyEyeballsMaxIps: Int = 3
+    /// Stagger interval (in milliseconds) between concurrent Happy-Eyeballs IP connection attempts.
+    public static let happyEyeballsStaggerMs: UInt64 = 200
+    /// Per-IP connection/read timeout cap during Happy-Eyeballs fallback.
+    public static let happyEyeballsPerIpCapSeconds: TimeInterval = 3.5
 
     /// Constructs an HTTPS IP-literal DoH endpoint URL cleanly via `URLComponents`.
     public static func makeIpDohEndpointUrl(bootstrapIp: String, path: String) -> String {
@@ -122,7 +130,7 @@ public final class DohResolver: @unchecked Sendable {
         self.dohQuery = dohQuery
         self.providers = providers
         self.lookupTimeoutSeconds = max(0.2, lookupTimeoutSeconds)
-        self.queryTimeoutSeconds = max(0.5, queryTimeoutSeconds)
+        self.queryTimeoutSeconds = max(0.2, queryTimeoutSeconds)
         self.now = now
     }
 
@@ -200,6 +208,11 @@ public final class DohResolver: @unchecked Sendable {
         }
     }
 
+    private enum DohRaceEvent: Sendable {
+        case outcome(DohQueryOutcome?)
+        case deadlineExpired
+    }
+
     private func performResolveViaDohOnly(normalized: String) async -> [String] {
         if let cached = readCache(for: normalized) {
             return cached
@@ -207,61 +220,82 @@ public final class DohResolver: @unchecked Sendable {
 
         let domesticTier = providers.filter { $0.isDomestic }
         let secondaryTier = providers.filter { !$0.isDomestic }
+        let totalProviders = domesticTier.count + secondaryTier.count
+        guard totalProviders > 0 else { return [] }
 
-        // Tier 1: Race domestic DoH providers concurrently with fast 1.5s cap.
-        if !domesticTier.isEmpty {
-            let domesticTimeout = min(queryTimeoutSeconds, Self.domesticRaceTimeoutSeconds)
-            if let outcome = await raceProviders(domesticTier, normalized: normalized, timeoutSeconds: domesticTimeout),
-               !outcome.ips.isEmpty
-            {
-                if outcome.sawRecord && outcome.minTtl > 0 {
-                    writeCache(for: normalized, ips: outcome.ips, ttlSeconds: outcome.minTtl)
-                }
-                return outcome.ips
-            }
-        }
+        let totalTimeout = min(max(queryTimeoutSeconds, 0.2), Self.dohOnlyTotalCapSeconds)
+        let totalTimeoutNs = UInt64(totalTimeout * 1_000_000_000)
+        let secondaryStaggerSec: TimeInterval = (!domesticTier.isEmpty && !secondaryTier.isEmpty)
+            ? min(0.35, totalTimeout * 0.4)
+            : 0.0
+        let secondaryStaggerNs = UInt64(secondaryStaggerSec * 1_000_000_000)
 
-        if Task.isCancelled { return [] }
-
-        // Tier 2: Secondary fallback providers (international or custom non-domestic providers).
-        if !secondaryTier.isEmpty {
-            if let outcome = await raceProviders(secondaryTier, normalized: normalized, timeoutSeconds: queryTimeoutSeconds),
-               !outcome.ips.isEmpty
-            {
-                if outcome.sawRecord && outcome.minTtl > 0 {
-                    writeCache(for: normalized, ips: outcome.ips, ttlSeconds: outcome.minTtl)
-                }
-                return outcome.ips
-            }
-        }
-
-        return []
-    }
-
-    private func raceProviders(
-        _ tierProviders: [DohProvider],
-        normalized: String,
-        timeoutSeconds: TimeInterval
-    ) async -> DohQueryOutcome? {
-        guard !tierProviders.isEmpty else { return nil }
-        if tierProviders.count == 1 {
-            return await querySingleProvider(tierProviders[0], normalized: normalized, timeoutSeconds: timeoutSeconds)
-        }
-
-        return await withTaskGroup(of: DohQueryOutcome?.self) { group in
-            for provider in tierProviders {
+        let outcome: DohQueryOutcome? = await withTaskGroup(of: DohRaceEvent.self) { group in
+            for provider in domesticTier {
                 group.addTask { [self] in
-                    await self.querySingleProvider(provider, normalized: normalized, timeoutSeconds: timeoutSeconds)
+                    let res = await self.querySingleProvider(
+                        provider,
+                        normalized: normalized,
+                        timeoutSeconds: totalTimeout
+                    )
+                    return .outcome(res)
                 }
             }
-            for await candidate in group {
-                if let valid = candidate, !valid.ips.isEmpty {
+
+            for provider in secondaryTier {
+                group.addTask { [self] in
+                    if secondaryStaggerNs > 0 {
+                        do {
+                            try await Task.sleep(nanoseconds: secondaryStaggerNs)
+                        } catch {
+                            return .outcome(nil)
+                        }
+                        if Task.isCancelled { return .outcome(nil) }
+                    }
+                    let remaining = max(0.1, totalTimeout - secondaryStaggerSec)
+                    let res = await self.querySingleProvider(
+                        provider,
+                        normalized: normalized,
+                        timeoutSeconds: remaining
+                    )
+                    return .outcome(res)
+                }
+            }
+
+            group.addTask {
+                try? await Task.sleep(nanoseconds: totalTimeoutNs)
+                return .deadlineExpired
+            }
+
+            var completedProviders = 0
+            while let event = await group.next() {
+                switch event {
+                case .deadlineExpired:
                     group.cancelAll()
-                    return valid
+                    return nil
+                case .outcome(let candidate):
+                    if let valid = candidate, !valid.ips.isEmpty {
+                        group.cancelAll()
+                        return valid
+                    }
+                    completedProviders += 1
+                    if completedProviders >= totalProviders {
+                        group.cancelAll()
+                        return nil
+                    }
                 }
             }
             return nil
         }
+
+        if let outcome = outcome, !outcome.ips.isEmpty {
+            if outcome.sawRecord && outcome.minTtl > 0 {
+                writeCache(for: normalized, ips: outcome.ips, ttlSeconds: outcome.minTtl)
+            }
+            return outcome.ips
+        }
+
+        return []
     }
 
     private func querySingleProvider(
@@ -353,8 +387,9 @@ public final class DohResolver: @unchecked Sendable {
 
     // MARK: - Direct IP HTTP/1.1 Fetch Over NWConnection (TLS SNI + Host Header)
 
-    /// Executes an HTTP/1.1 request by connecting directly to one of `ips` using `Network.framework`
-    /// while preserving original TLS SNI (`sec_protocol_options_set_tls_server_name`) and HTTP `Host:` header.
+    /// Executes an HTTP/1.1 request by connecting directly to resolved `ips` using `Network.framework`
+    /// with Happy-Eyeballs staggered concurrent racing (up to 3 IPs, 200ms stagger, 3.5s per-IP cap),
+    /// preserving original TLS SNI (`sec_protocol_options_set_tls_server_name`) and HTTP `Host:` header.
     /// Supports chunked transfer decoding, content-length framing, and gzip/deflate decompression.
     public func fetchOverResolvedIp(
         request: URLRequest,
@@ -378,36 +413,74 @@ public final class DohResolver: @unchecked Sendable {
             throw MarcoError.invalidFormat("无效的目标端口")
         }
 
-        let candidates = ips.filter { Self.isIpLiteral($0) }
+        let candidates = Array(
+            Self.dedupePreservingOrder(ips.filter { Self.isIpLiteral($0) })
+                .prefix(Self.happyEyeballsMaxIps)
+        )
         guard !candidates.isEmpty else {
             throw MarcoError.networkFailure("DoH 未解析出可用的目标 IP 地址")
         }
 
         let wireRequest = Self.buildHttp11RequestData(request: request, url: url, host: host, isHttps: isHttps, port: Int(portNumber))
         let isHead = (request.httpMethod ?? "GET").uppercased() == "HEAD"
-        let perAttemptTimeout = max(0.5, timeoutSeconds)
+        let perAttemptTimeout = min(max(0.5, timeoutSeconds), Self.happyEyeballsPerIpCapSeconds)
 
-        var lastError: Error = MarcoError.networkFailure("DoH 直连目标服务器失败")
-        for ip in candidates {
-            try Task.checkCancellation()
-            do {
-                let rawResponse = try await sendOverSingleIp(
-                    ip: ip,
-                    port: nwPort,
-                    useTls: isHttps,
-                    sniHost: isHttps ? host : nil,
-                    wireRequest: wireRequest,
-                    maxBytes: Self.maxHttpResponseBytes,
-                    timeoutSeconds: perAttemptTimeout
-                )
-                return try Self.parseHttp11Response(rawResponse, requestUrl: url, isHead: isHead)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
-            }
+        if candidates.count == 1 {
+            let rawResponse = try await sendOverSingleIp(
+                ip: candidates[0],
+                port: nwPort,
+                useTls: isHttps,
+                sniHost: isHttps ? host : nil,
+                wireRequest: wireRequest,
+                maxBytes: Self.maxHttpResponseBytes,
+                timeoutSeconds: perAttemptTimeout,
+                isHead: isHead
+            )
+            return try Self.parseHttp11Response(rawResponse, requestUrl: url, isHead: isHead)
         }
-        throw lastError
+
+        return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
+            for (idx, ip) in candidates.enumerated() {
+                let staggerNs = UInt64(idx) * Self.happyEyeballsStaggerMs * 1_000_000
+                group.addTask { [self] in
+                    if staggerNs > 0 {
+                        try await Task.sleep(nanoseconds: staggerNs)
+                    }
+                    try Task.checkCancellation()
+                    let rawResponse = try await self.sendOverSingleIp(
+                        ip: ip,
+                        port: nwPort,
+                        useTls: isHttps,
+                        sniHost: isHttps ? host : nil,
+                        wireRequest: wireRequest,
+                        maxBytes: Self.maxHttpResponseBytes,
+                        timeoutSeconds: perAttemptTimeout,
+                        isHead: isHead
+                    )
+                    return try Self.parseHttp11Response(rawResponse, requestUrl: url, isHead: isHead)
+                }
+            }
+
+            var lastError: Error = MarcoError.networkFailure("DoH 直连目标服务器失败")
+            while true {
+                do {
+                    guard let response = try await group.next() else {
+                        break
+                    }
+                    group.cancelAll()
+                    return response
+                } catch is CancellationError {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        throw CancellationError()
+                    }
+                    lastError = CancellationError()
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
     }
 
     // MARK: - Classification & Validation Helpers
@@ -675,7 +748,8 @@ public final class DohResolver: @unchecked Sendable {
             sniHost: isHttps ? host : nil,
             wireRequest: wire,
             maxBytes: Self.maxDohResponseBytes + 8192,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            isHead: false
         )
         let (body, http) = try Self.parseHttp11Response(raw, requestUrl: url, isHead: false)
         guard http.statusCode == 200, body.count <= Self.maxDohResponseBytes else {
@@ -684,14 +758,129 @@ public final class DohResolver: @unchecked Sendable {
         return body
     }
 
+    /// Inspects raw HTTP/1.1 response bytes and returns `true` as soon as the complete response
+    /// has arrived (HEAD / 1xx / 204 / 304 headers, `Content-Length` satisfied, or `Transfer-Encoding: chunked`
+    /// zero-length terminator + trailing CRLF/LF received), avoiding unnecessary waits for TCP FIN.
+    public static func isHttp11ResponseComplete(_ data: Data, isHead: Bool = false) -> Bool {
+        guard !data.isEmpty else { return false }
+        let crlfDelimiter = Data("\r\n\r\n".utf8)
+        let lfDelimiter = Data("\n\n".utf8)
+        let crlfRange = data.range(of: crlfDelimiter)
+        let lfRange = data.range(of: lfDelimiter)
+
+        let headerRange: Range<Data.Index>
+        let lineSep: String
+        switch (crlfRange, lfRange) {
+        case (let r1?, let r2?):
+            if r1.lowerBound <= r2.lowerBound {
+                headerRange = r1
+                lineSep = "\r\n"
+            } else {
+                headerRange = r2
+                lineSep = "\n"
+            }
+        case (let r1?, nil):
+            headerRange = r1
+            lineSep = "\r\n"
+        case (nil, let r2?):
+            headerRange = r2
+            lineSep = "\n"
+        case (nil, nil):
+            return false
+        }
+
+        let headerText = String(decoding: data[data.startIndex..<headerRange.lowerBound], as: UTF8.self)
+        let headerLines = headerText.components(separatedBy: lineSep)
+        guard let statusLine = headerLines.first else { return false }
+        let statusParts = statusLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard statusParts.count >= 2, let statusCode = Int(statusParts[1]) else {
+            return false
+        }
+
+        if isHead || (100...199).contains(statusCode) || statusCode == 204 || statusCode == 304 {
+            return true
+        }
+
+        var transferEncoding = ""
+        var contentLengthValue: Int?
+        for line in headerLines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            let val = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            if key == "transfer-encoding" {
+                transferEncoding = transferEncoding.isEmpty ? val.lowercased() : "\(transferEncoding), \(val.lowercased())"
+            } else if key == "content-length", contentLengthValue == nil {
+                let firstToken = val.split(separator: ",", maxSplits: 1).first
+                    .map { String($0).trimmingCharacters(in: .whitespaces) } ?? val
+                if let parsed = Int(firstToken), parsed >= 0 {
+                    contentLengthValue = parsed
+                }
+            }
+        }
+
+        let bodyStart = headerRange.upperBound
+        let bodyCount = data.endIndex - bodyStart
+
+        if transferEncoding.contains("chunked") {
+            var cursor = bodyStart
+            while cursor < data.endIndex {
+                guard let lfIdx = data[cursor..<data.endIndex].firstIndex(of: 0x0A) else {
+                    return false
+                }
+                let lineEnd = (lfIdx > cursor && data[lfIdx - 1] == 0x0D) ? (lfIdx - 1) : lfIdx
+                let sizeLine = String(decoding: data[cursor..<lineEnd], as: UTF8.self)
+                let hexPart = (sizeLine.split(separator: ";", maxSplits: 1).first.map(String.init) ?? "")
+                    .trimmingCharacters(in: .whitespaces)
+                guard !hexPart.isEmpty, let chunkSize = Int(hexPart, radix: 16), chunkSize >= 0 else {
+                    return false
+                }
+                cursor = lfIdx + 1
+                if chunkSize == 0 {
+                    while cursor < data.endIndex {
+                        guard let trailerLf = data[cursor..<data.endIndex].firstIndex(of: 0x0A) else {
+                            return false
+                        }
+                        let trailerEnd = (trailerLf > cursor && data[trailerLf - 1] == 0x0D) ? (trailerLf - 1) : trailerLf
+                        if trailerEnd == cursor {
+                            return true
+                        }
+                        cursor = trailerLf + 1
+                    }
+                    return false
+                }
+                guard chunkSize <= data.endIndex - cursor else {
+                    return false
+                }
+                cursor += chunkSize
+                if cursor + 2 <= data.endIndex && data[cursor] == 0x0D && data[cursor + 1] == 0x0A {
+                    cursor += 2
+                } else if cursor < data.endIndex && data[cursor] == 0x0A {
+                    cursor += 1
+                } else {
+                    return false
+                }
+            }
+            return false
+        }
+
+        if let expectedLength = contentLengthValue {
+            return bodyCount >= expectedLength
+        }
+
+        return false
+    }
+
     private final class DirectSocketTransfer: @unchecked Sendable {
         private let connection: NWConnection
-        private let queue: DispatchQueue
+        private let transferQueue: DispatchQueue
         private let wireRequest: Data
         private let maxBytes: Int
         private let timeoutSeconds: TimeInterval
+        private let isHead: Bool
         private let continuation: CheckedContinuation<Data, Error>
         private let once = MarcoOnceFlag()
+        private let sendOnce = MarcoOnceFlag()
+        private let bufferLock = NSLock()
         private let timer: DispatchSourceTimer
         private var buffer = Data()
 
@@ -701,15 +890,22 @@ public final class DohResolver: @unchecked Sendable {
             wireRequest: Data,
             maxBytes: Int,
             timeoutSeconds: TimeInterval,
+            isHead: Bool,
             continuation: CheckedContinuation<Data, Error>
         ) {
             self.connection = connection
-            self.queue = queue
+            let serialQueue = DispatchQueue(
+                label: "com.pilipala.marcomovie.doh.transfer",
+                qos: .utility,
+                target: queue
+            )
+            self.transferQueue = serialQueue
             self.wireRequest = wireRequest
             self.maxBytes = maxBytes
             self.timeoutSeconds = timeoutSeconds
+            self.isHead = isHead
             self.continuation = continuation
-            self.timer = DispatchSource.makeTimerSource(queue: queue)
+            self.timer = DispatchSource.makeTimerSource(queue: serialQueue)
         }
 
         func start() {
@@ -722,6 +918,7 @@ public final class DohResolver: @unchecked Sendable {
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
+                    guard self.sendOnce.tryClaim() else { return }
                     self.connection.send(content: self.wireRequest, completion: .contentProcessed { sendErr in
                         if let sendErr = sendErr {
                             self.finish(.failure(sendErr))
@@ -731,33 +928,53 @@ public final class DohResolver: @unchecked Sendable {
                     })
                 case .failed(let err):
                     self.finish(.failure(err))
-                case .waiting(let err):
-                    self.finish(.failure(err))
+                case .waiting:
+                    // Ignore transient `.waiting(_)` path states; deadline timer handles true stalls.
+                    break
                 case .cancelled:
                     self.finish(.failure(CancellationError()))
                 default:
                     break
                 }
             }
-            connection.start(queue: queue)
+            connection.start(queue: transferQueue)
         }
 
         private func receiveNextChunk() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { content, _, isComplete, error in
+                var snapshot: Data?
+                var tooLarge = false
+                var responseReady = false
+
+                self.bufferLock.lock()
                 if let content = content, !content.isEmpty {
                     if self.buffer.count + content.count > self.maxBytes {
-                        self.finish(.failure(MarcoError.networkFailure("直连响应超过大小上限")))
-                        return
+                        tooLarge = true
+                    } else {
+                        self.buffer.append(content)
                     }
-                    self.buffer.append(content)
                 }
-                if isComplete {
-                    self.finish(.success(self.buffer))
+                if !tooLarge {
+                    if isComplete || DohResolver.isHttp11ResponseComplete(self.buffer, isHead: self.isHead) {
+                        responseReady = true
+                        snapshot = self.buffer
+                    } else if error != nil && !self.buffer.isEmpty {
+                        snapshot = self.buffer
+                    }
+                }
+                self.bufferLock.unlock()
+
+                if tooLarge {
+                    self.finish(.failure(MarcoError.networkFailure("直连响应超过大小上限")))
+                    return
+                }
+                if responseReady, let data = snapshot {
+                    self.finish(.success(data))
                     return
                 }
                 if let error = error {
-                    if !self.buffer.isEmpty {
-                        self.finish(.success(self.buffer))
+                    if let data = snapshot {
+                        self.finish(.success(data))
                     } else {
                         self.finish(.failure(error))
                     }
@@ -784,7 +1001,8 @@ public final class DohResolver: @unchecked Sendable {
         sniHost: String?,
         wireRequest: Data,
         maxBytes: Int,
-        timeoutSeconds: TimeInterval
+        timeoutSeconds: TimeInterval,
+        isHead: Bool = false
     ) async throws -> Data {
         try Task.checkCancellation()
         let tcpOptions = NWProtocolTCP.Options()
@@ -815,6 +1033,7 @@ public final class DohResolver: @unchecked Sendable {
                     wireRequest: wireRequest,
                     maxBytes: maxBytes,
                     timeoutSeconds: timeoutSeconds,
+                    isHead: isHead,
                     continuation: continuation
                 )
                 transfer.start()

@@ -4,6 +4,15 @@
 import MarcoIOSCore
 import UIKit
 
+private final class ExpandedTapLogoContainerView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let minDimension: CGFloat = 44.0
+        let dx = max(0.0, (minDimension - bounds.width) * 0.5)
+        let dy = max(0.0, (minDimension - bounds.height) * 0.5)
+        return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+    }
+}
+
 /// Renders the official horizontal `BrandHorizontalDark` / `BrandHorizontalLight` brand lockup
 /// (with `BrandLogoMark` icon-only fallback) strictly without any button chrome, backdrop, border,
 /// pointer lift, or press-highlight feedback.
@@ -66,7 +75,7 @@ public final class MarcoBrandHeaderView: UIView {
     }
 
     private let rootStack = UIStackView()
-    private let logoContainer = UIView()
+    private let logoContainer = ExpandedTapLogoContainerView()
     private let logoStack = UIStackView()
     private let brandLockupImageView = UIImageView()
     private let logoImageView = UIImageView()
@@ -100,15 +109,42 @@ public final class MarcoBrandHeaderView: UIView {
         NotificationCenter.default.removeObserver(self)
     }
 
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        if super.point(inside: point, with: event) {
+            return true
+        }
+        guard !logoContainer.isHidden, logoContainer.alpha > 0.01 else { return false }
+        let pointInLogo = convert(point, to: logoContainer)
+        return logoContainer.point(inside: pointInLogo, with: event)
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let hit = super.hitTest(point, with: event) {
+            return hit
+        }
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01,
+              !logoContainer.isHidden, logoContainer.alpha > 0.01
+        else {
+            return nil
+        }
+        let pointInLogo = convert(point, to: logoContainer)
+        if logoContainer.point(inside: pointInLogo, with: event) {
+            return logoContainer
+        }
+        return nil
+    }
+
     private func setupHierarchy() {
         backgroundColor = .clear
         isOpaque = false
+        clipsToBounds = false
         accessibilityIdentifier = "marco.brand.header"
 
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         rootStack.axis = .horizontal
         rootStack.spacing = 8
         rootStack.alignment = .center
+        rootStack.clipsToBounds = false
         addSubview(rootStack)
 
         // Static non-button logo container: strictly NO backdrop, NO border, NO UIButton, NO pointer lift.
@@ -222,10 +258,8 @@ public final class MarcoBrandHeaderView: UIView {
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            logoContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            logoStack.topAnchor.constraint(greaterThanOrEqualTo: logoContainer.topAnchor),
-            logoStack.bottomAnchor.constraint(lessThanOrEqualTo: logoContainer.bottomAnchor),
-            logoStack.centerYAnchor.constraint(equalTo: logoContainer.centerYAnchor),
+            logoStack.topAnchor.constraint(equalTo: logoContainer.topAnchor),
+            logoStack.bottomAnchor.constraint(equalTo: logoContainer.bottomAnchor),
             logoStack.leadingAnchor.constraint(equalTo: logoContainer.leadingAnchor),
             logoStack.trailingAnchor.constraint(equalTo: logoContainer.trailingAnchor),
 

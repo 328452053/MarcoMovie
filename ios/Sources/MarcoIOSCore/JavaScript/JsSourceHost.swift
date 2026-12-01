@@ -184,11 +184,18 @@ public final class JsSourceHost: @unchecked Sendable {
     private let stateLock = NSLock()
     private var initialized = false
     private var closed = false
+    private var lastHomeProbedFirstCategory = false
 
     public var isClosed: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return closed
+    }
+
+    internal var didProbeFirstCategoryInLastHome: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastHomeProbedFirstCategory
     }
 
     public init(
@@ -295,6 +302,7 @@ public final class JsSourceHost: @unchecked Sendable {
         if isReady { return }
 
         let resolvedModules = try await resolveDependencyGraph()
+        try Task.checkCancellation()
         for (name, source) in resolvedModules {
             bridge.registerModule(name: name, source: source)
         }
@@ -307,40 +315,39 @@ public final class JsSourceHost: @unchecked Sendable {
         let syntax = JsSourceSyntax.inspect(scriptSource)
         let (extObj, rawExt) = extractEffectiveExtension()
 
-        bridge.resetOperationRequestGuard()
         if syntax.hasCatSpider && !syntax.isModule {
-            _ = try bridge.evaluate(scriptSource, filename: entryUrl, asModule: false, timeoutSeconds: 12.0)
+            _ = try await bridge.evaluateAsync(scriptSource, filename: entryUrl, asModule: false, timeoutSeconds: 10.0)
             let catExt: [String: Any] = [
                 "stype": 3,
                 "skey": site.sourceKey.isEmpty ? site.key : site.sourceKey,
                 "ext": extObj,
             ]
-            _ = try bridge.callGlobalFunction(
+            _ = try await bridge.callGlobalFunctionAsync(
                 "__marcoInitCatSpider",
                 arguments: [catExt, rawExt],
-                timeoutSeconds: 12.0
+                timeoutSeconds: 10.0
             )
         } else if syntax.isModule {
-            _ = try bridge.evaluateModule(scriptSource, filename: entryUrl, timeoutSeconds: 12.0)
-            _ = try bridge.callGlobalFunction(
+            _ = try await bridge.evaluateModuleAsync(scriptSource, filename: entryUrl, timeoutSeconds: 10.0)
+            _ = try await bridge.callGlobalFunctionAsync(
                 "__marcoInitEsmSpider",
                 arguments: [extObj, rawExt],
-                timeoutSeconds: 12.0
+                timeoutSeconds: 10.0
             )
         } else if syntax.hasCommonJsExports {
             let resolutionMap = buildCommonJsResolutionMap(modules: resolvedModules)
-            _ = try bridge.callGlobalFunction(
+            _ = try await bridge.callGlobalFunctionAsync(
                 "__marcoInitCjsSpider",
                 arguments: [entryUrl, resolvedModules, resolutionMap, extObj, rawExt],
-                timeoutSeconds: 12.0
+                timeoutSeconds: 10.0
             )
         } else {
             // Fallback: try CommonJS first, then global eval for legacy spiders.
             let resolutionMap = buildCommonJsResolutionMap(modules: resolvedModules)
-            _ = try bridge.callGlobalFunction(
+            _ = try await bridge.callGlobalFunctionAsync(
                 "__marcoInitCjsSpider",
                 arguments: [entryUrl, resolvedModules, resolutionMap, extObj, rawExt],
-                timeoutSeconds: 12.0
+                timeoutSeconds: 10.0
             )
         }
 
@@ -353,11 +360,19 @@ public final class JsSourceHost: @unchecked Sendable {
 
     public func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
         try await initialize()
-        bridge.resetOperationRequestGuard()
-        let rawHome = try bridge.callGlobalFunction(
+        let startTime = Date()
+        let totalBudget: TimeInterval = 7.5
+        var probedFirstCategory = false
+        defer {
+            stateLock.lock()
+            lastHomeProbedFirstCategory = probedFirstCategory
+            stateLock.unlock()
+        }
+
+        let rawHome = try await bridge.callGlobalFunctionAsync(
             "__marcoCallSpider",
             arguments: ["homeContent", [filter]],
-            timeoutSeconds: 15.0
+            timeoutSeconds: 4.5
         )
         var categories = CmsParser.parseCategories(rawHome)
         var listing = (try? CmsParser.parseListing(rawHome)) ?? CmsListing()
@@ -367,12 +382,14 @@ public final class JsSourceHost: @unchecked Sendable {
         }
 
         if listing.videos.isEmpty {
-            bridge.resetOperationRequestGuard()
-            if let rawHomeVod = try? bridge.callGlobalFunction(
-                "__marcoCallSpider",
-                arguments: ["homeVideoContent", []],
-                timeoutSeconds: 12.0
-            ),
+            try Task.checkCancellation()
+            let remainingForHomeVod = totalBudget - Date().timeIntervalSince(startTime)
+            if remainingForHomeVod > 1.0,
+               let rawHomeVod = try? await bridge.callGlobalFunctionAsync(
+                   "__marcoCallSpider",
+                   arguments: ["homeVideoContent", []],
+                   timeoutSeconds: min(2.0, remainingForHomeVod)
+               ),
                !rawHomeVod.isEmpty,
                var vodListing = try? CmsParser.parseListing(rawHomeVod),
                !vodListing.videos.isEmpty
@@ -381,14 +398,26 @@ public final class JsSourceHost: @unchecked Sendable {
                     vodListing.filters = parsedFilters
                 }
                 listing = vodListing
-            } else if let firstCat = categories.first,
-                      var catListing = try? await categoryContent(tid: firstCat.id, page: 1),
-                      !catListing.videos.isEmpty
-            {
-                if catListing.filters.isEmpty && !parsedFilters.isEmpty {
-                    catListing.filters = parsedFilters
+            }
+
+            if listing.videos.isEmpty, let firstCat = categories.first {
+                try Task.checkCancellation()
+                let remainingForCategory = totalBudget - Date().timeIntervalSince(startTime)
+                if remainingForCategory > 1.0 {
+                    probedFirstCategory = true
+                    if var catListing = try? await fetchCategoryContent(
+                        tid: firstCat.id,
+                        page: 1,
+                        filter: true,
+                        extend: [:],
+                        timeoutSeconds: min(2.5, remainingForCategory)
+                    ), !catListing.videos.isEmpty {
+                        if catListing.filters.isEmpty && !parsedFilters.isEmpty {
+                            catListing.filters = parsedFilters
+                        }
+                        listing = catListing
+                    }
                 }
-                listing = catListing
             }
         }
         if categories.isEmpty && !listing.videos.isEmpty {
@@ -403,12 +432,27 @@ public final class JsSourceHost: @unchecked Sendable {
         filter: Bool = true,
         extend: [String: String] = [:]
     ) async throws -> CmsListing {
+        try await fetchCategoryContent(
+            tid: tid,
+            page: page,
+            filter: filter,
+            extend: extend,
+            timeoutSeconds: 12.0
+        )
+    }
+
+    private func fetchCategoryContent(
+        tid: String,
+        page: Int,
+        filter: Bool,
+        extend: [String: String],
+        timeoutSeconds: TimeInterval
+    ) async throws -> CmsListing {
         try await initialize()
-        bridge.resetOperationRequestGuard()
-        let raw = try bridge.callGlobalFunction(
+        let raw = try await bridge.callGlobalFunctionAsync(
             "__marcoCallSpider",
             arguments: ["categoryContent", [tid, max(1, page), filter, extend]],
-            timeoutSeconds: 15.0
+            timeoutSeconds: timeoutSeconds
         )
         var listing = try CmsParser.parseListing(raw)
         let filters = CmsParser.parseFilters(raw)
@@ -420,11 +464,10 @@ public final class JsSourceHost: @unchecked Sendable {
 
     public func detailContent(ids: [String]) async throws -> CmsVideo? {
         try await initialize()
-        bridge.resetOperationRequestGuard()
-        let raw = try bridge.callGlobalFunction(
+        let raw = try await bridge.callGlobalFunctionAsync(
             "__marcoCallSpider",
             arguments: ["detailContent", [ids]],
-            timeoutSeconds: 15.0
+            timeoutSeconds: 12.0
         )
         let listing = try CmsParser.parseListing(raw)
         return listing.videos.first
@@ -432,11 +475,10 @@ public final class JsSourceHost: @unchecked Sendable {
 
     public func searchContent(keyword: String, quick: Bool = false, page: Int = 1) async throws -> [CmsVideo] {
         try await initialize()
-        bridge.resetOperationRequestGuard()
-        let raw = try bridge.callGlobalFunction(
+        let raw = try await bridge.callGlobalFunctionAsync(
             "__marcoCallSpider",
             arguments: ["searchContent", [keyword, quick, max(1, page)]],
-            timeoutSeconds: 15.0
+            timeoutSeconds: 12.0
         )
         let listing = try CmsParser.parseListing(raw)
         return listing.videos
@@ -448,11 +490,10 @@ public final class JsSourceHost: @unchecked Sendable {
         vipFlags: [String] = []
     ) async throws -> JsResolvedPlayStream {
         try await initialize()
-        bridge.resetOperationRequestGuard()
-        let raw = try bridge.callGlobalFunction(
+        let raw = try await bridge.callGlobalFunctionAsync(
             "__marcoCallSpider",
             arguments: ["playerContent", [flag, id, vipFlags]],
-            timeoutSeconds: 15.0
+            timeoutSeconds: 12.0
         )
         return Self.parsePlayerContentResponse(raw, fallbackUrl: id)
     }

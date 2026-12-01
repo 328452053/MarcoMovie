@@ -255,6 +255,7 @@ public final class CmsClient: @unchecked Sendable {
     private let jsHostLock = NSLock()
     private var jsHostsBySiteKey: [String: JsSourceHost] = [:]
     private var drpyHostsBySiteKey: [String: DrpySourceHost] = [:]
+    private var inFlightScriptHostTasks: [String: (extFingerprint: String, token: UUID, task: Task<ScriptHost, Error>)] = [:]
     private var pythonSourceBySiteKey: [String: String] = [:]
     private let detailCacheLock = NSLock()
     private var detailCache: [String: CachedDetailEntry] = [:]
@@ -272,7 +273,7 @@ public final class CmsClient: @unchecked Sendable {
     private let gatewayClient: SpiderGatewayClient
 
     public init(
-        timeoutSeconds: TimeInterval = 15,
+        timeoutSeconds: TimeInterval = 8.0,
         session: URLSession? = nil,
         pythonHost: PythonSourceHost = .shared,
         catpawHost: CatpawSourceHost = .shared,
@@ -293,7 +294,11 @@ public final class CmsClient: @unchecked Sendable {
             effectiveSession = URLSession(configuration: config)
         }
         self.session = effectiveSession
-        let resilient = ResilientHttpClient(session: effectiveSession)
+        let resilient = ResilientHttpClient(
+            session: effectiveSession,
+            requestTimeout: timeoutSeconds,
+            resourceTimeout: timeoutSeconds * 2
+        )
         self.resilientClient = resilient
         let shareClient = cloudShareClient ?? CloudShareClient(httpClient: resilient)
         self.cloudShareClient = shareClient
@@ -351,11 +356,16 @@ public final class CmsClient: @unchecked Sendable {
         jsHostLock.lock()
         let jsHosts = Array(jsHostsBySiteKey.values)
         let drpyHosts = Array(drpyHostsBySiteKey.values)
+        let inFlightTasks = inFlightScriptHostTasks.values.map(\.task)
         jsHostsBySiteKey.removeAll()
         drpyHostsBySiteKey.removeAll()
+        inFlightScriptHostTasks.removeAll()
         pythonSourceBySiteKey.removeAll()
         jsHostLock.unlock()
 
+        for task in inFlightTasks {
+            task.cancel()
+        }
         for host in jsHosts {
             host.signalImmediateAbort()
         }
@@ -1012,7 +1022,7 @@ public final class CmsClient: @unchecked Sendable {
         )
     }
 
-    /// Resolves a user-selected sub-depot (including nested multi-depot branches) using a fast 6.0s
+    /// Resolves a user-selected sub-depot (including nested multi-depot branches) using a fast 5.0s
     /// concurrent UA race, merges newly discovered child branches into the preserved warehouse directory,
     /// and imports any missing non-private netdisk credentials from config-center sites.
     public func resolveDepotSwitch(
@@ -1022,6 +1032,8 @@ public final class CmsClient: @unchecked Sendable {
         defaultGroup: String = "默认分组",
         isPrivate: Bool = false,
         subscriptionId: String = "",
+        perRequestTimeoutSeconds: TimeInterval = 5.0,
+        concurrentUaRace: Bool = true,
         storage: IOSStorageManager = .shared
     ) async throws -> ResolvedSubscriptionInput {
         let effectivePrivate = isPrivate || depot.isPrivate
@@ -1032,8 +1044,8 @@ public final class CmsClient: @unchecked Sendable {
             subscriptionId: subscriptionId,
             defaultName: depot.name,
             totalTimeoutSeconds: 18,
-            perRequestTimeoutSeconds: 6.0,
-            concurrentUaRace: true,
+            perRequestTimeoutSeconds: perRequestTimeoutSeconds,
+            concurrentUaRace: concurrentUaRace,
             storage: storage
         )
         var order: [String] = []
@@ -1438,9 +1450,11 @@ public final class CmsClient: @unchecked Sendable {
         site rawSite: CmsSite,
         storage: IOSStorageManager? = nil
     ) async throws -> SiteHomePayload {
+        let fetchStart = Date()
         let site = materializeEffectiveSite(rawSite, storage: storage)
         var payload: SiteHomePayload
         var isClassicMacCms = false
+        var alreadyProbedFirstCategory = false
 
         if site.isExternalMediaLibrary, let storage = storage {
             payload = try await ExternalMediaLibraryDispatcher.home(site: site, storage: storage, session: session)
@@ -1475,6 +1489,9 @@ public final class CmsClient: @unchecked Sendable {
             }
             let src = try await loadPythonSource(for: site)
             payload = try await pythonHost.homeContent(site: site, scriptSource: src)
+            if !payload.categories.isEmpty && payload.listing.videos.isEmpty {
+                alreadyProbedFirstCategory = true
+            }
         } else if site.isCspRuleEngine {
             payload = try await CspRuleEngines.homeContent(
                 site: site,
@@ -1500,8 +1517,14 @@ public final class CmsClient: @unchecked Sendable {
         } else if site.hasQuickJsAdapter {
             do {
                 switch try await getOrCreateScriptHost(for: site) {
-                case .js(let host): payload = try await host.homeContent(filter: true)
-                case .drpy(let host): payload = try await host.homeContent(filter: true)
+                case .js(let host):
+                    payload = try await host.homeContent(filter: true)
+                    alreadyProbedFirstCategory = host.didProbeFirstCategoryInLastHome
+                        || (!payload.categories.isEmpty && payload.listing.videos.isEmpty)
+                case .drpy(let host):
+                    payload = try await host.homeContent(filter: true)
+                    alreadyProbedFirstCategory = host.didProbeFirstCategoryInLastHome
+                        || (!payload.categories.isEmpty && payload.listing.videos.isEmpty)
                 }
             } catch {
                 if site.isGuardPortedSource, site.hasJarDexFallback,
@@ -1581,29 +1604,41 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         // Unified post-fetch fallback: if home returned categories but empty videos,
-        // probe the first category (and second category for spider/script/T4/external adapters)
-        // without throwing if the fallback itself fails.
+        // probe remaining fallback categories (skipping index 0 if already probed by script host)
+        // within an overall 7.5s cascade budget without throwing if fallback itself fails.
         if !site.isM3uVodApi && !site.isNetdiskSearchSource && payload.listing.videos.isEmpty && !payload.categories.isEmpty {
+            let totalFallbackBudget: TimeInterval = 7.5
+            let startIdx = alreadyProbedFirstCategory ? 1 : 0
             let maxCategoryProbes = isClassicMacCms ? 1 : min(2, payload.categories.count)
-            for idx in 0..<maxCategoryProbes {
-                let catId = payload.categories[idx].id.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !catId.isEmpty else { continue }
-                if var catListing = try? await fetchCategory(
-                    site: site,
-                    categoryId: catId,
-                    page: 1,
-                    filters: [:],
-                    storage: storage
-                ), !catListing.videos.isEmpty {
-                    if catListing.filters.isEmpty && !payload.filters.isEmpty {
-                        catListing.filters = payload.filters
+            if startIdx < maxCategoryProbes {
+                for idx in startIdx..<maxCategoryProbes {
+                    try Task.checkCancellation()
+                    let remaining = totalFallbackBudget - Date().timeIntervalSince(fetchStart)
+                    guard remaining > 1.5 else { break }
+                    let catId = payload.categories[idx].id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !catId.isEmpty else { continue }
+                    if var catListing = try? await Self.withTimeout(
+                        seconds: remaining,
+                        timeoutMessage: "分类兜底加载超时"
+                    ) { [self] in
+                        try await self.fetchCategory(
+                            site: site,
+                            categoryId: catId,
+                            page: 1,
+                            filters: [:],
+                            storage: storage
+                        )
+                    }, !catListing.videos.isEmpty {
+                        if catListing.filters.isEmpty && !payload.filters.isEmpty {
+                            catListing.filters = payload.filters
+                        }
+                        payload = SiteHomePayload(
+                            categories: payload.categories,
+                            listing: catListing,
+                            filters: payload.filters.isEmpty ? catListing.filters : payload.filters
+                        )
+                        break
                     }
-                    payload = SiteHomePayload(
-                        categories: payload.categories,
-                        listing: catListing,
-                        filters: payload.filters.isEmpty ? catListing.filters : payload.filters
-                    )
-                    break
                 }
             }
         }
@@ -3763,7 +3798,7 @@ public final class CmsClient: @unchecked Sendable {
 
     // MARK: - Private Script Host, Dynamic JAR Fallback & Parse Helpers
 
-    private enum ScriptHost {
+    private enum ScriptHost: Sendable {
         case js(JsSourceHost)
         case drpy(DrpySourceHost)
     }
@@ -4068,24 +4103,57 @@ public final class CmsClient: @unchecked Sendable {
     }
 
     private func getOrCreateScriptHost(for site: CmsSite) async throws -> ScriptHost {
+        try Task.checkCancellation()
+        let extFingerprint = site.ext
         var evictedDrpyHost: DrpySourceHost?
         var evictedJsHost: JsSourceHost?
+        var cancelledStaleTask: Task<ScriptHost, Error>?
+        let sharedTask: Task<ScriptHost, Error>
+
         jsHostLock.lock()
         if let drpy = drpyHostsBySiteKey[site.key] {
-            if drpy.site.ext == site.ext && !drpy.isClosed {
+            if drpy.site.ext == extFingerprint && !drpy.isClosed {
                 jsHostLock.unlock()
                 return .drpy(drpy)
             }
             evictedDrpyHost = drpyHostsBySiteKey.removeValue(forKey: site.key)
         }
         if let js = jsHostsBySiteKey[site.key] {
-            if js.site.ext == site.ext && !js.isClosed {
+            if js.site.ext == extFingerprint && !js.isClosed {
                 jsHostLock.unlock()
                 return .js(js)
             }
             evictedJsHost = jsHostsBySiteKey.removeValue(forKey: site.key)
         }
+
+        if let existing = inFlightScriptHostTasks[site.key], existing.extFingerprint == extFingerprint {
+            sharedTask = existing.task
+        } else {
+            if let stale = inFlightScriptHostTasks.removeValue(forKey: site.key) {
+                cancelledStaleTask = stale.task
+            }
+            let token = UUID()
+            let siteKey = site.key
+            let creationTask = Task<ScriptHost, Error> { [self] in
+                defer {
+                    self.jsHostLock.lock()
+                    if self.inFlightScriptHostTasks[siteKey]?.token == token {
+                        self.inFlightScriptHostTasks.removeValue(forKey: siteKey)
+                    }
+                    self.jsHostLock.unlock()
+                }
+                return try await self.createAndStoreScriptHost(for: site)
+            }
+            inFlightScriptHostTasks[siteKey] = (
+                extFingerprint: extFingerprint,
+                token: token,
+                task: creationTask
+            )
+            sharedTask = creationTask
+        }
         jsHostLock.unlock()
+
+        cancelledStaleTask?.cancel()
         evictedDrpyHost?.signalImmediateAbort()
         evictedJsHost?.signalImmediateAbort()
         if evictedDrpyHost != nil || evictedJsHost != nil {
@@ -4097,6 +4165,14 @@ public final class CmsClient: @unchecked Sendable {
             }
         }
 
+        let host = try await sharedTask.value
+        try Task.checkCancellation()
+        return host
+    }
+
+    private func createAndStoreScriptHost(for site: CmsSite) async throws -> ScriptHost {
+        try Task.checkCancellation()
+
         if let adapter = site.guardAdapterKey,
            !site.pluginReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
@@ -4105,16 +4181,25 @@ public final class CmsClient: @unchecked Sendable {
                 headers: site.headers,
                 fetcher: makeBytesFetcher(isPrivate: site.isEffectivelyPrivate)
             )
+            try Task.checkCancellation()
             let extracted = try GuardPluginExtractor.extract(
                 artifactBytes: fetched.data,
                 adapter: adapter,
                 extension: site.rawExtension ?? (site.ext.isEmpty ? nil : site.ext)
             )
+            try Task.checkCancellation()
             let drpyHost = try DrpySourceHost(
                 site: site,
                 ruleSource: extracted.rule,
                 origin: extracted.origin
             )
+            if Task.isCancelled {
+                drpyHost.signalImmediateAbort()
+                DispatchQueue.global(qos: .utility).async {
+                    drpyHost.close()
+                }
+                throw CancellationError()
+            }
             jsHostLock.lock()
             let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
             jsHostLock.unlock()
@@ -4155,6 +4240,7 @@ public final class CmsClient: @unchecked Sendable {
         } else {
             scriptSource = try await fetchText(from: site.api, headers: site.headers, isPrivate: site.isEffectivelyPrivate)
         }
+        try Task.checkCancellation()
 
         if DrpySourceHost.looksLikeDrpyRule(scriptSource) || site.isDrpySource {
             let drpyHost = try DrpySourceHost(
@@ -4162,6 +4248,13 @@ public final class CmsClient: @unchecked Sendable {
                 ruleSource: scriptSource,
                 origin: resolvedOrigin
             )
+            if Task.isCancelled {
+                drpyHost.signalImmediateAbort()
+                DispatchQueue.global(qos: .utility).async {
+                    drpyHost.close()
+                }
+                throw CancellationError()
+            }
             jsHostLock.lock()
             let replacedDrpy = drpyHostsBySiteKey.updateValue(drpyHost, forKey: site.key)
             jsHostLock.unlock()
@@ -4175,6 +4268,13 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         let host = try JsSourceHost(site: site, scriptSource: scriptSource)
+        if Task.isCancelled {
+            host.signalImmediateAbort()
+            DispatchQueue.global(qos: .utility).async {
+                host.close()
+            }
+            throw CancellationError()
+        }
         jsHostLock.lock()
         let replacedJs = jsHostsBySiteKey.updateValue(host, forKey: site.key)
         jsHostLock.unlock()

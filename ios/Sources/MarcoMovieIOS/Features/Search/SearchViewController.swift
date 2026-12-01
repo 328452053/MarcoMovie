@@ -2265,6 +2265,49 @@ public final class SearchViewController: UIViewController,
         )
     }
 
+    public func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+        guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
+        let tmdbKey = store.storage.tmdbApiKey()
+        let size = view.bounds.size
+        let preferPortrait: Bool
+        if size.width > 1 && size.height > 1 {
+            preferPortrait = size.width <= size.height
+        } else {
+            let screen = UIScreen.main.bounds.size
+            preferPortrait = screen.width <= screen.height
+        }
+
+        switch item {
+        case .historyBlock:
+            return
+        case .hotVideo(let siteKey, let video):
+            PosterImageLoader.shared.preheatHighlightCard(
+                video: video,
+                headers: store.headers(forSiteKey: siteKey),
+                tmdbApiKey: tmdbKey,
+                isPrivate: store.config.isPrivateSiteKey(siteKey),
+                preferPortrait: preferPortrait
+            )
+        case .aggregatedGroup(let group, _):
+            let primary = group.primarySource
+            PosterImageLoader.shared.preheatHighlightCard(
+                video: primary.video,
+                headers: primary.site.headers,
+                tmdbApiKey: tmdbKey,
+                isPrivate: primary.site.isEffectivelyPrivate,
+                preferPortrait: preferPortrait
+            )
+        case .posterHit(let hit):
+            PosterImageLoader.shared.preheatHighlightCard(
+                video: hit.video,
+                headers: hit.headers,
+                tmdbApiKey: tmdbKey,
+                isPrivate: hit.isPrivate,
+                preferPortrait: preferPortrait
+            )
+        }
+    }
+
     public func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         switch item {

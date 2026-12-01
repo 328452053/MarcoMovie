@@ -262,7 +262,16 @@ private final class NativeBridgePythonTransport: PythonNativeBridgeTransport {
                     timeoutMs: timeoutMs
                 ) { jsonResult, error in
                     if let error = error {
-                        cont.resume(throwing: MarcoError.scriptExecutionFailed(error.localizedDescription))
+                        let nsError = error as NSError
+                        let codeStr = (nsError.userInfo["code"] as? String) ?? ""
+                        let desc = error.localizedDescription
+                        if codeStr == "cancelled" || Task.isCancelled {
+                            cont.resume(throwing: CancellationError())
+                        } else if !codeStr.isEmpty && !desc.lowercased().contains(codeStr.lowercased()) {
+                            cont.resume(throwing: MarcoError.scriptExecutionFailed("\(codeStr) (\(nsError.code)): \(desc)"))
+                        } else {
+                            cont.resume(throwing: MarcoError.scriptExecutionFailed(desc))
+                        }
                     } else {
                         cont.resume(returning: jsonResult ?? "{}")
                     }
@@ -948,12 +957,29 @@ public actor PythonSourceHost {
         "config_center.json",
     ]
 
+    private struct SessionQueueWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private struct ResolvedSessionDescriptor {
+        let sessionKey: String
+        let effectiveSite: CmsSite
+        let effectiveExt: String
+        let isPrivate: Bool
+    }
+
     private let transport: PythonNativeBridgeTransport
     private let privacyGate: PythonBridgePrivacyGate
     private let proxyServer = PythonLocalProxyServer()
     private var openSessionsByKey: [String: String] = [:]
+    private var sessionKeyById: [String: String] = [:]
     private var proxyTokensBySessionId: [String: String] = [:]
     private var sessionAccessOrder: [String] = []
+    private var busySessionKeys: Set<String> = []
+    private var sessionWaitersByKey: [String: [SessionQueueWaiter]] = [:]
+    private var lastSyncedCredentialsFingerprint: String?
+    private var lastSyncedSandboxDir: String?
 
     public init(transport: PythonNativeBridgeTransport? = nil) {
         let gate = PythonBridgePrivacyGate()
@@ -1366,8 +1392,25 @@ public actor PythonSourceHost {
         privacyGate.setStorage(effectiveStorage)
 
         let activeCreds = NetdiskCredentialSyncBridge.activeCredentialMap(storage: effectiveStorage)
-        let combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: effectiveStorage)
         let order = Self.normalizedDriveOrder(storage: effectiveStorage)
+        let canonicalCreds = activeCreds.keys.sorted()
+            .map { "\($0)=\(activeCreds[$0] ?? "")" }
+            .joined(separator: "&")
+        let fingerprint = Self.sha256Hex("\(canonicalCreds)|order=\(order.joined(separator: ","))")
+
+        let sentinelStatePath = stateDir.appendingPathComponent("tokenm.json").path
+        let sentinelTvboxPath = tvboxDir.appendingPathComponent("tokenm.json").path
+        if lastSyncedSandboxDir == stateDir.path && lastSyncedCredentialsFingerprint == fingerprint {
+            if !activeCreds.isEmpty {
+                if fm.fileExists(atPath: sentinelStatePath) && fm.fileExists(atPath: sentinelTvboxPath) {
+                    return
+                }
+            } else if !fm.fileExists(atPath: sentinelStatePath) && !fm.fileExists(atPath: sentinelTvboxPath) {
+                return
+            }
+        }
+
+        let combinedObj = NetdiskCredentialSyncBridge.buildCombinedConfigObject(storage: effectiveStorage)
         let textEntries = Self.singleDriveTextEntries(activeCreds: activeCreds, order: order)
 
         let anyExisting = Self.compoundJsonFileNames.contains {
@@ -1377,7 +1420,11 @@ public actor PythonSourceHost {
             fm.fileExists(atPath: stateDir.appendingPathComponent($0.name).path)
                 || fm.fileExists(atPath: tvboxDir.appendingPathComponent($0.name).path)
         }
-        guard !activeCreds.isEmpty || anyExisting else { return }
+        guard !activeCreds.isEmpty || anyExisting else {
+            lastSyncedCredentialsFingerprint = fingerprint
+            lastSyncedSandboxDir = stateDir.path
+            return
+        }
 
         let targetDirs = [stateDir, tvboxDir]
         for dir in targetDirs {
@@ -1408,18 +1455,18 @@ public actor PythonSourceHost {
                 }
             }
         }
+
+        lastSyncedCredentialsFingerprint = fingerprint
+        lastSyncedSandboxDir = stateDir.path
     }
 
-    public func ensureSession(
+    // MARK: - Per-Session-Key Serialized Execution Queue
+
+    private func computeSessionDescriptor(
         for site: CmsSite,
         scriptSource: String,
-        proxyBaseURL: String? = nil,
-        storage: IOSStorageManager = .shared
-    ) async throws -> String {
-        guard transport.isAvailable else {
-            throw MarcoError.unsupported("当前轻量模式未嵌入 Python 运行库，请安装完整版 IPA")
-        }
-        privacyGate.setStorage(storage)
+        storage: IOSStorageManager
+    ) -> ResolvedSessionDescriptor {
         let isPrivate = site.isEffectivelyPrivate
         let effectiveSite = NetdiskCredentialSyncBridge.injectNetdiskCredentials(into: site, storage: storage)
         let effectiveExt: String = {
@@ -1440,6 +1487,146 @@ public actor PythonSourceHost {
         let credDigest = Self.sha256Hex(credFingerprint)
         let scriptDigest = Self.sha256Hex(scriptSource)
         let sessionKey = "\(effectiveSite.subscriptionId)|\(effectiveSite.key)|\(effectiveSite.api)|\(isPrivate ? "1" : "0")|\(extDigest)|\(credDigest)|\(scriptDigest)"
+        return ResolvedSessionDescriptor(
+            sessionKey: sessionKey,
+            effectiveSite: effectiveSite,
+            effectiveExt: effectiveExt,
+            isPrivate: isPrivate
+        )
+    }
+
+    private func acquireSessionTurn(for key: String) async throws {
+        try Task.checkCancellation()
+        if !busySessionKeys.contains(key) {
+            busySessionKeys.insert(key)
+            return
+        }
+        let waiterId = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                if !busySessionKeys.contains(key) {
+                    busySessionKeys.insert(key)
+                    cont.resume(returning: ())
+                    return
+                }
+                sessionWaitersByKey[key, default: []].append(
+                    SessionQueueWaiter(id: waiterId, continuation: cont)
+                )
+            }
+        } onCancel: {
+            Task {
+                await self.cancelSessionWaiter(for: key, waiterId: waiterId)
+            }
+        }
+    }
+
+    private func cancelSessionWaiter(for key: String, waiterId: UUID) {
+        guard var list = sessionWaitersByKey[key],
+              let idx = list.firstIndex(where: { $0.id == waiterId })
+        else {
+            return
+        }
+        let removed = list.remove(at: idx)
+        if list.isEmpty {
+            sessionWaitersByKey.removeValue(forKey: key)
+        } else {
+            sessionWaitersByKey[key] = list
+        }
+        removed.continuation.resume(throwing: CancellationError())
+    }
+
+    private func releaseSessionTurn(for key: String) {
+        if var list = sessionWaitersByKey[key], !list.isEmpty {
+            let next = list.removeFirst()
+            if list.isEmpty {
+                sessionWaitersByKey.removeValue(forKey: key)
+            } else {
+                sessionWaitersByKey[key] = list
+            }
+            next.continuation.resume(returning: ())
+            return
+        }
+        busySessionKeys.remove(key)
+    }
+
+    private static func shouldEvictSession(after error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled {
+            return true
+        }
+        if case MarcoError.cancelled = error {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.code == 404 {
+            return true
+        }
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("invalid_handle")
+            || lower.contains("invalid handle")
+            || lower.contains("python session not found")
+            || lower.contains("session not found")
+            || lower.contains("python session closed")
+            || lower.contains("session closed")
+            || lower.contains("404")
+            || lower.contains("cancelled")
+            || lower.contains("canceled")
+    }
+
+    private func evictSession(sessionId: String) async {
+        let mappedKey = sessionKeyById.removeValue(forKey: sessionId)
+            ?? openSessionsByKey.first(where: { $0.value == sessionId })?.key
+        if let key = mappedKey {
+            if openSessionsByKey[key] == sessionId {
+                openSessionsByKey.removeValue(forKey: key)
+            }
+            sessionAccessOrder.removeAll { $0 == key }
+        }
+        if let token = proxyTokensBySessionId.removeValue(forKey: sessionId) {
+            proxyServer.unregister(token: token)
+        }
+        privacyGate.removeSession(sessionId)
+        await transport.closeSession(sessionId: sessionId)
+    }
+
+    public func ensureSession(
+        for site: CmsSite,
+        scriptSource: String,
+        proxyBaseURL: String? = nil,
+        storage: IOSStorageManager = .shared
+    ) async throws -> String {
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: storage)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+        return try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: proxyBaseURL,
+            storage: storage
+        )
+    }
+
+    private func ensureSessionUnlocked(
+        descriptor: ResolvedSessionDescriptor,
+        scriptSource: String,
+        proxyBaseURL: String?,
+        storage: IOSStorageManager
+    ) async throws -> String {
+        guard transport.isAvailable else {
+            throw MarcoError.unsupported("当前轻量模式未嵌入 Python 运行库，请安装完整版 IPA")
+        }
+        try Task.checkCancellation()
+        privacyGate.setStorage(storage)
+
+        let sessionKey = descriptor.sessionKey
+        let effectiveSite = descriptor.effectiveSite
+        let effectiveExt = descriptor.effectiveExt
+        let isPrivate = descriptor.isPrivate
+
         if let existingId = openSessionsByKey[sessionKey] {
             touchSessionOrder(sessionKey)
             return existingId
@@ -1449,6 +1636,7 @@ public actor PythonSourceHost {
         while openSessionsByKey.count >= maxSessions, let oldestKey = sessionAccessOrder.first {
             sessionAccessOrder.removeFirst()
             if let oldId = openSessionsByKey.removeValue(forKey: oldestKey) {
+                sessionKeyById.removeValue(forKey: oldId)
                 if let oldToken = proxyTokensBySessionId.removeValue(forKey: oldId) {
                     proxyServer.unregister(token: oldToken)
                 }
@@ -1521,26 +1709,15 @@ public actor PythonSourceHost {
         if let customProxy = proxyBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !customProxy.isEmpty {
             resolvedProxyURL = customProxy
         } else {
-            let transportRef = self.transport
-            let gateRef = self.privacyGate
             let sid = sessionId
             if let reg = try? await proxyServer.register(
                 isPrivate: isPrivate,
                 storage: storage,
-                handler: { params in
-                    let argData = try JSONSerialization.data(withJSONObject: [params])
-                    let argsJson = String(decoding: argData, as: UTF8.self)
-                    let callId = PythonSourceHost.randomCallId()
-                    let isPriv = gateRef.isPrivateSession(sid)
-                    if isPriv { gateRef.beginPrivateCall() }
-                    defer { if isPriv { gateRef.endPrivateCall() } }
-                    return try await transportRef.callSession(
-                        sessionId: sid,
-                        callId: callId,
-                        method: "proxy",
-                        argumentsJSON: argsJson,
-                        timeoutMs: 18_000
-                    )
+                handler: { [weak self] params in
+                    guard let self = self else {
+                        throw MarcoError.cancelled
+                    }
+                    return try await self.invokeProxy(sessionId: sid, params: params)
                 }
             ) {
                 registeredToken = reg.token
@@ -1563,6 +1740,7 @@ public actor PythonSourceHost {
         }
 
         openSessionsByKey[sessionKey] = sessionId
+        sessionKeyById[sessionId] = sessionKey
         if let tok = registeredToken {
             proxyTokensBySessionId[sessionId] = tok
         }
@@ -1570,7 +1748,38 @@ public actor PythonSourceHost {
         return sessionId
     }
 
+    private func invokeProxy(sessionId: String, params: [String: String]) async throws -> String {
+        let queueKey = sessionKeyById[sessionId] ?? "sid|\(sessionId)"
+        try await acquireSessionTurn(for: queueKey)
+        defer { releaseSessionTurn(for: queueKey) }
+        try Task.checkCancellation()
+        return try await invokeUnlocked(
+            sessionId: sessionId,
+            method: "proxy",
+            arguments: [params],
+            timeoutMs: 18_000
+        )
+    }
+
     public func invoke(
+        sessionId: String,
+        method: String,
+        arguments: [Any],
+        timeoutMs: Int = 20_000
+    ) async throws -> String {
+        let queueKey = sessionKeyById[sessionId] ?? "sid|\(sessionId)"
+        try await acquireSessionTurn(for: queueKey)
+        defer { releaseSessionTurn(for: queueKey) }
+        try Task.checkCancellation()
+        return try await invokeUnlocked(
+            sessionId: sessionId,
+            method: method,
+            arguments: arguments,
+            timeoutMs: timeoutMs
+        )
+    }
+
+    private func invokeUnlocked(
         sessionId: String,
         method: String,
         arguments: [Any],
@@ -1582,31 +1791,62 @@ public actor PythonSourceHost {
         let isPrivate = privacyGate.isPrivateSession(sessionId)
         if isPrivate { privacyGate.beginPrivateCall() }
         defer { if isPrivate { privacyGate.endPrivateCall() } }
-        return try await transport.callSession(
-            sessionId: sessionId,
-            callId: callId,
-            method: method,
-            argumentsJSON: argsJson,
-            timeoutMs: min(max(1_000, timeoutMs), 45_000)
-        )
+        do {
+            return try await transport.callSession(
+                sessionId: sessionId,
+                callId: callId,
+                method: method,
+                argumentsJSON: argsJson,
+                timeoutMs: min(max(1_000, timeoutMs), 45_000)
+            )
+        } catch {
+            if Self.shouldEvictSession(after: error) {
+                await evictSession(sessionId: sessionId)
+            }
+            throw error
+        }
     }
 
     public func homeContent(site: CmsSite, scriptSource: String) async throws -> SiteHomePayload {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        let rawHome = try await invoke(sessionId: sid, method: "home", arguments: [true])
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        let rawHome = try await invokeUnlocked(sessionId: sid, method: "home", arguments: [true])
         var categories = CmsParser.parseCategories(rawHome)
         var listing = try CmsParser.parseListing(rawHome)
         if listing.videos.isEmpty {
-            if let rawVod = try? await invoke(sessionId: sid, method: "homeVod", arguments: []),
+            try Task.checkCancellation()
+            if let rawVod = try? await invokeUnlocked(sessionId: sid, method: "homeVod", arguments: []),
                let vodListing = try? CmsParser.parseListing(rawVod),
                !vodListing.videos.isEmpty
             {
                 listing = vodListing
-            } else if let firstCat = categories.first,
-                      let catListing = try? await categoryContent(site: site, scriptSource: scriptSource, tid: firstCat.id, page: 1),
-                      !catListing.videos.isEmpty
-            {
-                listing = catListing
+            } else if let firstCat = categories.first {
+                try Task.checkCancellation()
+                let catSid = try await ensureSessionUnlocked(
+                    descriptor: desc,
+                    scriptSource: scriptSource,
+                    proxyBaseURL: nil,
+                    storage: .shared
+                )
+                if let rawCat = try? await invokeUnlocked(
+                    sessionId: catSid,
+                    method: "category",
+                    arguments: [firstCat.id, "1", true, [:] as [String: String]]
+                ),
+                   let catListing = try? CmsParser.parseListing(rawCat),
+                   !catListing.videos.isEmpty
+                {
+                    listing = catListing
+                }
             }
         }
         if categories.isEmpty && !listing.videos.isEmpty {
@@ -1622,8 +1862,18 @@ public actor PythonSourceHost {
         page: Int = 1,
         extend: [String: String] = [:]
     ) async throws -> CmsListing {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        let raw = try await invoke(
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        let raw = try await invokeUnlocked(
             sessionId: sid,
             method: "category",
             arguments: [tid, "\(max(1, page))", true, extend]
@@ -1632,14 +1882,34 @@ public actor PythonSourceHost {
     }
 
     public func detailContent(site: CmsSite, scriptSource: String, ids: [String]) async throws -> CmsVideo? {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        let raw = try await invoke(sessionId: sid, method: "detail", arguments: [ids])
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        let raw = try await invokeUnlocked(sessionId: sid, method: "detail", arguments: [ids])
         return try CmsParser.parseListing(raw).videos.first
     }
 
     public func searchContent(site: CmsSite, scriptSource: String, keyword: String, page: Int = 1) async throws -> [CmsVideo] {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        let raw = try await invoke(sessionId: sid, method: "search", arguments: [keyword, false, "\(max(1, page))"])
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        let raw = try await invokeUnlocked(sessionId: sid, method: "search", arguments: [keyword, false, "\(max(1, page))"])
         return try CmsParser.parseListing(raw).videos
     }
 
@@ -1650,8 +1920,18 @@ public actor PythonSourceHost {
         id: String,
         vipFlags: [String] = []
     ) async throws -> JsResolvedPlayStream {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        let raw = try await invoke(sessionId: sid, method: "play", arguments: [flag, id, vipFlags])
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        let raw = try await invokeUnlocked(sessionId: sid, method: "play", arguments: [flag, id, vipFlags])
         let cleaned = ConfigDecoder.stripJsonComments(raw)
         guard let obj = (try? JSONSerialization.jsonObject(with: Data(cleaned.utf8))) as? [String: Any] else {
             return JsResolvedPlayStream(url: id)
@@ -1677,15 +1957,28 @@ public actor PythonSourceHost {
     }
 
     public func liveContent(site: CmsSite, scriptSource: String, url: String) async throws -> String {
-        let sid = try await ensureSession(for: site, scriptSource: scriptSource)
-        return try await invoke(sessionId: sid, method: "liveContent", arguments: [url])
+        let desc = computeSessionDescriptor(for: site, scriptSource: scriptSource, storage: .shared)
+        try await acquireSessionTurn(for: desc.sessionKey)
+        defer { releaseSessionTurn(for: desc.sessionKey) }
+        try Task.checkCancellation()
+
+        let sid = try await ensureSessionUnlocked(
+            descriptor: desc,
+            scriptSource: scriptSource,
+            proxyBaseURL: nil,
+            storage: .shared
+        )
+        return try await invokeUnlocked(sessionId: sid, method: "liveContent", arguments: [url])
     }
 
     public func closeAll() async {
         let allIds = Array(openSessionsByKey.values)
         openSessionsByKey.removeAll()
+        sessionKeyById.removeAll()
         proxyTokensBySessionId.removeAll()
         sessionAccessOrder.removeAll()
+        lastSyncedCredentialsFingerprint = nil
+        lastSyncedSandboxDir = nil
         privacyGate.clearSessions()
         proxyServer.stop()
         for sid in allIds {

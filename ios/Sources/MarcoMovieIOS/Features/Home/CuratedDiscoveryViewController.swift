@@ -2612,6 +2612,18 @@ private final class CuratedGoldChronicleStageView: UIView, CuratedSpatialStageVi
         return cell
     }
 
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+        guard indexPath.item < filteredVideos.count else { return }
+        let size = bounds.size.width > 1 ? bounds.size : UIScreen.main.bounds.size
+        PosterImageLoader.shared.preheatHighlightCard(
+            video: filteredVideos[indexPath.item].video,
+            headers: [:],
+            tmdbApiKey: AppStateStore.shared.storage.tmdbApiKey(),
+            isPrivate: false,
+            preferPortrait: size.width <= size.height
+        )
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard indexPath.item < filteredVideos.count else { return }
         MarcoHaptics.selection()
@@ -3575,6 +3587,18 @@ private final class CuratedRottenLightboxStageView: UIView, CuratedSpatialStageV
         return cell
     }
 
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+        guard indexPath.item < videos.count else { return }
+        let size = bounds.size.width > 1 ? bounds.size : UIScreen.main.bounds.size
+        PosterImageLoader.shared.preheatHighlightCard(
+            video: videos[indexPath.item],
+            headers: [:],
+            tmdbApiKey: AppStateStore.shared.storage.tmdbApiKey(),
+            isPrivate: false,
+            preferPortrait: size.width <= size.height
+        )
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard indexPath.item < videos.count else { return }
         MarcoHaptics.selection()
@@ -4274,6 +4298,7 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
     private var videosByPreset: [String: [CmsVideo]] = [:]
     private var dominantColorByVideoId: [String: UIColor] = [:]
     private var activeFocusedVideoId: String?
+    private var lastPreheatedFocusedVideoId: String?
     private var loadTask: Task<Void, Never>?
 
     // MARK: - Testing & QA Compatibility Hooks (V5 + V6)
@@ -4821,6 +4846,17 @@ public final class CuratedPosterWallViewController: UIViewController, UIGestureR
 
     private func updateAmbientGlowForFocusedVideo(_ video: CmsVideo, image: UIImage?, isRealImage: Bool) {
         activeFocusedVideoId = video.id
+        if lastPreheatedFocusedVideoId != video.id {
+            lastPreheatedFocusedVideoId = video.id
+            let size = view.bounds.size.width > 1 ? view.bounds.size : UIScreen.main.bounds.size
+            PosterImageLoader.shared.preheatHighlightCard(
+                video: video,
+                headers: [:],
+                tmdbApiKey: store.storage.tmdbApiKey(),
+                isPrivate: false,
+                preferPortrait: size.width <= size.height
+            )
+        }
         let fallbackAccent = CuratedTopicDescriptor.descriptor(for: activePresetId).accentColor
 
         if let cached = dominantColorByVideoId[video.id] {

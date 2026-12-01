@@ -2063,12 +2063,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             preferHighRes: true
         )
         XCTAssertTrue(
-            doubanHiResAttempts.first?.url.absoluteString.contains("/view/photo/l/public/") == true,
-            "Douban high-res primary attempt must upgrade to /view/photo/l/public/ (got \(doubanHiResAttempts.first?.url.absoluteString ?? "nil"))"
+            doubanHiResAttempts.first?.url.absoluteString.contains("/view/photo/l_ratio_poster/public/") == true,
+            "V8 Douban high-res primary attempt must upgrade directly to zero-403 /view/photo/l_ratio_poster/public/ (got \(doubanHiResAttempts.first?.url.absoluteString ?? "nil"))"
         )
         XCTAssertTrue(
-            doubanHiResAttempts.contains(where: { $0.url.absoluteString.contains("/l_ratio_poster/") }),
-            "Douban high-res attempts must include /l_ratio_poster/ fallback"
+            doubanHiResAttempts.contains(where: { $0.url.absoluteString.contains("/m_ratio_poster/") }),
+            "V8 Douban high-res attempts must include /m_ratio_poster/ secondary fallback"
+        )
+        XCTAssertTrue(
+            doubanHiResAttempts.allSatisfy {
+                !$0.url.absoluteString.contains("/view/photo/l/public/")
+                    && !$0.url.absoluteString.contains("/view/photo/raw/public/")
+            },
+            "V8 Douban high-res attempts must NOT perform 403-prone /view/photo/l/public/ or /raw/ retries"
         )
 
         let tmdbHiResAttempts = PosterImageLoader.buildFetchAttempts(
@@ -3137,6 +3144,395 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         popAllNavigationStacks(under: coordinator)
         await settle(seconds: 0.2)
+    }
+
+    // MARK: - Sim Test 11: V8 Source Manager Multi-Select, 3-Level Cascading Route, Synopsis Bounds, Privacy Vault Ceremony & Home Polish
+
+    func testSim11_V8SourceManagerCascadingVaultAndSpeed() async throws {
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+
+        let storage = AppStateStore.shared.storage
+        let prevDemoMode = AppStateStore.shared.isSimulatorDemoMode
+        let prevThemeMode = MarcoThemeManager.shared.mode
+        let prevOverrides = storage.siteOverrides()
+        let prevRemoved = storage.pickerRemovedSites()
+        let prevOrder = storage.pickerSiteOrder()
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            storage.saveSiteOverrides(prevOverrides)
+            storage.savePickerRemovedSites(prevRemoved)
+            storage.savePickerSiteOrder(prevOrder)
+            AppStateStore.shared.lockPrivacySpace()
+            AppStateStore.shared.isSimulatorDemoMode = prevDemoMode
+            MarcoThemeManager.shared.apply(prevThemeMode, animated: false, persist: false)
+            AppStateStore.shared.reloadConfig()
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
+
+        storage.saveSiteOverrides([:])
+        storage.savePickerRemovedSites([])
+        storage.savePickerSiteOrder([])
+        AppStateStore.shared.isSimulatorDemoMode = true
+        MarcoThemeManager.shared.apply(.dark, animated: false, persist: false)
+        AppStateStore.shared.lockPrivacySpace()
+
+        // 1. SitePickerViewController Multi-Select Batch Bar (Enable / Disable / Delete / Restore)
+        let sitePicker = SitePickerViewController(store: AppStateStore.shared)
+        let pickerNav = UINavigationController(rootViewController: sitePicker)
+        _ = await mountInWindow(
+            pickerNav,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.35)
+        window.layoutIfNeeded()
+
+        XCTAssertFalse(sitePicker.isMultiSelectModeForTesting)
+        XCTAssertFalse(sitePicker.isBatchBarVisibleForTesting)
+
+        sitePicker.setMultiSelectModeForTesting(true)
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+
+        XCTAssertTrue(sitePicker.isMultiSelectModeForTesting, "SitePicker must enter native multi-select mode")
+        XCTAssertTrue(sitePicker.isBatchBarVisibleForTesting, "Floating liquid glass batch bar must be visible in multi-select mode")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.batch_bar", in: sitePicker.view),
+            "marco.sitepicker.batch_bar must be mounted"
+        )
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.sitepicker.batch_enable", in: sitePicker.view))
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.sitepicker.batch_disable", in: sitePicker.view))
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.sitepicker.batch_delete", in: sitePicker.view))
+
+        sitePicker.toggleSelectAllForTesting()
+        XCTAssertGreaterThanOrEqual(
+            sitePicker.selectedBatchCountForTesting,
+            2,
+            "Select All must select all visible simulator demo sites"
+        )
+
+        // Batch disable -> persists SiteOverride.hidden = true with preserved name/group metadata
+        sitePicker.performBatchDisableForTesting()
+        await settle(seconds: 0.2)
+        let hiddenOverrides = storage.siteOverrides().filter { $0.value.hidden == true }
+        XCTAssertGreaterThanOrEqual(hiddenOverrides.count, 2, "Batch disable must persist hidden overrides")
+        for (_, ov) in hiddenOverrides {
+            XCTAssertFalse((ov.name ?? "").isEmpty, "Disabled override must preserve site name")
+        }
+
+        // Batch re-enable all disabled sites
+        sitePicker.setMultiSelectModeForTesting(true)
+        sitePicker.toggleSelectAllForTesting()
+        sitePicker.performBatchEnableForTesting()
+        await settle(seconds: 0.2)
+        XCTAssertTrue(
+            storage.siteOverrides().filter { $0.value.hidden == true }.isEmpty,
+            "Batch enable must clear hidden overrides"
+        )
+
+        // Batch delete first row -> persists pickerRemovedSites -> restore clears pickerRemovedSites
+        sitePicker.setMultiSelectModeForTesting(true)
+        sitePicker.toggleRowSelectionForTesting(section: 0, row: 0)
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
+        sitePicker.performBatchDeleteWithoutAlertForTesting()
+        await settle(seconds: 0.2)
+        XCTAssertFalse(storage.pickerRemovedSites().isEmpty, "Batch delete must persist removed site identities")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.sitepicker.restore_removed_button", in: sitePicker.view),
+            "Restore deleted button must appear when pickerRemovedSites is non-empty"
+        )
+
+        sitePicker.restoreRemovedSitesForTesting()
+        await settle(seconds: 0.2)
+        XCTAssertTrue(storage.pickerRemovedSites().isEmpty, "Restoring removed sites must clear pickerRemovedSites")
+
+        // Mount full RootNavigationCoordinator for Home, Detail Stage 1/2, Player & Privacy Vault checks
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: isPad,
+            wantLandscape: wantLandscape
+        )
+        await settle(seconds: 0.5)
+
+        // 2. Stage 1 Detail: 500-char Long Synopsis Safe-Area Overflow Guard + Cascading Source -> Line Drawer
+        let longSynopsis500 = String(
+            repeating: "在浩瀚无垠的深空纪元中，人类舰队跨越虫洞探索未知星系并展开史诗级救援行动，这段跨越时空的羁绊深刻描绘了勇气、亲情与希望。",
+            count: 9
+        )
+        XCTAssertGreaterThanOrEqual(longSynopsis500.count, 500)
+
+        coordinator.presentDemoScreen("detail")
+        await settle(seconds: 0.65)
+        window.layoutIfNeeded()
+
+        let detailVC = try XCTUnwrap(
+            findDescendant(ofType: VideoDetailViewController.self, in: coordinator),
+            "Stage 1 VideoDetailViewController missing"
+        )
+        for expandedState in [false, true] {
+            detailVC.injectSynopsisForTesting(longSynopsis500, expanded: expandedState)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            detailVC.view.setNeedsLayout()
+            detailVC.view.layoutIfNeeded()
+
+            let safeRect = detailVC.view.safeAreaLayoutGuide.layoutFrame
+            let synLabel = detailVC.synopsisLabelForTesting
+            let synInView = synLabel.convert(synLabel.bounds, to: detailVC.view)
+            XCTAssertGreaterThan(synInView.width, 40.0, "Stage 1 synopsis width collapsed")
+            XCTAssertGreaterThanOrEqual(
+                synInView.minX,
+                safeRect.minX - 1.0,
+                "Stage 1 synopsis (expanded=\(expandedState)) overflowed left safe-area boundary (minX=\(synInView.minX), safeMinX=\(safeRect.minX))"
+            )
+            XCTAssertLessThanOrEqual(
+                synInView.maxX,
+                safeRect.maxX + 1.0,
+                "Stage 1 synopsis (expanded=\(expandedState)) overflowed right safe-area boundary (maxX=\(synInView.maxX), safeMaxX=\(safeRect.maxX))"
+            )
+        }
+
+        let stage1RouteCard = detailVC.routeControlCardForTesting
+        XCTAssertEqual(stage1RouteCard.collapsedBarHeightForTesting, 52.0, accuracy: 0.5)
+        stage1RouteCard.toggleSegmentForTesting(.source)
+        detailVC.view.layoutIfNeeded()
+        XCTAssertEqual(stage1RouteCard.activeExpandedSegmentForTesting, .source)
+        if !stage1RouteCard.renderedSourceIdsForTesting.isEmpty {
+            stage1RouteCard.selectSourceForTesting(at: 0)
+            detailVC.view.layoutIfNeeded()
+            XCTAssertEqual(
+                stage1RouteCard.activeExpandedSegmentForTesting,
+                .line,
+                "Selecting a Source in Stage 1 must auto-transition drawer to .line instead of collapsing"
+            )
+            if !stage1RouteCard.renderedLineTitlesForTesting.isEmpty {
+                stage1RouteCard.selectLineForTesting(at: 0)
+                detailVC.view.layoutIfNeeded()
+                XCTAssertFalse(stage1RouteCard.isExpandedForTesting, "Selecting a Line must auto-collapse drawer")
+            }
+        }
+
+        // 3. Stage 2 SplitMiniPlayer: Depth Title, Light/Dark Contrast, 500-char Synopsis Guard & Cascading Route
+        coordinator.presentDemoScreen("stage2")
+        await settle(seconds: 0.65)
+        window.layoutIfNeeded()
+
+        let stage2 = try XCTUnwrap(
+            findDescendant(ofType: SplitMiniPlayerViewController.self, in: coordinator),
+            "Stage 2 SplitMiniPlayerViewController missing"
+        )
+        XCTAssertEqual(
+            stage2.orderedSectionMinYsForTesting.map(\.id),
+            ["route", "episodes", "cast"],
+            "Stage 2 section ordering contract must remain [route, episodes, cast]"
+        )
+        XCTAssertFalse(stage2.hasPrimaryPlayButtonForTesting, "Stage 2 must keep zero primary play CTA")
+
+        let stage2DepthTitle = stage2.depthTitleViewForTesting
+        XCTAssertEqual(stage2DepthTitle.accessibilityIdentifier, "marco.stage2.depth_title")
+        XCTAssertTrue(stage2DepthTitle.adaptsToInterfaceStyle, "Stage 2 depth title must adapt to Light/Dark themes")
+        XCTAssertGreaterThanOrEqual(stage2DepthTitle.bounds.height, 32.0, "Stage 2 depth title height collapsed")
+
+        let stage2Synopsis = stage2.synopsisLabelForTesting
+        XCTAssertEqual(stage2Synopsis.accessibilityIdentifier, "marco.stage2.synopsis")
+        for expandedState in [false, true] {
+            stage2.injectSynopsisForTesting(longSynopsis500, expanded: expandedState)
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            stage2.view.setNeedsLayout()
+            stage2.view.layoutIfNeeded()
+
+            let safeRect = stage2.view.safeAreaLayoutGuide.layoutFrame
+            let synInView = stage2Synopsis.convert(stage2Synopsis.bounds, to: stage2.view)
+            XCTAssertGreaterThan(synInView.width, 40.0, "Stage 2 synopsis width collapsed")
+            XCTAssertGreaterThanOrEqual(
+                synInView.minX,
+                safeRect.minX - 1.0,
+                "Stage 2 synopsis (expanded=\(expandedState)) overflowed left safe-area boundary (minX=\(synInView.minX), safeMinX=\(safeRect.minX))"
+            )
+            XCTAssertLessThanOrEqual(
+                synInView.maxX,
+                safeRect.maxX + 1.0,
+                "Stage 2 synopsis (expanded=\(expandedState)) overflowed right safe-area boundary (maxX=\(synInView.maxX), safeMaxX=\(safeRect.maxX))"
+            )
+        }
+
+        let stage2RouteCard = stage2.routeControlCardForTesting
+        XCTAssertEqual(stage2RouteCard.collapsedBarHeightForTesting, 52.0, accuracy: 0.5)
+        stage2RouteCard.toggleSegmentForTesting(.source)
+        stage2.view.layoutIfNeeded()
+        if !stage2RouteCard.renderedSourceIdsForTesting.isEmpty {
+            stage2RouteCard.selectSourceForTesting(at: 0)
+            stage2.view.layoutIfNeeded()
+            XCTAssertEqual(
+                stage2RouteCard.activeExpandedSegmentForTesting,
+                .line,
+                "Selecting a Source in Stage 2 must auto-transition drawer to .line"
+            )
+            if !stage2RouteCard.renderedLineTitlesForTesting.isEmpty {
+                stage2RouteCard.selectLineForTesting(at: 0)
+                stage2.view.layoutIfNeeded()
+                XCTAssertFalse(stage2RouteCard.isExpandedForTesting)
+            }
+        }
+
+        // 4. Fullscreen CinemaPlayerViewController Cascading Obsidian Glass Route Sheet
+        stage2.openFullscreenPlayer(mode: .landscapeCinema)
+        await settle(seconds: 0.55)
+        let vodPlayer = try XCTUnwrap(
+            findDescendant(ofType: CinemaPlayerViewController.self, in: window.rootViewController ?? coordinator),
+            "Fullscreen CinemaPlayerViewController missing"
+        )
+        let rawSheet = vodPlayer.presentCascadingRouteSheetForTesting()
+        await settle(seconds: 0.4)
+        let cascadingSheet = try XCTUnwrap(
+            rawSheet as? CinemaCascadingRouteSheetController,
+            "Player route trigger must present CinemaCascadingRouteSheetController"
+        )
+        XCTAssertEqual(cascadingSheet.view.accessibilityIdentifier, "marco.player.cascading_route_sheet")
+        XCTAssertEqual(cascadingSheet.overrideUserInterfaceStyle, .dark)
+        XCTAssertFalse(cascadingSheet.renderedSourceIdsForTesting.isEmpty, "Cascading sheet must display current depot sources")
+        XCTAssertFalse(cascadingSheet.renderedLineTitlesForTesting.isEmpty, "Cascading sheet must display selected source lines")
+        cascadingSheet.selectLineForTesting(at: 0)
+        await settle(seconds: 0.35)
+
+        vodPlayer.triggerBackButtonForTesting()
+        await settle(seconds: 0.45)
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.25)
+
+        // 5. PrivacyPinViewController Fullscreen Obsidian Vault & Padlock->BrandLogo Unlock Ceremony
+        var pinResult: PrivacyPinResult?
+        PrivacyPinViewController.present(
+            from: coordinator,
+            mode: .verify,
+            pinLength: 4,
+            allowsBiometrics: false,
+            autoPromptBiometrics: false,
+            verifyHandler: { $0 == "1234" }
+        ) { result in
+            pinResult = result
+        }
+        await settle(seconds: 0.35)
+
+        let pinVC = try XCTUnwrap(
+            coordinator.presentedViewController as? PrivacyPinViewController,
+            "PrivacyPinViewController must present directly as fullscreen modal without UINavigationController gray sheet"
+        )
+        XCTAssertTrue(pinVC.usesObsidianFullScreenStyleForTesting, "PrivacyPinViewController must use obsidian overFullScreen dark style")
+        XCTAssertEqual(pinVC.view.accessibilityIdentifier, "marco.privacy.pin_vault")
+        XCTAssertNotNil(
+            findView(accessibilityIdentifier: "marco.privacy.close_button", in: pinVC.view),
+            "Privacy vault must mount top-left liquid glass close button"
+        )
+
+        pinVC.enterPinDigitsForTesting("1234")
+        await settle(seconds: 0.65)
+        XCTAssertEqual(pinResult, .verified, "Entering valid 4-digit PIN must verify and complete")
+
+        var midpointSwitched = false
+        var ceremonyCompleted = false
+        let ceremony = PrivacyUnlockCeremonyOverlayView.play(
+            in: window,
+            targetAnchorPoint: CGPoint(x: 96, y: 60),
+            onMidpointSwitch: {
+                midpointSwitched = true
+            },
+            completion: {
+                ceremonyCompleted = true
+            }
+        )
+        XCTAssertEqual(ceremony.accessibilityIdentifier, "marco.privacy.unlock_ceremony")
+        XCTAssertTrue(ceremony.hasBrandLogoImageForTesting, "Unlock ceremony must load official Marco brand logo asset")
+        await settle(seconds: 1.30)
+        XCTAssertTrue(ceremony.didCompleteUnlockPhaseForTesting, "Unlock ceremony must complete padlock open phase")
+        XCTAssertTrue(ceremony.didRevealBrandLogoForTesting, "Unlock ceremony must morph into Marco brand logo")
+        XCTAssertTrue(ceremony.didFinishCeremonyForTesting, "Unlock ceremony must cleanly finish and remove itself")
+        XCTAssertTrue(midpointSwitched, "Unlock ceremony must invoke midpoint privacy switch callback")
+        XCTAssertTrue(ceremonyCompleted, "Unlock ceremony must invoke completion callback")
+
+        // 6. HomeViewController Pull-to-Refresh Collapse, Upward Top Header, Strict zPosition & Scroll Blur Shield
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.55)
+        window.layoutIfNeeded()
+
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing"
+        )
+
+        // Pull-to-refresh must ALWAYS collapse cleanly (never stuck on "正在刷新…")
+        homeVC.triggerPullRefreshForTesting()
+        await settle(seconds: 0.55)
+        XCTAssertFalse(
+            homeVC.isPullRefreshVisibleForTesting,
+            "HomeViewController pull-to-refresh pill must always collapse after load finishes"
+        )
+
+        // Header upward nudge + strict zPosition layering
+        let zMap = homeVC.headerLayerZPositionsForTesting
+        let zAmbient = try XCTUnwrap(zMap["ambientGlow"])
+        let zCollection = try XCTUnwrap(zMap["collectionView"])
+        let zBlurShield = try XCTUnwrap(zMap["topHeaderBlurShield"])
+        let zFeather = try XCTUnwrap(zMap["topEdgeFeather"])
+        let zPull = try XCTUnwrap(zMap["pullRefreshPill"])
+        let zHeader = try XCTUnwrap(zMap["floatingHeaderBar"])
+        XCTAssertLessThan(zAmbient, zCollection)
+        XCTAssertLessThan(zCollection, zBlurShield)
+        XCTAssertLessThan(zBlurShield, zFeather)
+        XCTAssertLessThan(zFeather, zPull)
+        XCTAssertLessThan(zPull, zHeader)
+
+        if homeVC.view.safeAreaInsets.top >= 12 {
+            XCTAssertLessThanOrEqual(
+                homeVC.leftHeaderTopOffsetFromSafeAreaForTesting,
+                isPad ? 4.0 : 2.0,
+                "Home top header must be nudged upward cleanly near safe area top (got \(homeVC.leftHeaderTopOffsetFromSafeAreaForTesting))"
+            )
+        }
+
+        // Progressive scroll blur shield alpha: 0 at hero top, ~1 after scrolling past 76pt
+        homeVC.simulateScrollOffsetForTesting(0)
+        XCTAssertLessThan(
+            homeVC.topHeaderBlurShieldAlphaForTesting,
+            0.05,
+            "Top header blur shield must remain transparent at hero rest (got \(homeVC.topHeaderBlurShieldAlphaForTesting))"
+        )
+        homeVC.simulateScrollOffsetForTesting(90)
+        XCTAssertGreaterThan(
+            homeVC.topHeaderBlurShieldAlphaForTesting,
+            0.90,
+            "Top header blur shield must activate smoothly when content scrolls beneath top bar (got \(homeVC.topHeaderBlurShieldAlphaForTesting))"
+        )
+        homeVC.simulateScrollOffsetForTesting(0)
+
+        // MarcoBrandHeaderView contract + >= 44x44pt expanded hit target
+        if let brandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: homeVC.view), !brandHeader.isHidden {
+            XCTAssertGreaterThanOrEqual(brandHeader.renderedLockupHeightForTesting, 35.0)
+            let midX = brandHeader.bounds.midX
+            let expandedTopPoint = CGPoint(x: midX, y: brandHeader.bounds.midY - 21.0)
+            let expandedBottomPoint = CGPoint(x: midX, y: brandHeader.bounds.midY + 21.0)
+            XCTAssertTrue(
+                brandHeader.point(inside: expandedTopPoint, with: nil)
+                    && brandHeader.point(inside: expandedBottomPoint, with: nil),
+                "MarcoBrandHeaderView must maintain >= 44pt comfortable vertical tap zone via point(inside:with:)"
+            )
+        }
     }
 }
 #endif

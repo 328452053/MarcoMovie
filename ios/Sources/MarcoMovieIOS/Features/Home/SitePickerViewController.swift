@@ -83,6 +83,9 @@ private final class SitePickerRowCell: UITableViewCell {
     private let pinButton = UIButton(type: .system)
     private let enableSwitch = UISwitch()
 
+    private var textTrailingNormalConstraint: NSLayoutConstraint!
+    private var textTrailingMultiSelectConstraint: NSLayoutConstraint!
+
     var onTogglePin: (() -> Void)?
     var onToggleEnabled: ((Bool) -> Void)?
 
@@ -160,16 +163,19 @@ private final class SitePickerRowCell: UITableViewCell {
         enableSwitch.addTarget(self, action: #selector(handleSwitchChanged), for: .valueChanged)
         contentView.addSubview(enableSwitch)
 
+        textTrailingNormalConstraint = textStack.trailingAnchor.constraint(lessThanOrEqualTo: pinButton.leadingAnchor, constant: -6)
+        textTrailingMultiSelectConstraint = textStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -14)
+
         NSLayoutConstraint.activate([
             checkView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             checkView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            checkView.widthAnchor.constraint(equalToConstant: 20),
-            checkView.heightAnchor.constraint(equalToConstant: 20),
+            checkView.widthAnchor.constraint(equalToConstant: 22),
+            checkView.heightAnchor.constraint(equalToConstant: 22),
 
             textStack.leadingAnchor.constraint(equalTo: checkView.trailingAnchor, constant: 10),
             textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
             textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: pinButton.leadingAnchor, constant: -6),
+            textTrailingNormalConstraint,
 
             badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 2.5),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -2.5),
@@ -186,7 +192,13 @@ private final class SitePickerRowCell: UITableViewCell {
         ])
     }
 
-    func configure(site: CmsSite, isSelected: Bool, isPinned: Bool) {
+    func configure(
+        site: CmsSite,
+        isSelected: Bool,
+        isPinned: Bool,
+        isMultiSelectMode: Bool,
+        isBatchSelected: Bool
+    ) {
         let badge = SiteCapabilityBadge.resolve(for: site)
         nameLabel.text = site.name
         nameLabel.textColor = site.supported ? MarcoColors.primaryText : MarcoColors.secondaryText
@@ -211,28 +223,47 @@ private final class SitePickerRowCell: UITableViewCell {
             subtitleLabel.textColor = MarcoColors.secondaryText
         }
 
-        if isSelected {
-            checkView.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 18, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
-            checkView.tintColor = MarcoColors.accentTint
-        } else if !site.supported {
-            checkView.image = MarcoSymbols.image("exclamationmark.circle", pointSize: 17, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
-            checkView.tintColor = MarcoColors.tertiaryText
+        textTrailingNormalConstraint.isActive = !isMultiSelectMode
+        textTrailingMultiSelectConstraint.isActive = isMultiSelectMode
+        pinButton.isHidden = isMultiSelectMode
+        enableSwitch.isHidden = isMultiSelectMode
+
+        if isMultiSelectMode {
+            selectionStyle = .none
+            if isBatchSelected {
+                checkView.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 20, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+                checkView.tintColor = MarcoColors.accentTint
+                backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.10)
+            } else {
+                checkView.image = MarcoSymbols.image("circle", pointSize: 20, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
+                checkView.tintColor = MarcoColors.tertiaryText
+                backgroundColor = MarcoColors.cardSurface
+            }
         } else {
-            checkView.image = MarcoSymbols.image("circle", pointSize: 17, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
-            checkView.tintColor = MarcoColors.tertiaryText
+            selectionStyle = .default
+            backgroundColor = MarcoColors.cardSurface
+            if isSelected {
+                checkView.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 18, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+                checkView.tintColor = MarcoColors.accentTint
+            } else if !site.supported {
+                checkView.image = MarcoSymbols.image("exclamationmark.circle", pointSize: 17, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
+                checkView.tintColor = MarcoColors.tertiaryText
+            } else {
+                checkView.image = MarcoSymbols.image("circle", pointSize: 17, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
+                checkView.tintColor = MarcoColors.tertiaryText
+            }
+
+            let pinImg = MarcoSymbols.image(
+                isPinned ? "pin.fill" : "pin",
+                pointSize: 15,
+                weight: .medium,
+                hierarchicalColor: isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
+            )
+            pinButton.setImage(pinImg, for: .normal)
+            pinButton.tintColor = isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
+            pinButton.accessibilityLabel = isPinned ? "取消置顶" : "置顶"
+            enableSwitch.setOn(true, animated: false)
         }
-
-        let pinImg = MarcoSymbols.image(
-            isPinned ? "pin.fill" : "pin",
-            pointSize: 15,
-            weight: .medium,
-            hierarchicalColor: isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
-        )
-        pinButton.setImage(pinImg, for: .normal)
-        pinButton.tintColor = isPinned ? MarcoColors.ratingGold : MarcoColors.tertiaryText
-        pinButton.accessibilityLabel = isPinned ? "取消置顶" : "置顶"
-
-        enableSwitch.setOn(true, animated: false)
     }
 
     @objc private func handlePinTapped() {
@@ -259,6 +290,8 @@ private final class DisabledSiteRowCell: UITableViewCell {
     private let badgeLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let reenableButton = UIButton(type: .system)
+    private var textTrailingNormalConstraint: NSLayoutConstraint!
+    private var textTrailingMultiSelectConstraint: NSLayoutConstraint!
 
     var onReenableTapped: (() -> Void)?
 
@@ -340,16 +373,19 @@ private final class DisabledSiteRowCell: UITableViewCell {
         reenableButton.addTarget(self, action: #selector(handleReenableTapped), for: .touchUpInside)
         contentView.addSubview(reenableButton)
 
+        textTrailingNormalConstraint = textStack.trailingAnchor.constraint(lessThanOrEqualTo: reenableButton.leadingAnchor, constant: -10)
+        textTrailingMultiSelectConstraint = textStack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -14)
+
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
             iconView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 20),
-            iconView.heightAnchor.constraint(equalToConstant: 20),
+            iconView.widthAnchor.constraint(equalToConstant: 22),
+            iconView.heightAnchor.constraint(equalToConstant: 22),
 
             textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 10),
             textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
             textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: reenableButton.leadingAnchor, constant: -10),
+            textTrailingNormalConstraint,
 
             badgeLabel.topAnchor.constraint(equalTo: badgeContainer.topAnchor, constant: 2.5),
             badgeLabel.bottomAnchor.constraint(equalTo: badgeContainer.bottomAnchor, constant: -2.5),
@@ -362,14 +398,106 @@ private final class DisabledSiteRowCell: UITableViewCell {
         ])
     }
 
-    func configure(name: String, subtitle: String) {
+    func configure(
+        name: String,
+        subtitle: String,
+        isMultiSelectMode: Bool,
+        isBatchSelected: Bool
+    ) {
         nameLabel.text = name
         subtitleLabel.text = subtitle
+        textTrailingNormalConstraint.isActive = !isMultiSelectMode
+        textTrailingMultiSelectConstraint.isActive = isMultiSelectMode
+        reenableButton.isHidden = isMultiSelectMode
+
+        if isMultiSelectMode {
+            selectionStyle = .none
+            if isBatchSelected {
+                iconView.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 20, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+                iconView.tintColor = MarcoColors.accentTint
+                backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.10)
+            } else {
+                iconView.image = MarcoSymbols.image("circle", pointSize: 20, weight: .regular, hierarchicalColor: MarcoColors.tertiaryText)
+                iconView.tintColor = MarcoColors.tertiaryText
+                backgroundColor = MarcoColors.cardSurface
+            }
+        } else {
+            selectionStyle = .default
+            backgroundColor = MarcoColors.cardSurface
+            iconView.image = MarcoSymbols.image(
+                "eye.slash",
+                pointSize: 16,
+                weight: .medium,
+                hierarchicalColor: MarcoColors.tertiaryText
+            )
+            iconView.tintColor = MarcoColors.tertiaryText
+        }
     }
 
     @objc private func handleReenableTapped() {
         MarcoHaptics.selection()
         onReenableTapped?()
+    }
+}
+
+// MARK: - Section Header with Per-Group Batch Select Toggle
+
+private final class SitePickerSectionHeaderView: UITableViewHeaderFooterView {
+    static let reuseIdentifier = "SitePickerSectionHeaderView"
+
+    private let titleLabel = UILabel()
+    private let groupSelectButton = UIButton(type: .system)
+
+    var onToggleGroupSelection: (() -> Void)?
+
+    override init(reuseIdentifier: String?) {
+        super.init(reuseIdentifier: reuseIdentifier)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = MarcoColors.secondaryText
+        titleLabel.numberOfLines = 1
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentView.addSubview(titleLabel)
+
+        groupSelectButton.translatesAutoresizingMaskIntoConstraints = false
+        groupSelectButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        groupSelectButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        groupSelectButton.setContentHuggingPriority(.required, for: .horizontal)
+        groupSelectButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        groupSelectButton.accessibilityIdentifier = "marco.sitepicker.section_select_all_button"
+        groupSelectButton.addTarget(self, action: #selector(handleGroupToggleTapped), for: .touchUpInside)
+        contentView.addSubview(groupSelectButton)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 6),
+            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: groupSelectButton.leadingAnchor, constant: -10),
+
+            groupSelectButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+            groupSelectButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+        ])
+    }
+
+    func configure(title: String, showBatchToggle: Bool, allSelectedInGroup: Bool) {
+        titleLabel.text = title
+        groupSelectButton.isHidden = !showBatchToggle
+        groupSelectButton.setTitle(allSelectedInGroup ? "取消本组" : "全选本组", for: .normal)
+    }
+
+    @objc private func handleGroupToggleTapped() {
+        MarcoHaptics.selection()
+        onToggleGroupSelection?()
     }
 }
 
@@ -455,6 +583,15 @@ public final class SitePickerViewController: UIViewController,
     private enum SiteRowItem {
         case enabled(CmsSite)
         case disabled(DisabledSiteEntry)
+
+        var batchRowIdentifier: String {
+            switch self {
+            case .enabled(let site):
+                return "en|\(site.key)"
+            case .disabled(let entry):
+                return "dis|\(entry.key)"
+            }
+        }
     }
 
     private struct SiteSection {
@@ -471,6 +608,10 @@ public final class SitePickerViewController: UIViewController,
     private var onlyAvailable: Bool = false
     private var showHiddenUtilitySites: Bool = false
 
+    private var isMultiSelectMode: Bool = false
+    private var selectedRowIdentifiers = Set<String>()
+    private var currentRemovedCount: Int = 0
+
     private var groupTitles: [(name: String, count: Int)] = []
     private var sections: [SiteSection] = []
     private var pinnedKeySet = Set<String>()
@@ -480,11 +621,73 @@ public final class SitePickerViewController: UIViewController,
     private let controlBar = UIView()
     private let onlyAvailableLabel = UILabel()
     private let onlyAvailableSwitch = UISwitch()
+    private let controlTrailingStack = UIStackView()
+    private let restoreRemovedButton = UIButton(type: .system)
     private let utilityToggleButton = UIButton(type: .system)
     private var groupCollectionView: UICollectionView!
     private var controlBarHeightConstraint: NSLayoutConstraint!
     private var groupCollectionHeightConstraint: NSLayoutConstraint!
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+
+    private let batchActionBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
+    private let batchCountLabel = UILabel()
+    private let batchEnableButton = UIButton(type: .system)
+    private let batchDisableButton = UIButton(type: .system)
+    private let batchDeleteButton = UIButton(type: .system)
+
+    // MARK: - Testing Hooks
+
+    public var isMultiSelectModeForTesting: Bool { isMultiSelectMode }
+    public var isBatchBarVisibleForTesting: Bool { !batchActionBar.isHidden && batchActionBar.alpha > 0.5 }
+    public var selectedBatchCountForTesting: Int { selectedRowIdentifiers.count }
+
+    public func setMultiSelectModeForTesting(_ enabled: Bool) {
+        loadViewIfNeeded()
+        setMultiSelectMode(enabled, animated: false)
+    }
+
+    public func toggleSelectAllForTesting() {
+        loadViewIfNeeded()
+        handleToggleSelectAll()
+    }
+
+    public func toggleRowSelectionForTesting(section: Int, row: Int) {
+        loadViewIfNeeded()
+        guard section >= 0, section < sections.count,
+              row >= 0, row < sections[section].items.count
+        else { return }
+        let rowId = sections[section].items[row].batchRowIdentifier
+        if selectedRowIdentifiers.contains(rowId) {
+            selectedRowIdentifiers.remove(rowId)
+        } else {
+            selectedRowIdentifiers.insert(rowId)
+        }
+        tableView.reloadData()
+        updateBatchBarState()
+        updateNavigationBarItems()
+    }
+
+    public func performBatchEnableForTesting() {
+        loadViewIfNeeded()
+        performBatchEnable()
+    }
+
+    public func performBatchDisableForTesting() {
+        loadViewIfNeeded()
+        performBatchDisable()
+    }
+
+    public func performBatchDeleteWithoutAlertForTesting() {
+        loadViewIfNeeded()
+        let selectedItems = resolveSelectedRowItems()
+        guard !selectedItems.isEmpty else { return }
+        performDelete(items: selectedItems)
+    }
+
+    public func restoreRemovedSitesForTesting() {
+        loadViewIfNeeded()
+        restoreRemovedSites()
+    }
 
     public init(store: AppStateStore = .shared, onSelected: ((CmsSite) -> Void)? = nil) {
         self.store = store
@@ -531,25 +734,83 @@ public final class SitePickerViewController: UIViewController,
         )
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        updateNavigationBarItems()
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    private var isPresentedModallyAsRoot: Bool {
+        guard let nav = navigationController else {
+            return presentingViewController != nil
+        }
+        return nav.viewControllers.first === self
     }
 
     private func setupNavigationBar() {
         navigationItem.title = "源管理"
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "关闭",
-            style: .plain,
-            target: self,
-            action: #selector(handleClose)
-        )
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "+ 导入订阅",
-            style: .plain,
-            target: self,
-            action: #selector(handleOpenSubscriptionImport)
-        )
+        updateNavigationBarItems()
+    }
+
+    private func updateNavigationBarItems() {
+        navigationItem.title = "源管理"
+        if isMultiSelectMode {
+            navigationItem.hidesBackButton = true
+            let allVisibleIds = allVisibleRowIdentifiers()
+            let allSelected = !allVisibleIds.isEmpty && allVisibleIds.isSubset(of: selectedRowIdentifiers)
+            let selectAllItem = UIBarButtonItem(
+                title: allSelected ? "取消全选" : "全选",
+                style: .plain,
+                target: self,
+                action: #selector(handleToggleSelectAll)
+            )
+            selectAllItem.accessibilityIdentifier = "marco.sitepicker.select_all_button"
+            selectAllItem.isEnabled = !allVisibleIds.isEmpty
+            navigationItem.leftBarButtonItem = selectAllItem
+
+            let doneItem = UIBarButtonItem(
+                title: "完成",
+                style: .done,
+                target: self,
+                action: #selector(handleToggleMultiSelect)
+            )
+            doneItem.accessibilityIdentifier = "marco.sitepicker.multiselect_button"
+            navigationItem.rightBarButtonItems = [doneItem]
+        } else {
+            navigationItem.hidesBackButton = false
+            if isPresentedModallyAsRoot {
+                navigationItem.leftBarButtonItem = UIBarButtonItem(
+                    title: "关闭",
+                    style: .plain,
+                    target: self,
+                    action: #selector(handleClose)
+                )
+            } else {
+                navigationItem.leftBarButtonItem = nil
+            }
+
+            let importButton = UIBarButtonItem(
+                title: "+ 导入",
+                style: .plain,
+                target: self,
+                action: #selector(handleOpenSubscriptionImport)
+            )
+            importButton.accessibilityIdentifier = "marco.sitepicker.import_button"
+
+            let multiSelectButton = UIBarButtonItem(
+                title: "多选",
+                style: .plain,
+                target: self,
+                action: #selector(handleToggleMultiSelect)
+            )
+            multiSelectButton.accessibilityIdentifier = "marco.sitepicker.multiselect_button"
+
+            navigationItem.rightBarButtonItems = [multiSelectButton, importButton]
+        }
     }
 
     private func setupHierarchy() {
@@ -585,6 +846,24 @@ public final class SitePickerViewController: UIViewController,
         onlyAvailableSwitch.addTarget(self, action: #selector(handleOnlyAvailableChanged), for: .valueChanged)
         controlBar.addSubview(onlyAvailableSwitch)
 
+        controlTrailingStack.translatesAutoresizingMaskIntoConstraints = false
+        controlTrailingStack.axis = .horizontal
+        controlTrailingStack.spacing = 8
+        controlTrailingStack.alignment = .center
+        controlBar.addSubview(controlTrailingStack)
+
+        restoreRemovedButton.translatesAutoresizingMaskIntoConstraints = false
+        restoreRemovedButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        restoreRemovedButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        restoreRemovedButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        restoreRemovedButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+        restoreRemovedButton.applyContinuousCorners(11)
+        restoreRemovedButton.setContentHuggingPriority(.required, for: .horizontal)
+        restoreRemovedButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        restoreRemovedButton.accessibilityIdentifier = "marco.sitepicker.restore_removed_button"
+        restoreRemovedButton.addTarget(self, action: #selector(handleRestoreRemovedSites), for: .touchUpInside)
+        restoreRemovedButton.isHidden = true
+
         utilityToggleButton.translatesAutoresizingMaskIntoConstraints = false
         utilityToggleButton.titleLabel?.font = MarcoTypography.caption
         utilityToggleButton.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -594,7 +873,9 @@ public final class SitePickerViewController: UIViewController,
         utilityToggleButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         utilityToggleButton.setTitleColor(MarcoColors.secondaryText, for: .normal)
         utilityToggleButton.addTarget(self, action: #selector(handleToggleUtilitySites), for: .touchUpInside)
-        controlBar.addSubview(utilityToggleButton)
+
+        controlTrailingStack.addArrangedSubview(restoreRemovedButton)
+        controlTrailingStack.addArrangedSubview(utilityToggleButton)
 
         let groupFlow = UICollectionViewFlowLayout()
         groupFlow.scrollDirection = .horizontal
@@ -618,12 +899,22 @@ public final class SitePickerViewController: UIViewController,
         tableView.keyboardDismissMode = .onDrag
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 58
+        tableView.sectionHeaderHeight = UITableView.automaticDimension
+        tableView.estimatedSectionHeaderHeight = 32
+        tableView.contentInset.bottom = 12
+        tableView.verticalScrollIndicatorInsets.bottom = 12
         if #available(iOS 15.0, *) {
             tableView.sectionHeaderTopPadding = 8
         }
         tableView.register(SitePickerRowCell.self, forCellReuseIdentifier: SitePickerRowCell.reuseIdentifier)
         tableView.register(DisabledSiteRowCell.self, forCellReuseIdentifier: DisabledSiteRowCell.reuseIdentifier)
+        tableView.register(
+            SitePickerSectionHeaderView.self,
+            forHeaderFooterViewReuseIdentifier: SitePickerSectionHeaderView.reuseIdentifier
+        )
         view.addSubview(tableView)
+
+        setupBatchActionBar()
 
         controlBarHeightConstraint = controlBar.heightAnchor.constraint(equalToConstant: 34)
         groupCollectionHeightConstraint = groupCollectionView.heightAnchor.constraint(equalToConstant: 34)
@@ -649,9 +940,9 @@ public final class SitePickerViewController: UIViewController,
             onlyAvailableSwitch.leadingAnchor.constraint(equalTo: onlyAvailableLabel.trailingAnchor, constant: 8),
             onlyAvailableSwitch.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
-            utilityToggleButton.leadingAnchor.constraint(greaterThanOrEqualTo: onlyAvailableSwitch.trailingAnchor, constant: 10),
-            utilityToggleButton.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
-            utilityToggleButton.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
+            controlTrailingStack.leadingAnchor.constraint(greaterThanOrEqualTo: onlyAvailableSwitch.trailingAnchor, constant: 8),
+            controlTrailingStack.trailingAnchor.constraint(equalTo: controlBar.trailingAnchor),
+            controlTrailingStack.centerYAnchor.constraint(equalTo: controlBar.centerYAnchor),
 
             groupCollectionView.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 4),
             groupCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -662,7 +953,257 @@ public final class SitePickerViewController: UIViewController,
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            batchActionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+            batchActionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            batchActionBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            batchActionBar.heightAnchor.constraint(equalToConstant: 58),
         ])
+    }
+
+    private func setupBatchActionBar() {
+        batchActionBar.translatesAutoresizingMaskIntoConstraints = false
+        batchActionBar.accessibilityIdentifier = "marco.sitepicker.batch_bar"
+        batchActionBar.layer.shadowColor = UIColor.black.cgColor
+        batchActionBar.layer.shadowOpacity = 0.22
+        batchActionBar.layer.shadowRadius = 14
+        batchActionBar.layer.shadowOffset = CGSize(width: 0, height: 6)
+        batchActionBar.isHidden = true
+        batchActionBar.alpha = 0
+        batchActionBar.transform = CGAffineTransform(translationX: 0, y: 92)
+        view.addSubview(batchActionBar)
+
+        batchCountLabel.translatesAutoresizingMaskIntoConstraints = false
+        batchCountLabel.text = "已选 0 项"
+        batchCountLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold, textStyle: .footnote)
+        batchCountLabel.textColor = MarcoColors.primaryText
+        batchCountLabel.accessibilityIdentifier = "marco.sitepicker.batch_count_label"
+        batchCountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        configureBatchButton(
+            batchEnableButton,
+            title: "开启",
+            titleColor: MarcoColors.accentTint,
+            fillColor: MarcoColors.accentTint.withAlphaComponent(0.14),
+            accessibilityId: "marco.sitepicker.batch_enable",
+            action: #selector(handleBatchEnableTapped)
+        )
+        configureBatchButton(
+            batchDisableButton,
+            title: "关闭",
+            titleColor: MarcoColors.primaryText,
+            fillColor: MarcoColors.subtleFill,
+            accessibilityId: "marco.sitepicker.batch_disable",
+            action: #selector(handleBatchDisableTapped)
+        )
+        configureBatchButton(
+            batchDeleteButton,
+            title: "删除",
+            titleColor: MarcoColors.destructive,
+            fillColor: MarcoColors.destructive.withAlphaComponent(0.14),
+            accessibilityId: "marco.sitepicker.batch_delete",
+            action: #selector(handleBatchDeleteTapped)
+        )
+
+        let actionsStack = UIStackView(arrangedSubviews: [batchEnableButton, batchDisableButton, batchDeleteButton])
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+        actionsStack.axis = .horizontal
+        actionsStack.spacing = 8
+        actionsStack.alignment = .center
+
+        let content = batchActionBar.contentView
+        content.addSubview(batchCountLabel)
+        content.addSubview(actionsStack)
+
+        NSLayoutConstraint.activate([
+            batchCountLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            batchCountLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            batchCountLabel.trailingAnchor.constraint(lessThanOrEqualTo: actionsStack.leadingAnchor, constant: -10),
+
+            actionsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            actionsStack.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+        ])
+    }
+
+    private func configureBatchButton(
+        _ button: UIButton,
+        title: String,
+        titleColor: UIColor,
+        fillColor: UIColor,
+        accessibilityId: String,
+        action: Selector
+    ) {
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setTitle(title, for: .normal)
+        button.setTitleColor(titleColor, for: .normal)
+        button.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        button.backgroundColor = fillColor
+        button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 13, bottom: 7, right: 13)
+        button.applyContinuousCorners(12)
+        button.accessibilityIdentifier = accessibilityId
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func setMultiSelectMode(_ enabled: Bool, animated: Bool) {
+        guard isMultiSelectMode != enabled else {
+            updateBatchBarState()
+            updateNavigationBarItems()
+            return
+        }
+        isMultiSelectMode = enabled
+        if !enabled {
+            selectedRowIdentifiers.removeAll()
+        }
+        updateNavigationBarItems()
+        updateBatchBarState()
+        tableView.reloadData()
+
+        let bottomInset: CGFloat = enabled ? 86 : 12
+        tableView.contentInset.bottom = bottomInset
+        tableView.verticalScrollIndicatorInsets.bottom = bottomInset
+
+        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
+        if enabled {
+            batchActionBar.isHidden = false
+            if shouldAnimate {
+                batchActionBar.alpha = 0
+                batchActionBar.transform = CGAffineTransform(translationX: 0, y: 92)
+                UIView.animate(
+                    withDuration: 0.34,
+                    delay: 0,
+                    usingSpringWithDamping: 0.82,
+                    initialSpringVelocity: 0.35,
+                    options: [.beginFromCurrentState, .allowUserInteraction],
+                    animations: {
+                        self.batchActionBar.alpha = 1
+                        self.batchActionBar.transform = .identity
+                    }
+                )
+            } else {
+                batchActionBar.alpha = 1
+                batchActionBar.transform = .identity
+            }
+        } else {
+            if shouldAnimate {
+                UIView.animate(
+                    withDuration: 0.22,
+                    delay: 0,
+                    options: [.beginFromCurrentState, .curveEaseIn],
+                    animations: {
+                        self.batchActionBar.alpha = 0
+                        self.batchActionBar.transform = CGAffineTransform(translationX: 0, y: 92)
+                    },
+                    completion: { _ in
+                        if !self.isMultiSelectMode {
+                            self.batchActionBar.isHidden = true
+                        }
+                    }
+                )
+            } else {
+                batchActionBar.alpha = 0
+                batchActionBar.transform = CGAffineTransform(translationX: 0, y: 92)
+                batchActionBar.isHidden = true
+            }
+        }
+    }
+
+    private func updateBatchBarState() {
+        let count = selectedRowIdentifiers.count
+        batchCountLabel.text = "已选 \(count) 项"
+        let hasSelection = count > 0
+        for button in [batchEnableButton, batchDisableButton, batchDeleteButton] {
+            button.isEnabled = hasSelection
+            button.alpha = hasSelection ? 1.0 : 0.42
+        }
+    }
+
+    private func allVisibleRowIdentifiers() -> Set<String> {
+        var ids = Set<String>()
+        for section in sections {
+            for item in section.items {
+                ids.insert(item.batchRowIdentifier)
+            }
+        }
+        return ids
+    }
+
+    private func resolveSelectedRowItems() -> [SiteRowItem] {
+        var items: [SiteRowItem] = []
+        for section in sections {
+            for item in section.items where selectedRowIdentifiers.contains(item.batchRowIdentifier) {
+                items.append(item)
+            }
+        }
+        return items
+    }
+
+    // MARK: - Removed Identity Matching
+
+    private func normalizedRemovedSet() -> Set<String> {
+        Set(
+            store.storage.pickerRemovedSites()
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        )
+    }
+
+    private func isSiteRemoved(_ site: CmsSite, in removedSet: Set<String>) -> Bool {
+        guard !removedSet.isEmpty else { return false }
+        let identities = IOSStorageManager.sitePickerIdentities(for: site)
+        for id in identities where removedSet.contains(id) {
+            return true
+        }
+        return false
+    }
+
+    private func isOwnerRemoved(_ owner: SiteOwnershipRecord, in removedSet: Set<String>) -> Bool {
+        guard !removedSet.isEmpty else { return false }
+        if removedSet.contains(owner.canonicalKey) || removedSet.contains(owner.rawKey) {
+            return true
+        }
+        let scoped = owner.subscriptionId.isEmpty
+            ? ""
+            : CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId)
+        let suffixed = owner.subscriptionId.isEmpty ? "" : "\(owner.rawKey)_\(owner.subscriptionId)"
+        if !scoped.isEmpty && (removedSet.contains(scoped) || removedSet.contains(suffixed)) {
+            return true
+        }
+        for key in removedSet where key.hasPrefix("[") {
+            guard let data = key.data(using: .utf8),
+                  let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String],
+                  arr.count == 3
+            else { continue }
+            let subId = arr[0]
+            let siteKey = arr[1]
+            let subOk = subId.isEmpty || subId == owner.subscriptionId
+            let keyOk = siteKey == owner.canonicalKey
+                || siteKey == owner.rawKey
+                || (!suffixed.isEmpty && siteKey == suffixed)
+            if subOk && keyOk {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func computeRemovedSitesCount(inPrivacy: Bool, removedSet: Set<String>) -> Int {
+        guard !removedSet.isEmpty else { return 0 }
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode {
+            let demoMatched = SimulatorDemoFixtures.sites.filter { isSiteRemoved($0, in: removedSet) }.count
+            return max(demoMatched, 1)
+        }
+        #endif
+        var distinctRemovedOwners = Set<String>()
+        for owner in store.config.siteOwners {
+            guard owner.isEnabled, (inPrivacy || !owner.isPrivate) else { continue }
+            if isOwnerRemoved(owner, in: removedSet) {
+                distinctRemovedOwners.insert(owner.canonicalKey)
+            }
+        }
+        return max(distinctRemovedOwners.count, 1)
     }
 
     // MARK: - Data Computation
@@ -670,9 +1211,11 @@ public final class SitePickerViewController: UIViewController,
     private func resolveEnabledAndDisabledPools(
         inPrivacy: Bool,
         defaultGroupName: String
-    ) -> (enabled: [CmsSite], disabled: [DisabledSiteEntry]) {
+    ) -> (enabled: [CmsSite], disabled: [DisabledSiteEntry], removedCount: Int) {
         let overrides = store.storage.siteOverrides()
         let hiddenOverrides = overrides.filter { $0.value.hidden == true }
+        let removedSet = normalizedRemovedSet()
+        let removedCount = computeRemovedSitesCount(inPrivacy: inPrivacy, removedSet: removedSet)
 
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
@@ -680,6 +1223,9 @@ public final class SitePickerViewController: UIViewController,
             var enabledDemo: [CmsSite] = []
             var disabledDemo: [DisabledSiteEntry] = []
             for site in demoSites {
+                if isSiteRemoved(site, in: removedSet) {
+                    continue
+                }
                 if hiddenOverrides[site.key]?.hidden == true {
                     let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
                     disabledDemo.append(
@@ -697,16 +1243,16 @@ public final class SitePickerViewController: UIViewController,
                     enabledDemo.append(site)
                 }
             }
-            return (enabledDemo, disabledDemo)
+            return (enabledDemo, disabledDemo, removedCount)
         }
         #endif
 
         let enabledSites = store.config.sites.filter { site in
-            inPrivacy ? true : !site.isEffectivelyPrivate
+            (inPrivacy ? true : !site.isEffectivelyPrivate) && !isSiteRemoved(site, in: removedSet)
         }
 
         guard !hiddenOverrides.isEmpty else {
-            return (enabledSites, [])
+            return (enabledSites, [], removedCount)
         }
 
         let enabledKeys = Set(store.config.sites.map(\.key))
@@ -717,7 +1263,8 @@ public final class SitePickerViewController: UIViewController,
         for owner in store.config.siteOwners {
             guard owner.isEnabled,
                   (inPrivacy || !owner.isPrivate),
-                  !enabledKeys.contains(owner.canonicalKey)
+                  !enabledKeys.contains(owner.canonicalKey),
+                  !isOwnerRemoved(owner, in: removedSet)
             else { continue }
 
             let matchingKeys = matchingHiddenKeys(for: owner, in: hiddenOverrides)
@@ -744,6 +1291,8 @@ public final class SitePickerViewController: UIViewController,
         }
 
         for (rawKey, ov) in hiddenOverrides where !matchedOverrideKeys.contains(rawKey) {
+            let cleanKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !removedSet.contains(cleanKey) else { continue }
             let isPriv = (ov.isPrivate == true) || store.config.isPrivateSiteKey(rawKey)
             guard inPrivacy || !isPriv else { continue }
             guard seenDisabledKeys.insert(rawKey).inserted else { continue }
@@ -766,7 +1315,7 @@ public final class SitePickerViewController: UIViewController,
             )
         }
 
-        return (enabledSites, disabledList)
+        return (enabledSites, disabledList, removedCount)
     }
 
     private func matchingHiddenKeys(
@@ -815,6 +1364,7 @@ public final class SitePickerViewController: UIViewController,
         let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
         let rawPool = pools.enabled
         let allDisabled = pools.disabled
+        currentRemovedCount = pools.removedCount
 
         let hasRegularSites = rawPool.contains { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
         let hiddenUtilityCount = rawPool.filter { $0.isPickerHiddenUtilitySite || $0.isBannerNoticeSite }.count
@@ -828,24 +1378,30 @@ public final class SitePickerViewController: UIViewController,
             }
         }
 
-        navigationItem.title = "源管理"
-
         let disabledTitle = allDisabled.isEmpty ? "已停用" : "已停用 (\(allDisabled.count))"
         statusSegmentedControl.setTitle("全部", forSegmentAt: StatusFilter.all.rawValue)
         statusSegmentedControl.setTitle("已启用", forSegmentAt: StatusFilter.enabled.rawValue)
         statusSegmentedControl.setTitle(disabledTitle, forSegmentAt: StatusFilter.disabled.rawValue)
 
         let hideEnabledControls = (statusFilter == .disabled)
-        controlBar.isHidden = hideEnabledControls
-        controlBarHeightConstraint.constant = hideEnabledControls ? 0 : 34
-        groupCollectionView.isHidden = hideEnabledControls
-        groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
-
-        utilityToggleButton.isHidden = (hiddenUtilityCount == 0)
+        let hasRemovedToRestore = currentRemovedCount > 0
+        onlyAvailableLabel.isHidden = hideEnabledControls
+        onlyAvailableSwitch.isHidden = hideEnabledControls
+        restoreRemovedButton.isHidden = !hasRemovedToRestore
+        if hasRemovedToRestore {
+            restoreRemovedButton.setTitle("恢复已删 (\(currentRemovedCount))", for: .normal)
+        }
+        utilityToggleButton.isHidden = hideEnabledControls || (hiddenUtilityCount == 0)
         utilityToggleButton.setTitle(
             showHiddenUtilitySites ? "隐藏公告/工具源 (\(hiddenUtilityCount))" : "显示公告/工具源 (\(hiddenUtilityCount))",
             for: .normal
         )
+
+        let hideControlBar = hideEnabledControls && !hasRemovedToRestore
+        controlBar.isHidden = hideControlBar
+        controlBarHeightConstraint.constant = hideControlBar ? 0 : 34
+        groupCollectionView.isHidden = hideEnabledControls
+        groupCollectionHeightConstraint.constant = hideEnabledControls ? 0 : 34
 
         // Compute groups
         var countsByGroup: [String: Int] = ["全部": visiblePool.count]
@@ -958,6 +1514,14 @@ public final class SitePickerViewController: UIViewController,
         }
 
         sections = nextSections
+
+        if isMultiSelectMode {
+            let validIds = allVisibleRowIdentifiers()
+            selectedRowIdentifiers.formIntersection(validIds)
+            updateBatchBarState()
+        }
+        updateNavigationBarItems()
+
         groupCollectionView.reloadData()
         tableView.reloadData()
         updateEmptyState()
@@ -975,6 +1539,8 @@ public final class SitePickerViewController: UIViewController,
             label.text = "未找到匹配「\(searchQuery)」的片源"
         } else if statusFilter == .disabled {
             label.text = "暂无已停用的片源站点"
+        } else if currentRemovedCount > 0 {
+            label.text = "当前片源已隐藏或删除，点击上方「恢复已删」可立即恢复"
         } else {
             label.text = "暂无可切换片源，请先导入订阅配置"
         }
@@ -992,7 +1558,7 @@ public final class SitePickerViewController: UIViewController,
         tableView.backgroundView = container
     }
 
-    // MARK: - Pinning & Enable/Disable Overrides
+    // MARK: - Pinning, Enable/Disable & Batch Mutations
 
     private func togglePin(for site: CmsSite) {
         var order = store.storage.pickerSiteOrder()
@@ -1013,21 +1579,38 @@ public final class SitePickerViewController: UIViewController,
         MarcoHaptics.success()
     }
 
-    private func disableSite(_ site: CmsSite) {
-        var overrides = store.storage.siteOverrides()
+    private func applyDisabledOverride(for site: CmsSite, into overrides: inout [String: SiteOverride]) {
         var ov = overrides[site.key] ?? SiteOverride()
         ov.hidden = true
+        if (ov.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ov.name = site.name
+        }
+        if (ov.group ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmedGroup = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedGroup.isEmpty {
+                ov.group = trimmedGroup
+            }
+        }
+        if ov.isPrivate == nil {
+            ov.isPrivate = site.isEffectivelyPrivate
+        }
         overrides[site.key] = ov
+    }
+
+    private func disableSite(_ site: CmsSite) {
+        let prevActiveKey = store.activeSite?.key
+        var overrides = store.storage.siteOverrides()
+        applyDisabledOverride(for: site, into: &overrides)
         store.storage.saveSiteOverrides(overrides)
         store.reloadConfig()
+        if prevActiveKey != store.activeSite?.key {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: store)
+        }
         rebuildData()
     }
 
-    private func enableDisabledSite(_ entry: DisabledSiteEntry) {
-        var overrides = store.storage.siteOverrides()
-        var keysToClear = Set(entry.overrideKeys)
-        keysToClear.insert(entry.key)
-        for key in keysToClear {
+    private func clearHiddenOverride(keys: Set<String>, in overrides: inout [String: SiteOverride]) {
+        for key in keys {
             if var ov = overrides[key] {
                 ov.hidden = nil
                 if ov.isEmpty {
@@ -1037,10 +1620,179 @@ public final class SitePickerViewController: UIViewController,
                 }
             }
         }
+    }
+
+    private func enableDisabledSite(_ entry: DisabledSiteEntry) {
+        var overrides = store.storage.siteOverrides()
+        var keysToClear = Set(entry.overrideKeys)
+        keysToClear.insert(entry.key)
+        clearHiddenOverride(keys: keysToClear, in: &overrides)
         store.storage.saveSiteOverrides(overrides)
         store.reloadConfig()
         rebuildData()
         MarcoHaptics.success()
+    }
+
+    private func performBatchEnable() {
+        let selectedItems = resolveSelectedRowItems()
+        guard !selectedItems.isEmpty else { return }
+        var overrides = store.storage.siteOverrides()
+        var keysToClear = Set<String>()
+        for item in selectedItems {
+            switch item {
+            case .disabled(let entry):
+                keysToClear.insert(entry.key)
+                keysToClear.formUnion(entry.overrideKeys)
+            case .enabled(let site):
+                keysToClear.formUnion(IOSStorageManager.sitePickerIdentities(for: site))
+            }
+        }
+        clearHiddenOverride(keys: keysToClear, in: &overrides)
+        store.storage.saveSiteOverrides(overrides)
+        selectedRowIdentifiers.removeAll()
+        store.reloadConfig()
+        rebuildData()
+        MarcoHaptics.success()
+    }
+
+    private func performBatchDisable() {
+        let selectedItems = resolveSelectedRowItems()
+        guard !selectedItems.isEmpty else { return }
+        let prevActiveKey = store.activeSite?.key
+        var overrides = store.storage.siteOverrides()
+        for item in selectedItems {
+            if case .enabled(let site) = item {
+                applyDisabledOverride(for: site, into: &overrides)
+            }
+        }
+        store.storage.saveSiteOverrides(overrides)
+        selectedRowIdentifiers.removeAll()
+        store.reloadConfig()
+        if prevActiveKey != store.activeSite?.key {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: store)
+        }
+        rebuildData()
+        MarcoHaptics.success()
+    }
+
+    private func identityKeysToRemove(for item: SiteRowItem) -> [String] {
+        var keys: [String] = []
+        var seen = Set<String>()
+        func add(_ value: String) {
+            let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                keys.append(clean)
+            }
+        }
+
+        switch item {
+        case .enabled(let site):
+            for id in IOSStorageManager.sitePickerIdentities(for: site) {
+                add(id)
+            }
+        case .disabled(let entry):
+            add(entry.key)
+            for ovKey in entry.overrideKeys {
+                add(ovKey)
+            }
+            for owner in store.config.siteOwners {
+                let matchesOwner = owner.canonicalKey == entry.key
+                    || owner.rawKey == entry.key
+                    || entry.overrideKeys.contains(owner.canonicalKey)
+                    || entry.overrideKeys.contains(owner.rawKey)
+                guard matchesOwner else { continue }
+                add(owner.canonicalKey)
+                add(owner.rawKey)
+                if !owner.subscriptionId.isEmpty {
+                    add("\(owner.rawKey)_\(owner.subscriptionId)")
+                    add(CmsSite.canonicalScopedKey(rawKey: owner.rawKey, subscriptionId: owner.subscriptionId))
+                }
+            }
+            #if DEBUG || targetEnvironment(simulator)
+            if store.isSimulatorDemoMode,
+               let demoSite = SimulatorDemoFixtures.sites.first(where: { $0.key == entry.key })
+            {
+                for id in IOSStorageManager.sitePickerIdentities(for: demoSite) {
+                    add(id)
+                }
+            }
+            #endif
+        }
+        return keys
+    }
+
+    private func performDelete(items: [SiteRowItem]) {
+        guard !items.isEmpty else { return }
+        let prevActiveKey = store.activeSite?.key
+
+        var removed = store.storage.pickerRemovedSites()
+        var removedSet = Set(removed)
+        var overrides = store.storage.siteOverrides()
+        var order = store.storage.pickerSiteOrder()
+        var purgedKeys = Set<String>()
+
+        for item in items {
+            let keys = identityKeysToRemove(for: item)
+            for key in keys {
+                purgedKeys.insert(key)
+                if removedSet.insert(key).inserted {
+                    removed.append(key)
+                }
+            }
+        }
+
+        for key in purgedKeys {
+            overrides.removeValue(forKey: key)
+        }
+        order.removeAll { purgedKeys.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+
+        store.storage.savePickerRemovedSites(removed)
+        store.storage.saveSiteOverrides(overrides)
+        store.storage.savePickerSiteOrder(order)
+
+        selectedRowIdentifiers.removeAll()
+        store.reloadConfig()
+        if prevActiveKey != store.activeSite?.key {
+            NotificationCenter.default.post(name: .marcoSiteDidChange, object: store)
+        }
+        rebuildData()
+        MarcoHaptics.success()
+    }
+
+    private func confirmAndPerformBatchDelete() {
+        let selectedItems = resolveSelectedRowItems()
+        guard !selectedItems.isEmpty else { return }
+        let alert = UIAlertController(
+            title: "确定删除已选的 \(selectedItems.count) 条片源线路？",
+            message: "删除后将隐藏该片源，可随时在顶部点击「恢复已删」全部还原。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            self?.performDelete(items: selectedItems)
+        })
+        present(alert, animated: true)
+    }
+
+    private func restoreRemovedSites() {
+        store.storage.savePickerRemovedSites([])
+        store.reloadConfig()
+        rebuildData()
+        MarcoHaptics.success()
+    }
+
+    private func toggleSelection(forSection sectionIndex: Int) {
+        guard sectionIndex >= 0, sectionIndex < sections.count else { return }
+        let sectionIds = Set(sections[sectionIndex].items.map(\.batchRowIdentifier))
+        guard !sectionIds.isEmpty else { return }
+        if sectionIds.isSubset(of: selectedRowIdentifiers) {
+            selectedRowIdentifiers.subtract(sectionIds)
+        } else {
+            selectedRowIdentifiers.formUnion(sectionIds)
+        }
+        updateBatchBarState()
+        updateNavigationBarItems()
+        tableView.reloadSections(IndexSet(integer: sectionIndex), with: .none)
     }
 
     // MARK: - Actions
@@ -1050,12 +1802,51 @@ public final class SitePickerViewController: UIViewController,
     }
 
     @objc private func handleOpenSubscriptionImport() {
-        let host = presentingViewController
-        dismiss(animated: true) { [store] in
-            if let host = host {
+        if isPresentedModallyAsRoot, let host = presentingViewController {
+            dismiss(animated: true) { [store] in
                 AddResourceLibraryViewController.presentSubscriptionImportSheet(from: host, store: store)
             }
+        } else {
+            AddResourceLibraryViewController.presentSubscriptionImportSheet(from: self, store: store)
         }
+    }
+
+    @objc private func handleToggleMultiSelect() {
+        MarcoHaptics.selection()
+        setMultiSelectMode(!isMultiSelectMode, animated: true)
+    }
+
+    @objc private func handleToggleSelectAll() {
+        let allVisible = allVisibleRowIdentifiers()
+        guard !allVisible.isEmpty else { return }
+        MarcoHaptics.selection()
+        if allVisible.isSubset(of: selectedRowIdentifiers) {
+            selectedRowIdentifiers.subtract(allVisible)
+        } else {
+            selectedRowIdentifiers.formUnion(allVisible)
+        }
+        updateBatchBarState()
+        updateNavigationBarItems()
+        tableView.reloadData()
+    }
+
+    @objc private func handleBatchEnableTapped() {
+        MarcoHaptics.selection()
+        performBatchEnable()
+    }
+
+    @objc private func handleBatchDisableTapped() {
+        MarcoHaptics.selection()
+        performBatchDisable()
+    }
+
+    @objc private func handleBatchDeleteTapped() {
+        MarcoHaptics.warning()
+        confirmAndPerformBatchDelete()
+    }
+
+    @objc private func handleRestoreRemovedSites() {
+        restoreRemovedSites()
     }
 
     @objc private func handleStatusFilterChanged() {
@@ -1128,8 +1919,26 @@ public final class SitePickerViewController: UIViewController,
         sections[section].title
     }
 
+    public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        guard isMultiSelectMode, section < sections.count else { return nil }
+        guard let header = tableView.dequeueReusableHeaderFooterView(
+            withIdentifier: SitePickerSectionHeaderView.reuseIdentifier
+        ) as? SitePickerSectionHeaderView else {
+            return nil
+        }
+        let sec = sections[section]
+        let sectionIds = Set(sec.items.map(\.batchRowIdentifier))
+        let allSelected = !sectionIds.isEmpty && sectionIds.isSubset(of: selectedRowIdentifiers)
+        header.configure(title: sec.title, showBatchToggle: true, allSelectedInGroup: allSelected)
+        header.onToggleGroupSelection = { [weak self] in
+            self?.toggleSelection(forSection: section)
+        }
+        return header
+    }
+
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let item = sections[indexPath.section].items[indexPath.row]
+        let isBatchSelected = selectedRowIdentifiers.contains(item.batchRowIdentifier)
         switch item {
         case .enabled(let site):
             let cell = tableView.dequeueReusableCell(
@@ -1138,7 +1947,13 @@ public final class SitePickerViewController: UIViewController,
             ) as! SitePickerRowCell
             let isSelected = (site.key == store.activeSite?.key)
             let isPinned = pinnedKeySet.contains(site.key)
-            cell.configure(site: site, isSelected: isSelected, isPinned: isPinned)
+            cell.configure(
+                site: site,
+                isSelected: isSelected,
+                isPinned: isPinned,
+                isMultiSelectMode: isMultiSelectMode,
+                isBatchSelected: isBatchSelected
+            )
             cell.onTogglePin = { [weak self] in
                 self?.togglePin(for: site)
             }
@@ -1158,9 +1973,14 @@ public final class SitePickerViewController: UIViewController,
             if !entry.supported && !entry.unsupportedReason.isEmpty {
                 parts.append(entry.unsupportedReason)
             } else {
-                parts.append("点击右侧重新启用")
+                parts.append(isMultiSelectMode ? "轻点勾选以批量管理" : "点击右侧重新启用")
             }
-            cell.configure(name: entry.name, subtitle: parts.joined(separator: " · "))
+            cell.configure(
+                name: entry.name,
+                subtitle: parts.joined(separator: " · "),
+                isMultiSelectMode: isMultiSelectMode,
+                isBatchSelected: isBatchSelected
+            )
             cell.onReenableTapped = { [weak self] in
                 self?.enableDisabledSite(entry)
             }
@@ -1171,6 +1991,23 @@ public final class SitePickerViewController: UIViewController,
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let item = sections[indexPath.section].items[indexPath.row]
+
+        if isMultiSelectMode {
+            let rowId = item.batchRowIdentifier
+            if selectedRowIdentifiers.contains(rowId) {
+                selectedRowIdentifiers.remove(rowId)
+            } else {
+                selectedRowIdentifiers.insert(rowId)
+            }
+            MarcoHaptics.selection()
+            updateBatchBarState()
+            updateNavigationBarItems()
+            UIView.performWithoutAnimation {
+                tableView.reloadSections(IndexSet(integer: indexPath.section), with: .none)
+            }
+            return
+        }
+
         switch item {
         case .enabled(let site):
             guard site.supported else {
@@ -1186,8 +2023,13 @@ public final class SitePickerViewController: UIViewController,
             }
             MarcoHaptics.selection()
             store.selectSite(site)
-            dismiss(animated: true) { [onSelected] in
+            if isPresentedModallyAsRoot, presentingViewController != nil {
+                dismiss(animated: true) { [onSelected] in
+                    onSelected?(site)
+                }
+            } else {
                 onSelected?(site)
+                navigationController?.popViewController(animated: true)
             }
 
         case .disabled(let entry):
@@ -1199,6 +2041,7 @@ public final class SitePickerViewController: UIViewController,
         _ tableView: UITableView,
         leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
+        guard !isMultiSelectMode else { return nil }
         let item = sections[indexPath.section].items[indexPath.row]
         guard case .enabled(let site) = item else { return nil }
         let isPinned = pinnedKeySet.contains(site.key)
@@ -1220,27 +2063,43 @@ public final class SitePickerViewController: UIViewController,
         _ tableView: UITableView,
         trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
+        guard !isMultiSelectMode else { return nil }
         let item = sections[indexPath.section].items[indexPath.row]
         switch item {
         case .enabled(let site):
-            let disableAction = UIContextualAction(style: .destructive, title: "停用") { [weak self] _, _, done in
+            let deleteAction = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+                self?.performDelete(items: [.enabled(site)])
+                done(true)
+            }
+            deleteAction.image = UIImage(systemName: "trash")
+
+            let disableAction = UIContextualAction(style: .normal, title: "停用") { [weak self] _, _, done in
                 self?.disableSite(site)
                 done(true)
             }
+            disableAction.backgroundColor = UIColor.systemOrange
             disableAction.image = UIImage(systemName: "eye.slash")
-            let cfg = UISwipeActionsConfiguration(actions: [disableAction])
+
+            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, disableAction])
             cfg.performsFirstActionWithFullSwipe = false
             return cfg
 
         case .disabled(let entry):
+            let deleteAction = UIContextualAction(style: .destructive, title: "删除") { [weak self] _, _, done in
+                self?.performDelete(items: [.disabled(entry)])
+                done(true)
+            }
+            deleteAction.image = UIImage(systemName: "trash")
+
             let enableAction = UIContextualAction(style: .normal, title: "重新启用") { [weak self] _, _, done in
                 self?.enableDisabledSite(entry)
                 done(true)
             }
             enableAction.backgroundColor = MarcoColors.accentTint
             enableAction.image = UIImage(systemName: "eye")
-            let cfg = UISwipeActionsConfiguration(actions: [enableAction])
-            cfg.performsFirstActionWithFullSwipe = true
+
+            let cfg = UISwipeActionsConfiguration(actions: [deleteAction, enableAction])
+            cfg.performsFirstActionWithFullSwipe = false
             return cfg
         }
     }
@@ -1250,6 +2109,7 @@ public final class SitePickerViewController: UIViewController,
         contextMenuConfigurationForRowAt indexPath: IndexPath,
         point: CGPoint
     ) -> UIContextMenuConfiguration? {
+        guard !isMultiSelectMode else { return nil }
         let item = sections[indexPath.section].items[indexPath.row]
         switch item {
         case .enabled(let site):
@@ -1269,12 +2129,18 @@ public final class SitePickerViewController: UIViewController,
                 }
                 let disableAction = UIAction(
                     title: "停用此片源",
-                    image: UIImage(systemName: "eye.slash"),
-                    attributes: .destructive
+                    image: UIImage(systemName: "eye.slash")
                 ) { _ in
                     self?.disableSite(site)
                 }
-                return UIMenu(title: site.name, children: [pinAction, defaultAction, disableAction])
+                let deleteAction = UIAction(
+                    title: "删除",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.performDelete(items: [.enabled(site)])
+                }
+                return UIMenu(title: site.name, children: [pinAction, defaultAction, disableAction, deleteAction])
             }
 
         case .disabled(let entry):
@@ -1285,7 +2151,14 @@ public final class SitePickerViewController: UIViewController,
                 ) { _ in
                     self?.enableDisabledSite(entry)
                 }
-                return UIMenu(title: entry.name, children: [enableAction])
+                let deleteAction = UIAction(
+                    title: "删除",
+                    image: UIImage(systemName: "trash"),
+                    attributes: .destructive
+                ) { _ in
+                    self?.performDelete(items: [.disabled(entry)])
+                }
+                return UIMenu(title: entry.name, children: [enableAction, deleteAction])
             }
         }
     }

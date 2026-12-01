@@ -52,10 +52,39 @@ private enum AppAiLabPasscodeHelper {
     }
 }
 
+// MARK: - Selectable Depot / Subscription Option (Cross-Depot Aggregation Contract)
+
+public typealias SelectableDepotOption = AppStateStore.SelectableDepotOption
+
 // MARK: - Central Application State Store
 
 @MainActor
 public final class AppStateStore {
+    public struct SelectableDepotOption: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let subscriptionId: String
+        public let subscription: SubscriptionEntry
+        public let depot: CmsDepot?
+        public let isActive: Bool
+
+        public init(
+            id: String,
+            title: String,
+            subscriptionId: String,
+            subscription: SubscriptionEntry,
+            depot: CmsDepot?,
+            isActive: Bool
+        ) {
+            self.id = id
+            self.title = title
+            self.subscriptionId = subscriptionId
+            self.subscription = subscription
+            self.depot = depot
+            self.isActive = isActive
+        }
+    }
+
     public static let shared = AppStateStore()
 
     public let storage: IOSStorageManager
@@ -97,6 +126,7 @@ public final class AppStateStore {
     private var logoTapTimestamps: [TimeInterval] = []
     private var autoSyncTask: Task<Void, Never>?
     private var isAutoSyncRunning = false
+    private var cachedDepotSwitchByKey: [String: (resolved: ResolvedSubscriptionInput, sites: [CmsSite])] = [:]
 
     private init() {
         let storage = IOSStorageManager.shared
@@ -215,6 +245,14 @@ public final class AppStateStore {
 
     public func reloadConfig(postNotification: Bool = true) {
         SpiderPluginRegistry.shared.setGatewayConfig(storage.spiderGatewayConfig())
+        if !cachedDepotSwitchByKey.isEmpty {
+            let activeSubIds = Set(storage.subscriptions().filter(\.enabled).map(\.id))
+            cachedDepotSwitchByKey = cachedDepotSwitchByKey.filter { key, _ in
+                guard let sep = key.firstIndex(of: "|") else { return false }
+                let subId = String(key[..<sep])
+                return activeSubIds.contains(subId)
+            }
+        }
         config = storage.mergedConfig()
         refreshCachedNetdiskCount()
         let pool = visibleAvailableSites()
@@ -395,6 +433,205 @@ public final class AppStateStore {
         return result
     }
 
+    private static func depotSwitchCacheKey(subscriptionId: String, depotUrl: String) -> String {
+        "\(subscriptionId)|\(depotUrl.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    public func invalidateDepotSwitchCache(forSubscriptionId subscriptionId: String? = nil) {
+        if let subId = subscriptionId, !subId.isEmpty {
+            let prefix = "\(subId)|"
+            cachedDepotSwitchByKey = cachedDepotSwitchByKey.filter { !$0.key.hasPrefix(prefix) }
+        } else {
+            cachedDepotSwitchByKey.removeAll()
+        }
+    }
+
+    /// Lists all selectable depot / repository options across enabled visible subscriptions:
+    /// multi-depot subscriptions emit each visible `CmsDepot`; single-repo subscriptions emit themselves (`depot: nil`).
+    public func allSelectableDepotOptions() -> [SelectableDepotOption] {
+        let visibleSubs = storage.subscriptions().filter { sub in
+            sub.enabled && (isPrivacySpaceUnlocked || !sub.isEffectivelyPrivate)
+        }
+        let resolvedActiveSubId: String = {
+            if let siteSubId = activeSite?.subscriptionId, !siteSubId.isEmpty {
+                return siteSubId
+            }
+            return visibleSubs.first?.id ?? ""
+        }()
+
+        var options: [SelectableDepotOption] = []
+        var seenIds = Set<String>()
+
+        for sub in visibleSubs {
+            let visibleDepots = sub.depots.filter { isPrivacySpaceUnlocked || !$0.isPrivate }
+            if !visibleDepots.isEmpty {
+                let activeUrlClean = sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                let activeNameClean = sub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isSubActive = (sub.id == resolvedActiveSubId)
+
+                for depot in visibleDepots {
+                    let depotUrlClean = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let depotTitle = depot.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? sub.name
+                        : depot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let optId = "depot|\(sub.id)|\(depotUrlClean)"
+                    guard seenIds.insert(optId).inserted else { continue }
+                    let matchesActiveDepot = (!activeUrlClean.isEmpty && activeUrlClean == depotUrlClean)
+                        || (activeUrlClean.isEmpty && !activeNameClean.isEmpty && activeNameClean == depotTitle)
+                    options.append(
+                        SelectableDepotOption(
+                            id: optId,
+                            title: depotTitle,
+                            subscriptionId: sub.id,
+                            subscription: sub,
+                            depot: depot,
+                            isActive: isSubActive && matchesActiveDepot
+                        )
+                    )
+                }
+            } else {
+                let optId = "sub|\(sub.id)"
+                guard seenIds.insert(optId).inserted else { continue }
+                let cleanTitle = sub.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "默认订阅"
+                    : sub.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isSubActive = (sub.id == resolvedActiveSubId)
+                options.append(
+                    SelectableDepotOption(
+                        id: optId,
+                        title: cleanTitle,
+                        subscriptionId: sub.id,
+                        subscription: sub,
+                        depot: nil,
+                        isActive: isSubActive
+                    )
+                )
+            }
+        }
+
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode && options.isEmpty {
+            let demoSub = SubscriptionEntry(
+                id: "sim_demo",
+                name: "极光演示仓库",
+                url: "demo://studio-cinema/config.json",
+                group: "演示分组",
+                isPrivate: false,
+                enabled: true,
+                siteCount: SimulatorDemoFixtures.sites.count,
+                activeDepotUrl: "demo://studio-cinema/main",
+                activeDepotName: "极光演示主仓",
+                depots: []
+            )
+            return [
+                SelectableDepotOption(
+                    id: "sub|sim_demo",
+                    title: "极光演示仓库",
+                    subscriptionId: "sim_demo",
+                    subscription: demoSub,
+                    depot: nil,
+                    isActive: true
+                )
+            ]
+        }
+        #endif
+
+        return options
+    }
+
+    /// Resolves the active `SelectableDepotOption` corresponding to `site` (or current `activeSite`).
+    public func activeDepotOption(for site: CmsSite?) -> SelectableDepotOption? {
+        let options = allSelectableDepotOptions()
+        guard !options.isEmpty else { return nil }
+
+        if let targetSite = site ?? activeSite, !targetSite.subscriptionId.isEmpty {
+            let subOptions = options.filter { $0.subscriptionId == targetSite.subscriptionId }
+            if !subOptions.isEmpty {
+                if let activeMatch = subOptions.first(where: { $0.isActive }) {
+                    return activeMatch
+                }
+                if let sub = subOptions.first?.subscription {
+                    let activeUrlClean = sub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let activeNameClean = sub.activeDepotName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !activeUrlClean.isEmpty,
+                       let urlMatch = subOptions.first(where: {
+                           $0.depot?.url.trimmingCharacters(in: .whitespacesAndNewlines) == activeUrlClean
+                       })
+                    {
+                        return urlMatch
+                    }
+                    if !activeNameClean.isEmpty,
+                       let nameMatch = subOptions.first(where: { $0.title == activeNameClean })
+                    {
+                        return nameMatch
+                    }
+                }
+                return subOptions.first
+            }
+        }
+
+        return options.first(where: { $0.isActive }) ?? options.first
+    }
+
+    /// Returns currently loaded/cached available sites belonging to `option`.
+    public func sitesInDepotOption(_ option: SelectableDepotOption) -> [CmsSite] {
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode && option.subscriptionId == "sim_demo" {
+            return SimulatorDemoFixtures.sites
+        }
+        #endif
+
+        let visiblePool = visibleAvailableSites()
+        guard let depot = option.depot else {
+            return visiblePool.filter { $0.subscriptionId == option.subscriptionId }
+        }
+
+        let liveSub = storage.subscriptions().first(where: { $0.id == option.subscriptionId }) ?? option.subscription
+        let cleanDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanActiveUrl = liveSub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCurrentlyLoaded = (!cleanActiveUrl.isEmpty && cleanActiveUrl == cleanDepotUrl)
+            || (cleanActiveUrl.isEmpty && !liveSub.activeDepotName.isEmpty && liveSub.activeDepotName == depot.name)
+
+        if isCurrentlyLoaded {
+            return visiblePool.filter { $0.subscriptionId == option.subscriptionId }
+        }
+
+        let cacheKey = Self.depotSwitchCacheKey(subscriptionId: option.subscriptionId, depotUrl: cleanDepotUrl)
+        if let cached = cachedDepotSwitchByKey[cacheKey] {
+            return cached.sites.filter { isPrivacySpaceUnlocked || !$0.isEffectivelyPrivate }
+        }
+        return []
+    }
+
+    /// Activates `option` (using instant 0ms sub-depot cache when available, or fetching via 5.0s concurrent UA race)
+    /// and returns its visible available sites.
+    @discardableResult
+    public func activateDepotOption(_ option: SelectableDepotOption) async throws -> [CmsSite] {
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode && option.subscriptionId == "sim_demo" {
+            return SimulatorDemoFixtures.sites
+        }
+        #endif
+
+        let liveSub = storage.subscriptions().first(where: { $0.id == option.subscriptionId }) ?? option.subscription
+        if let depot = option.depot {
+            let cleanDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanActiveUrl = liveSub.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isAlreadyActive = (!cleanActiveUrl.isEmpty && cleanActiveUrl == cleanDepotUrl)
+                || (cleanActiveUrl.isEmpty && !liveSub.activeDepotName.isEmpty && liveSub.activeDepotName == depot.name)
+            if isAlreadyActive {
+                let existing = visibleAvailableSites().filter { $0.subscriptionId == liveSub.id }
+                if !existing.isEmpty {
+                    return existing
+                }
+            }
+            _ = try await switchDepot(depot, for: liveSub)
+            return visibleAvailableSites().filter { $0.subscriptionId == liveSub.id }
+        }
+
+        return visibleAvailableSites().filter { $0.subscriptionId == option.subscriptionId }
+    }
+
     private func focusFirstAvailableSite(
         inSubscriptionId subId: String,
         postStateNotification: Bool = true
@@ -460,7 +697,9 @@ public final class AppStateStore {
             urlInput: rawUrl,
             defaultGroup: group,
             isPrivate: isPrivate,
-            defaultName: name
+            defaultName: name,
+            perRequestTimeoutSeconds: 5.0,
+            concurrentUaRace: true
         )
         let trimmedCustom = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName: String = {
@@ -513,7 +752,9 @@ public final class AppStateStore {
             rawTextInput: rawInput,
             defaultGroup: group,
             isPrivate: isPrivate,
-            defaultName: name
+            defaultName: name,
+            perRequestTimeoutSeconds: 5.0,
+            concurrentUaRace: true
         )
         let trimmedCustom = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName: String = {
@@ -585,14 +826,59 @@ public final class AppStateStore {
         let effectiveWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? subscription.url
             : subscription.warehouseUrl
-        let resolved = try await cmsClient.resolveDepotSwitch(
-            depot,
-            existingDepots: subscription.depots,
-            warehouseUrl: effectiveWarehouse,
-            defaultGroup: subscription.group,
-            isPrivate: subscription.isEffectivelyPrivate,
-            subscriptionId: subscription.id
-        )
+        let targetDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Cache the previous active sub-depot before switching away so switching back is 0ms.
+        let prevDepotUrl = subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? subscription.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            : subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prevDepotUrl.isEmpty,
+           prevDepotUrl != targetDepotUrl,
+           !subscription.rawContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           subscription.depots.contains(where: { $0.url.trimmingCharacters(in: .whitespacesAndNewlines) == prevDepotUrl })
+        {
+            let prevCacheKey = Self.depotSwitchCacheKey(subscriptionId: subscription.id, depotUrl: prevDepotUrl)
+            if cachedDepotSwitchByKey[prevCacheKey] == nil {
+                let currentSubSites = visibleAvailableSites().filter { $0.subscriptionId == subscription.id }
+                let parsedPrev = (try? CmsParser.parseConfig(
+                    subscription.rawContent,
+                    origin: subscription.url,
+                    defaultGroup: subscription.group,
+                    isPrivate: subscription.isEffectivelyPrivate,
+                    subscriptionId: subscription.id,
+                    defaultName: subscription.activeDepotName
+                )) ?? CmsConfig(sites: currentSubSites, depots: subscription.depots)
+                let prevResolved = ResolvedSubscriptionInput(
+                    rawContent: subscription.rawContent,
+                    origin: subscription.url,
+                    warehouseUrl: effectiveWarehouse,
+                    activeDepotUrl: prevDepotUrl,
+                    activeDepotName: subscription.activeDepotName,
+                    depots: subscription.depots,
+                    config: parsedPrev
+                )
+                let prevSites = currentSubSites.isEmpty ? parsedPrev.availableSites : currentSubSites
+                cachedDepotSwitchByKey[prevCacheKey] = (resolved: prevResolved, sites: prevSites)
+            }
+        }
+
+        let targetCacheKey = Self.depotSwitchCacheKey(subscriptionId: subscription.id, depotUrl: targetDepotUrl)
+        let resolved: ResolvedSubscriptionInput
+        if let cached = cachedDepotSwitchByKey[targetCacheKey] {
+            resolved = cached.resolved
+        } else {
+            resolved = try await cmsClient.resolveDepotSwitch(
+                depot,
+                existingDepots: subscription.depots,
+                warehouseUrl: effectiveWarehouse,
+                defaultGroup: subscription.group,
+                isPrivate: subscription.isEffectivelyPrivate,
+                subscriptionId: subscription.id,
+                perRequestTimeoutSeconds: 5.0,
+                concurrentUaRace: true
+            )
+        }
+
         let storageRef = storage
         let saved = try await Task.detached(priority: .userInitiated) {
             let result = try storageRef.upsertSubscription(
@@ -617,6 +903,16 @@ public final class AppStateStore {
             savedConfig: saved.config,
             focusSubscriptionSites: true
         )
+
+        let scopedSites = visibleAvailableSites().filter { $0.subscriptionId == saved.entry.id }
+        let cachedSites = scopedSites.isEmpty ? resolved.config.availableSites : scopedSites
+        cachedDepotSwitchByKey[targetCacheKey] = (resolved: resolved, sites: cachedSites)
+        let resolvedActiveClean = resolved.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !resolvedActiveClean.isEmpty && resolvedActiveClean != targetDepotUrl {
+            let resolvedKey = Self.depotSwitchCacheKey(subscriptionId: subscription.id, depotUrl: resolvedActiveClean)
+            cachedDepotSwitchByKey[resolvedKey] = (resolved: resolved, sites: cachedSites)
+        }
+
         return saved.entry
     }
 
@@ -671,6 +967,7 @@ public final class AppStateStore {
     /// Re-fetches a remote URL or multi-depot warehouse subscription and updates local content/depots in place.
     @discardableResult
     public func refreshSubscription(_ subscription: SubscriptionEntry) async throws -> SubscriptionEntry {
+        invalidateDepotSwitchCache(forSubscriptionId: subscription.id)
         let cleanWarehouse = subscription.warehouseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanUrl = subscription.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanActiveDepot = subscription.activeDepotUrl.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -683,7 +980,9 @@ public final class AppStateStore {
                 defaultGroup: subscription.group,
                 isPrivate: subscription.isEffectivelyPrivate,
                 subscriptionId: subscription.id,
-                defaultName: subscription.name
+                defaultName: subscription.name,
+                timeoutOverride: 5.0,
+                concurrentUaRace: true
             )
             let updatedDepots = whFetched.config.depots.isEmpty ? subscription.depots : whFetched.config.depots
             if whFetched.config.isMultiDepotOnly, !updatedDepots.isEmpty {
@@ -697,7 +996,9 @@ public final class AppStateStore {
                        warehouseUrl: cleanWarehouse,
                        defaultGroup: subscription.group,
                        isPrivate: subscription.isEffectivelyPrivate,
-                       subscriptionId: subscription.id
+                       subscriptionId: subscription.id,
+                       perRequestTimeoutSeconds: 5.0,
+                       concurrentUaRace: true
                    )
                 {
                     resolved = directSwitch
@@ -707,7 +1008,9 @@ public final class AppStateStore {
                         defaultGroup: subscription.group,
                         isPrivate: subscription.isEffectivelyPrivate,
                         subscriptionId: subscription.id,
-                        defaultName: subscription.name
+                        defaultName: subscription.name,
+                        perRequestTimeoutSeconds: 5.0,
+                        concurrentUaRace: true
                     )
                 }
                 let nextDepots = resolved.depots.isEmpty ? updatedDepots : resolved.depots
@@ -756,7 +1059,9 @@ public final class AppStateStore {
                 defaultGroup: subscription.group,
                 isPrivate: subscription.isEffectivelyPrivate,
                 subscriptionId: subscription.id,
-                defaultName: subscription.name
+                defaultName: subscription.name,
+                perRequestTimeoutSeconds: 5.0,
+                concurrentUaRace: true
             )
             let nextWarehouse = resolved.warehouseUrl.isEmpty ? subscription.warehouseUrl : resolved.warehouseUrl
             let nextActiveDepotUrl = resolved.activeDepotUrl.isEmpty ? subscription.activeDepotUrl : resolved.activeDepotUrl
@@ -930,6 +1235,67 @@ public final class AppStateStore {
         return true
     }
 
+    private func resolveActiveWindow(from presenter: UIViewController?) -> UIWindow? {
+        if let presenterWindow = presenter?.viewIfLoaded?.window {
+            return presenterWindow
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes where scene.activationState == .foregroundActive {
+            if let key = scene.windows.first(where: { $0.isKeyWindow }) {
+                return key
+            }
+            if let first = scene.windows.first {
+                return first
+            }
+        }
+        return scenes.flatMap(\.windows).first(where: { $0.isKeyWindow })
+            ?? scenes.flatMap(\.windows).first
+    }
+
+    private func findVisibleBrandHeaderAnchor(in window: UIWindow) -> CGPoint? {
+        func findHeader(in root: UIView) -> MarcoBrandHeaderView? {
+            if root.isHidden || root.alpha < 0.05 { return nil }
+            if let header = root as? MarcoBrandHeaderView,
+               header.bounds.width > 1,
+               header.bounds.height > 1
+            {
+                return header
+            }
+            for subview in root.subviews {
+                if let matched = findHeader(in: subview) {
+                    return matched
+                }
+            }
+            return nil
+        }
+        guard let header = findHeader(in: window) else { return nil }
+        let centerInWindow = header.convert(CGPoint(x: header.bounds.midX, y: header.bounds.midY), to: window)
+        guard window.bounds.insetBy(dx: -24, dy: -24).contains(centerInWindow) else { return nil }
+        return centerInWindow
+    }
+
+    private func performPrivacyUnlockWithCeremony(
+        from presenter: UIViewController?,
+        onFinished: ((Bool) -> Void)?
+    ) {
+        if let window = resolveActiveWindow(from: presenter) {
+            let anchor = findVisibleBrandHeaderAnchor(in: window)
+            PrivacyUnlockCeremonyOverlayView.play(
+                in: window,
+                targetAnchorPoint: anchor,
+                onMidpointSwitch: { [weak self] in
+                    self?.unlockPrivacySpace()
+                },
+                completion: {
+                    onFinished?(true)
+                }
+            )
+        } else {
+            unlockPrivacySpace()
+            onFinished?(true)
+        }
+    }
+
     public func promptUnlockPrivacySpace(
         from presenter: UIViewController,
         onFinished: ((Bool) -> Void)? = nil
@@ -941,12 +1307,11 @@ public final class AppStateStore {
                 pinLength: 4,
                 allowsBiometrics: false,
                 autoPromptBiometrics: false
-            ) { [weak self] result in
+            ) { [weak self, weak presenter] result in
                 guard let self = self else { return }
                 if case .created(let pin) = result {
                     try? self.storage.setPrivacyPin(pin)
-                    self.unlockPrivacySpace()
-                    onFinished?(true)
+                    self.performPrivacyUnlockWithCeremony(from: presenter, onFinished: onFinished)
                 } else {
                     onFinished?(false)
                 }
@@ -964,12 +1329,11 @@ public final class AppStateStore {
             verifyHandler: { [weak self] candidate in
                 self?.storage.verifyPrivacyPin(candidate) ?? false
             }
-        ) { [weak self] result in
+        ) { [weak self, weak presenter] result in
             guard let self = self else { return }
             switch result {
             case .verified, .biometricUnlocked:
-                self.unlockPrivacySpace()
-                onFinished?(true)
+                self.performPrivacyUnlockWithCeremony(from: presenter, onFinished: onFinished)
             default:
                 onFinished?(false)
             }
@@ -983,6 +1347,7 @@ public final class AppStateStore {
     }
 
     public func lockPrivacySpace() {
+        cachedDepotSwitchByKey.removeAll()
         guard isPrivacySpaceUnlocked else {
             PosterImageLoader.shared.purgePrivateMemoryCache()
             StylizedTitleLogoService.shared.purgePrivateMemoryCache()
@@ -1294,6 +1659,8 @@ public final class AppStateStore {
         demoPreviewMode: Bool? = nil,
         sharedSession: MarcoSharedPlaybackSession? = nil,
         initialPresentationMode: CinemaPresentationMode = .landscapeCinema,
+        aggregatedSources: [WorkSourceRef] = [],
+        activeDepotIdentifier: String = "",
         onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)? = nil
     ) {
         let effectiveDemo = demoPreviewMode ?? isSimulatorDemoMode
@@ -1308,6 +1675,9 @@ public final class AppStateStore {
         let inheritedLiveChannels = isLive ? (sharedSession?.currentContext.liveFlatChannels ?? []) : []
         let inheritedLiveChannelIndex = isLive ? (sharedSession?.currentContext.liveChannelIndex ?? 0) : 0
         let inheritedLiveEpgUrls = isLive ? (sharedSession?.currentContext.liveEpgUrls ?? []) : []
+        let resolvedDepotIdentifier = activeDepotIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (activeDepotOption(for: site)?.id ?? "")
+            : activeDepotIdentifier
 
         let context = CinemaPlayerLaunchContext(
             video: video,
@@ -1325,7 +1695,9 @@ public final class AppStateStore {
             liveFlatChannels: inheritedLiveChannels,
             liveChannelIndex: inheritedLiveChannelIndex,
             liveEpgUrls: inheritedLiveEpgUrls,
-            initialPresentationMode: initialPresentationMode
+            initialPresentationMode: initialPresentationMode,
+            aggregatedSources: aggregatedSources,
+            activeDepotIdentifier: resolvedDepotIdentifier
         )
 
         let player = CinemaPlayerViewController(

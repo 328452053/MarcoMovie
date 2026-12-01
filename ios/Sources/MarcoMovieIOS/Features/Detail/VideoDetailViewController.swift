@@ -841,8 +841,15 @@ public final class VideoDetailViewController: UIViewController,
     private var episodeMetaByNumber: [Int: EpisodeRichMetadata] = [:]
     private var fallbackStillUrls: [String] = []
     private var currentPosterImage: UIImage?
+    private var hasLoadedRealPosterImage: Bool = false
     private var activeSeriesOverride: SeriesScrapeOverride?
     private var activeEpisodeOverride: EpisodeScrapeOverride?
+
+    private var selectedDepotOptionId: String = ""
+    private var depotSourcePools: [String: [WorkSourceRef]] = [:]
+    private var searchedDepotOptionIds: Set<String> = []
+    private var isLoadingSelectedSourceLines: Bool = false
+    private var loadingSourceName: String?
 
     private var isDiscoveringSources = false
     private var isResolvingCurated = false
@@ -859,6 +866,7 @@ public final class VideoDetailViewController: UIViewController,
     private var aggregationTask: Task<Void, Never>?
     private var metadataScrapeTask: Task<Void, Never>?
     private var depotSwitchTask: Task<Void, Never>?
+    private var depotSearchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
     private var textlessKeyArtToken: UUID?
     private var hasAppliedTextlessKeyArt = false
@@ -989,6 +997,28 @@ public final class VideoDetailViewController: UIViewController,
         if let existing = existingSharedSession, video.lines.indices.contains(existing.currentLineIndex) {
             self.selectedLineIndex = existing.currentLineIndex
         }
+        let initialDepotId = store.activeDepotOption(for: site)?.id
+            ?? store.allSelectableDepotOptions().first(where: { $0.isActive })?.id
+            ?? store.allSelectableDepotOptions().first?.id
+            ?? ""
+        self.selectedDepotOptionId = initialDepotId
+        if !initialDepotId.isEmpty {
+            let matchingInitial = mergedSources.filter { ref in
+                guard let opt = store.allSelectableDepotOptions().first(where: { $0.id == initialDepotId }) else {
+                    return true
+                }
+                let depotSites = store.sitesInDepotOption(opt)
+                if !depotSites.isEmpty {
+                    let keys = Set(depotSites.map(\.key))
+                    let rawKeys = Set(depotSites.map(\.rawKey))
+                    return keys.contains(ref.site.key) || (ref.site.subscriptionId == opt.subscriptionId && rawKeys.contains(ref.site.rawKey))
+                }
+                return ref.site.subscriptionId == opt.subscriptionId
+            }
+            if !matchingInitial.isEmpty {
+                self.depotSourcePools[initialDepotId] = matchingInitial
+            }
+        }
 
         super.init(nibName: nil, bundle: nil)
         if #available(iOS 18.0, *) {
@@ -1023,6 +1053,7 @@ public final class VideoDetailViewController: UIViewController,
         aggregationTask?.cancel()
         metadataScrapeTask?.cancel()
         depotSwitchTask?.cancel()
+        depotSearchTask?.cancel()
         posterToken?.cancel()
         if let token = textlessKeyArtToken {
             PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
@@ -1057,6 +1088,23 @@ public final class VideoDetailViewController: UIViewController,
 
     public var floatingBackButtonForTesting: UIView {
         floatingBackGlass
+    }
+
+    public var synopsisLabelForTesting: UILabel {
+        synopsisLabel
+    }
+
+    public func injectSynopsisForTesting(_ text: String, expanded: Bool = false) {
+        loadViewIfNeeded()
+        video.description = text
+        if var ov = activeSeriesOverride {
+            ov.synopsis = text
+            activeSeriesOverride = ov
+        }
+        isSynopsisExpanded = expanded
+        renderHeroContent()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
     }
 
     public var synopsisToPrimaryActionGapForTesting: CGFloat {
@@ -1111,6 +1159,49 @@ public final class VideoDetailViewController: UIViewController,
 
     public var routeControlCardForTesting: PlaybackRouteControlCardView {
         routeControlCard
+    }
+
+    public var selectedDepotOptionIdForTesting: String {
+        selectedDepotOptionId
+    }
+
+    public var activeSourceIdForTesting: String {
+        activeSourceId
+    }
+
+    public var isLoadingSelectedSourceLinesForTesting: Bool {
+        isLoadingSelectedSourceLines
+    }
+
+    public var sourcesForCurrentDepotForTesting: [WorkSourceRef] {
+        sourcesBelongingToSelectedDepot()
+    }
+
+    public func selectDepotOptionForTesting(at index: Int) {
+        loadViewIfNeeded()
+        let options = store.allSelectableDepotOptions()
+        guard options.indices.contains(index) else { return }
+        routeControlCard.selectDepotOptionForTesting(at: index)
+    }
+
+    public func selectDepotOptionForTesting(_ option: AppStateStore.SelectableDepotOption) {
+        loadViewIfNeeded()
+        selectDepotOption(option)
+    }
+
+    public func injectSourcesForTesting(_ sources: [WorkSourceRef], depotOptionId: String? = nil) {
+        loadViewIfNeeded()
+        for ref in sources where !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            aggregatedSources.append(ref)
+        }
+        if let depotId = depotOptionId, !depotId.isEmpty {
+            var pool = depotSourcePools[depotId] ?? []
+            for ref in sources where !pool.contains(where: { $0.id == ref.id }) {
+                pool.append(ref)
+            }
+            depotSourcePools[depotId] = pool
+        }
+        refreshRouteControlCard()
     }
 
     public var orderedSectionMinYsForTesting: [(id: String, minY: CGFloat)] {
@@ -1183,6 +1274,10 @@ public final class VideoDetailViewController: UIViewController,
             resumeMs = 0
         }
 
+        let posterToHandoff: UIImage? = (hasLoadedRealPosterImage || store.isSimulatorDemoMode)
+            ? (currentPosterImage ?? heroPosterImageView.image)
+            : nil
+
         let stage2VC = SplitMiniPlayerViewController(
             store: store,
             site: activeSite,
@@ -1194,6 +1289,8 @@ public final class VideoDetailViewController: UIViewController,
             episodeMetadataMap: episodeMetaByNumber,
             existingSharedSession: handoffSession,
             fallbackStillUrls: fallbackStillUrls,
+            initialPosterImage: posterToHandoff,
+            initialDepotOptionId: selectedDepotOptionId,
             onActorSearch: onActorSearch
         )
 
@@ -1339,6 +1436,19 @@ public final class VideoDetailViewController: UIViewController,
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         syncHeroHeightForCurrentBounds()
+        let safeW = view.safeAreaLayoutGuide.layoutFrame.width > 1
+            ? view.safeAreaLayoutGuide.layoutFrame.width
+            : view.bounds.width
+        let maxLabelW = max(120, min(560, safeW - 40))
+        if abs(synopsisLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
+            synopsisLabel.preferredMaxLayoutWidth = maxLabelW
+        }
+        if abs(heroMetaLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
+            heroMetaLabel.preferredMaxLayoutWidth = maxLabelW
+        }
+        if abs(matchedFileNameLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
+            matchedFileNameLabel.preferredMaxLayoutWidth = maxLabelW
+        }
         updateHeroArtworkGeometry()
         updateScrollInsetsForCurrentTraits()
     }
@@ -1702,6 +1812,7 @@ public final class VideoDetailViewController: UIViewController,
         heroContentStack.alignment = .center
         heroContentStack.spacing = 8
         heroContentStack.clipsToBounds = false
+        heroContentStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         heroContainer.addSubview(heroContentStack)
 
         // 1. Single-plane depth title / studio clearlogo (strictly centered)
@@ -1719,6 +1830,7 @@ public final class VideoDetailViewController: UIViewController,
         heroMetaLabel.textAlignment = .center
         heroMetaLabel.numberOfLines = 1
         heroMetaLabel.lineBreakMode = .byTruncatingTail
+        heroMetaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // 4. Centered 2-line synopsis (tap directly to toggle expand/collapse, tight spacing)
         synopsisLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1729,6 +1841,7 @@ public final class VideoDetailViewController: UIViewController,
         synopsisLabel.lineBreakMode = .byTruncatingTail
         synopsisLabel.isUserInteractionEnabled = true
         synopsisLabel.accessibilityIdentifier = "marco.detail.stage1.synopsis"
+        synopsisLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let synopsisTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
         synopsisLabel.addGestureRecognizer(synopsisTap)
 
@@ -1754,6 +1867,7 @@ public final class VideoDetailViewController: UIViewController,
         matchedFileNameLabel.textAlignment = .center
         matchedFileNameLabel.numberOfLines = 2
         matchedFileNameLabel.lineBreakMode = .byTruncatingMiddle
+        matchedFileNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         heroContentStack.addArrangedSubview(depthTitleView)
         heroContentStack.addArrangedSubview(mediaBadgeRow)
@@ -1772,7 +1886,25 @@ public final class VideoDetailViewController: UIViewController,
 
         let maxContentWidth = heroContentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 560)
         maxContentWidth.priority = .required
-        let fillContentWidth = heroContentStack.widthAnchor.constraint(equalTo: heroContainer.safeAreaLayoutGuide.widthAnchor, constant: -40)
+        let maxSafeWidth = heroContentStack.widthAnchor.constraint(
+            lessThanOrEqualTo: heroContainer.safeAreaLayoutGuide.widthAnchor,
+            constant: -40
+        )
+        maxSafeWidth.priority = .required
+        let minSafeLeading = heroContentStack.leadingAnchor.constraint(
+            greaterThanOrEqualTo: heroContainer.safeAreaLayoutGuide.leadingAnchor,
+            constant: 20
+        )
+        minSafeLeading.priority = .required
+        let maxSafeTrailing = heroContentStack.trailingAnchor.constraint(
+            lessThanOrEqualTo: heroContainer.safeAreaLayoutGuide.trailingAnchor,
+            constant: -20
+        )
+        maxSafeTrailing.priority = .required
+        let fillContentWidth = heroContentStack.widthAnchor.constraint(
+            equalTo: heroContainer.safeAreaLayoutGuide.widthAnchor,
+            constant: -40
+        )
         fillContentWidth.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
@@ -1784,6 +1916,9 @@ public final class VideoDetailViewController: UIViewController,
 
             heroContentStack.centerXAnchor.constraint(equalTo: heroContainer.centerXAnchor),
             maxContentWidth,
+            maxSafeWidth,
+            minSafeLeading,
+            maxSafeTrailing,
             fillContentWidth,
             heroContentStack.topAnchor.constraint(greaterThanOrEqualTo: heroContainer.topAnchor, constant: 120),
             heroContentStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -14),
@@ -1967,6 +2102,9 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func setupRouteControlCardSection() {
+        routeControlCard.onSelectDepotOption = { [weak self] option in
+            self?.selectDepotOption(option)
+        }
         routeControlCard.onSelectDepot = { [weak self] depot, sub in
             self?.switchQuickDepot(depot, in: sub)
         }
@@ -2293,15 +2431,17 @@ public final class VideoDetailViewController: UIViewController,
                         self.isResolvingCurated = false
                         self.curatedResolutionFailed = false
                         self.isExpandingPlaceholder = false
+                        self.isLoadingSelectedSourceLines = false
                         self.activeSite = hitSite
                         self.video = hitDetail
                         let identity = WorkAggregationService.extractIdentity(from: hitDetail)
                         let ref = WorkSourceRef(site: hitSite, video: hitDetail, identity: identity, qualityScore: 92)
                         self.activeSourceId = ref.id
                         self.sourceDetailCache[ref.id] = hitDetail
-                        if !self.aggregatedSources.contains(where: { $0.id == ref.id }) {
-                            self.aggregatedSources.insert(ref, at: 0)
+                        if let resolvedOpt = self.store.activeDepotOption(for: hitSite) {
+                            self.selectedDepotOptionId = resolvedOpt.id
                         }
+                        self.recordSourceIntoDepotPools(ref, insertAtFront: true)
                         self.loadScrapeOverrides()
                         self.applyLineSortingAndScrape()
                         self.renderAllSections()
@@ -2314,8 +2454,7 @@ public final class VideoDetailViewController: UIViewController,
                 onAdditionalSource: { [weak self] extraRef in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
-                        if !self.aggregatedSources.contains(where: { $0.id == extraRef.id }) {
-                            self.aggregatedSources.append(extraRef)
+                        if self.recordSourceIntoDepotPools(extraRef, insertAtFront: false) {
                             self.refreshRouteControlCard()
                         }
                     }
@@ -2328,6 +2467,7 @@ public final class VideoDetailViewController: UIViewController,
                 self.isResolvingCurated = false
                 if winner == nil && self.video.lines.isEmpty {
                     self.isExpandingPlaceholder = false
+                    self.isLoadingSelectedSourceLines = false
                     self.curatedResolutionFailed = true
                     self.updateStatusBanner()
                     self.refreshRouteControlCard()
@@ -2340,13 +2480,14 @@ public final class VideoDetailViewController: UIViewController,
     private func handleFirstMatchedCard(site matchedSite: CmsSite, card matchedCard: CmsVideo) {
         let identity = WorkAggregationService.extractIdentity(from: matchedCard)
         let ref = WorkSourceRef(site: matchedSite, video: matchedCard, identity: identity, qualityScore: 90)
-        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
-            aggregatedSources.insert(ref, at: 0)
-        }
         if isCuratedOrDoubanPlaceholder(activeSite, video: video) {
             activeSite = matchedSite
             activeSourceId = ref.id
+            if let resolvedOpt = store.activeDepotOption(for: matchedSite) {
+                selectedDepotOptionId = resolvedOpt.id
+            }
         }
+        _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
 
         // Hydrate any richer metadata from matchedCard without discarding curated poster/synopsis
         var updatedPoster = false
@@ -2394,10 +2535,25 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func fetchDetailForCurrentSite() {
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode && !video.lines.isEmpty {
+            firstPaintWatchdogTask?.cancel()
+            hasReceivedFirstPlayableDetail = true
+            isExpandingPlaceholder = false
+            isLoadingSelectedSourceLines = false
+            loadingSourceName = nil
+            sourceDetailCache[activeSourceId] = video
+            applyLineSortingAndScrape()
+            renderAllSections()
+            return
+        }
+        #endif
         if let cached = sourceDetailCache[activeSourceId], !cached.lines.isEmpty {
             firstPaintWatchdogTask?.cancel()
             hasReceivedFirstPlayableDetail = true
             isExpandingPlaceholder = false
+            isLoadingSelectedSourceLines = false
+            loadingSourceName = nil
             video = cached
             applyLineSortingAndScrape()
             renderAllSections()
@@ -2458,6 +2614,8 @@ public final class VideoDetailViewController: UIViewController,
             await MainActor.run { [weak self] in
                 guard let self = self, self.activeSourceId == targetSourceId else { return }
                 self.firstPaintWatchdogTask?.cancel()
+                self.isLoadingSelectedSourceLines = false
+                self.loadingSourceName = nil
                 guard let hydrated = stage1Video else {
                     self.isExpandingPlaceholder = false
                     self.refreshRouteControlCard()
@@ -2468,6 +2626,7 @@ public final class VideoDetailViewController: UIViewController,
                 self.isExpandingPlaceholder = false
                 self.video = hydrated
                 self.sourceDetailCache[targetSourceId] = hydrated
+                self.selectedLineIndex = 0
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
                 self.prewarmFocusedEpisode()
@@ -2489,6 +2648,8 @@ public final class VideoDetailViewController: UIViewController,
         sourceDetailCache[sourceId] = merged
         hasReceivedFirstPlayableDetail = !merged.lines.isEmpty
         isExpandingPlaceholder = false
+        isLoadingSelectedSourceLines = false
+        loadingSourceName = nil
 
         let prefs = store.storage.preferences()
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
@@ -2535,13 +2696,23 @@ public final class VideoDetailViewController: UIViewController,
         let currentSiteKey = activeSite.key
         let existingKeys = Set(aggregatedSources.map(\.siteIdentityKey))
 
-        let candidateSites = store.visibleAvailableSites().filter { site in
+        let scopedPool: [CmsSite]
+        let activeOption = resolvedSelectedDepotOption()
+        if let opt = activeOption {
+            let depotSites = store.sitesInDepotOption(opt)
+            scopedPool = depotSites.isEmpty ? store.visibleAvailableSites() : depotSites
+        } else {
+            scopedPool = store.visibleAvailableSites()
+        }
+
+        let candidateSites = scopedPool.filter { site in
             site.supported
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
+                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
                 && site.key != currentSiteKey
                 && !existingKeys.contains("\(site.subscriptionId):\(site.key)")
         }
@@ -2550,7 +2721,8 @@ public final class VideoDetailViewController: UIViewController,
         isDiscoveringSources = true
         refreshRouteControlCard()
 
-        let cappedSites = Array(candidateSites.prefix(10))
+        let cappedSites = Array(candidateSites.prefix(12))
+        let targetDepotId = activeOption?.id
         let cmsClient = store.cmsClient
         let storage = store.storage
 
@@ -2558,14 +2730,20 @@ public final class VideoDetailViewController: UIViewController,
         aggregationTask = Task { [weak self] in
             await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [DetailSiblingSeasonItem]).self) { group in
                 var nextIdx = 0
-                let maxConcurrent = 4
+                let maxConcurrent = 6
 
                 func enqueue() {
                     guard nextIdx < cappedSites.count else { return }
                     let site = cappedSites[nextIdx]
                     nextIdx += 1
                     group.addTask {
-                        guard let hits = try? await cmsClient.search(site: site, keyword: query, page: 1, storage: storage) else {
+                        guard let hits = await Self.searchSiteWithTimeout(
+                            site: site,
+                            keyword: query,
+                            timeoutSeconds: 4.0,
+                            cmsClient: cmsClient,
+                            storage: storage
+                        ) else {
                             return ([], [])
                         }
                         var refs: [WorkSourceRef] = []
@@ -2592,9 +2770,10 @@ public final class VideoDetailViewController: UIViewController,
                         await MainActor.run { [weak self] in
                             guard let self = self else { return }
                             var changedSources = false
-                            for ref in batch.sameWork where !self.aggregatedSources.contains(where: { $0.id == ref.id }) {
-                                self.aggregatedSources.append(ref)
-                                changedSources = true
+                            for ref in batch.sameWork {
+                                if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false) {
+                                    changedSources = true
+                                }
                             }
                             var changedSeasons = false
                             for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
@@ -2615,8 +2794,12 @@ public final class VideoDetailViewController: UIViewController,
             }
 
             await MainActor.run { [weak self] in
-                self?.isDiscoveringSources = false
-                self?.refreshRouteControlCard()
+                guard let self = self else { return }
+                if let targetDepotId = targetDepotId, !targetDepotId.isEmpty {
+                    self.searchedDepotOptionIds.insert(targetDepotId)
+                }
+                self.isDiscoveringSources = false
+                self.refreshRouteControlCard()
             }
         }
     }
@@ -3067,6 +3250,7 @@ public final class VideoDetailViewController: UIViewController,
             year: displayVideo.year,
             preferHighRes: true,
             maxPixelDimension: 2160,
+            priority: .heroImmediate,
             onHighResUpgrade: { [weak self] upgraded in
                 guard let self = self,
                       self.artworkLoadGeneration == expectedGen,
@@ -3106,6 +3290,7 @@ public final class VideoDetailViewController: UIViewController,
         forceDirectColorExtraction: Bool = false
     ) {
         currentPosterImage = image
+        hasLoadedRealPosterImage = true
         if image !== heroPosterImageView.image {
             if animated && !UIAccessibility.isReduceMotionEnabled {
                 UIView.transition(
@@ -3257,13 +3442,10 @@ public final class VideoDetailViewController: UIViewController,
     private func refreshRouteControlCard() {
         let activeSub = store.activeMultiDepotSubscription()
         let visibleDepots = activeSub?.depots.filter { store.isPrivacySpaceUnlocked || !$0.isPrivate } ?? []
-        let sourcesToRender: [WorkSourceRef] = {
-            if aggregatedSources.isEmpty {
-                let identity = WorkAggregationService.extractIdentity(from: video)
-                return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
-            }
-            return aggregatedSources
-        }()
+        let depotOptions = store.allSelectableDepotOptions()
+        let selectedOption = resolvedSelectedDepotOption()
+        let sourcesToRender = sourcesBelongingToSelectedDepot()
+
         var lineCounts: [String: Int] = [:]
         for (sourceId, cached) in sourceDetailCache where !cached.lines.isEmpty {
             lineCounts[sourceId] = cached.lines.count
@@ -3283,7 +3465,11 @@ public final class VideoDetailViewController: UIViewController,
             selectedLineIndex: selectedLineIndex,
             isResolvingLines: isResolvingCurated || isExpandingPlaceholder,
             placeholderLineTitle: (isExpandingPlaceholder && video.lines.isEmpty) ? "正在展开剧集…" : nil,
-            loggedInDrives: loggedInDrives
+            loggedInDrives: loggedInDrives,
+            depotOptions: depotOptions,
+            selectedDepotOptionId: selectedOption?.id ?? selectedDepotOptionId,
+            loadingSourceName: loadingSourceName ?? activeSite.name,
+            isLoadingSelectedSourceLines: isLoadingSelectedSourceLines
         )
     }
 
@@ -3453,7 +3639,339 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    // MARK: - Strict Depot -> Source -> Line Cascading State Machine
+
+    private func resolvedSelectedDepotOption() -> AppStateStore.SelectableDepotOption? {
+        let options = store.allSelectableDepotOptions()
+        guard !options.isEmpty else { return nil }
+        if !selectedDepotOptionId.isEmpty,
+           let matched = options.first(where: { $0.id == selectedDepotOptionId })
+        {
+            return matched
+        }
+        if let activeOpt = store.activeDepotOption(for: activeSite) {
+            selectedDepotOptionId = activeOpt.id
+            return activeOpt
+        }
+        let fallback = options.first(where: { $0.isActive }) ?? options.first
+        if let id = fallback?.id {
+            selectedDepotOptionId = id
+        }
+        return fallback
+    }
+
+    private func sourcesBelongingToSelectedDepot() -> [WorkSourceRef] {
+        guard let option = resolvedSelectedDepotOption() else {
+            if aggregatedSources.isEmpty {
+                let identity = WorkAggregationService.extractIdentity(from: video)
+                return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
+            }
+            return aggregatedSources
+        }
+
+        let depotSites = store.sitesInDepotOption(option)
+        let depotSiteKeys = Set(depotSites.map(\.key))
+        let depotRawKeys = Set(depotSites.map(\.rawKey))
+
+        var combined: [WorkSourceRef] = []
+        var seenIds = Set<String>()
+        if let pooled = depotSourcePools[option.id] {
+            for ref in pooled where seenIds.insert(ref.id).inserted {
+                combined.append(ref)
+            }
+        }
+        for ref in aggregatedSources where seenIds.insert(ref.id).inserted {
+            combined.append(ref)
+        }
+
+        return combined.filter { ref in
+            if !depotSiteKeys.isEmpty {
+                if depotSiteKeys.contains(ref.site.key) { return true }
+                if ref.site.subscriptionId == option.subscriptionId && depotRawKeys.contains(ref.site.rawKey) {
+                    return true
+                }
+                return false
+            }
+            if option.depot != nil && !option.isActive {
+                return depotSourcePools[option.id]?.contains(where: { $0.id == ref.id }) ?? false
+            }
+            return ref.site.subscriptionId == option.subscriptionId
+        }
+    }
+
+    @discardableResult
+    private func recordSourceIntoDepotPools(
+        _ ref: WorkSourceRef,
+        preferredDepotOptionId: String? = nil,
+        insertAtFront: Bool
+    ) -> Bool {
+        var changed = false
+        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            if insertAtFront {
+                aggregatedSources.insert(ref, at: 0)
+            } else {
+                aggregatedSources.append(ref)
+            }
+            changed = true
+        }
+        let targetDepotId: String? = {
+            if let preferred = preferredDepotOptionId, !preferred.isEmpty {
+                return preferred
+            }
+            if let matchedOpt = store.activeDepotOption(for: ref.site) {
+                return matchedOpt.id
+            }
+            if !selectedDepotOptionId.isEmpty {
+                return selectedDepotOptionId
+            }
+            return nil
+        }()
+        if let depotId = targetDepotId, !depotId.isEmpty {
+            var pool = depotSourcePools[depotId] ?? []
+            if !pool.contains(where: { $0.id == ref.id }) {
+                if insertAtFront {
+                    pool.insert(ref, at: 0)
+                } else {
+                    pool.append(ref)
+                }
+                depotSourcePools[depotId] = pool
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func selectDepotOption(_ option: AppStateStore.SelectableDepotOption) {
+        MarcoHaptics.selection()
+        selectedDepotOptionId = option.id
+        depotSwitchTask?.cancel()
+        depotSearchTask?.cancel()
+        aggregationTask?.cancel()
+
+        let cachedSites = store.sitesInDepotOption(option)
+        let existingSources = sourcesBelongingToSelectedDepot()
+        isSwitchingDepot = cachedSites.isEmpty && !option.isActive
+        if existingSources.isEmpty && !store.isSimulatorDemoMode {
+            isDiscoveringSources = true
+        }
+        refreshRouteControlCard()
+
+        depotSwitchTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let depotSites = try await self.store.activateDepotOption(option)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, self.selectedDepotOptionId == option.id else { return }
+                    self.isSwitchingDepot = false
+                    let currentInDepot = self.sourcesBelongingToSelectedDepot()
+                    if !currentInDepot.isEmpty {
+                        self.depotSourcePools[option.id] = currentInDepot
+                    }
+                    self.refreshRouteControlCard()
+
+                    if self.store.isSimulatorDemoMode {
+                        self.isDiscoveringSources = false
+                        if let firstHit = currentInDepot.first,
+                           !currentInDepot.contains(where: { $0.id == self.activeSourceId })
+                        {
+                            self.switchToSource(firstHit)
+                        } else {
+                            self.refreshRouteControlCard()
+                        }
+                        return
+                    }
+
+                    if currentInDepot.isEmpty || !self.searchedDepotOptionIds.contains(option.id) {
+                        self.searchSourcesInDepot(option: option, depotSites: depotSites)
+                    } else {
+                        self.isDiscoveringSources = false
+                        if let best = currentInDepot.first,
+                           !currentInDepot.contains(where: { $0.id == self.activeSourceId })
+                        {
+                            self.switchToSource(best)
+                        } else {
+                            self.refreshRouteControlCard()
+                        }
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self else { return }
+                    self.isSwitchingDepot = false
+                    self.isDiscoveringSources = false
+                    self.refreshRouteControlCard()
+                    self.showAlert(title: "切换仓库失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func searchSourcesInDepot(
+        option: AppStateStore.SelectableDepotOption,
+        depotSites: [CmsSite]
+    ) {
+        let query = CspBridge.searchTitleForVideo(effectiveVideoForDisplay)
+        guard !query.isEmpty else {
+            isDiscoveringSources = false
+            refreshRouteControlCard()
+            return
+        }
+
+        let targetIdentity = WorkAggregationService.extractIdentity(from: effectiveVideoForDisplay)
+        let baseVideo = effectiveVideoForDisplay
+        let existingKeysInDepot = Set((depotSourcePools[option.id] ?? []).map(\.siteIdentityKey))
+
+        let searchableSites = depotSites.filter { site in
+            site.supported
+                && site.searchable
+                && !site.isBannerNoticeSite
+                && !site.isPickerHiddenUtilitySite
+                && !site.isDoubanSearchUtilitySite
+                && !CuratedDiscoveryService.isCuratedSite(site)
+                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
+                && !existingKeysInDepot.contains("\(site.subscriptionId):\(site.key)")
+        }
+
+        guard !searchableSites.isEmpty else {
+            searchedDepotOptionIds.insert(option.id)
+            isDiscoveringSources = false
+            refreshRouteControlCard()
+            return
+        }
+
+        isDiscoveringSources = true
+        refreshRouteControlCard()
+
+        let cappedSites = Array(searchableSites.prefix(18))
+        let cmsClient = store.cmsClient
+        let storage = store.storage
+        let targetDepotId = option.id
+
+        depotSearchTask?.cancel()
+        depotSearchTask = Task { [weak self] in
+            var hasAutoSelectedInDepot = false
+            await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [DetailSiblingSeasonItem]).self) { group in
+                var nextIdx = 0
+                let maxConcurrent = 6
+
+                func enqueue() {
+                    guard nextIdx < cappedSites.count else { return }
+                    let site = cappedSites[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        guard let hits = await Self.searchSiteWithTimeout(
+                            site: site,
+                            keyword: query,
+                            timeoutSeconds: 3.5,
+                            cmsClient: cmsClient,
+                            storage: storage
+                        ) else {
+                            return ([], [])
+                        }
+                        var refs: [WorkSourceRef] = []
+                        var seasons: [DetailSiblingSeasonItem] = []
+                        for hit in hits {
+                            let candId = WorkAggregationService.extractIdentity(from: hit)
+                            if WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) {
+                                refs.append(WorkSourceRef(site: site, video: hit, identity: candId))
+                            } else if let seasonMatch = WorkAggregationService.isSameFranchiseSeasonCandidate(base: baseVideo, candidate: hit),
+                                      let sNum = seasonMatch.seasonNumber
+                            {
+                                seasons.append(DetailSiblingSeasonItem(seasonNumber: sNum, label: seasonMatch.label, site: site, video: hit))
+                            }
+                        }
+                        return (refs, seasons)
+                    }
+                }
+
+                for _ in 0..<min(maxConcurrent, cappedSites.count) { enqueue() }
+
+                for await batch in group {
+                    if Task.isCancelled { break }
+                    if !batch.sameWork.isEmpty || !batch.seasons.isEmpty {
+                        let shouldAutoSelect = !hasAutoSelectedInDepot
+                        let didAutoSelect: Bool = await MainActor.run { [weak self] in
+                            guard let self = self, self.selectedDepotOptionId == targetDepotId else { return false }
+                            var firstNewHit: WorkSourceRef?
+                            for ref in batch.sameWork {
+                                if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false),
+                                   firstNewHit == nil
+                                {
+                                    firstNewHit = ref
+                                }
+                            }
+                            var changedSeasons = false
+                            for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
+                                self.siblingSeasons.append(s)
+                                changedSeasons = true
+                            }
+                            if changedSeasons {
+                                self.siblingSeasons.sort { $0.seasonNumber < $1.seasonNumber }
+                                self.rebuildMultiSeasonBar()
+                            }
+
+                            let currentDepotSources = self.sourcesBelongingToSelectedDepot()
+                            let activeBelongsToDepot = currentDepotSources.contains(where: { $0.id == self.activeSourceId })
+                            if shouldAutoSelect, !activeBelongsToDepot, let bestHit = firstNewHit ?? currentDepotSources.first {
+                                self.switchToSource(bestHit)
+                                return true
+                            } else {
+                                self.refreshRouteControlCard()
+                                return false
+                            }
+                        }
+                        if didAutoSelect {
+                            hasAutoSelectedInDepot = true
+                        }
+                    }
+                    enqueue()
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                if !Task.isCancelled {
+                    self.searchedDepotOptionIds.insert(targetDepotId)
+                }
+                if self.selectedDepotOptionId == targetDepotId {
+                    self.isDiscoveringSources = false
+                    self.refreshRouteControlCard()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func searchSiteWithTimeout(
+        site: CmsSite,
+        keyword: String,
+        timeoutSeconds: Double,
+        cmsClient: CmsClient,
+        storage: IOSStorageManager
+    ) async -> [CmsVideo]? {
+        await withTaskGroup(of: [CmsVideo]?.self) { group in
+            group.addTask {
+                try? await cmsClient.search(site: site, keyword: keyword, page: 1, storage: storage)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.5, timeoutSeconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     private func switchQuickDepot(_ depot: CmsDepot, in subscription: SubscriptionEntry) {
+        if let matched = store.allSelectableDepotOptions().first(where: {
+            $0.subscriptionId == subscription.id
+                && ($0.depot?.url == depot.url || $0.depot?.name == depot.name)
+        }) {
+            selectDepotOption(matched)
+            return
+        }
         guard !isSwitchingDepot else { return }
         MarcoHaptics.selection()
         isSwitchingDepot = true
@@ -3481,6 +3999,9 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func handleMultiDepotUpdated() {
+        if let opt = store.activeDepotOption(for: activeSite) ?? store.allSelectableDepotOptions().first(where: { $0.isActive }) {
+            selectedDepotOptionId = opt.id
+        }
         refreshRouteControlCard()
         if !isLiveRoomDetail && !store.isSimulatorDemoMode {
             discoverAdditionalCrossSiteSourcesInBackground()
@@ -3488,15 +4009,34 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func switchToSource(_ ref: WorkSourceRef) {
-        guard ref.id != activeSourceId else { return }
         MarcoHaptics.selection()
-        let nextVideo = sourceDetailCache[ref.id] ?? ref.video
+        let cachedDetail = sourceDetailCache[ref.id]
+        let nextVideo = cachedDetail ?? ref.video
+        let hasReadyLines = !nextVideo.lines.isEmpty
+
+        if ref.id == activeSourceId {
+            if !hasReadyLines {
+                isLoadingSelectedSourceLines = true
+                loadingSourceName = ref.sourceLabel
+                refreshRouteControlCard()
+                fetchDetailForCurrentSite()
+            } else {
+                isLoadingSelectedSourceLines = false
+                loadingSourceName = nil
+                refreshRouteControlCard()
+            }
+            return
+        }
+
         if nextVideo.poster != video.poster {
+            hasLoadedRealPosterImage = false
             currentPosterImage = nil
         }
         activeSourceId = ref.id
         activeSite = ref.site
         video = nextVideo
+        isLoadingSelectedSourceLines = !hasReadyLines
+        loadingSourceName = hasReadyLines ? nil : ref.sourceLabel
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0
@@ -3510,15 +4050,16 @@ public final class VideoDetailViewController: UIViewController,
         guard !(item.video.id == video.id && item.site.key == activeSite.key) else { return }
         MarcoHaptics.selection()
         if item.video.poster != video.poster {
+            hasLoadedRealPosterImage = false
             currentPosterImage = nil
         }
         activeSite = item.site
         video = item.video
         let ref = WorkSourceRef(site: item.site, video: item.video, identity: WorkAggregationService.extractIdentity(from: item.video))
         activeSourceId = ref.id
-        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
-            aggregatedSources.insert(ref, at: 0)
-        }
+        _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
+        isLoadingSelectedSourceLines = item.video.lines.isEmpty
+        loadingSourceName = item.video.lines.isEmpty ? ref.sourceLabel : nil
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0

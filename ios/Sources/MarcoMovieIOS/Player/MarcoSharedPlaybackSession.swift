@@ -67,6 +67,12 @@ public final class MarcoSharedPlaybackSession {
     public var activeRangeProxyResourceId: String?
     public var activeOfflineHlsLease: OfflineHlsLease?
 
+    // Bidirectional route sync state (Stage 2 <-> Fullscreen Cinema Player)
+    public var syncedSite: CmsSite?
+    public var syncedVideo: CmsVideo?
+    public var syncedAggregatedSources: [WorkSourceRef] = []
+    public var syncedActiveDepotIdentifier: String = ""
+
     public private(set) weak var currentHostView: UIView?
     private var stageConstraints: [NSLayoutConstraint] = []
     private var isTornDown: Bool = false
@@ -84,6 +90,10 @@ public final class MarcoSharedPlaybackSession {
         self.currentLineIndex = context.initialLineIndex
         self.currentEpisodeIndex = context.initialEpisodeIndex
         self.currentPositionMs = context.startPositionMs
+        self.syncedSite = context.site
+        self.syncedVideo = context.video
+        self.syncedAggregatedSources = context.aggregatedSources
+        self.syncedActiveDepotIdentifier = context.activeDepotIdentifier
 
         setupStageContainer()
         Self.currentActiveSession = self
@@ -289,6 +299,10 @@ public final class MarcoSharedPlaybackSession {
         currentResolvedHeaders = [:]
         currentResolutionBadge = ""
         fallbackEscalator = nil
+        syncedSite = nil
+        syncedVideo = nil
+        syncedAggregatedSources = []
+        syncedActiveDepotIdentifier = ""
 
         NSLayoutConstraint.deactivate(stageConstraints)
         stageConstraints.removeAll()

@@ -42,6 +42,8 @@ public struct CinemaPlayerLaunchContext {
     public let liveChannelIndex: Int
     public let liveEpgUrls: [String]
     public let initialPresentationMode: CinemaPresentationMode
+    public var aggregatedSources: [WorkSourceRef]
+    public var activeDepotIdentifier: String
 
     public init(
         video: CmsVideo,
@@ -59,7 +61,9 @@ public struct CinemaPlayerLaunchContext {
         liveFlatChannels: [LiveChannel] = [],
         liveChannelIndex: Int = 0,
         liveEpgUrls: [String] = [],
-        initialPresentationMode: CinemaPresentationMode = .landscapeCinema
+        initialPresentationMode: CinemaPresentationMode = .landscapeCinema,
+        aggregatedSources: [WorkSourceRef] = [],
+        activeDepotIdentifier: String = ""
     ) {
         self.video = video
         self.site = site
@@ -77,6 +81,8 @@ public struct CinemaPlayerLaunchContext {
         self.liveChannelIndex = max(0, liveChannelIndex)
         self.liveEpgUrls = liveEpgUrls
         self.initialPresentationMode = initialPresentationMode
+        self.aggregatedSources = aggregatedSources
+        self.activeDepotIdentifier = activeDepotIdentifier
     }
 }
 
@@ -102,7 +108,7 @@ public final class CinemaPlayerViewController: UIViewController,
 {
     // MARK: Dependencies & Context
 
-    private let context: CinemaPlayerLaunchContext
+    private var context: CinemaPlayerLaunchContext
     private let cmsClient: CmsClient
     private let storage: IOSStorageManager
     private let danmuService: DanmuService
@@ -459,6 +465,19 @@ public final class CinemaPlayerViewController: UIViewController,
         makeDoubleTapZoneMenu()
     }
 
+    @discardableResult
+    public func presentCascadingRouteSheetForTesting() -> UIViewController {
+        openCascadingRouteSheet(animated: false)
+    }
+
+    public var currentSiteKeyForTesting: String {
+        context.site?.key ?? ""
+    }
+
+    public var currentDepotIdentifierForTesting: String {
+        context.activeDepotIdentifier
+    }
+
     // MARK: - Initializer
 
     public init(
@@ -472,7 +491,20 @@ public final class CinemaPlayerViewController: UIViewController,
         initialPresentationMode: CinemaPresentationMode? = nil,
         onReturnToMiniDetail: ((MarcoSharedPlaybackSession) -> Void)? = nil
     ) {
-        self.context = context
+        var resolvedContext = context
+        if resolvedContext.aggregatedSources.isEmpty,
+           let inheritedSources = sharedSession?.syncedAggregatedSources,
+           !inheritedSources.isEmpty
+        {
+            resolvedContext.aggregatedSources = inheritedSources
+        }
+        if resolvedContext.activeDepotIdentifier.isEmpty,
+           let inheritedDepot = sharedSession?.syncedActiveDepotIdentifier,
+           !inheritedDepot.isEmpty
+        {
+            resolvedContext.activeDepotIdentifier = inheritedDepot
+        }
+        self.context = resolvedContext
         self.cmsClient = cmsClient
         self.storage = storage
         self.danmuService = danmuService
@@ -834,6 +866,10 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func syncStateToSharedSession() {
         playbackSession.currentContext = context
+        playbackSession.syncedSite = context.site
+        playbackSession.syncedVideo = context.video
+        playbackSession.syncedAggregatedSources = context.aggregatedSources
+        playbackSession.syncedActiveDepotIdentifier = context.activeDepotIdentifier
         playbackSession.activeDecoderTier = activeDecoderTier
         playbackSession.activeEngineMode = activeEngineMode
         playbackSession.activeAdaptivePlan = activeAdaptivePlan
@@ -1855,13 +1891,16 @@ public final class CinemaPlayerViewController: UIViewController,
         switch id {
         case "episodes":
             button.addTarget(self, action: #selector(handleEpisodesTapped), for: .touchUpInside)
+        case "lines":
+            button.showsMenuAsPrimaryAction = false
+            button.addTarget(self, action: #selector(handleOpenCascadingRouteSheetTapped), for: .touchUpInside)
         case "fullscreen":
             button.addTarget(self, action: #selector(handleTogglePresentationModeTapped), for: .touchUpInside)
         case "anime4k":
             button.addTarget(self, action: #selector(handleToolbarAnime4kTapped), for: .touchUpInside)
         case "pip":
             button.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
-        case "lines", "speed", "engine", "danmu_subtitle", "aspect", "audio", "skip_intro_outro", "loudness", "sleep_timer", "more":
+        case "speed", "engine", "danmu_subtitle", "aspect", "audio", "skip_intro_outro", "loudness", "sleep_timer", "more":
             button.showsMenuAsPrimaryAction = true
         default:
             button.showsMenuAsPrimaryAction = true
@@ -5250,6 +5289,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 let fallbackLineIdx = self.currentLineIndex
                 let fallbackEpIdx = self.currentEpisodeIndex
                 let fallbackPosMs = self.currentPositionMs
+                let fallbackPosterImage = self.loadedPosterImage
                 let isLiveStream = self.context.isLive
 
                 if let returnHandler = returnHandler {
@@ -5280,10 +5320,13 @@ public final class CinemaPlayerViewController: UIViewController,
                                     store: AppStateStore.shared,
                                     site: site,
                                     video: fallbackVideo,
+                                    aggregatedSources: sessionToReturn.syncedAggregatedSources,
                                     selectedLineIndex: fallbackLineIdx,
                                     selectedEpisodeIndex: fallbackEpIdx,
                                     startPositionMs: fallbackPosMs,
-                                    existingSharedSession: sessionToReturn
+                                    existingSharedSession: sessionToReturn,
+                                    initialPosterImage: fallbackPosterImage,
+                                    initialDepotOptionId: sessionToReturn.syncedActiveDepotIdentifier
                                 )
                                 nav.pushViewController(splitStage2VC, animated: false)
                             } else {
@@ -5585,6 +5628,87 @@ public final class CinemaPlayerViewController: UIViewController,
         )
     }
 
+    @objc private func handleOpenCascadingRouteSheetTapped() {
+        MarcoHaptics.selection()
+        _ = openCascadingRouteSheet(animated: true)
+    }
+
+    @discardableResult
+    public func openCascadingRouteSheet(animated: Bool = true) -> CinemaCascadingRouteSheetController {
+        let sheet = CinemaCascadingRouteSheetController(
+            store: AppStateStore.shared,
+            cmsClient: cmsClient,
+            storage: storage,
+            currentVideo: context.video,
+            currentSite: context.site,
+            currentLines: lines,
+            currentLineIndex: currentLineIndex,
+            aggregatedSources: context.aggregatedSources,
+            activeDepotIdentifier: context.activeDepotIdentifier,
+            demoPreviewMode: context.demoPreviewMode
+        ) { [weak self] selection in
+            self?.applyCascadingRouteSelection(selection)
+        }
+        sheet.overrideUserInterfaceStyle = .dark
+
+        let presented = MarcoModalPresenter.present(
+            sheet,
+            from: self,
+            options: MarcoModalOptions(
+                detents: [.medium, .large],
+                preferredFormSheetSize: CGSize(width: 540, height: 520),
+                sourceView: vodToolbarButtonsById["lines"] ?? bottomBarSurface,
+                wrapInNavigationController: false
+            ),
+            animated: animated
+        )
+        presented.overrideUserInterfaceStyle = .dark
+        sheet.overrideUserInterfaceStyle = .dark
+        return sheet
+    }
+
+    private func applyCascadingRouteSelection(_ selection: CinemaCascadingRouteSelection) {
+        let carryPos = currentPositionMs
+        let safeLines = selection.lines.isEmpty ? selection.video.lines : selection.lines
+        let safeLineIdx = safeLines.isEmpty ? 0 : min(max(0, selection.lineIndex), safeLines.count - 1)
+        let nextEpCount = safeLines.indices.contains(safeLineIdx) ? safeLines[safeLineIdx].episodes.count : 0
+        let safeEpIdx = nextEpCount > 0 ? min(max(0, currentEpisodeIndex), nextEpCount - 1) : 0
+
+        context = CinemaPlayerLaunchContext(
+            video: selection.video,
+            site: selection.site,
+            lines: safeLines,
+            initialLineIndex: safeLineIdx,
+            initialEpisodeIndex: safeEpIdx,
+            startPositionMs: carryPos,
+            isLive: context.isLive,
+            isPrivate: selection.site.isEffectivelyPrivate,
+            liveChannelName: context.liveChannelName,
+            directStreamURL: nil,
+            directHeaders: [:],
+            demoPreviewMode: context.demoPreviewMode,
+            liveFlatChannels: context.liveFlatChannels,
+            liveChannelIndex: context.liveChannelIndex,
+            liveEpgUrls: context.liveEpgUrls,
+            initialPresentationMode: presentationMode,
+            aggregatedSources: selection.aggregatedSources,
+            activeDepotIdentifier: selection.depotOptionId
+        )
+        lines = safeLines
+        currentLineIndex = safeLineIdx
+        currentEpisodeIndex = safeEpIdx
+
+        syncStateToSharedSession()
+        refreshFavoriteButtonAppearance()
+        refreshMetadataLabels()
+        rebuildMenus()
+        loadPosterArtworkForNowPlaying()
+
+        let lineName = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "默认线路"
+        showToast("已切换：\(selection.site.name) · \(lineName)")
+        openCurrentEpisode(startPositionMs: carryPos)
+    }
+
     @objc private func handleDanmakuToggleTapped() {
         MarcoHaptics.selection()
         let nextEnabled = !danmakuView.isDanmakuEnabled
@@ -5669,6 +5793,11 @@ public final class CinemaPlayerViewController: UIViewController,
             let nextEp = (currentEpisodeIndex + 1) % epCount
             showToast("已切换至备用直播线路 \(nextEp + 1)")
             switchToEpisode(index: nextEp, startPositionMs: 0)
+            return
+        }
+        if !context.isLive {
+            errorOverlaySurface.isHidden = true
+            _ = openCascadingRouteSheet(animated: true)
             return
         }
         showToast("暂无其他备用线路")

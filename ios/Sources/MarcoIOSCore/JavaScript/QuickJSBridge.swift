@@ -59,8 +59,86 @@ private typealias InternalJsHttpTransport = @Sendable (
     _ headers: [String: String],
     _ body: Data?,
     _ timeoutSeconds: TimeInterval,
-    _ followRedirects: Bool
+    _ followRedirects: Bool,
+    _ opId: UInt64
 ) throws -> JsHttpResponse
+
+private struct QuickJsSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
+private final class QuickJsPendingContinuation: @unchecked Sendable {
+    private enum State {
+        case unattached
+        case cancelledBeforeAttach
+        case pending(CheckedContinuation<String, Error>)
+        case running(CheckedContinuation<String, Error>)
+        case finished
+    }
+
+    private let lock = NSLock()
+    private var state: State = .unattached
+
+    func attach(_ continuation: CheckedContinuation<String, Error>) -> Bool {
+        lock.lock()
+        switch state {
+        case .unattached:
+            state = .pending(continuation)
+            lock.unlock()
+            return true
+        case .cancelledBeforeAttach:
+            state = .finished
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return false
+        case .pending, .running, .finished:
+            lock.unlock()
+            return false
+        }
+    }
+
+    func markRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        switch state {
+        case .pending(let cont):
+            state = .running(cont)
+            return true
+        case .unattached, .cancelledBeforeAttach, .running, .finished:
+            return false
+        }
+    }
+
+    func cancelIfNotStarted() {
+        lock.lock()
+        switch state {
+        case .unattached:
+            state = .cancelledBeforeAttach
+            lock.unlock()
+        case .pending(let cont):
+            state = .finished
+            lock.unlock()
+            cont.resume(throwing: CancellationError())
+        case .cancelledBeforeAttach, .running, .finished:
+            lock.unlock()
+        }
+    }
+
+    func finish(with result: Result<String, Error>) {
+        lock.lock()
+        let continuation: CheckedContinuation<String, Error>?
+        switch state {
+        case .pending(let cont), .running(let cont):
+            state = .finished
+            continuation = cont
+        case .unattached, .cancelledBeforeAttach, .finished:
+            state = .finished
+            continuation = nil
+        }
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+}
 
 private final class QuickJsNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
@@ -82,6 +160,9 @@ private final class QuickJsInterruptState: @unchecked Sendable {
     #endif
     private var deadlineNs: UInt64 = 0
     private var aborted: Bool = false
+    private var activeOpId: UInt64 = 0
+    private var currentOpCancelled: Bool = false
+    private var cancelledOpIds: Set<UInt64> = []
 
     init() {
         #if canImport(os)
@@ -117,13 +198,13 @@ private final class QuickJsInterruptState: @unchecked Sendable {
 
     func setDeadline(_ value: UInt64) {
         lockState()
-        deadlineNs = aborted ? 1 : value
+        deadlineNs = (aborted || currentOpCancelled) ? 1 : value
         unlockState()
     }
 
     func clearDeadline() {
         lockState()
-        if !aborted {
+        if !aborted && !currentOpCancelled {
             deadlineNs = 0
         }
         unlockState()
@@ -134,6 +215,82 @@ private final class QuickJsInterruptState: @unchecked Sendable {
         let val = deadlineNs
         unlockState()
         return val
+    }
+
+    func beginOperation(_ opId: UInt64, deadlineNs: UInt64) -> Bool {
+        lockState()
+        defer { unlockState() }
+        if aborted {
+            return false
+        }
+        if opId != 0 && cancelledOpIds.contains(opId) {
+            cancelledOpIds.remove(opId)
+            return false
+        }
+        activeOpId = opId
+        currentOpCancelled = false
+        self.deadlineNs = deadlineNs
+        return true
+    }
+
+    func endOperation(_ opId: UInt64) {
+        lockState()
+        if activeOpId == opId {
+            activeOpId = 0
+            currentOpCancelled = false
+            if !aborted {
+                deadlineNs = 0
+            }
+        }
+        if opId != 0 {
+            cancelledOpIds.remove(opId)
+        }
+        unlockState()
+    }
+
+    func cancelOperation(_ opId: UInt64) {
+        guard opId != 0 else { return }
+        lockState()
+        if cancelledOpIds.count >= 512 {
+            let sorted = cancelledOpIds.sorted()
+            for stale in sorted.prefix(sorted.count - 256) {
+                cancelledOpIds.remove(stale)
+            }
+        }
+        cancelledOpIds.insert(opId)
+        if activeOpId == opId {
+            currentOpCancelled = true
+            deadlineNs = 1
+        }
+        unlockState()
+    }
+
+    func currentActiveOpId() -> UInt64 {
+        lockState()
+        let val = activeOpId
+        unlockState()
+        return val
+    }
+
+    func isOperationCancelled(_ opId: UInt64) -> Bool {
+        lockState()
+        let isCancelled: Bool
+        if aborted {
+            isCancelled = true
+        } else if opId == 0 {
+            isCancelled = currentOpCancelled
+        } else {
+            isCancelled = (activeOpId == opId && currentOpCancelled) || cancelledOpIds.contains(opId)
+        }
+        unlockState()
+        return isCancelled
+    }
+
+    func isCurrentOperationCancelled() -> Bool {
+        lockState()
+        let flag = aborted || currentOpCancelled
+        unlockState()
+        return flag
     }
 
     func markAborted() {
@@ -152,7 +309,7 @@ private final class QuickJsInterruptState: @unchecked Sendable {
 
     func shouldInterrupt() -> Bool {
         lockState()
-        let flag = aborted
+        let flag = aborted || currentOpCancelled
         let d = deadlineNs
         unlockState()
         if flag { return true }
@@ -165,6 +322,12 @@ private final class AbortableWaiter: @unchecked Sendable {
     private let sema = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var signaled = false
+
+    var isSignaled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return signaled
+    }
 
     func signalOnce() {
         lock.lock()
@@ -189,8 +352,8 @@ private final class AbortableWaiter: @unchecked Sendable {
 private final class QuickJsAbortCoordinator: @unchecked Sendable {
     private let lock = NSLock()
     private var aborted = false
-    private var activeTasks: [ObjectIdentifier: URLSessionDataTask] = [:]
-    private var activeWaiters: [ObjectIdentifier: AbortableWaiter] = [:]
+    private var activeTasks: [ObjectIdentifier: (opId: UInt64, task: URLSessionDataTask)] = [:]
+    private var activeWaiters: [ObjectIdentifier: (opId: UInt64, waiter: AbortableWaiter)] = [:]
     private var ownedSessions: [URLSession] = []
 
     func registerSession(_ session: URLSession) {
@@ -205,14 +368,14 @@ private final class QuickJsAbortCoordinator: @unchecked Sendable {
         }
     }
 
-    func registerTask(_ task: URLSessionDataTask) -> Bool {
+    func registerTask(_ task: URLSessionDataTask, opId: UInt64 = 0) -> Bool {
         lock.lock()
         if aborted {
             lock.unlock()
             task.cancel()
             return false
         }
-        activeTasks[ObjectIdentifier(task)] = task
+        activeTasks[ObjectIdentifier(task)] = (opId: opId, task: task)
         lock.unlock()
         return true
     }
@@ -223,13 +386,13 @@ private final class QuickJsAbortCoordinator: @unchecked Sendable {
         lock.unlock()
     }
 
-    func registerWaiter(_ waiter: AbortableWaiter) -> Bool {
+    func registerWaiter(_ waiter: AbortableWaiter, opId: UInt64 = 0) -> Bool {
         lock.lock()
         if aborted {
             lock.unlock()
             return false
         }
-        activeWaiters[ObjectIdentifier(waiter)] = waiter
+        activeWaiters[ObjectIdentifier(waiter)] = (opId: opId, waiter: waiter)
         lock.unlock()
         return true
     }
@@ -240,12 +403,42 @@ private final class QuickJsAbortCoordinator: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Cancels only in-flight HTTP tasks and waiters tagged with `opId`, leaving `ownedSessions`
+    /// and unrelated operations intact so the QuickJSBridge stays reusable.
+    func cancelOperation(_ opId: UInt64) {
+        guard opId != 0 else { return }
+        var tasksToCancel: [URLSessionDataTask] = []
+        var waitersToWake: [AbortableWaiter] = []
+
+        lock.lock()
+        let matchingTaskKeys = activeTasks.compactMap { $0.value.opId == opId ? $0.key : nil }
+        for key in matchingTaskKeys {
+            if let entry = activeTasks.removeValue(forKey: key) {
+                tasksToCancel.append(entry.task)
+            }
+        }
+        let matchingWaiterKeys = activeWaiters.compactMap { $0.value.opId == opId ? $0.key : nil }
+        for key in matchingWaiterKeys {
+            if let entry = activeWaiters.removeValue(forKey: key) {
+                waitersToWake.append(entry.waiter)
+            }
+        }
+        lock.unlock()
+
+        for task in tasksToCancel {
+            task.cancel()
+        }
+        for waiter in waitersToWake {
+            waiter.signalOnce()
+        }
+    }
+
     func abortAll() {
         lock.lock()
         aborted = true
-        let tasks = Array(activeTasks.values)
+        let tasks = activeTasks.values.map(\.task)
         activeTasks.removeAll()
-        let waiters = Array(activeWaiters.values)
+        let waiters = activeWaiters.values.map(\.waiter)
         activeWaiters.removeAll()
         let sessions = ownedSessions
         ownedSessions.removeAll()
@@ -327,6 +520,8 @@ public final class QuickJSBridge: @unchecked Sendable {
     private var context: OpaquePointer?
     private let interruptState = QuickJsInterruptState()
     private let abortCoordinator = QuickJsAbortCoordinator()
+    private let opIdLock = NSLock()
+    private var nextOperationId: UInt64 = 1
     private var kvStorage: [String: Any] = [:]
     private let storageFileUrl: URL?
     private let internalHttpTransport: InternalJsHttpTransport
@@ -359,7 +554,7 @@ public final class QuickJSBridge: @unchecked Sendable {
         }
 
         if let customTransport = httpTransport {
-            self.internalHttpTransport = { url, method, headers, body, timeoutSec, _ in
+            self.internalHttpTransport = { url, method, headers, body, timeoutSec, _, _ in
                 try customTransport(url, method, headers, body, timeoutSec)
             }
         } else {
@@ -382,8 +577,8 @@ public final class QuickJSBridge: @unchecked Sendable {
             let isPrivateSite = isPrivate
             let interruptRef = self.interruptState
             let coordinator = self.abortCoordinator
-            self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects in
-                if interruptRef.isAborted() {
+            self.internalHttpTransport = { urlString, method, headers, bodyData, timeoutSec, followRedirects, opId in
+                if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
                     throw MarcoError.cancelled
                 }
                 if !isPrivateSite,
@@ -458,10 +653,10 @@ public final class QuickJSBridge: @unchecked Sendable {
                         )
                     )
                 }
-                guard coordinator.registerTask(task) else {
+                guard coordinator.registerTask(task, opId: opId) else {
                     throw MarcoError.cancelled
                 }
-                guard coordinator.registerWaiter(waiter) else {
+                guard coordinator.registerWaiter(waiter, opId: opId) else {
                     coordinator.unregisterTask(task)
                     task.cancel()
                     throw MarcoError.cancelled
@@ -470,9 +665,13 @@ public final class QuickJSBridge: @unchecked Sendable {
                     coordinator.unregisterWaiter(waiter)
                     coordinator.unregisterTask(task)
                 }
+                if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
+                    task.cancel()
+                    throw MarcoError.cancelled
+                }
                 task.resume()
                 let waitResult = waiter.wait(timeout: .now() + timeoutSec + 0.5)
-                if interruptRef.isAborted() {
+                if interruptRef.isAborted() || interruptRef.isOperationCancelled(opId) {
                     task.cancel()
                     throw MarcoError.cancelled
                 }
@@ -510,6 +709,26 @@ public final class QuickJSBridge: @unchecked Sendable {
 
     deinit {
         close()
+    }
+
+    /// Allocates a monotonically increasing non-zero operation identifier for per-operation cancellation.
+    public func allocateOperationId() -> UInt64 {
+        opIdLock.lock()
+        let id = nextOperationId
+        nextOperationId &+= 1
+        if nextOperationId == 0 {
+            nextOperationId = 1
+        }
+        opIdLock.unlock()
+        return id
+    }
+
+    /// Cancels a single queued or active operation by `opId` without poisoning the QuickJS bridge
+    /// or invalidating its owned `URLSession`s.
+    public func cancelOperation(_ opId: UInt64) {
+        guard opId != 0 else { return }
+        interruptState.cancelOperation(opId)
+        abortCoordinator.cancelOperation(opId)
     }
 
     /// Lock-free immediate abort signal: interrupts JS execution, cancels active URLSession tasks & sessions,
@@ -739,30 +958,22 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 8.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
-                throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+            try runOperationSync(timeoutSeconds: timeoutSeconds) { rt, ctx in
+                try executeEvaluateOnQueue(rt: rt, ctx: ctx, script: script, filename: filename, asModule: asModule)
             }
-            JS_UpdateStackTop(rt)
-            operationRequestCount = 0
-            let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
-            defer {
-                clearAllTimers(ctx: ctx)
-                interruptState.clearDeadline()
-            }
+        }
+    }
 
-            let cleanScript = asModule ? Self.stripShebang(script) : script
-            let flags = asModule ? Int32(JS_EVAL_TYPE_MODULE) : Int32(JS_EVAL_TYPE_GLOBAL)
-            let cChars = cleanScript.utf8CString
-            let byteCount = max(0, cChars.count - 1)
-
-            let rawVal: JSValue = cChars.withUnsafeBufferPointer { codePtr in
-                filename.withCString { filePtr in
-                    JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, flags)
-                }
-            }
-
-            return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: rawVal)
+    /// Non-blocking async variant of `evaluate(_:filename:asModule:timeoutSeconds:)` that dispatches
+    /// onto `self.queue` without blocking Swift's cooperative pool and supports per-operation cancellation.
+    public func evaluateAsync(
+        _ script: String,
+        filename: String = "<eval>",
+        asModule: Bool = false,
+        timeoutSeconds: TimeInterval = 8.0
+    ) async throws -> String {
+        try await runOperationAsync(timeoutSeconds: timeoutSeconds) { [self] rt, ctx in
+            try self.executeEvaluateOnQueue(rt: rt, ctx: ctx, script: script, filename: filename, asModule: asModule)
         }
     }
 
@@ -775,55 +986,20 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 10.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
-                throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+            try runOperationSync(timeoutSeconds: timeoutSeconds) { rt, ctx in
+                try executeEvaluateModuleOnQueue(rt: rt, ctx: ctx, source: source, filename: filename)
             }
-            JS_UpdateStackTop(rt)
-            operationRequestCount = 0
-            let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
-            defer {
-                clearAllTimers(ctx: ctx)
-                interruptState.clearDeadline()
-            }
+        }
+    }
 
-            let cleanSource = Self.stripShebang(source)
-            let cChars = cleanSource.utf8CString
-            let byteCount = max(0, cChars.count - 1)
-            let compileFlags = Int32(JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY)
-
-            let compiled: JSValue = cChars.withUnsafeBufferPointer { codePtr in
-                filename.withCString { filePtr in
-                    JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, compileFlags)
-                }
-            }
-            if JS_IsException(compiled) {
-                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
-            }
-            guard JS_IsModule(compiled), let rawModPtr = compiled.u.ptr else {
-                JS_FreeValue(ctx, compiled)
-                throw MarcoError.scriptExecutionFailed("Failed to compile ES module: \(filename)")
-            }
-            let modDef = OpaquePointer(rawModPtr)
-
-            // JS_EvalFunction consumes `compiled` and returns the module evaluation promise.
-            let evalRet = JS_EvalFunction(ctx, compiled)
-            _ = try resolveAndStringifyValue(ctx: ctx, rt: rt, value: evalRet)
-
-            let nsVal = JS_GetModuleNamespace(ctx, modDef)
-            if JS_IsException(nsVal) {
-                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
-            }
-
-            let global = JS_GetGlobalObject(ctx)
-            defer { JS_FreeValue(ctx, global) }
-            let setRc = "__marcoLastModuleNamespace".withCString { keyPtr in
-                JS_SetPropertyStr(ctx, global, keyPtr, nsVal)
-            }
-            if setRc < 0 {
-                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
-            }
-            return "ok"
+    /// Non-blocking async variant of `evaluateModule(_:filename:timeoutSeconds:)` with per-operation cancellation.
+    public func evaluateModuleAsync(
+        _ source: String,
+        filename: String,
+        timeoutSeconds: TimeInterval = 10.0
+    ) async throws -> String {
+        try await runOperationAsync(timeoutSeconds: timeoutSeconds) { [self] rt, ctx in
+            try self.executeEvaluateModuleOnQueue(rt: rt, ctx: ctx, source: source, filename: filename)
         }
     }
 
@@ -833,45 +1009,218 @@ public final class QuickJSBridge: @unchecked Sendable {
         timeoutSeconds: TimeInterval = 10.0
     ) throws -> String {
         try queue.sync {
-            guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
-                throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+            try runOperationSync(timeoutSeconds: timeoutSeconds) { rt, ctx in
+                try executeCallGlobalFunctionOnQueue(rt: rt, ctx: ctx, name: name, arguments: arguments)
             }
-            JS_UpdateStackTop(rt)
-            operationRequestCount = 0
-            let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
-            interruptState.setDeadline(DispatchTime.now().uptimeNanoseconds &+ budgetNs)
-            defer {
+        }
+    }
+
+    /// Non-blocking async variant of `callGlobalFunction(_:arguments:timeoutSeconds:)` with per-operation cancellation.
+    public func callGlobalFunctionAsync(
+        _ name: String,
+        arguments: [Any] = [],
+        timeoutSeconds: TimeInterval = 10.0
+    ) async throws -> String {
+        let argsBox = QuickJsSendableBox(value: arguments)
+        return try await runOperationAsync(timeoutSeconds: timeoutSeconds) { [self] rt, ctx in
+            try self.executeCallGlobalFunctionOnQueue(rt: rt, ctx: ctx, name: name, arguments: argsBox.value)
+        }
+    }
+
+    private func runOperationSync(
+        timeoutSeconds: TimeInterval,
+        body: (_ rt: OpaquePointer, _ ctx: OpaquePointer) throws -> String
+    ) throws -> String {
+        guard !disposed, !interruptState.isAborted(), let rt = runtime, let ctx = context else {
+            throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+        }
+        let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+        let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+        guard interruptState.beginOperation(0, deadlineNs: deadlineNs) else {
+            throw MarcoError.scriptExecutionFailed("QuickJS runtime already closed")
+        }
+        JS_UpdateStackTop(rt)
+        operationRequestCount = 0
+        defer {
+            interruptState.endOperation(0)
+            if !disposed && !interruptState.isAborted() {
                 clearAllTimers(ctx: ctx)
-                interruptState.clearDeadline()
             }
+        }
+        return try body(rt, ctx)
+    }
 
-            let global = JS_GetGlobalObject(ctx)
-            defer { JS_FreeValue(ctx, global) }
+    private func runOperationAsync(
+        timeoutSeconds: TimeInterval,
+        body: @escaping @Sendable (_ rt: OpaquePointer, _ ctx: OpaquePointer) throws -> String
+    ) async throws -> String {
+        try Task.checkCancellation()
+        let opId = allocateOperationId()
+        let pending = QuickJsPendingContinuation()
 
-            let fnVal = name.withCString { JS_GetPropertyStr(ctx, global, $0) }
-            defer { JS_FreeValue(ctx, fnVal) }
-
-            guard JS_IsFunction(ctx, fnVal) else {
-                throw MarcoError.scriptExecutionFailed("JS function '\(name)' is not defined")
-            }
-
-            var jsArgs: [JSValue] = []
-            jsArgs.reserveCapacity(arguments.count)
-            defer {
-                for arg in jsArgs {
-                    JS_FreeValue(ctx, arg)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard pending.attach(continuation) else {
+                    self.interruptState.endOperation(opId)
+                    return
+                }
+                if Task.isCancelled {
+                    self.cancelOperation(opId)
+                    pending.cancelIfNotStarted()
+                    self.interruptState.endOperation(opId)
+                    return
+                }
+                self.queue.async { [self] in
+                    guard pending.markRunning() else {
+                        self.interruptState.endOperation(opId)
+                        return
+                    }
+                    guard !self.disposed, !self.interruptState.isAborted(),
+                          let rt = self.runtime, let ctx = self.context
+                    else {
+                        self.interruptState.endOperation(opId)
+                        pending.finish(with: .failure(MarcoError.scriptExecutionFailed("QuickJS runtime already closed")))
+                        return
+                    }
+                    let budgetNs = UInt64(max(0.05, timeoutSeconds) * 1_000_000_000)
+                    let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ budgetNs
+                    guard self.interruptState.beginOperation(opId, deadlineNs: deadlineNs) else {
+                        self.interruptState.endOperation(opId)
+                        pending.finish(with: .failure(CancellationError()))
+                        return
+                    }
+                    JS_UpdateStackTop(rt)
+                    self.operationRequestCount = 0
+                    let result: Result<String, Error>
+                    do {
+                        let output = try body(rt, ctx)
+                        if self.interruptState.isOperationCancelled(opId) {
+                            result = .failure(self.interruptState.isAborted() ? MarcoError.cancelled : CancellationError())
+                        } else {
+                            result = .success(output)
+                        }
+                    } catch {
+                        if self.interruptState.isOperationCancelled(opId) {
+                            result = .failure(self.interruptState.isAborted() ? MarcoError.cancelled : CancellationError())
+                        } else {
+                            result = .failure(error)
+                        }
+                    }
+                    self.interruptState.endOperation(opId)
+                    if !self.disposed && !self.interruptState.isAborted() {
+                        self.clearAllTimers(ctx: ctx)
+                    }
+                    pending.finish(with: result)
                 }
             }
-
-            for arg in arguments {
-                jsArgs.append(makeJsValue(ctx: ctx, from: arg))
-            }
-
-            let retVal: JSValue = jsArgs.withUnsafeMutableBufferPointer { buf in
-                JS_Call(ctx, fnVal, global, Int32(buf.count), buf.baseAddress)
-            }
-            return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: retVal)
+        } onCancel: { [weak self] in
+            self?.cancelOperation(opId)
+            pending.cancelIfNotStarted()
         }
+    }
+
+    private func executeEvaluateOnQueue(
+        rt: OpaquePointer,
+        ctx: OpaquePointer,
+        script: String,
+        filename: String,
+        asModule: Bool
+    ) throws -> String {
+        let cleanScript = asModule ? Self.stripShebang(script) : script
+        let flags = asModule ? Int32(JS_EVAL_TYPE_MODULE) : Int32(JS_EVAL_TYPE_GLOBAL)
+        let cChars = cleanScript.utf8CString
+        let byteCount = max(0, cChars.count - 1)
+
+        let rawVal: JSValue = cChars.withUnsafeBufferPointer { codePtr in
+            filename.withCString { filePtr in
+                JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, flags)
+            }
+        }
+
+        return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: rawVal)
+    }
+
+    private func executeEvaluateModuleOnQueue(
+        rt: OpaquePointer,
+        ctx: OpaquePointer,
+        source: String,
+        filename: String
+    ) throws -> String {
+        let cleanSource = Self.stripShebang(source)
+        let cChars = cleanSource.utf8CString
+        let byteCount = max(0, cChars.count - 1)
+        let compileFlags = Int32(JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY)
+
+        let compiled: JSValue = cChars.withUnsafeBufferPointer { codePtr in
+            filename.withCString { filePtr in
+                JS_Eval(ctx, codePtr.baseAddress, byteCount, filePtr, compileFlags)
+            }
+        }
+        if JS_IsException(compiled) {
+            let msg = extractExceptionMessage(ctx: ctx)
+            if interruptState.isCurrentOperationCancelled() {
+                throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
+            }
+            throw MarcoError.scriptExecutionFailed(msg)
+        }
+        guard JS_IsModule(compiled), let rawModPtr = compiled.u.ptr else {
+            JS_FreeValue(ctx, compiled)
+            throw MarcoError.scriptExecutionFailed("Failed to compile ES module: \(filename)")
+        }
+        let modDef = OpaquePointer(rawModPtr)
+
+        // JS_EvalFunction consumes `compiled` and returns the module evaluation promise.
+        let evalRet = JS_EvalFunction(ctx, compiled)
+        _ = try resolveAndStringifyValue(ctx: ctx, rt: rt, value: evalRet)
+
+        let nsVal = JS_GetModuleNamespace(ctx, modDef)
+        if JS_IsException(nsVal) {
+            throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+        }
+
+        let global = JS_GetGlobalObject(ctx)
+        defer { JS_FreeValue(ctx, global) }
+        let setRc = "__marcoLastModuleNamespace".withCString { keyPtr in
+            JS_SetPropertyStr(ctx, global, keyPtr, nsVal)
+        }
+        if setRc < 0 {
+            throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+        }
+        return "ok"
+    }
+
+    private func executeCallGlobalFunctionOnQueue(
+        rt: OpaquePointer,
+        ctx: OpaquePointer,
+        name: String,
+        arguments: [Any]
+    ) throws -> String {
+        let global = JS_GetGlobalObject(ctx)
+        defer { JS_FreeValue(ctx, global) }
+
+        let fnVal = name.withCString { JS_GetPropertyStr(ctx, global, $0) }
+        defer { JS_FreeValue(ctx, fnVal) }
+
+        guard JS_IsFunction(ctx, fnVal) else {
+            throw MarcoError.scriptExecutionFailed("JS function '\(name)' is not defined")
+        }
+
+        var jsArgs: [JSValue] = []
+        jsArgs.reserveCapacity(arguments.count)
+        defer {
+            for arg in jsArgs {
+                JS_FreeValue(ctx, arg)
+            }
+        }
+
+        for arg in arguments {
+            jsArgs.append(makeJsValue(ctx: ctx, from: arg))
+        }
+
+        let retVal: JSValue = jsArgs.withUnsafeMutableBufferPointer { buf in
+            JS_Call(ctx, fnVal, global, Int32(buf.count), buf.baseAddress)
+        }
+        return try resolveAndStringifyValue(ctx: ctx, rt: rt, value: retVal)
     }
 
     fileprivate func loadRegisteredModule(ctx: OpaquePointer, name: String) -> OpaquePointer? {
@@ -1776,7 +2125,8 @@ public final class QuickJSBridge: @unchecked Sendable {
                 return min(Double(d - now) / 1_000_000_000.0, timeoutMs / 1000.0)
             }()
 
-            if interruptState.isAborted() {
+            let activeOpId = interruptState.currentActiveOpId()
+            if interruptState.isAborted() || interruptState.isOperationCancelled(activeOpId) {
                 let errObj: [String: Any] = [
                     "code": 0,
                     "headers": [:],
@@ -1794,7 +2144,19 @@ public final class QuickJSBridge: @unchecked Sendable {
             let isPrivateSite = self.isPrivate
             let responseBox = LockedResultBox<[String: Any]>()
             let waiter = AbortableWaiter()
-            guard abortCoordinator.registerWaiter(waiter) else {
+            guard abortCoordinator.registerWaiter(waiter, opId: activeOpId) else {
+                let errObj: [String: Any] = [
+                    "code": 0,
+                    "headers": [:],
+                    "content": "",
+                    "url": resolvedUrlStr,
+                    "error": "Script execution aborted",
+                ]
+                let jsonData = (try? JSONSerialization.data(withJSONObject: errObj)) ?? Data("{}".utf8)
+                return newJsString(ctx: ctx, String(decoding: jsonData, as: UTF8.self))
+            }
+            if interruptState.isAborted() || interruptState.isOperationCancelled(activeOpId) {
+                abortCoordinator.unregisterWaiter(waiter)
                 let errObj: [String: Any] = [
                     "code": 0,
                     "headers": [:],
@@ -1807,6 +2169,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             }
             httpQueue.async {
                 defer { waiter.signalOnce() }
+                if waiter.isSignaled { return }
                 do {
                     let resp = try transport(
                         resolvedUrlStr,
@@ -1814,7 +2177,8 @@ public final class QuickJSBridge: @unchecked Sendable {
                         headers,
                         bodyData,
                         max(0.1, remainingSec),
-                        followRedirects
+                        followRedirects,
+                        activeOpId
                     )
                     if resp.body.count > Self.maxHttpResponseBytes {
                         throw MarcoError.networkFailure("JS HTTP response exceeds 6 MiB limit")
@@ -1892,7 +2256,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             waiter.wait()
             abortCoordinator.unregisterWaiter(waiter)
             let responseDict: [String: Any]
-            if interruptState.isAborted() {
+            if interruptState.isAborted() || interruptState.isOperationCancelled(activeOpId) {
                 responseDict = [
                     "code": 0,
                     "headers": [:],
@@ -2062,7 +2426,7 @@ public final class QuickJSBridge: @unchecked Sendable {
             if !ms.isFinite || ms < 0 || ms > 5000 {
                 return cquickjs_throw_plain_error(ctx, "sleep duration out of allowed range (0..5000ms)")
             }
-            if interruptState.isAborted() {
+            if interruptState.isCurrentOperationCancelled() {
                 return cquickjs_throw_plain_error(ctx, "Script execution aborted")
             }
             if ms > 0 {
@@ -2076,7 +2440,7 @@ public final class QuickJSBridge: @unchecked Sendable {
                     sleepSec = min(sleepSec, Double(d - now) / 1_000_000_000.0)
                 }
                 if sleepSec > 0 && !sleepInterruptibly(seconds: sleepSec) {
-                    let reason = interruptState.isAborted() ? "Script execution aborted" : "Script execution timeout"
+                    let reason = interruptState.isCurrentOperationCancelled() ? "Script execution aborted" : "Script execution timeout"
                     return cquickjs_throw_plain_error(ctx, reason)
                 }
             }
@@ -2212,10 +2576,10 @@ public final class QuickJSBridge: @unchecked Sendable {
     }
 
     private func sleepInterruptibly(seconds: TimeInterval) -> Bool {
-        guard seconds > 0 else { return !interruptState.isAborted() }
+        guard seconds > 0 else { return !interruptState.isCurrentOperationCancelled() }
         let targetNs = DispatchTime.now().uptimeNanoseconds &+ UInt64(seconds * 1_000_000_000)
         while true {
-            if interruptState.isAborted() {
+            if interruptState.isCurrentOperationCancelled() {
                 return false
             }
             let now = DispatchTime.now().uptimeNanoseconds
@@ -2242,14 +2606,17 @@ public final class QuickJSBridge: @unchecked Sendable {
     private func drainJobs(rt: OpaquePointer) throws {
         var safety = 0
         while JS_IsJobPending(rt) {
-            if interruptState.isAborted() {
-                throw MarcoError.cancelled
+            if interruptState.isCurrentOperationCancelled() {
+                throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
             }
             var jobCtx: OpaquePointer?
             let rc = JS_ExecutePendingJob(rt, &jobCtx)
             if rc < 0 {
                 if let jobCtx = jobCtx {
                     let err = extractExceptionMessage(ctx: jobCtx)
+                    if interruptState.isCurrentOperationCancelled() {
+                        throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
+                    }
                     throw MarcoError.scriptExecutionFailed(err)
                 }
                 throw MarcoError.scriptExecutionFailed("Promise microtask failed")
@@ -2278,12 +2645,16 @@ public final class QuickJSBridge: @unchecked Sendable {
 
         var rounds = 0
         while rounds < 512 {
-            if interruptState.isAborted() {
-                throw MarcoError.cancelled
+            if interruptState.isCurrentOperationCancelled() {
+                throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
             }
             let delayVal = JS_Call(ctx, nextFn, global, 0, nil)
             if JS_IsException(delayVal) {
-                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+                let msg = extractExceptionMessage(ctx: ctx)
+                if interruptState.isCurrentOperationCancelled() {
+                    throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
+                }
+                throw MarcoError.scriptExecutionFailed(msg)
             }
             var delayMs: Int64 = -1
             _ = JS_ToInt64(ctx, &delayMs, delayVal)
@@ -2307,20 +2678,24 @@ public final class QuickJSBridge: @unchecked Sendable {
                     sleepSec = min(Double(delayMs), 5000.0) / 1000.0
                 }
                 if sleepSec > 0 && !sleepInterruptibly(seconds: sleepSec) {
-                    if interruptState.isAborted() {
-                        throw MarcoError.cancelled
+                    if interruptState.isCurrentOperationCancelled() {
+                        throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
                     }
                     throw MarcoError.scriptExecutionFailed("Script execution timed out waiting for timer")
                 }
             }
 
-            if interruptState.isAborted() {
-                throw MarcoError.cancelled
+            if interruptState.isCurrentOperationCancelled() {
+                throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
             }
 
             let fireVal = JS_Call(ctx, fireFn, global, 0, nil)
             if JS_IsException(fireVal) {
-                throw MarcoError.scriptExecutionFailed(extractExceptionMessage(ctx: ctx))
+                let msg = extractExceptionMessage(ctx: ctx)
+                if interruptState.isCurrentOperationCancelled() {
+                    throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
+                }
+                throw MarcoError.scriptExecutionFailed(msg)
             }
             JS_FreeValue(ctx, fireVal)
 
@@ -2336,7 +2711,11 @@ public final class QuickJSBridge: @unchecked Sendable {
         defer { JS_FreeValue(ctx, clearFn) }
         if JS_IsFunction(ctx, clearFn) {
             let res = JS_Call(ctx, clearFn, global, 0, nil)
-            JS_FreeValue(ctx, res)
+            if JS_IsException(res) {
+                _ = extractExceptionMessage(ctx: ctx)
+            } else {
+                JS_FreeValue(ctx, res)
+            }
         }
     }
 
@@ -2347,6 +2726,9 @@ public final class QuickJSBridge: @unchecked Sendable {
     ) throws -> String {
         if JS_IsException(value) {
             let err = extractExceptionMessage(ctx: ctx)
+            if interruptState.isCurrentOperationCancelled() {
+                throw interruptState.isAborted() ? MarcoError.cancelled : CancellationError()
+            }
             throw MarcoError.scriptExecutionFailed(err)
         }
         defer { JS_FreeValue(ctx, value) }

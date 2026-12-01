@@ -33,20 +33,159 @@ public enum TmdbHostKind: String, Sendable {
 public final class TmdbNetworkCoordinator: @unchecked Sendable {
     public static let shared = TmdbNetworkCoordinator()
 
+    public static let coldStartProbeTimeoutSeconds: TimeInterval = 0.8
     public static let directProbeTimeoutSeconds: TimeInterval = 1.8
     public static let customMirrorTimeoutSeconds: TimeInterval = 3.0
     public static let circuitBreakerDurationSeconds: TimeInterval = 900.0
 
+    private static let sharedImagesCacheLimit = 64
+    private static let sharedImagesCacheTtlSeconds: TimeInterval = 900.0
     private static let officialApiBaseUrl = "https://api.themoviedb.org"
     private static let officialImageBaseUrl = "https://image.tmdb.org"
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+    private struct CachedImagesJsonEntry: Sendable {
+        let data: Data
+        let storedAt: Date
+    }
+
+    private final class CoalescedTaskEntry<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var completed = false
+        private var abandoned = false
+        private var result: Value?
+        private var activeCallers = 1
+        private var waiters: [(id: UUID, continuation: CheckedContinuation<Value?, Never>)] = []
+        private var cancelledWaiterIds: Set<UUID> = []
+        private var task: Task<Void, Never>?
+
+        func tryJoin() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !abandoned else { return false }
+            activeCallers += 1
+            return true
+        }
+
+        func start(_ work: @escaping @Sendable () async -> Value?) {
+            let launched = Task<Void, Never> { [weak self] in
+                let value = await work()
+                self?.finish(with: value)
+            }
+            lock.lock()
+            if completed || abandoned {
+                lock.unlock()
+                launched.cancel()
+            } else {
+                task = launched
+                lock.unlock()
+            }
+        }
+
+        func finish(with value: Value?) {
+            lock.lock()
+            guard !completed else {
+                lock.unlock()
+                return
+            }
+            completed = true
+            result = value
+            let pending = waiters
+            waiters.removeAll()
+            activeCallers = max(0, activeCallers - pending.count)
+            task = nil
+            lock.unlock()
+            for waiter in pending {
+                waiter.continuation.resume(returning: value)
+            }
+        }
+
+        func cancelAll() {
+            lock.lock()
+            abandoned = true
+            let activeTask = task
+            task = nil
+            let wasCompleted = completed
+            completed = true
+            let pending = waiters
+            waiters.removeAll()
+            activeCallers = 0
+            lock.unlock()
+            activeTask?.cancel()
+            if !wasCompleted {
+                for waiter in pending {
+                    waiter.continuation.resume(returning: nil)
+                }
+            }
+        }
+
+        func wait() async -> Value? {
+            let waiterId = UUID()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { (cont: CheckedContinuation<Value?, Never>) in
+                    lock.lock()
+                    if completed {
+                        let val = result
+                        activeCallers = max(0, activeCallers - 1)
+                        lock.unlock()
+                        cont.resume(returning: val)
+                        return
+                    }
+                    if cancelledWaiterIds.remove(waiterId) != nil || Task.isCancelled {
+                        activeCallers = max(0, activeCallers - 1)
+                        var taskToCancel: Task<Void, Never>?
+                        if activeCallers == 0 {
+                            abandoned = true
+                            taskToCancel = task
+                            task = nil
+                        }
+                        lock.unlock()
+                        taskToCancel?.cancel()
+                        cont.resume(returning: nil)
+                        return
+                    }
+                    waiters.append((waiterId, cont))
+                    lock.unlock()
+                }
+            } onCancel: {
+                self.cancelWaiter(id: waiterId)
+            }
+        }
+
+        private func cancelWaiter(id: UUID) {
+            lock.lock()
+            if let idx = waiters.firstIndex(where: { $0.id == id }) {
+                let removed = waiters.remove(at: idx)
+                activeCallers = max(0, activeCallers - 1)
+                var taskToCancel: Task<Void, Never>?
+                if activeCallers == 0 && !completed {
+                    abandoned = true
+                    taskToCancel = task
+                    task = nil
+                }
+                lock.unlock()
+                removed.continuation.resume(returning: nil)
+                taskToCancel?.cancel()
+                return
+            }
+            if !completed {
+                cancelledWaiterIds.insert(id)
+            }
+            lock.unlock()
+        }
+    }
 
     private let lock = NSLock()
     private var apiCircuitOpenUntil: Date?
     private var imageCircuitOpenUntil: Date?
     private var _overrideApiMirror: String?
     private var _overrideImageMirror: String?
+    private var coldStartProbedHosts: Set<TmdbHostKind> = []
+    private var inFlightColdStartProbes: [TmdbHostKind: CoalescedTaskEntry<Bool>] = [:]
+    private var imagesJsonCache: [String: CachedImagesJsonEntry] = [:]
+    private var imagesJsonCacheOrder: [String] = []
+    private var inFlightImagesTasks: [String: CoalescedTaskEntry<Data>] = [:]
 
     private let dohResolver: DohResolver
     private let allowDohFallbackWithCustomProtocol: Bool
@@ -73,8 +212,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         lock.lock()
         let monitor = pathMonitor
         pathMonitor = nil
+        let probes = Array(inFlightColdStartProbes.values)
+        inFlightColdStartProbes.removeAll()
+        let imageEntries = Array(inFlightImagesTasks.values)
+        inFlightImagesTasks.removeAll()
         lock.unlock()
         monitor?.cancel()
+        for probe in probes {
+            probe.cancelAll()
+        }
+        for entry in imageEntries {
+            entry.cancelAll()
+        }
     }
 
     // MARK: - Runtime / Testing Mirror Overrides
@@ -86,9 +235,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return _overrideApiMirror
         }
         set {
+            let entriesToCancel: [CoalescedTaskEntry<Data>]
             lock.lock()
             _overrideApiMirror = newValue
+            imagesJsonCache.removeAll()
+            imagesJsonCacheOrder.removeAll()
+            entriesToCancel = Array(inFlightImagesTasks.values)
+            inFlightImagesTasks.removeAll()
             lock.unlock()
+            for entry in entriesToCancel {
+                entry.cancelAll()
+            }
         }
     }
 
@@ -99,24 +256,48 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return _overrideImageMirror
         }
         set {
+            let entriesToCancel: [CoalescedTaskEntry<Data>]
             lock.lock()
             _overrideImageMirror = newValue
+            imagesJsonCache.removeAll()
+            imagesJsonCacheOrder.removeAll()
+            entriesToCancel = Array(inFlightImagesTasks.values)
+            inFlightImagesTasks.removeAll()
             lock.unlock()
+            for entry in entriesToCancel {
+                entry.cancelAll()
+            }
         }
     }
 
     public func setMirrorOverrides(apiMirror: String? = nil, imageMirror: String? = nil) {
+        let entriesToCancel: [CoalescedTaskEntry<Data>]
         lock.lock()
         _overrideApiMirror = apiMirror
         _overrideImageMirror = imageMirror
+        imagesJsonCache.removeAll()
+        imagesJsonCacheOrder.removeAll()
+        entriesToCancel = Array(inFlightImagesTasks.values)
+        inFlightImagesTasks.removeAll()
         lock.unlock()
+        for entry in entriesToCancel {
+            entry.cancelAll()
+        }
     }
 
     public func clearMirrorOverrides() {
+        let entriesToCancel: [CoalescedTaskEntry<Data>]
         lock.lock()
         _overrideApiMirror = nil
         _overrideImageMirror = nil
+        imagesJsonCache.removeAll()
+        imagesJsonCacheOrder.removeAll()
+        entriesToCancel = Array(inFlightImagesTasks.values)
+        inFlightImagesTasks.removeAll()
         lock.unlock()
+        for entry in entriesToCancel {
+            entry.cancelAll()
+        }
     }
 
     // MARK: - Mirror & URL Resolution
@@ -295,17 +476,32 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     public func resetCircuitBreakers() {
+        let probesToCancel: [CoalescedTaskEntry<Bool>]
+        let imageEntriesToCancel: [CoalescedTaskEntry<Data>]
         lock.lock()
         apiCircuitOpenUntil = nil
         imageCircuitOpenUntil = nil
+        coldStartProbedHosts.removeAll()
+        probesToCancel = Array(inFlightColdStartProbes.values)
+        inFlightColdStartProbes.removeAll()
+        imagesJsonCache.removeAll()
+        imagesJsonCacheOrder.removeAll()
+        imageEntriesToCancel = Array(inFlightImagesTasks.values)
+        inFlightImagesTasks.removeAll()
         lock.unlock()
+        for probe in probesToCancel {
+            probe.cancelAll()
+        }
+        for entry in imageEntriesToCancel {
+            entry.cancelAll()
+        }
     }
 
     // MARK: - Coordinated API & Image Fetches
 
-    /// Fetches TMDB API JSON payload with custom mirror routing, 1.8s fast direct probe,
-    /// immediate 15-minute circuit breaker tripping, bounded DoH IP fallback, and 0ms short-circuit
-    /// when the `.api` circuit is already open.
+    /// Fetches TMDB API JSON payload with custom mirror routing, coalesced 0.8s cold-start reachability probe,
+    /// 1.8s fast direct probe, immediate 15-minute circuit breaker tripping, bounded DoH IP fallback on genuine DNS
+    /// errors only, and 0ms short-circuit when the `.api` circuit is already open.
     public func fetchApiData(
         urlString: String,
         session: URLSession,
@@ -347,6 +543,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
         ensurePathMonitorStarted()
 
+        guard await ensureColdStartReachability(for: .api, session: session),
+              !Task.isCancelled,
+              canAttemptDirect(host: .api)
+        else {
+            return nil
+        }
+
         guard let directUrl = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             return nil
         }
@@ -380,7 +583,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             if Task.isCancelled { return nil }
             recordFailure(for: .api)
 
-            guard shouldAttemptDohFallback(for: session),
+            // On TCP timeout / connection failure, immediately trip breaker and skip futile DoH fallback.
+            guard !Self.isTcpTimeoutOrConnectFailure(error),
+                  shouldAttemptDohFallback(for: session),
+                  (ResilientHttpClient.isDnsResolutionError(error) || allowDohFallbackWithCustomProtocol),
                   let host = directUrl.host,
                   !host.isEmpty
             else {
@@ -401,8 +607,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Fetches a TMDB image after normalizing it to `preferredSize` and swapping to any configured
-    /// custom image mirror, applying the same 1.8s fast timeout, DoH fallback, and 15-minute `.image`
-    /// circuit breaker.
+    /// custom image mirror, applying the same coalesced 0.8s cold-start probe, 1.8s fast timeout,
+    /// DNS-only DoH fallback, and 15-minute `.image` circuit breaker.
     public func fetchImageData(
         rawUrl: String,
         preferredSize: TmdbImageSize,
@@ -454,6 +660,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
             ensurePathMonitorStarted()
 
+            guard await ensureColdStartReachability(for: .image, session: session),
+                  !Task.isCancelled,
+                  canAttemptDirect(host: .image)
+            else {
+                return nil
+            }
+
             var req = URLRequest(
                 url: url,
                 cachePolicy: .reloadIgnoringLocalCacheData,
@@ -483,7 +696,10 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 if Task.isCancelled { return nil }
                 recordFailure(for: .image)
 
-                guard shouldAttemptDohFallback(for: session) else {
+                guard !Self.isTcpTimeoutOrConnectFailure(error),
+                      shouldAttemptDohFallback(for: session),
+                      (ResilientHttpClient.isDnsResolutionError(error) || allowDohFallbackWithCustomProtocol)
+                else {
                     return nil
                 }
                 if let (fallbackData, fallbackHttp) = await fetchViaDohFallback(
@@ -515,7 +731,172 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return nil
     }
 
-    // MARK: - Clean Textless Key-Art Selection & Fetch
+    // MARK: - Shared TMDB `/images` Cache & Clean Textless Key-Art Selection
+
+    /// Fetches and caches TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images` JSON once across
+    /// both ClearLogo (`logos[]`) and Clean Textless Key-Art (`posters[]` / `backdrops[]`) callers,
+    /// with 64-entry 15-minute bounded LRU memory caching and in-flight coalescing.
+    public func fetchSharedImagesJson(
+        title: String,
+        year: String? = nil,
+        apiKey: String,
+        session: URLSession,
+        storage: IOSStorageManager = .shared
+    ) async -> [String: Any]? {
+        await fetchSharedImagesJsonInternal(
+            title: title,
+            year: year,
+            apiKey: apiKey,
+            session: session,
+            storage: storage,
+            includeImageLanguage: "null,zh,en,ja"
+        )
+    }
+
+    private func fetchSharedImagesJsonInternal(
+        title: String,
+        year: String?,
+        apiKey: String,
+        session: URLSession,
+        storage: IOSStorageManager,
+        includeImageLanguage: String
+    ) async -> [String: Any]? {
+        if Task.isCancelled { return nil }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty,
+              canAttemptApi(storage: storage)
+        else {
+            return nil
+        }
+
+        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !effectiveTitle.isEmpty else { return nil }
+
+        let normTitleRaw = CuratedDiscoveryService.normalizeMatchKey(effectiveTitle)
+        let normTitle = normTitleRaw.isEmpty ? effectiveTitle.lowercased() : normTitleRaw
+        let yearKey = Self.extractFourDigitYear(year).map(String.init) ?? ""
+        let apiBase = effectiveApiBaseUrl(storage: storage).lowercased()
+        let cacheKey = "\(apiBase)|\(normTitle)|\(yearKey)"
+
+        if let cachedData = readSharedImagesCache(forKey: cacheKey) {
+            return (try? JSONSerialization.jsonObject(with: cachedData)) as? [String: Any]
+        }
+
+        let sharedEntry: CoalescedTaskEntry<Data>
+        let shouldStart: Bool
+        lock.lock()
+        if let existing = inFlightImagesTasks[cacheKey], existing.tryJoin() {
+            sharedEntry = existing
+            shouldStart = false
+        } else {
+            let newEntry = CoalescedTaskEntry<Data>()
+            inFlightImagesTasks[cacheKey] = newEntry
+            sharedEntry = newEntry
+            shouldStart = true
+        }
+        lock.unlock()
+
+        if shouldStart {
+            sharedEntry.start { [weak self] in
+                guard let self = self else { return nil }
+                defer { self.removeInFlightImagesTask(forKey: cacheKey, entry: sharedEntry) }
+
+                guard var searchComps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi") else {
+                    return nil
+                }
+                searchComps.queryItems = [
+                    URLQueryItem(name: "api_key", value: trimmedKey),
+                    URLQueryItem(name: "query", value: effectiveTitle),
+                    URLQueryItem(name: "language", value: "zh-CN"),
+                    URLQueryItem(name: "include_adult", value: "false"),
+                ]
+                guard let searchUrlString = searchComps.url?.absoluteString else { return nil }
+
+                guard let searchData = await self.fetchApiData(
+                    urlString: searchUrlString,
+                    session: session,
+                    storage: storage
+                ), !Task.isCancelled else {
+                    return nil
+                }
+
+                guard let match = Self.pickBestMultiSearchMatch(
+                    from: searchData,
+                    title: effectiveTitle,
+                    year: year
+                ) else {
+                    return nil
+                }
+
+                guard var imagesComps = URLComponents(
+                    string: "\(Self.officialApiBaseUrl)/3/\(match.mediaType)/\(match.id)/images"
+                ) else {
+                    return nil
+                }
+                imagesComps.queryItems = [
+                    URLQueryItem(name: "api_key", value: trimmedKey),
+                    URLQueryItem(name: "include_image_language", value: includeImageLanguage),
+                ]
+                guard let imagesUrlString = imagesComps.url?.absoluteString else { return nil }
+
+                guard let imagesData = await self.fetchApiData(
+                    urlString: imagesUrlString,
+                    session: session,
+                    storage: storage
+                ), !Task.isCancelled else {
+                    return nil
+                }
+
+                guard ((try? JSONSerialization.jsonObject(with: imagesData)) as? [String: Any]) != nil else {
+                    return nil
+                }
+                self.writeSharedImagesCache(imagesData, forKey: cacheKey)
+                return imagesData
+            }
+        }
+
+        let resolvedData = await sharedEntry.wait()
+        guard !Task.isCancelled, let data = resolvedData else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func readSharedImagesCache(forKey key: String) -> Data? {
+        let now = Date()
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = imagesJsonCache[key] else { return nil }
+        if now.timeIntervalSince(entry.storedAt) >= Self.sharedImagesCacheTtlSeconds {
+            imagesJsonCache.removeValue(forKey: key)
+            imagesJsonCacheOrder.removeAll { $0 == key }
+            return nil
+        }
+        imagesJsonCacheOrder.removeAll { $0 == key }
+        imagesJsonCacheOrder.append(key)
+        return entry.data
+    }
+
+    private func writeSharedImagesCache(_ data: Data, forKey key: String) {
+        let now = Date()
+        lock.lock()
+        defer { lock.unlock() }
+        imagesJsonCache[key] = CachedImagesJsonEntry(data: data, storedAt: now)
+        imagesJsonCacheOrder.removeAll { $0 == key }
+        imagesJsonCacheOrder.append(key)
+        while imagesJsonCacheOrder.count > Self.sharedImagesCacheLimit {
+            let oldest = imagesJsonCacheOrder.removeFirst()
+            imagesJsonCache.removeValue(forKey: oldest)
+        }
+    }
+
+    private func removeInFlightImagesTask(forKey key: String, entry: CoalescedTaskEntry<Data>) {
+        lock.lock()
+        if let existing = inFlightImagesTasks[key], existing === entry {
+            inFlightImagesTasks.removeValue(forKey: key)
+        }
+        lock.unlock()
+    }
 
     /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`).
     /// Priority ALWAYS puts textless images (`iso_639_1` nil / `NSNull` / `""` / `"xx"` / `"null"`)
@@ -567,8 +948,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Queries TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images?include_image_language=null,zh,en`
-    /// and returns a `/t/p/w1280` clean textless key-art URL (mirror-rewritten when configured).
-    /// Immediately returns `nil` in 0ms when `apiKey` is empty or either `.api`/`.image` circuit is open.
+    /// via the shared `/images` cache and returns a `/t/p/w1280` clean textless key-art URL
+    /// (mirror-rewritten when configured). Immediately returns `nil` in 0ms when `apiKey` is empty
+    /// or either `.api`/`.image` circuit is open.
     public func fetchTmdbCleanTextlessKeyArtUrl(
         title: String,
         year: String? = nil,
@@ -586,66 +968,17 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
-        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
-        guard !effectiveTitle.isEmpty else { return nil }
-
-        // Step 1: Search multi for best matching movie/tv id
-        guard var searchComps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi") else {
-            return nil
-        }
-        searchComps.queryItems = [
-            URLQueryItem(name: "api_key", value: trimmedKey),
-            URLQueryItem(name: "query", value: effectiveTitle),
-            URLQueryItem(name: "language", value: "zh-CN"),
-            URLQueryItem(name: "include_adult", value: "false"),
-        ]
-        guard let searchUrlString = searchComps.url?.absoluteString else { return nil }
-
-        guard let searchData = await fetchApiData(
-            urlString: searchUrlString,
+        guard let imagesRoot = await fetchSharedImagesJsonInternal(
+            title: title,
+            year: year,
+            apiKey: trimmedKey,
             session: session,
-            storage: storage
-        ) else {
-            return nil
-        }
-        if Task.isCancelled { return nil }
-
-        guard let match = Self.pickBestMultiSearchMatch(
-            from: searchData,
-            title: effectiveTitle,
-            year: year
-        ) else {
+            storage: storage,
+            includeImageLanguage: "null,zh,en"
+        ), !Task.isCancelled else {
             return nil
         }
 
-        // Step 2: Query `/3/{movie|tv}/{id}/images?include_image_language=null,zh,en`
-        guard var imagesComps = URLComponents(
-            string: "\(Self.officialApiBaseUrl)/3/\(match.mediaType)/\(match.id)/images"
-        ) else {
-            return nil
-        }
-        imagesComps.queryItems = [
-            URLQueryItem(name: "api_key", value: trimmedKey),
-            URLQueryItem(name: "include_image_language", value: "null,zh,en"),
-        ]
-        guard let imagesUrlString = imagesComps.url?.absoluteString else { return nil }
-
-        guard let imagesData = await fetchApiData(
-            urlString: imagesUrlString,
-            session: session,
-            storage: storage
-        ) else {
-            return nil
-        }
-        if Task.isCancelled { return nil }
-
-        guard let imagesRoot = (try? JSONSerialization.jsonObject(with: imagesData)) as? [String: Any] else {
-            return nil
-        }
-
-        // Step 3: Select cleanest textless key-art path
         guard let filePath = Self.selectBestTextlessKeyArtPath(
             fromImagesJson: imagesRoot,
             preferPortrait: preferPortrait
@@ -653,7 +986,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return nil
         }
 
-        // Step 4: Normalize strictly to `/t/p/w1280` (never `/original/`) + custom mirror rewrite
+        // Normalize strictly to `/t/p/w1280` (never `/original/`) + custom mirror rewrite
         let normalizedPath = filePath.hasPrefix("/") ? filePath : "/\(filePath)"
         let rawHeroUrl = "\(Self.officialImageBaseUrl)/t/p/\(TmdbImageSize.hero.rawValue)\(normalizedPath)"
         let normalizedUrl = normalizeTmdbImageUrl(rawHeroUrl, preferredSize: .hero, storage: storage)
@@ -897,6 +1230,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     private func handleNetworkPathUpdate(_ path: NWPath) {
         let fingerprint = Self.pathFingerprint(for: path)
+        var probesToCancel: [CoalescedTaskEntry<Bool>] = []
         lock.lock()
         guard let previous = lastPathFingerprint else {
             // Ignore first initial path callback.
@@ -908,8 +1242,136 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             lastPathFingerprint = fingerprint
             apiCircuitOpenUntil = nil
             imageCircuitOpenUntil = nil
+            coldStartProbedHosts.removeAll()
+            probesToCancel = Array(inFlightColdStartProbes.values)
+            inFlightColdStartProbes.removeAll()
         }
         lock.unlock()
+        for probe in probesToCancel {
+            probe.cancelAll()
+        }
+    }
+
+    private func ensureColdStartReachability(
+        for host: TmdbHostKind,
+        session: URLSession
+    ) async -> Bool {
+        if Task.isCancelled { return false }
+        // Never intercept unit test mock URLProtocol sessions with a synthetic HEAD probe.
+        if Self.hasCustomProtocolClasses(session) {
+            return true
+        }
+
+        let probeEntry: CoalescedTaskEntry<Bool>
+        let shouldStart: Bool
+        lock.lock()
+        if coldStartProbedHosts.contains(host) {
+            lock.unlock()
+            return canAttemptDirect(host: host)
+        }
+        if let existing = inFlightColdStartProbes[host], existing.tryJoin() {
+            probeEntry = existing
+            shouldStart = false
+        } else {
+            let newEntry = CoalescedTaskEntry<Bool>()
+            inFlightColdStartProbes[host] = newEntry
+            probeEntry = newEntry
+            shouldStart = true
+        }
+        lock.unlock()
+
+        if shouldStart {
+            probeEntry.start { [weak self] in
+                guard let self = self else { return false }
+                defer { self.removeInFlightColdStartProbe(for: host, entry: probeEntry) }
+
+                let probeUrlString = host == .image
+                    ? "\(Self.officialImageBaseUrl)/"
+                    : "\(Self.officialApiBaseUrl)/3/configuration"
+                guard let probeUrl = URL(string: probeUrlString) else {
+                    self.markColdStartProbed(for: host)
+                    return true
+                }
+
+                var probeReq = URLRequest(
+                    url: probeUrl,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: Self.coldStartProbeTimeoutSeconds
+                )
+                probeReq.httpMethod = "HEAD"
+                probeReq.setValue(Self.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+
+                do {
+                    let (_, resp) = try await Self.performTimedRequest(
+                        probeReq,
+                        session: session,
+                        timeoutSeconds: Self.coldStartProbeTimeoutSeconds
+                    )
+                    self.markColdStartProbed(for: host)
+                    if resp is HTTPURLResponse {
+                        self.recordSuccess(for: host)
+                    }
+                    return true
+                } catch is CancellationError {
+                    return false
+                } catch {
+                    if Task.isCancelled { return false }
+                    self.markColdStartProbed(for: host)
+                    if Self.isTcpTimeoutOrConnectFailure(error)
+                        || !ResilientHttpClient.isDnsResolutionError(error)
+                    {
+                        self.recordFailure(for: host)
+                        return false
+                    }
+                    // Genuine DNS failure: leave breaker closed so caller can run DoH fallback.
+                    return true
+                }
+            }
+        }
+
+        let reachable = await probeEntry.wait() ?? false
+        return !Task.isCancelled && reachable && canAttemptDirect(host: host)
+    }
+
+    private func markColdStartProbed(for host: TmdbHostKind) {
+        lock.lock()
+        coldStartProbedHosts.insert(host)
+        lock.unlock()
+    }
+
+    private func removeInFlightColdStartProbe(
+        for host: TmdbHostKind,
+        entry: CoalescedTaskEntry<Bool>
+    ) {
+        lock.lock()
+        if let existing = inFlightColdStartProbes[host], existing === entry {
+            inFlightColdStartProbes.removeValue(forKey: host)
+        }
+        lock.unlock()
+    }
+
+    private static func isTcpTimeoutOrConnectFailure(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
+                return true
+            default:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorTimedOut,
+                 NSURLErrorCannotConnectToHost,
+                 NSURLErrorNetworkConnectionLost,
+                 NSURLErrorNotConnectedToInternet:
+                return true
+            default:
+                break
+            }
+        }
+        return false
     }
 
     private static func pathFingerprint(for path: NWPath) -> String {

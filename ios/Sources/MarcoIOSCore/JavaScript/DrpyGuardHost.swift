@@ -430,11 +430,18 @@ public final class DrpySourceHost: @unchecked Sendable {
     private let stateLock = NSLock()
     private var initialized = false
     private var closed = false
+    private var lastHomeProbedFirstCategory = false
 
     public var isClosed: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return closed
+    }
+
+    internal var didProbeFirstCategoryInLastHome: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastHomeProbedFirstCategory
     }
 
     public init(
@@ -611,10 +618,10 @@ public final class DrpySourceHost: @unchecked Sendable {
         }
         guard !isReady else { return }
         do {
-            _ = try bridge.callGlobalFunction(
+            _ = try await bridge.callGlobalFunctionAsync(
                 "__marcoInitDrpy",
                 arguments: [ruleSource, origin],
-                timeoutSeconds: 15.0
+                timeoutSeconds: 10.0
             )
             stateLock.lock()
             initialized = true
@@ -624,13 +631,17 @@ public final class DrpySourceHost: @unchecked Sendable {
         }
     }
 
-    private func invoke(_ method: String, arguments: [Any]) async throws -> String {
+    private func invoke(
+        _ method: String,
+        arguments: [Any],
+        timeoutSeconds: TimeInterval = 12.0
+    ) async throws -> String {
         try await initialize()
         do {
-            return try bridge.callGlobalFunction(
+            return try await bridge.callGlobalFunctionAsync(
                 "__marcoCallDrpy",
                 arguments: [method, arguments],
-                timeoutSeconds: 18.0
+                timeoutSeconds: timeoutSeconds
             )
         } catch {
             throw translateDrpyError(error)
@@ -638,22 +649,51 @@ public final class DrpySourceHost: @unchecked Sendable {
     }
 
     public func homeContent(filter: Bool = true) async throws -> SiteHomePayload {
-        let rawHome = try await invoke("home", arguments: [filter])
+        try await initialize()
+        let startTime = Date()
+        let totalBudget: TimeInterval = 7.5
+        var probedFirstCategory = false
+        defer {
+            stateLock.lock()
+            lastHomeProbedFirstCategory = probedFirstCategory
+            stateLock.unlock()
+        }
+
+        let rawHome = try await invoke("home", arguments: [filter], timeoutSeconds: 4.5)
         var categories = CmsParser.parseCategories(rawHome)
         var listing = try CmsParser.parseListing(rawHome)
 
         if listing.videos.isEmpty {
-            if let rawHomeVod = try? await invoke("homeVod", arguments: []),
+            try Task.checkCancellation()
+            let remainingForHomeVod = totalBudget - Date().timeIntervalSince(startTime)
+            if remainingForHomeVod > 1.0,
+               let rawHomeVod = try? await invoke(
+                   "homeVod",
+                   arguments: [],
+                   timeoutSeconds: min(2.0, remainingForHomeVod)
+               ),
                !rawHomeVod.isEmpty,
                let vodListing = try? CmsParser.parseListing(rawHomeVod),
                !vodListing.videos.isEmpty
             {
                 listing = vodListing
-            } else if let firstCat = categories.first,
-                      let catListing = try? await categoryContent(tid: firstCat.id, page: 1),
-                      !catListing.videos.isEmpty
-            {
-                listing = catListing
+            }
+
+            if listing.videos.isEmpty, let firstCat = categories.first {
+                try Task.checkCancellation()
+                let remainingForCategory = totalBudget - Date().timeIntervalSince(startTime)
+                if remainingForCategory > 1.0 {
+                    probedFirstCategory = true
+                    if let catListing = try? await fetchCategoryContent(
+                        tid: firstCat.id,
+                        page: 1,
+                        filter: true,
+                        extend: [:],
+                        timeoutSeconds: min(2.5, remainingForCategory)
+                    ), !catListing.videos.isEmpty {
+                        listing = catListing
+                    }
+                }
             }
         }
         if categories.isEmpty && !listing.videos.isEmpty {
@@ -668,7 +708,27 @@ public final class DrpySourceHost: @unchecked Sendable {
         filter: Bool = true,
         extend: [String: String] = [:]
     ) async throws -> CmsListing {
-        let raw = try await invoke("category", arguments: [tid, max(1, page), filter, extend])
+        try await fetchCategoryContent(
+            tid: tid,
+            page: page,
+            filter: filter,
+            extend: extend,
+            timeoutSeconds: 12.0
+        )
+    }
+
+    private func fetchCategoryContent(
+        tid: String,
+        page: Int,
+        filter: Bool,
+        extend: [String: String],
+        timeoutSeconds: TimeInterval
+    ) async throws -> CmsListing {
+        let raw = try await invoke(
+            "category",
+            arguments: [tid, max(1, page), filter, extend],
+            timeoutSeconds: timeoutSeconds
+        )
         let listing = try CmsParser.parseListing(raw)
         if listing.videos.count == 1,
            let first = listing.videos.first,

@@ -182,35 +182,212 @@ private final class PinCompletionBox {
     }
 }
 
-// MARK: - Tactile Continuous-Corner Keypad Button
+// MARK: - Metallic Sheen Vector Padlock Badge
+
+private final class VaultPadlockBadgeView: UIView {
+    private let orbBackdrop = UIView()
+    private let metallicGradient = CAGradientLayer()
+    private let padlockMaskLayer = CAShapeLayer()
+    private let shimmerLayer = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        clipsToBounds = false
+
+        orbBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        orbBackdrop.backgroundColor = UIColor(red: 0.11, green: 0.10, blue: 0.19, alpha: 0.72)
+        orbBackdrop.layer.borderWidth = 0.75
+        orbBackdrop.layer.borderColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 0.30).cgColor
+        orbBackdrop.layer.shadowColor = UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0).cgColor
+        orbBackdrop.layer.shadowOpacity = 0.45
+        orbBackdrop.layer.shadowRadius = 18
+        orbBackdrop.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(orbBackdrop)
+
+        NSLayoutConstraint.activate([
+            orbBackdrop.topAnchor.constraint(equalTo: topAnchor),
+            orbBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            orbBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            orbBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        metallicGradient.colors = [
+            UIColor(red: 0.961, green: 0.953, blue: 1.000, alpha: 1.0).cgColor,
+            UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 1.0).cgColor,
+            UIColor(red: 0.620, green: 0.659, blue: 0.769, alpha: 1.0).cgColor,
+            UIColor(red: 0.929, green: 0.914, blue: 0.996, alpha: 1.0).cgColor,
+        ]
+        metallicGradient.startPoint = CGPoint(x: 0.05, y: 0.0)
+        metallicGradient.endPoint = CGPoint(x: 0.95, y: 1.0)
+        metallicGradient.mask = padlockMaskLayer
+        orbBackdrop.layer.addSublayer(metallicGradient)
+
+        shimmerLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(0.45).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        shimmerLayer.startPoint = CGPoint(x: 0.0, y: 0.2)
+        shimmerLayer.endPoint = CGPoint(x: 1.0, y: 0.8)
+        shimmerLayer.locations = [-0.6, -0.3, 0.0]
+        metallicGradient.addSublayer(shimmerLayer)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        orbBackdrop.layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        metallicGradient.frame = orbBackdrop.bounds
+        shimmerLayer.frame = orbBackdrop.bounds
+        padlockMaskLayer.frame = orbBackdrop.bounds
+        padlockMaskLayer.path = Self.makePadlockSilhouettePath(in: orbBackdrop.bounds).cgPath
+        padlockMaskLayer.fillRule = .evenOdd
+    }
+
+    func startShimmerIfAllowed() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        guard shimmerLayer.animation(forKey: "vaultShimmer") == nil else { return }
+        let anim = CABasicAnimation(keyPath: "locations")
+        anim.fromValue = [-0.6, -0.3, 0.0]
+        anim.toValue = [1.0, 1.3, 1.6]
+        anim.duration = 2.8
+        anim.repeatCount = .infinity
+        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        shimmerLayer.add(anim, forKey: "vaultShimmer")
+    }
+
+    func pulseSuccess() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        UIView.animate(
+            withDuration: 0.14,
+            delay: 0,
+            options: [.curveEaseOut],
+            animations: {
+                self.transform = CGAffineTransform(scaleX: 1.14, y: 1.14)
+                self.orbBackdrop.layer.shadowOpacity = 0.85
+            },
+            completion: { _ in
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    usingSpringWithDamping: 0.65,
+                    initialSpringVelocity: 0.4,
+                    options: [],
+                    animations: {
+                        self.transform = .identity
+                        self.orbBackdrop.layer.shadowOpacity = 0.45
+                    }
+                )
+            }
+        )
+    }
+
+    private static func makePadlockSilhouettePath(in rect: CGRect) -> UIBezierPath {
+        let cx = rect.midX
+        let cy = rect.midY
+        let path = UIBezierPath()
+
+        // Shackle outer & inner arch (stroke converted to outline via thick path)
+        let shackleArcCenter = CGPoint(x: cx, y: cy - 5.5)
+        let outerR: CGFloat = 10.0
+        let innerR: CGFloat = 6.2
+        let legBottomY = cy - 0.5
+
+        let shackle = UIBezierPath()
+        shackle.move(to: CGPoint(x: cx - outerR, y: legBottomY))
+        shackle.addLine(to: CGPoint(x: cx - outerR, y: shackleArcCenter.y))
+        shackle.addArc(
+            withCenter: shackleArcCenter,
+            radius: outerR,
+            startAngle: .pi,
+            endAngle: 0,
+            clockwise: true
+        )
+        shackle.addLine(to: CGPoint(x: cx + outerR, y: legBottomY))
+        shackle.addLine(to: CGPoint(x: cx + innerR, y: legBottomY))
+        shackle.addLine(to: CGPoint(x: cx + innerR, y: shackleArcCenter.y))
+        shackle.addArc(
+            withCenter: shackleArcCenter,
+            radius: innerR,
+            startAngle: 0,
+            endAngle: .pi,
+            clockwise: false
+        )
+        shackle.addLine(to: CGPoint(x: cx - innerR, y: legBottomY))
+        shackle.close()
+        path.append(shackle)
+
+        // Padlock body
+        let bodyW: CGFloat = 27.0
+        let bodyH: CGFloat = 20.5
+        let bodyRect = CGRect(x: cx - bodyW * 0.5, y: cy - 2.0, width: bodyW, height: bodyH)
+        let body = UIBezierPath(roundedRect: bodyRect, cornerRadius: 5.5)
+        path.append(body)
+
+        // Keyhole cutout (evenOdd punches clean dark keyhole)
+        let holeCenter = CGPoint(x: cx, y: bodyRect.midY - 1.5)
+        let keyholeCircle = UIBezierPath(
+            arcCenter: holeCenter,
+            radius: 2.6,
+            startAngle: 0,
+            endAngle: .pi * 2,
+            clockwise: true
+        )
+        path.append(keyholeCircle)
+        let keyholeSlot = UIBezierPath(
+            roundedRect: CGRect(x: cx - 1.35, y: holeCenter.y + 1.0, width: 2.7, height: 5.2),
+            cornerRadius: 1.2
+        )
+        path.append(keyholeSlot)
+
+        return path
+    }
+}
+
+// MARK: - Circular Frosted Liquid-Glass Keypad Button
 
 private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate {
-    private var isSymbolOnly: Bool
+    private let isSymbolOnly: Bool
+    private let frostBlurView: UIVisualEffectView?
+    private let glassTintOverlay: UIView
 
     init(digit: String) {
         self.isSymbolOnly = false
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        self.frostBlurView = blur
+        self.glassTintOverlay = UIView()
         super.init(frame: .zero)
         setupBase()
         setTitle(digit, for: .normal)
-        titleLabel?.font = MarcoTypography.monospacedDigits(size: 27, weight: .medium, textStyle: .title1)
-        setTitleColor(MarcoColors.primaryText, for: .normal)
-        backgroundColor = MarcoColors.subtleFill
+        titleLabel?.font = MarcoTypography.monospacedDigits(size: 30, weight: .regular, textStyle: .title1)
+        setTitleColor(UIColor(red: 0.97, green: 0.975, blue: 1.0, alpha: 0.98), for: .normal)
+        setTitleColor(UIColor.white, for: .highlighted)
     }
 
     init(symbolName: String, accessibilityLabel: String) {
         self.isSymbolOnly = true
+        self.frostBlurView = nil
+        self.glassTintOverlay = UIView()
         super.init(frame: .zero)
         setupBase()
         self.accessibilityLabel = accessibilityLabel
         let icon = MarcoSymbols.image(
             symbolName,
-            pointSize: 21,
+            pointSize: 23,
             weight: .medium,
-            hierarchicalColor: MarcoColors.primaryText
+            hierarchicalColor: UIColor(red: 0.94, green: 0.95, blue: 1.0, alpha: 0.92)
         )
         setImage(icon, for: .normal)
-        tintColor = MarcoColors.primaryText
-        backgroundColor = .clear
+        tintColor = UIColor(red: 0.94, green: 0.95, blue: 1.0, alpha: 0.92)
     }
 
     @available(*, unavailable)
@@ -221,33 +398,87 @@ private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate 
     private func setupBase() {
         translatesAutoresizingMaskIntoConstraints = false
         adjustsImageWhenHighlighted = false
-        layer.cornerCurve = .continuous
+        backgroundColor = .clear
+        clipsToBounds = true
         addInteraction(UIPointerInteraction(delegate: self))
+
+        if let blur = frostBlurView {
+            blur.translatesAutoresizingMaskIntoConstraints = false
+            blur.isUserInteractionEnabled = false
+            insertSubview(blur, at: 0)
+            NSLayoutConstraint.activate([
+                blur.topAnchor.constraint(equalTo: topAnchor),
+                blur.leadingAnchor.constraint(equalTo: leadingAnchor),
+                blur.trailingAnchor.constraint(equalTo: trailingAnchor),
+                blur.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
+        glassTintOverlay.translatesAutoresizingMaskIntoConstraints = false
+        glassTintOverlay.isUserInteractionEnabled = false
+        glassTintOverlay.backgroundColor = isSymbolOnly
+            ? .clear
+            : UIColor.white.withAlphaComponent(0.085)
+        if let blur = frostBlurView {
+            insertSubview(glassTintOverlay, aboveSubview: blur)
+        } else {
+            insertSubview(glassTintOverlay, at: 0)
+        }
+        NSLayoutConstraint.activate([
+            glassTintOverlay.topAnchor.constraint(equalTo: topAnchor),
+            glassTintOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassTintOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassTintOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        if !isSymbolOnly {
+            layer.borderWidth = 0.5
+            layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        }
+    }
+
+    func updateFontScale(compact: Bool) {
+        guard !isSymbolOnly else { return }
+        titleLabel?.font = MarcoTypography.monospacedDigits(
+            size: compact ? 25 : 30,
+            weight: .regular,
+            textStyle: .title1
+        )
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = isSymbolOnly ? 16 : min(bounds.width, bounds.height) * 0.36
-        layer.cornerCurve = .continuous
+        let radius = min(bounds.width, bounds.height) * 0.5
+        layer.cornerRadius = radius
+        frostBlurView?.layer.cornerRadius = radius
+        frostBlurView?.clipsToBounds = true
+        glassTintOverlay.layer.cornerRadius = radius
     }
 
     override var isHighlighted: Bool {
         didSet {
+            let activeTint = isSymbolOnly
+                ? UIColor.white.withAlphaComponent(0.14)
+                : UIColor.white.withAlphaComponent(0.24)
+            let restingTint = isSymbolOnly
+                ? UIColor.clear
+                : UIColor.white.withAlphaComponent(0.085)
             guard !UIAccessibility.isReduceMotionEnabled else {
-                alpha = isHighlighted ? 0.65 : 1.0
+                glassTintOverlay.backgroundColor = isHighlighted ? activeTint : restingTint
+                alpha = isHighlighted ? 0.78 : 1.0
                 return
             }
             UIView.animate(
-                withDuration: isHighlighted ? 0.08 : 0.22,
+                withDuration: isHighlighted ? 0.08 : 0.24,
                 delay: 0,
-                usingSpringWithDamping: 0.78,
-                initialSpringVelocity: 0.3,
+                usingSpringWithDamping: 0.74,
+                initialSpringVelocity: 0.35,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: {
                     self.transform = self.isHighlighted
-                        ? CGAffineTransform(scaleX: 0.92, y: 0.92)
+                        ? CGAffineTransform(scaleX: 0.91, y: 0.91)
                         : .identity
-                    self.alpha = self.isHighlighted ? 0.72 : 1.0
+                    self.glassTintOverlay.backgroundColor = self.isHighlighted ? activeTint : restingTint
                 }
             )
         }
@@ -262,12 +493,15 @@ private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate 
     }
 }
 
-// MARK: - Pure UIKit Privacy PIN View Controller
+// MARK: - Fullscreen Obsidian Liquid Glass Privacy PIN View Controller
 
-/// Sleek Apple-native PIN setup (set + confirm) and verification sheet with custom tactile keypad,
-/// haptic feedback, optional Face ID / Touch ID unlock, Magic Keyboard digit shortcuts,
-/// and adaptive presentation (`.formSheet` on iPad, `.medium`/custom sheet on iPhone).
-public final class PrivacyPinViewController: UIViewController, UIAdaptivePresentationControllerDelegate {
+/// Fullscreen obsidian liquid-glass Privacy Vault PIN setup (2-step) and verification cabin
+/// with animated purple-indigo aurora glow, metallic vector padlock badge, starlight PIN dots,
+/// 72pt circular frosted-glass keypad, optional Face ID / Touch ID unlock, and iPad Magic Keyboard shortcuts.
+public final class PrivacyPinViewController: UIViewController,
+    UIAdaptivePresentationControllerDelegate,
+    MarcoFixedDarkAppearance
+{
     public let mode: PrivacyPinMode
     public let pinLength: Int
     public let allowsBiometrics: Bool
@@ -284,6 +518,29 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
         }
     }
 
+    // MARK: - Testing Hooks
+
+    public var usesObsidianFullScreenStyleForTesting: Bool {
+        modalPresentationStyle == .overFullScreen && overrideUserInterfaceStyle == .dark
+    }
+
+    public func enterPinDigitsForTesting(_ digits: String) {
+        loadViewIfNeeded()
+        for ch in digits where ch.isASCII && ch.isNumber {
+            guard !finished else { break }
+            clearError()
+            if enteredDigits.count < pinLength {
+                enteredDigits.append(ch)
+                refreshDots(animatedIndex: nil)
+            }
+            if enteredDigits.count == pinLength {
+                let completedPin = enteredDigits
+                isProcessingTransition = true
+                evaluateCompletedPin(completedPin)
+            }
+        }
+    }
+
     private let completionBox: PinCompletionBox
     private let lightImpact = UIImpactFeedbackGenerator(style: .light)
     private var finished = false
@@ -292,15 +549,28 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
     private var isProcessingTransition = false
     private var didAutoPromptBiometrics = false
 
-    private let headerIconBadge = UIView()
-    private let headerIconView = UIImageView()
+    private let obsidianBaseView = UIView()
+    private let blurBackdropView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let auroraGlowView = UIView()
+    private let auroraGradientLayer = CAGradientLayer()
+
+    private let closeGlassView = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let closeButton = UIButton(type: .system)
+
+    private let contentStack = UIStackView()
+    private let padlockBadge = VaultPadlockBadgeView()
     private let titleLabel = UILabel()
     private let subtitleLabel = UILabel()
     private let dotsStack = UIStackView()
     private var dotViews: [UIView] = []
     private let errorLabel = UILabel()
+    private let keypadRowsStack = UIStackView()
+    private var keypadRowStacks: [UIStackView] = []
+    private var keypadButtons: [PrivacyKeypadButton] = []
+    private var keypadSizeConstraints: [NSLayoutConstraint] = []
     private var biometricButton: PrivacyKeypadButton?
     private var backspaceButton: PrivacyKeypadButton?
+    private var currentKeypadButtonSize: CGFloat = 72
 
     private let availableBiometry: BiometricKind
 
@@ -323,6 +593,10 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
         self.onComplete = onComplete
         self.completionBox = PinCompletionBox(onComplete)
         super.init(nibName: nil, bundle: nil)
+        self.overrideUserInterfaceStyle = .dark
+        self.modalPresentationStyle = .overFullScreen
+        self.modalTransitionStyle = .crossDissolve
+        self.modalPresentationCapturesStatusBarAppearance = true
     }
 
     @available(*, unavailable)
@@ -334,7 +608,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
         completionBox.fireOnce(.cancelled)
     }
 
-    /// Presents the PIN sheet adaptively: compact `.formSheet` (440x580) on iPad, `.fraction(0.78)`/`.medium` sheet on iPhone.
+    /// Presents the fullscreen obsidian liquid-glass privacy vault directly via `.overFullScreen` cross-dissolve.
     public static func present(
         from host: UIViewController,
         mode: PrivacyPinMode,
@@ -354,39 +628,42 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             verifyHandler: verifyHandler,
             onComplete: onComplete
         )
-        let nav = UINavigationController(rootViewController: vc)
-        let options = MarcoModalOptions(
-            detents: [.fixedHeight(500), .large],
-            preferredFormSheetSize: CGSize(width: 440, height: 540),
-            prefersGrabberVisible: true,
-            preferredCornerRadius: MarcoRadii.sheet,
-            wrapInNavigationController: false,
-            presentationDelegate: vc
-        )
-        MarcoModalPresenter.present(nav, from: host, options: options)
+        vc.modalPresentationStyle = .overFullScreen
+        vc.modalTransitionStyle = .crossDissolve
+        vc.modalPresentationCapturesStatusBarAppearance = true
+        MarcoModalPresenter.topPresenter(from: host).present(vc, animated: true)
     }
 
     // MARK: - Lifecycle
 
+    public override var preferredStatusBarStyle: UIStatusBarStyle {
+        .lightContent
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = MarcoThemeManager.shared.currentInterfaceStyle
-        view.backgroundColor = MarcoColors.canvasBackground
-        navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "取消",
-            style: .plain,
-            target: self,
-            action: #selector(cancelTapped)
-        )
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = .clear
+        view.accessibilityIdentifier = "marco.privacy.pin_vault"
         lightImpact.prepare()
-        setupLayout()
+        setupBackdrop()
+        setupCloseButton()
+        setupVaultContent()
         updateHeaderText()
         refreshDots(animatedIndex: nil)
     }
 
+    public override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        auroraGradientLayer.frame = auroraGlowView.bounds
+        adaptKeypadMetricsIfNeeded()
+    }
+
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        becomeFirstResponder()
+        startAuroraBreathingIfAllowed()
+        padlockBadge.startShimmerIfAllowed()
         if allowsBiometrics && autoPromptBiometrics && !didAutoPromptBiometrics {
             didAutoPromptBiometrics = true
             triggerBiometricAuthentication()
@@ -436,54 +713,154 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
 
     // MARK: - Layout Construction
 
-    private func setupLayout() {
-        headerIconBadge.translatesAutoresizingMaskIntoConstraints = false
-        headerIconBadge.backgroundColor = MarcoColors.subtleFill
-        headerIconBadge.applyContinuousCorners(16)
-        view.addSubview(headerIconBadge)
+    private func setupBackdrop() {
+        obsidianBaseView.translatesAutoresizingMaskIntoConstraints = false
+        obsidianBaseView.backgroundColor = UIColor(red: 0.03, green: 0.03, blue: 0.055, alpha: 0.90)
+        view.addSubview(obsidianBaseView)
 
-        headerIconView.translatesAutoresizingMaskIntoConstraints = false
-        headerIconView.image = MarcoSymbols.image(
-            "lock.shield.fill",
-            pointSize: 24,
+        blurBackdropView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(blurBackdropView)
+
+        auroraGlowView.translatesAutoresizingMaskIntoConstraints = false
+        auroraGlowView.isUserInteractionEnabled = false
+        auroraGlowView.alpha = 0.34
+        auroraGradientLayer.type = .radial
+        auroraGradientLayer.colors = [
+            UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 0.72).cgColor, // #7C3AED
+            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.38).cgColor, // #4F46E5
+            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.0).cgColor,
+        ]
+        auroraGradientLayer.locations = [0.0, 0.48, 1.0]
+        auroraGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        auroraGradientLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        auroraGlowView.layer.addSublayer(auroraGradientLayer)
+        view.addSubview(auroraGlowView)
+
+        NSLayoutConstraint.activate([
+            obsidianBaseView.topAnchor.constraint(equalTo: view.topAnchor),
+            obsidianBaseView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            obsidianBaseView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            obsidianBaseView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            blurBackdropView.topAnchor.constraint(equalTo: view.topAnchor),
+            blurBackdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            blurBackdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            blurBackdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            auroraGlowView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            auroraGlowView.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -90),
+            auroraGlowView.widthAnchor.constraint(equalToConstant: 440),
+            auroraGlowView.heightAnchor.constraint(equalToConstant: 440),
+        ])
+    }
+
+    private func startAuroraBreathingIfAllowed() {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        guard auroraGlowView.layer.animation(forKey: "vaultAuroraBreath") == nil else { return }
+
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 0.92
+        scaleAnim.toValue = 1.10
+        scaleAnim.duration = 4.6
+        scaleAnim.autoreverses = true
+        scaleAnim.repeatCount = .infinity
+        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = 0.24
+        opacityAnim.toValue = 0.44
+        opacityAnim.duration = 4.6
+        opacityAnim.autoreverses = true
+        opacityAnim.repeatCount = .infinity
+        opacityAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, opacityAnim]
+        group.duration = 9.2
+        group.repeatCount = .infinity
+        auroraGlowView.layer.add(group, forKey: "vaultAuroraBreath")
+    }
+
+    private func setupCloseButton() {
+        closeGlassView.translatesAutoresizingMaskIntoConstraints = false
+        closeGlassView.layer.borderWidth = 0.5
+        closeGlassView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        closeGlassView.layer.cornerRadius = 19
+        closeGlassView.clipsToBounds = true
+        view.addSubview(closeGlassView)
+
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.accessibilityIdentifier = "marco.privacy.close_button"
+        closeButton.accessibilityLabel = "关闭"
+        let xIcon = MarcoSymbols.image(
+            "xmark",
+            pointSize: 14.5,
             weight: .semibold,
-            hierarchicalColor: MarcoColors.accentTint
-        ) ?? MarcoSymbols.image(
-            "lock.fill",
-            pointSize: 24,
-            weight: .semibold,
-            hierarchicalColor: MarcoColors.accentTint
+            hierarchicalColor: UIColor.white.withAlphaComponent(0.92)
         )
-        headerIconView.contentMode = .scaleAspectFit
-        headerIconBadge.addSubview(headerIconView)
+        closeButton.setImage(xIcon, for: .normal)
+        closeButton.tintColor = UIColor.white.withAlphaComponent(0.92)
+        closeButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
+        closeGlassView.contentView.addSubview(closeButton)
+
+        let guide = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            closeGlassView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
+            closeGlassView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
+            closeGlassView.widthAnchor.constraint(equalToConstant: 38),
+            closeGlassView.heightAnchor.constraint(equalToConstant: 38),
+
+            closeButton.topAnchor.constraint(equalTo: closeGlassView.contentView.topAnchor),
+            closeButton.leadingAnchor.constraint(equalTo: closeGlassView.contentView.leadingAnchor),
+            closeButton.trailingAnchor.constraint(equalTo: closeGlassView.contentView.trailingAnchor),
+            closeButton.bottomAnchor.constraint(equalTo: closeGlassView.contentView.bottomAnchor),
+        ])
+    }
+
+    private func setupVaultContent() {
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.spacing = 10
+        view.addSubview(contentStack)
+
+        padlockBadge.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            padlockBadge.widthAnchor.constraint(equalToConstant: 66),
+            padlockBadge.heightAnchor.constraint(equalToConstant: 66),
+        ])
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.sectionHeader
-        titleLabel.textColor = MarcoColors.primaryText
+        let baseTitleFont = UIFont.systemFont(ofSize: 23, weight: .semibold)
+        titleLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: baseTitleFont, maximumPointSize: 28)
+        titleLabel.textColor = UIColor(red: 0.969, green: 0.973, blue: 1.000, alpha: 1.0)
         titleLabel.textAlignment = .center
-        view.addSubview(titleLabel)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.cardSubtitle
-        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.textColor = UIColor(red: 0.80, green: 0.82, blue: 0.92, alpha: 0.72)
         subtitleLabel.textAlignment = .center
         subtitleLabel.numberOfLines = 2
-        view.addSubview(subtitleLabel)
 
         dotsStack.translatesAutoresizingMaskIntoConstraints = false
         dotsStack.axis = .horizontal
-        dotsStack.spacing = 18
+        dotsStack.spacing = 20
         dotsStack.alignment = .center
         dotsStack.distribution = .equalSpacing
-        view.addSubview(dotsStack)
+        dotsStack.clipsToBounds = false
 
         for _ in 0..<pinLength {
             let dot = UIView()
             dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.applyContinuousCorners(7)
-            dot.backgroundColor = .clear
-            dot.layer.borderWidth = 1.6
-            dot.layer.borderColor = MarcoColors.tertiaryText.cgColor
+            dot.layer.cornerRadius = 7
+            dot.clipsToBounds = false
+            dot.backgroundColor = UIColor.white.withAlphaComponent(0.06)
+            dot.layer.borderWidth = 1.5
+            dot.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            dot.layer.shadowColor = UIColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0).cgColor // #A78BFA
+            dot.layer.shadowOffset = .zero
+            dot.layer.shadowRadius = 8
+            dot.layer.shadowOpacity = 0
             NSLayoutConstraint.activate([
                 dot.widthAnchor.constraint(equalToConstant: 14),
                 dot.heightAnchor.constraint(equalToConstant: 14),
@@ -494,54 +871,47 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
 
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorLabel.font = MarcoTypography.caption
-        errorLabel.textColor = MarcoColors.destructive
+        errorLabel.textColor = UIColor(red: 1.0, green: 0.36, blue: 0.42, alpha: 1.0)
         errorLabel.textAlignment = .center
         errorLabel.text = " "
         errorLabel.alpha = 0
-        view.addSubview(errorLabel)
 
-        let keypadGrid = buildKeypadGrid()
-        keypadGrid.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(keypadGrid)
+        buildKeypadGrid()
+
+        contentStack.addArrangedSubview(padlockBadge)
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(subtitleLabel)
+        contentStack.addArrangedSubview(dotsStack)
+        contentStack.addArrangedSubview(errorLabel)
+        contentStack.addArrangedSubview(keypadRowsStack)
+
+        contentStack.setCustomSpacing(14, after: padlockBadge)
+        contentStack.setCustomSpacing(5, after: titleLabel)
+        contentStack.setCustomSpacing(20, after: subtitleLabel)
+        contentStack.setCustomSpacing(8, after: dotsStack)
+        contentStack.setCustomSpacing(16, after: errorLabel)
 
         let guide = view.safeAreaLayoutGuide
+        let centerYConstraint = contentStack.centerYAnchor.constraint(equalTo: guide.centerYAnchor, constant: 6)
+        centerYConstraint.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
-            headerIconBadge.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
-            headerIconBadge.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            headerIconBadge.widthAnchor.constraint(equalToConstant: 46),
-            headerIconBadge.heightAnchor.constraint(equalToConstant: 46),
-
-            headerIconView.centerXAnchor.constraint(equalTo: headerIconBadge.centerXAnchor),
-            headerIconView.centerYAnchor.constraint(equalTo: headerIconBadge.centerYAnchor),
-
-            titleLabel.topAnchor.constraint(equalTo: headerIconBadge.bottomAnchor, constant: 10),
-            titleLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            titleLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-
-            subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
-            subtitleLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 28),
-            subtitleLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -28),
-
-            dotsStack.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 16),
-            dotsStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            dotsStack.heightAnchor.constraint(equalToConstant: 18),
-
-            errorLabel.topAnchor.constraint(equalTo: dotsStack.bottomAnchor, constant: 6),
-            errorLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            errorLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-
-            keypadGrid.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 10),
-            keypadGrid.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            keypadGrid.widthAnchor.constraint(equalToConstant: 262),
-            keypadGrid.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor, constant: -12),
+            contentStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            centerYConstraint,
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: closeGlassView.bottomAnchor, constant: 6),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor, constant: -10),
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: guide.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: guide.trailingAnchor, constant: -16),
+            dotsStack.heightAnchor.constraint(equalToConstant: 20),
         ])
     }
 
-    private func buildKeypadGrid() -> UIStackView {
-        let rowsStack = UIStackView()
-        rowsStack.axis = .vertical
-        rowsStack.spacing = 10
-        rowsStack.distribution = .fillEqually
+    private func buildKeypadGrid() {
+        keypadRowsStack.translatesAutoresizingMaskIntoConstraints = false
+        keypadRowsStack.axis = .vertical
+        keypadRowsStack.spacing = 14
+        keypadRowsStack.alignment = .center
+        keypadRowsStack.distribution = .fillEqually
 
         let digitRows = [
             ["1", "2", "3"],
@@ -549,28 +919,34 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             ["7", "8", "9"],
         ]
 
+        func registerSizedView(_ subview: UIView) {
+            let w = subview.widthAnchor.constraint(equalToConstant: currentKeypadButtonSize)
+            let h = subview.heightAnchor.constraint(equalToConstant: currentKeypadButtonSize)
+            keypadSizeConstraints.append(contentsOf: [w, h])
+            NSLayoutConstraint.activate([w, h])
+        }
+
         for rowDigits in digitRows {
             let row = UIStackView()
             row.axis = .horizontal
-            row.spacing = 20
+            row.spacing = 22
             row.distribution = .fillEqually
             for digit in rowDigits {
                 let button = PrivacyKeypadButton(digit: digit)
                 button.tag = Int(digit) ?? 0
                 button.addTarget(self, action: #selector(digitButtonTapped(_:)), for: .touchUpInside)
-                NSLayoutConstraint.activate([
-                    button.widthAnchor.constraint(equalToConstant: 74),
-                    button.heightAnchor.constraint(equalToConstant: 56),
-                ])
+                registerSizedView(button)
+                keypadButtons.append(button)
                 row.addArrangedSubview(button)
             }
-            rowsStack.addArrangedSubview(row)
+            keypadRowStacks.append(row)
+            keypadRowsStack.addArrangedSubview(row)
         }
 
         // Bottom row: [Biometric / Spacer] [0] [Backspace]
         let bottomRow = UIStackView()
         bottomRow.axis = .horizontal
-        bottomRow.spacing = 20
+        bottomRow.spacing = 22
         bottomRow.distribution = .fillEqually
 
         if allowsBiometrics {
@@ -580,41 +956,71 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             )
             bioBtn.addTarget(self, action: #selector(biometricButtonTapped), for: .touchUpInside)
             biometricButton = bioBtn
-            NSLayoutConstraint.activate([
-                bioBtn.widthAnchor.constraint(equalToConstant: 74),
-                bioBtn.heightAnchor.constraint(equalToConstant: 56),
-            ])
+            registerSizedView(bioBtn)
+            keypadButtons.append(bioBtn)
             bottomRow.addArrangedSubview(bioBtn)
         } else {
             let spacer = UIView()
             spacer.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                spacer.widthAnchor.constraint(equalToConstant: 74),
-                spacer.heightAnchor.constraint(equalToConstant: 56),
-            ])
+            registerSizedView(spacer)
             bottomRow.addArrangedSubview(spacer)
         }
 
         let zeroBtn = PrivacyKeypadButton(digit: "0")
         zeroBtn.tag = 0
         zeroBtn.addTarget(self, action: #selector(digitButtonTapped(_:)), for: .touchUpInside)
-        NSLayoutConstraint.activate([
-            zeroBtn.widthAnchor.constraint(equalToConstant: 74),
-            zeroBtn.heightAnchor.constraint(equalToConstant: 56),
-        ])
+        registerSizedView(zeroBtn)
+        keypadButtons.append(zeroBtn)
         bottomRow.addArrangedSubview(zeroBtn)
 
         let delBtn = PrivacyKeypadButton(symbolName: "delete.left", accessibilityLabel: "删除")
         delBtn.addTarget(self, action: #selector(backspaceTapped), for: .touchUpInside)
         backspaceButton = delBtn
-        NSLayoutConstraint.activate([
-            delBtn.widthAnchor.constraint(equalToConstant: 74),
-            delBtn.heightAnchor.constraint(equalToConstant: 56),
-        ])
+        registerSizedView(delBtn)
+        keypadButtons.append(delBtn)
         bottomRow.addArrangedSubview(delBtn)
 
-        rowsStack.addArrangedSubview(bottomRow)
-        return rowsStack
+        keypadRowStacks.append(bottomRow)
+        keypadRowsStack.addArrangedSubview(bottomRow)
+    }
+
+    private func adaptKeypadMetricsIfNeeded() {
+        let safeHeight = view.safeAreaLayoutGuide.layoutFrame.height
+        guard safeHeight > 100 else { return }
+
+        let targetButtonSize: CGFloat
+        let rowSpacing: CGFloat
+        let colSpacing: CGFloat
+        if safeHeight >= 630 {
+            targetButtonSize = 72
+            rowSpacing = 14
+            colSpacing = 22
+        } else if safeHeight >= 520 {
+            targetButtonSize = 62
+            rowSpacing = 10
+            colSpacing = 18
+        } else {
+            targetButtonSize = 50
+            rowSpacing = 7
+            colSpacing = 16
+        }
+
+        guard abs(targetButtonSize - currentKeypadButtonSize) > 0.5 else { return }
+        currentKeypadButtonSize = targetButtonSize
+        for c in keypadSizeConstraints {
+            c.constant = targetButtonSize
+        }
+        keypadRowsStack.spacing = rowSpacing
+        for row in keypadRowStacks {
+            row.spacing = colSpacing
+        }
+        let isCompact = targetButtonSize < 66
+        for btn in keypadButtons {
+            btn.updateFontScale(compact: isCompact)
+        }
+        contentStack.setCustomSpacing(isCompact ? 10 : 14, after: padlockBadge)
+        contentStack.setCustomSpacing(isCompact ? 12 : 20, after: subtitleLabel)
+        contentStack.setCustomSpacing(isCompact ? 8 : 16, after: errorLabel)
     }
 
     // MARK: - State & Animations
@@ -640,26 +1046,26 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
     private func refreshDots(animatedIndex: Int?) {
         let filledCount = enteredDigits.count
         backspaceButton?.isEnabled = filledCount > 0
-        backspaceButton?.alpha = filledCount > 0 ? 1.0 : 0.35
+        backspaceButton?.alpha = filledCount > 0 ? 1.0 : 0.32
 
         for (index, dot) in dotViews.enumerated() {
             let isFilled = index < filledCount
             if isFilled {
-                dot.backgroundColor = MarcoColors.primaryText
-                dot.layer.borderColor = MarcoColors.primaryText.cgColor
+                dot.backgroundColor = UIColor(red: 0.945, green: 0.925, blue: 1.000, alpha: 1.0)
+                dot.layer.borderColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 1.0).cgColor
+                dot.layer.shadowOpacity = 0.88
             } else {
-                dot.backgroundColor = .clear
-                dot.layer.borderColor = MarcoColors.tertiaryText
-                    .resolvedColor(with: traitCollection)
-                    .cgColor
+                dot.backgroundColor = UIColor.white.withAlphaComponent(0.06)
+                dot.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+                dot.layer.shadowOpacity = 0.0
             }
             if let target = animatedIndex, target == index, !UIAccessibility.isReduceMotionEnabled {
                 dot.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
                 UIView.animate(
-                    withDuration: 0.22,
+                    withDuration: 0.24,
                     delay: 0,
-                    usingSpringWithDamping: 0.6,
-                    initialSpringVelocity: 0.4,
+                    usingSpringWithDamping: 0.55,
+                    initialSpringVelocity: 0.55,
                     options: [.allowUserInteraction],
                     animations: {
                         dot.transform = .identity
@@ -690,7 +1096,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
         let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
         shake.timingFunction = CAMediaTimingFunction(name: .easeOut)
         shake.duration = 0.42
-        shake.values = [-12, 12, -9, 9, -5, 5, -2, 2, 0]
+        shake.values = [-13, 13, -10, 10, -6, 6, -2.5, 2.5, 0]
         dotsStack.layer.add(shake, forKey: "marcoPinShake")
     }
 
@@ -741,7 +1147,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             if let first = firstStepPin {
                 if first == pin {
                     MarcoHaptics.success()
-                    MarcoSymbols.bounce(headerIconView)
+                    padlockBadge.pulseSuccess()
                     finish(with: .created(pin), dismissModal: true)
                 } else {
                     firstStepPin = nil
@@ -771,7 +1177,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             let matched = verifyHandler?(pin) ?? false
             if matched {
                 MarcoHaptics.success()
-                MarcoSymbols.bounce(headerIconView)
+                padlockBadge.pulseSuccess()
                 finish(with: .verified, dismissModal: true)
             } else {
                 enteredDigits = ""
@@ -793,7 +1199,7 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
             switch outcome {
             case .authenticated:
                 MarcoHaptics.success()
-                MarcoSymbols.bounce(self.headerIconView)
+                self.padlockBadge.pulseSuccess()
                 self.finish(with: .biometricUnlocked, dismissModal: true)
             case .cancelled, .fallbackToPin:
                 break
@@ -814,19 +1220,476 @@ public final class PrivacyPinViewController: UIViewController, UIAdaptivePresent
         finished = true
         let box = completionBox
         let target = navigationController ?? self
+        let animateDismiss = (result == .cancelled)
         if dismissModal, target.presentingViewController != nil, !target.isBeingDismissed {
-            target.dismiss(animated: true) {
+            target.dismiss(animated: animateDismiss) {
                 box.fireOnce(result)
             }
         } else {
             box.fireOnce(result)
         }
     }
+}
 
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshDots(animatedIndex: nil)
+// MARK: - Fullscreen 120Hz Padlock Unlock -> Marco Brand Logo Ceremony Overlay
+
+/// Fullscreen 120Hz cinematic unlock ceremony triggered when entering Privacy Space:
+/// Phase 1 (0.00–0.32s): metallic padlock shackle pops upward & swings open 30° with violet-gold shockwave aura.
+/// Phase 2 (0.28–0.66s): padlock morphs seamlessly into the official Marco Brand Logo with diagonal light sweep
+///                       while switching underlying privacy state invisibly at ~0.36s.
+/// Phase 3 (0.66–0.90s): brand logo glides toward the top-left brand header anchor (or soft forward zoom) as the
+///                       obsidian backdrop dissolves to reveal Privacy Space.
+public final class PrivacyUnlockCeremonyOverlayView: UIView {
+    // MARK: - Testing Hooks
+
+    public private(set) var didCompleteUnlockPhaseForTesting: Bool = false
+    public private(set) var didRevealBrandLogoForTesting: Bool = false
+    public private(set) var didFinishCeremonyForTesting: Bool = false
+
+    public var hasBrandLogoImageForTesting: Bool {
+        brandLogoImageView.image != nil
+    }
+
+    public static weak var lastPlayedCeremonyForTesting: PrivacyUnlockCeremonyOverlayView?
+
+    // MARK: - Subviews & Layers
+
+    private let obsidianBackdrop = UIView()
+    private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let auroraView = UIView()
+    private let auroraGradient = CAGradientLayer()
+
+    private let padlockContainer = UIView()
+    private let auraRingLayer = CAShapeLayer()
+    private let padlockShackleLayer = CAShapeLayer()
+    private let padlockBodyLayer = CAShapeLayer()
+    private let padlockKeyholeLayer = CAShapeLayer()
+
+    private let brandLogoContainer = UIView()
+    private let brandLogoImageView = UIImageView()
+    private let specularSweepLayer = CAGradientLayer()
+    private let specularMaskLayer = CALayer()
+
+    private var didFireMidpoint = false
+    private var didFireCompletion = false
+
+    @discardableResult
+    public static func play(
+        in window: UIWindow,
+        targetAnchorPoint: CGPoint? = nil,
+        onMidpointSwitch: @escaping () -> Void,
+        completion: (() -> Void)? = nil
+    ) -> PrivacyUnlockCeremonyOverlayView {
+        let overlay = PrivacyUnlockCeremonyOverlayView(frame: window.bounds)
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        Self.lastPlayedCeremonyForTesting = overlay
+        window.addSubview(overlay)
+        overlay.layoutIfNeeded()
+        overlay.runCeremony(
+            targetAnchorPoint: targetAnchorPoint,
+            onMidpointSwitch: onMidpointSwitch,
+            completion: completion
+        )
+        return overlay
+    }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        overrideUserInterfaceStyle = .dark
+        accessibilityIdentifier = "marco.privacy.unlock_ceremony"
+        backgroundColor = .clear
+        isUserInteractionEnabled = true
+
+        obsidianBackdrop.frame = bounds
+        obsidianBackdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        obsidianBackdrop.backgroundColor = UIColor(red: 0.025, green: 0.025, blue: 0.052, alpha: 0.94)
+        addSubview(obsidianBackdrop)
+
+        blurView.frame = bounds
+        blurView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(blurView)
+
+        auroraView.translatesAutoresizingMaskIntoConstraints = false
+        auroraView.alpha = 0.42
+        auroraGradient.type = .radial
+        auroraGradient.colors = [
+            UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 0.78).cgColor,
+            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.36).cgColor,
+            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.0).cgColor,
+        ]
+        auroraGradient.locations = [0.0, 0.5, 1.0]
+        auroraGradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+        auroraGradient.endPoint = CGPoint(x: 1.0, y: 1.0)
+        auroraView.layer.addSublayer(auroraGradient)
+        addSubview(auroraView)
+
+        // Centered vector padlock canvas (88x88)
+        padlockContainer.translatesAutoresizingMaskIntoConstraints = false
+        padlockContainer.backgroundColor = .clear
+        padlockContainer.clipsToBounds = false
+        addSubview(padlockContainer)
+
+        // Expanding violet-gold shockwave aura ring
+        auraRingLayer.fillColor = UIColor.clear.cgColor
+        auraRingLayer.strokeColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 0.95).cgColor
+        auraRingLayer.lineWidth = 3.2
+        auraRingLayer.shadowColor = UIColor(red: 0.992, green: 0.902, blue: 0.541, alpha: 1.0).cgColor
+        auraRingLayer.shadowOpacity = 0.85
+        auraRingLayer.shadowRadius = 10
+        auraRingLayer.shadowOffset = .zero
+        auraRingLayer.opacity = 0.0
+        padlockContainer.layer.addSublayer(auraRingLayer)
+
+        // Padlock vector shackle (pivots on right shackle leg)
+        padlockShackleLayer.fillColor = UIColor.clear.cgColor
+        padlockShackleLayer.strokeColor = UIColor(red: 0.910, green: 0.886, blue: 1.000, alpha: 1.0).cgColor
+        padlockShackleLayer.lineWidth = 6.2
+        padlockShackleLayer.lineCap = .round
+        padlockShackleLayer.lineJoin = .round
+        padlockShackleLayer.shadowColor = UIColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0).cgColor
+        padlockShackleLayer.shadowOpacity = 0.65
+        padlockShackleLayer.shadowRadius = 8
+        padlockShackleLayer.shadowOffset = .zero
+        padlockContainer.layer.addSublayer(padlockShackleLayer)
+
+        // Padlock metallic sheen body
+        padlockBodyLayer.fillColor = UIColor(red: 0.847, green: 0.824, blue: 0.976, alpha: 1.0).cgColor
+        padlockBodyLayer.strokeColor = UIColor.white.withAlphaComponent(0.75).cgColor
+        padlockBodyLayer.lineWidth = 1.2
+        padlockBodyLayer.shadowColor = UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0).cgColor
+        padlockBodyLayer.shadowOpacity = 0.6
+        padlockBodyLayer.shadowRadius = 14
+        padlockBodyLayer.shadowOffset = CGSize(width: 0, height: 4)
+        padlockContainer.layer.addSublayer(padlockBodyLayer)
+
+        // Keyhole accent
+        padlockKeyholeLayer.fillColor = UIColor(red: 0.145, green: 0.125, blue: 0.267, alpha: 0.95).cgColor
+        padlockBodyLayer.addSublayer(padlockKeyholeLayer)
+
+        // Official Marco Brand Logo container
+        brandLogoContainer.translatesAutoresizingMaskIntoConstraints = false
+        brandLogoContainer.backgroundColor = .clear
+        brandLogoContainer.alpha = 0
+        brandLogoContainer.transform = CGAffineTransform(scaleX: 0.62, y: 0.62)
+        brandLogoContainer.clipsToBounds = false
+        addSubview(brandLogoContainer)
+
+        let resolvedBrandImage = (
+            UIImage(named: "BrandHorizontalDark")
+                ?? UIImage(named: "BrandLogoMark")
+                ?? MarcoSymbols.image("film.fill", pointSize: 42, weight: .semibold, hierarchicalColor: .white)
+        )?.withRenderingMode(.alwaysOriginal)
+
+        brandLogoImageView.translatesAutoresizingMaskIntoConstraints = false
+        brandLogoImageView.image = resolvedBrandImage
+        brandLogoImageView.contentMode = .scaleAspectFit
+        brandLogoImageView.layer.shadowColor = UIColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0).cgColor
+        brandLogoImageView.layer.shadowOpacity = 0.48
+        brandLogoImageView.layer.shadowRadius = 18
+        brandLogoImageView.layer.shadowOffset = .zero
+        brandLogoContainer.addSubview(brandLogoImageView)
+
+        specularSweepLayer.colors = [
+            UIColor.clear.cgColor,
+            UIColor.white.withAlphaComponent(0.55).cgColor,
+            UIColor(red: 0.87, green: 0.82, blue: 1.0, alpha: 0.78).cgColor,
+            UIColor.white.withAlphaComponent(0.55).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        specularSweepLayer.locations = [-0.5, -0.35, -0.25, -0.15, 0.0]
+        specularSweepLayer.startPoint = CGPoint(x: 0.0, y: 0.15)
+        specularSweepLayer.endPoint = CGPoint(x: 1.0, y: 0.85)
+        specularSweepLayer.opacity = 0.0
+        if let cgImage = resolvedBrandImage?.cgImage {
+            specularMaskLayer.contents = cgImage
+            specularMaskLayer.contentsGravity = .resizeAspect
+            specularSweepLayer.mask = specularMaskLayer
+        }
+        brandLogoContainer.layer.addSublayer(specularSweepLayer)
+
+        let preferredLogoWidth = brandLogoContainer.widthAnchor.constraint(equalToConstant: 240)
+        preferredLogoWidth.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            auroraView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            auroraView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            auroraView.widthAnchor.constraint(equalToConstant: 420),
+            auroraView.heightAnchor.constraint(equalToConstant: 420),
+
+            padlockContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            padlockContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
+            padlockContainer.widthAnchor.constraint(equalToConstant: 88),
+            padlockContainer.heightAnchor.constraint(equalToConstant: 88),
+
+            brandLogoContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            brandLogoContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
+            preferredLogoWidth,
+            brandLogoContainer.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.68),
+            brandLogoContainer.widthAnchor.constraint(lessThanOrEqualToConstant: 248),
+            brandLogoContainer.heightAnchor.constraint(equalToConstant: 64),
+
+            brandLogoImageView.topAnchor.constraint(equalTo: brandLogoContainer.topAnchor),
+            brandLogoImageView.leadingAnchor.constraint(equalTo: brandLogoContainer.leadingAnchor),
+            brandLogoImageView.trailingAnchor.constraint(equalTo: brandLogoContainer.trailingAnchor),
+            brandLogoImageView.bottomAnchor.constraint(equalTo: brandLogoContainer.bottomAnchor),
+        ])
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        auroraGradient.frame = auroraView.bounds
+        layoutPadlockLayers()
+        specularSweepLayer.frame = brandLogoContainer.bounds
+        specularMaskLayer.frame = brandLogoContainer.bounds
+    }
+
+    private func layoutPadlockLayers() {
+        let size = padlockContainer.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+
+        // Shockwave ring centered on padlock
+        auraRingLayer.frame = padlockContainer.bounds
+        auraRingLayer.path = UIBezierPath(
+            arcCenter: CGPoint(x: cx, y: cy),
+            radius: 30,
+            startAngle: 0,
+            endAngle: .pi * 2,
+            clockwise: true
+        ).cgPath
+
+        // Shackle U-arch anchored at right shackle leg pivot (x = cx + 15, y = cy - 4)
+        let shackleHalfW: CGFloat = 15.0
+        let pivotX = cx + shackleHalfW
+        let pivotY = cy - 4.0
+        padlockShackleLayer.bounds = padlockContainer.bounds
+        padlockShackleLayer.anchorPoint = CGPoint(x: pivotX / size.width, y: pivotY / size.height)
+        padlockShackleLayer.position = CGPoint(x: pivotX, y: pivotY)
+
+        let shacklePath = UIBezierPath()
+        shacklePath.move(to: CGPoint(x: cx - shackleHalfW, y: pivotY + 4))
+        shacklePath.addLine(to: CGPoint(x: cx - shackleHalfW, y: cy - 16))
+        shacklePath.addArc(
+            withCenter: CGPoint(x: cx, y: cy - 16),
+            radius: shackleHalfW,
+            startAngle: .pi,
+            endAngle: 0,
+            clockwise: true
+        )
+        shacklePath.addLine(to: CGPoint(x: cx + shackleHalfW, y: pivotY + 4))
+        padlockShackleLayer.path = shacklePath.cgPath
+
+        // Rounded padlock body
+        let bodyRect = CGRect(x: cx - 26, y: cy - 4, width: 52, height: 39)
+        padlockBodyLayer.frame = padlockContainer.bounds
+        padlockBodyLayer.path = UIBezierPath(roundedRect: bodyRect, cornerRadius: 11).cgPath
+
+        // Keyhole centered inside body
+        let keyholePath = UIBezierPath(
+            arcCenter: CGPoint(x: cx, y: bodyRect.midY - 3),
+            radius: 4.5,
+            startAngle: 0,
+            endAngle: .pi * 2,
+            clockwise: true
+        )
+        keyholePath.append(
+            UIBezierPath(
+                roundedRect: CGRect(x: cx - 2.2, y: bodyRect.midY - 1, width: 4.4, height: 9.5),
+                cornerRadius: 2.0
+            )
+        )
+        padlockKeyholeLayer.path = keyholePath.cgPath
+    }
+
+    private func fireMidpointOnce(_ onMidpointSwitch: @escaping () -> Void) {
+        guard !didFireMidpoint else { return }
+        didFireMidpoint = true
+        onMidpointSwitch()
+    }
+
+    private func fireCompletionOnce(_ completion: (() -> Void)?) {
+        guard !didFireCompletion else { return }
+        didFireCompletion = true
+        didFinishCeremonyForTesting = true
+        removeFromSuperview()
+        completion?()
+    }
+
+    private func runCeremony(
+        targetAnchorPoint: CGPoint?,
+        onMidpointSwitch: @escaping () -> Void,
+        completion: (() -> Void)?
+    ) {
+        if UIAccessibility.isReduceMotionEnabled {
+            padlockContainer.isHidden = true
+            brandLogoContainer.transform = .identity
+            brandLogoContainer.alpha = 1.0
+            didCompleteUnlockPhaseForTesting = true
+            didRevealBrandLogoForTesting = true
+            MarcoHaptics.success()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.fireMidpointOnce(onMidpointSwitch)
+            }
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0.08,
+                options: [.curveEaseOut],
+                animations: {
+                    self.alpha = 0
+                },
+                completion: { [weak self] _ in
+                    self?.fireMidpointOnce(onMidpointSwitch)
+                    self?.fireCompletionOnce(completion)
+                }
+            )
+            return
+        }
+
+        // Phase 1 — Unlock (0.00s – 0.32s): shackle pops upward (-9pt) & swings open -30° + aura shockwave
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self = self else { return }
+            MarcoHaptics.medium()
+
+            var openTransform = CATransform3DIdentity
+            openTransform = CATransform3DTranslate(openTransform, 0, -9, 0)
+            openTransform = CATransform3DRotate(openTransform, -CGFloat.pi / 6.0, 0, 0, 1)
+
+            let shackleAnim = CASpringAnimation(keyPath: "transform")
+            shackleAnim.fromValue = CATransform3DIdentity
+            shackleAnim.toValue = openTransform
+            shackleAnim.damping = 14
+            shackleAnim.stiffness = 280
+            shackleAnim.mass = 0.85
+            shackleAnim.duration = 0.28
+            self.padlockShackleLayer.transform = openTransform
+            self.padlockShackleLayer.add(shackleAnim, forKey: "shackleOpen")
+
+            let ringScale = CABasicAnimation(keyPath: "transform.scale")
+            ringScale.fromValue = 0.6
+            ringScale.toValue = 2.8
+            ringScale.duration = 0.34
+            ringScale.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+            let ringOpacity = CAKeyframeAnimation(keyPath: "opacity")
+            ringOpacity.values = [0.0, 0.85, 0.0]
+            ringOpacity.keyTimes = [0.0, 0.22, 1.0]
+            ringOpacity.duration = 0.34
+
+            let ringWidth = CABasicAnimation(keyPath: "lineWidth")
+            ringWidth.fromValue = 3.6
+            ringWidth.toValue = 0.5
+            ringWidth.duration = 0.34
+
+            let ringGroup = CAAnimationGroup()
+            ringGroup.animations = [ringScale, ringOpacity, ringWidth]
+            ringGroup.duration = 0.34
+            ringGroup.isRemovedOnCompletion = false
+            ringGroup.fillMode = .forwards
+            self.auraRingLayer.add(ringGroup, forKey: "auraShockwave")
+        }
+
+        // Phase 2 — Morph (0.28s – 0.66s): padlock collapses & Marco Brand Logo blooms with diagonal shimmer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+            guard let self = self else { return }
+            self.didCompleteUnlockPhaseForTesting = true
+
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                options: [.curveEaseIn],
+                animations: {
+                    self.padlockContainer.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
+                    self.padlockContainer.alpha = 0
+                }
+            )
+
+            self.didRevealBrandLogoForTesting = true
+            MarcoHaptics.success()
+
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0.04,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.6,
+                options: [],
+                animations: {
+                    self.brandLogoContainer.alpha = 1.0
+                    self.brandLogoContainer.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+                },
+                completion: { _ in
+                    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut]) {
+                        self.brandLogoContainer.transform = .identity
+                    }
+                }
+            )
+
+            // Diagonal specular light-sweep across the brand logo
+            self.specularSweepLayer.opacity = 0.75
+            let sweep = CABasicAnimation(keyPath: "locations")
+            sweep.fromValue = [-0.5, -0.35, -0.25, -0.15, 0.0]
+            sweep.toValue = [1.0, 1.15, 1.25, 1.35, 1.5]
+            sweep.duration = 0.36
+            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            let sweepFade = CAKeyframeAnimation(keyPath: "opacity")
+            sweepFade.values = [0.0, 0.85, 0.0]
+            sweepFade.keyTimes = [0.0, 0.5, 1.0]
+            sweepFade.duration = 0.36
+            let sweepGroup = CAAnimationGroup()
+            sweepGroup.animations = [sweep, sweepFade]
+            sweepGroup.duration = 0.36
+            self.specularSweepLayer.opacity = 0.0
+            self.specularSweepLayer.add(sweepGroup, forKey: "brandSpecularSweep")
+        }
+
+        // Invisible underlying Privacy Space switch behind the obsidian veil at ~0.36s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { [weak self] in
+            self?.fireMidpointOnce(onMidpointSwitch)
+        }
+
+        // Phase 3 — Reveal (0.66s – 0.90s): logo glides to brand header anchor (or zooms gently) & veil dissolves
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.66) { [weak self] in
+            guard let self = self else { return }
+            self.fireMidpointOnce(onMidpointSwitch)
+
+            let logoCenter = self.brandLogoContainer.center
+            let hasValidAnchor: Bool = {
+                guard let anchor = targetAnchorPoint else { return false }
+                return self.bounds.insetBy(dx: -40, dy: -40).contains(anchor)
+            }()
+
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.curveEaseInOut],
+                animations: {
+                    if hasValidAnchor, let anchor = targetAnchorPoint {
+                        let dx = anchor.x - logoCenter.x
+                        let dy = anchor.y - logoCenter.y
+                        self.brandLogoContainer.transform = CGAffineTransform(translationX: dx, y: dy)
+                            .scaledBy(x: 0.78, y: 0.78)
+                    } else {
+                        self.brandLogoContainer.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                    }
+                    self.brandLogoContainer.alpha = 0
+                    self.obsidianBackdrop.alpha = 0
+                    self.blurView.alpha = 0
+                    self.auroraView.alpha = 0
+                },
+                completion: { [weak self] _ in
+                    self?.fireCompletionOnce(completion)
+                }
+            )
         }
     }
 }

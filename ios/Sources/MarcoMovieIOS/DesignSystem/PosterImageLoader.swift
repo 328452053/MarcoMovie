@@ -55,6 +55,146 @@ public enum PosterResolutionBucket: String, Equatable, Sendable {
     case heroUhd
 }
 
+/// Thread-safe bounded 3-lane concurrency scheduler for poster image loading:
+/// - Lane 0 (`.heroImmediate`, max concurrent = 4, FIFO): Home Hero, Stage 1 Detail, Stage 2 Mini-Stage main artwork.
+/// - Lane 1 (`.visibleCard`, max concurrent = 8, LIFO): visible grid/carousel cards (newest visible card wins during fast scroll).
+/// - Lane 2 (`.backgroundPrefetch`, max concurrent = 2, FIFO): background prefetch (never starves visible UI).
+internal final class PosterPriorityScheduler: @unchecked Sendable {
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
+    private struct LaneState {
+        let maxConcurrent: Int
+        let lifo: Bool
+        var activeCount: Int = 0
+        var waiters: [Waiter] = []
+    }
+
+    private let lock = NSLock()
+    private var lanes: [PosterImageLoader.LoadPriority: LaneState] = [
+        .heroImmediate: LaneState(maxConcurrent: 4, lifo: false),
+        .visibleCard: LaneState(maxConcurrent: 8, lifo: true),
+        .backgroundPrefetch: LaneState(maxConcurrent: 2, lifo: false),
+    ]
+
+    func run<T: Sendable>(
+        priority: PosterImageLoader.LoadPriority,
+        operation: @escaping @Sendable () async -> T?
+    ) async -> T? {
+        guard !Task.isCancelled else { return nil }
+        let acquired = await acquireSlot(for: priority)
+        guard acquired else { return nil }
+        defer { releaseSlotSync(for: priority) }
+        guard !Task.isCancelled else { return nil }
+        return await operation()
+    }
+
+    func activeCount(for priority: PosterImageLoader.LoadPriority) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return lanes[priority]?.activeCount ?? 0
+    }
+
+    func maxConcurrency(for priority: PosterImageLoader.LoadPriority) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return lanes[priority]?.maxConcurrent ?? 4
+    }
+
+    private func tryAcquireFastSync(for priority: PosterImageLoader.LoadPriority) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var lane = lanes[priority], lane.activeCount < lane.maxConcurrent else {
+            return false
+        }
+        lane.activeCount += 1
+        lanes[priority] = lane
+        return true
+    }
+
+    private func enqueueOrAcquireSync(
+        priority: PosterImageLoader.LoadPriority,
+        waiterId: UUID,
+        continuation: CheckedContinuation<Bool, Never>,
+        isCancelled: Bool
+    ) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        if isCancelled {
+            return false
+        }
+        guard var lane = lanes[priority] else {
+            return true
+        }
+        if lane.activeCount < lane.maxConcurrent {
+            lane.activeCount += 1
+            lanes[priority] = lane
+            return true
+        }
+        lane.waiters.append(Waiter(id: waiterId, continuation: continuation))
+        lanes[priority] = lane
+        return nil
+    }
+
+    private func cancelWaiterSync(
+        priority: PosterImageLoader.LoadPriority,
+        waiterId: UUID
+    ) -> CheckedContinuation<Bool, Never>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var lane = lanes[priority],
+              let idx = lane.waiters.firstIndex(where: { $0.id == waiterId })
+        else {
+            return nil
+        }
+        let removed = lane.waiters.remove(at: idx)
+        lanes[priority] = lane
+        return removed.continuation
+    }
+
+    private func releaseSlotSync(for priority: PosterImageLoader.LoadPriority) {
+        var nextContinuation: CheckedContinuation<Bool, Never>?
+        lock.lock()
+        if var lane = lanes[priority] {
+            if !lane.waiters.isEmpty {
+                let next = lane.lifo ? lane.waiters.removeLast() : lane.waiters.removeFirst()
+                lanes[priority] = lane
+                nextContinuation = next.continuation
+            } else {
+                lane.activeCount = max(0, lane.activeCount - 1)
+                lanes[priority] = lane
+            }
+        }
+        lock.unlock()
+        nextContinuation?.resume(returning: true)
+    }
+
+    private func acquireSlot(for priority: PosterImageLoader.LoadPriority) async -> Bool {
+        if Task.isCancelled { return false }
+        if tryAcquireFastSync(for: priority) { return true }
+
+        let waiterId = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if let immediate = enqueueOrAcquireSync(
+                    priority: priority,
+                    waiterId: waiterId,
+                    continuation: continuation,
+                    isCancelled: Task.isCancelled
+                ) {
+                    continuation.resume(returning: immediate)
+                }
+            }
+        } onCancel: { [weak self] in
+            if let cont = self?.cancelWaiterSync(priority: priority, waiterId: waiterId) {
+                cont.resume(returning: false)
+            }
+        }
+    }
+}
+
 private final class PosterSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     private let allowInvalidCert: Bool
 
@@ -106,14 +246,22 @@ private final class PosterSessionDelegate: NSObject, URLSessionDelegate, URLSess
 
 /// Thread-safe iOS 14–26 poster image loader featuring:
 /// - Synchronous memory cache fast-path (`cachedImage`) eliminating placeholder flashes during scrolling
-/// - Two-tier standard cache (memory `NSCache` + `<Caches>/marco_ios_poster_cache/` disk cache)
-/// - Strict Privacy Space isolation (`isPrivate == true` never touches disk and purges instantly on demand)
-/// - Background `CGImageSource` downsampling + iOS 15+ `byPreparingForDisplay()` off-main pre-decoding
+/// - Bounded 3-lane priority scheduler (`.heroImmediate`, `.visibleCard` LIFO, `.backgroundPrefetch`)
+/// - Two-tier standard cache (memory `NSCache` + 64MB `URLCache` + `<Caches>/marco_ios_poster_cache/` indexed disk cache)
+/// - Strict Privacy Space isolation (`isPrivate == true` never touches disk or URLCache and purges instantly on demand)
+/// - Background `CGImageSource` downsampling + iOS 15+ `preparingForDisplay()` off-main pre-decoding
 /// - All-in-one anti-hotlink engine & multi-stage retry chain (Douban, Bangumi, Baidu, Bilibili, Weibo, QQ, Bing, generic CMS, Emby/Jellyfin/Plex/WebDAV)
 /// - `data:image/...` Base64 Data URL and `file://` local cover image support
 /// - Silent Douban metadata backfill by `(title, year)` when poster URLs are missing or dead
 /// - Built-in procedural studio poster generator (zero broken gray boxes, zero fake inset borders)
 public final class PosterImageLoader: @unchecked Sendable {
+    /// Priority lane governing concurrency isolation and queue discipline across artwork requests.
+    public enum LoadPriority: Int, Sendable {
+        case heroImmediate = 0
+        case visibleCard = 1
+        case backgroundPrefetch = 2
+    }
+
     public static let shared = PosterImageLoader()
 
     private static let diskDirectoryName = "marco_ios_poster_cache"
@@ -217,6 +365,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private let stateQueue = DispatchQueue(label: "com.pilipala.marcomovie.ios.poster-loader.state")
     private let diskQueue = DispatchQueue(label: "com.pilipala.marcomovie.ios.poster-loader.disk", qos: .utility)
+    private let diskReadQueue = DispatchQueue(label: "com.pilipala.marcomovie.ios.poster-loader.diskread", qos: .userInitiated)
+    private let diskIndexLock = NSLock()
+    private var diskFilenameIndex: Set<String>?
+    private let priorityScheduler = PosterPriorityScheduler()
 
     private let standardMemoryCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -276,6 +428,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private let strictDelegate = PosterSessionDelegate(allowInvalidCert: false)
     private let insecureDelegate = PosterSessionDelegate(allowInvalidCert: true)
+    private let standardUrlCache: URLCache
     private let standardSession: URLSession
     private let privateSession: URLSession
     private let standardInsecureSession: URLSession
@@ -288,11 +441,18 @@ public final class PosterImageLoader: @unchecked Sendable {
             self.hasCapturedDisplayScale = true
         }
 
+        let posterUrlCache = URLCache(
+            memoryCapacity: 16 * 1024 * 1024,
+            diskCapacity: 64 * 1024 * 1024,
+            diskPath: "marco_ios_poster_urlcache"
+        )
+        self.standardUrlCache = posterUrlCache
+
         let stdConfig = URLSessionConfiguration.default
         stdConfig.timeoutIntervalForRequest = 10
         stdConfig.timeoutIntervalForResource = 20
         stdConfig.httpMaximumConnectionsPerHost = 10
-        stdConfig.urlCache = nil
+        stdConfig.urlCache = posterUrlCache
         self.standardSession = URLSession(configuration: stdConfig, delegate: strictDelegate, delegateQueue: nil)
 
         let stdInsecureConfig = URLSessionConfiguration.default
@@ -339,6 +499,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 self?.captureDisplayScaleIfOnMainThread()
             }
+        }
+
+        diskQueue.async { [weak self] in
+            self?.buildDiskFilenameIndex()
         }
 
         diskQueue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
@@ -561,9 +725,21 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     // MARK: - Public Loading & Prefetching APIs
 
-    /// Loads an image asynchronously with deduplication, anti-hotlink retry chain, local/data URL support,
-    /// optional `(title, year)` Douban metadata backfill, automatic background UHD upgrade for low-res
-    /// third-party `vod_pic` Hero posters, background pre-decoding, and strict privacy isolation.
+    private static func taskPriority(for loadPriority: LoadPriority) -> TaskPriority {
+        switch loadPriority {
+        case .heroImmediate:
+            return .userInitiated
+        case .visibleCard:
+            return .medium
+        case .backgroundPrefetch:
+            return .utility
+        }
+    }
+
+    /// Loads an image asynchronously with 3-lane bounded priority scheduling, deduplication,
+    /// anti-hotlink retry chain, local/data URL support, optional `(title, year)` Douban metadata backfill,
+    /// automatic background UHD upgrade for low-res third-party `vod_pic` Hero posters, background
+    /// pre-decoding, and strict privacy isolation.
     /// `completion` and `onHighResUpgrade` are always invoked on the main queue.
     @discardableResult
     public func loadImage(
@@ -574,6 +750,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String? = nil,
         preferHighRes: Bool = false,
         maxPixelDimension: CGFloat = 1280,
+        priority: LoadPriority = .visibleCard,
         onHighResUpgrade: ((UIImage) -> Void)? = nil,
         completion: @escaping (UIImage?) -> Void
     ) -> PosterImageLoadToken? {
@@ -629,26 +806,30 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         if shouldStart {
-            let task = Task.detached(priority: .utility) { [weak self] in
+            let swiftPriority = Self.taskPriority(for: priority)
+            let task = Task.detached(priority: swiftPriority) { [weak self] in
                 guard let self = self else { return }
-                let outcome = await self.resolveImagePipeline(
-                    rawUrlString: rawTrimmed,
-                    callerHeaders: headers,
-                    isPrivate: isPrivate,
-                    title: title,
-                    year: year,
-                    preferHighRes: preferHighRes,
-                    maxPixelDimension: maxPixelDimension,
-                    bucket: bucket,
-                    displayScale: displayScale,
-                    primaryKey: primaryKey,
-                    backfillKey: backfillKey
-                )
+                let outcome = await self.priorityScheduler.run(priority: priority) { [weak self] in
+                    guard let self = self else { return nil }
+                    return await self.resolveImagePipeline(
+                        rawUrlString: rawTrimmed,
+                        callerHeaders: headers,
+                        isPrivate: isPrivate,
+                        title: title,
+                        year: year,
+                        preferHighRes: preferHighRes,
+                        maxPixelDimension: maxPixelDimension,
+                        bucket: bucket,
+                        displayScale: displayScale,
+                        primaryKey: primaryKey,
+                        backfillKey: backfillKey
+                    )
+                }
                 guard !Task.isCancelled else { return }
                 self.completeInFlight(
                     cacheKey: primaryKey,
-                    image: outcome.image,
-                    uhdUpgradePlan: outcome.uhdUpgradePlan
+                    image: outcome?.image,
+                    uhdUpgradePlan: outcome?.uhdUpgradePlan
                 )
             }
             var shouldCancel = false
@@ -669,7 +850,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
-    /// Prefetches and pre-decodes an image into memory/disk cache ahead of scrolling.
+    /// Prefetches and pre-decodes an image into memory/disk cache ahead of scrolling (Lane 2 bounded concurrency).
     public func prefetch(
         urlString: String?,
         headers: [String: String] = [:],
@@ -721,7 +902,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             title: title,
             year: year,
             preferHighRes: preferHighRes,
-            maxPixelDimension: maxPixelDimension
+            maxPixelDimension: maxPixelDimension,
+            priority: .backgroundPrefetch
         ) { [weak self] _ in
             self?.stateQueue.async {
                 if self?.prefetchTokens[pKey]?.id == prefetchID {
@@ -742,6 +924,94 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
         if shouldCancel {
             token?.cancel()
+        }
+    }
+
+    /// Touch-down preheat helper triggered on `didHighlightItemAt` or focused spatial card changes.
+    /// Immediately schedules a Lane 0 (`.heroImmediate`) 1440px high-res poster load, and for non-private
+    /// items warms both official transparent ClearLogo (with off-main pre-decode) and textless key-art
+    /// so entering Stage 1 Detail renders instantaneously with zero placeholder lag.
+    public func preheatHighlightCard(
+        video: CmsVideo,
+        headers: [String: String] = [:],
+        tmdbApiKey: String = "",
+        isPrivate: Bool = false,
+        preferPortrait: Bool = true
+    ) {
+        let posterUrl = video.poster.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanYear = String(video.year.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        let optionalYear: String? = cleanYear.isEmpty ? nil : cleanYear
+
+        if (!posterUrl.isEmpty || (!isPrivate && !cleanTitle.isEmpty)),
+           cachedImage(
+               urlString: posterUrl.isEmpty ? nil : posterUrl,
+               headers: headers,
+               isPrivate: isPrivate,
+               title: cleanTitle.isEmpty ? nil : cleanTitle,
+               year: optionalYear,
+               preferHighRes: true,
+               maxPixelDimension: 1440
+           ) == nil
+        {
+            _ = loadImage(
+                urlString: posterUrl.isEmpty ? nil : posterUrl,
+                headers: headers,
+                isPrivate: isPrivate,
+                title: cleanTitle.isEmpty ? nil : cleanTitle,
+                year: optionalYear,
+                preferHighRes: true,
+                maxPixelDimension: 1440,
+                priority: .heroImmediate
+            ) { _ in }
+        }
+
+        guard !isPrivate, !cleanTitle.isEmpty else { return }
+
+        let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let backdropCandidate = CuratedDiscoveryService.backdropFor(video)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        prefetchTextlessKeyArtAndLogo(
+            title: cleanTitle,
+            year: optionalYear,
+            preferPortrait: preferPortrait,
+            tmdbApiKey: trimmedTmdbKey,
+            videoId: video.id,
+            videoBackdropUrl: backdropCandidate.isEmpty ? nil : backdropCandidate
+        )
+
+        let displayScale = currentDisplayScale()
+        if StylizedTitleLogoService.shared.cachedLogo(for: video, override: nil, isPrivate: false) == nil {
+            Task.detached(priority: .userInitiated) {
+                let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
+                guard !isDemo, !Task.isCancelled else { return }
+                if let resolved = await StylizedTitleLogoService.shared.resolveLogo(
+                    for: video,
+                    override: nil,
+                    headers: headers,
+                    tmdbApiKey: trimmedTmdbKey,
+                    isPrivate: false
+                ) {
+                    await CinemaDepthTitleView.prewarmDecodedLogo(
+                        for: video,
+                        override: nil,
+                        resolved: resolved,
+                        isPrivate: false,
+                        scale: displayScale
+                    )
+                }
+            }
+        } else if let cachedRaw = StylizedTitleLogoService.shared.cachedLogo(for: video, override: nil, isPrivate: false) {
+            Task.detached(priority: .userInitiated) {
+                await CinemaDepthTitleView.prewarmDecodedLogo(
+                    for: video,
+                    override: nil,
+                    resolved: cachedRaw,
+                    isPrivate: false,
+                    scale: displayScale
+                )
+            }
         }
     }
 
@@ -814,6 +1084,21 @@ public final class PosterImageLoader: @unchecked Sendable {
         textlessKeyArtCacheKey(title: title, year: year, preferPortrait: preferPortrait) ?? ""
     }
 
+    /// Extracts a numeric Douban subjectId directly from `curated:douban:<id>` or `curated:<module>:<numericId>`
+    /// (e.g. `curated:weekly_trending:3552028`), avoiding an unnecessary `subject_suggest` round-trip.
+    public static func extractDoubanSubjectId(fromVideoId videoId: String?) -> String? {
+        guard let raw = videoId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.hasPrefix("curated:")
+        else {
+            return nil
+        }
+        let parts = raw.split(separator: ":")
+        guard parts.count >= 3, let last = parts.last else { return nil }
+        let candidate = String(last).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard candidate.count >= 5, candidate.allSatisfy(\.isNumber) else { return nil }
+        return candidate
+    }
+
     /// Extracts ordered, deduplicated official Douban still photo IDs (`p\d+`) from `photos?type=S` HTML,
     /// skipping sidebar text posters (`ratio_poster`).
     public static func extractDoubanStillPhotoIds(from html: String) -> [String] {
@@ -870,8 +1155,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         return nil
     }
 
-    /// Loads clean textless key-art using parallel dual-channel racing (Domestic Zero-VPN Douban official
-    /// stills vs TMDB Mirror + 1.8s Circuit-Breaker `iso_639_1 == null` w1280 key-art).
+    /// Loads clean textless key-art using parallel dual-channel racing (Domestic Zero-VPN Douban mobile
+    /// Rexxar stills vs TMDB Mirror + 1.8s Circuit-Breaker `iso_639_1 == null` w1280 key-art).
     /// Returns `nil` immediately and calls `completion(cached)` synchronously when already in RAM cache.
     @discardableResult
     public func loadTextlessKeyArt(
@@ -880,6 +1165,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         tmdbApiKey: String,
         maxPixelDimension: CGFloat = 1280,
+        videoId: String? = nil,
+        videoBackdropUrl: String? = nil,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
         startTextlessKeyArtLoad(
@@ -888,6 +1175,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: preferPortrait,
             tmdbApiKey: tmdbApiKey,
             maxPixelDimension: maxPixelDimension,
+            videoId: videoId,
+            videoBackdropUrl: videoBackdropUrl,
             priority: .userInitiated,
             completion: completion
         )
@@ -918,7 +1207,9 @@ public final class PosterImageLoader: @unchecked Sendable {
         title: String,
         year: String?,
         preferPortrait: Bool,
-        tmdbApiKey: String
+        tmdbApiKey: String,
+        videoId: String? = nil,
+        videoBackdropUrl: String? = nil
     ) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return }
@@ -935,9 +1226,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         let normKey = CuratedDiscoveryService.normalizeMatchKey(cleanTitle)
         let syntheticVideo = CmsVideo(
-            id: "prefetch_\(normKey.isEmpty ? "item" : normKey)",
+            id: videoId?.isEmpty == false ? videoId! : "prefetch_\(normKey.isEmpty ? "item" : normKey)",
             title: cleanTitle,
-            year: cleanYear
+            year: cleanYear,
+            backdropUrl: videoBackdropUrl ?? ""
         )
         let needsLogo = StylizedTitleLogoService.shared.cachedLogo(
             for: syntheticVideo,
@@ -947,6 +1239,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard needsKeyArt || needsLogo else { return }
 
+        let displayScale = currentDisplayScale()
         Task.detached(priority: .utility) { [weak self] in
             let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
             guard !isDemo, !Task.isCancelled else { return }
@@ -958,18 +1251,28 @@ public final class PosterImageLoader: @unchecked Sendable {
                     preferPortrait: preferPortrait,
                     tmdbApiKey: trimmedKey,
                     maxPixelDimension: 1280,
+                    videoId: videoId,
+                    videoBackdropUrl: videoBackdropUrl,
                     priority: .utility
                 ) { _ in }
             }
 
             if needsLogo {
-                _ = await StylizedTitleLogoService.shared.resolveLogo(
+                if let resolved = await StylizedTitleLogoService.shared.resolveLogo(
                     for: syntheticVideo,
                     override: nil,
                     headers: [:],
                     tmdbApiKey: trimmedKey,
                     isPrivate: false
-                )
+                ) {
+                    await CinemaDepthTitleView.prewarmDecodedLogo(
+                        for: syntheticVideo,
+                        override: nil,
+                        resolved: resolved,
+                        isPrivate: false,
+                        scale: displayScale
+                    )
+                }
             }
         }
     }
@@ -980,6 +1283,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         tmdbApiKey: String,
         maxPixelDimension: CGFloat,
+        videoId: String? = nil,
+        videoBackdropUrl: String? = nil,
         priority: TaskPriority,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
@@ -1031,6 +1336,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         if shouldStart {
             let displayScale = currentDisplayScale()
             let boundedMaxPx = max(320, maxPixelDimension)
+            let yearlessKey = Self.textlessKeyArtCacheKey(
+                title: cleanTitle,
+                year: nil,
+                preferPortrait: preferPortrait
+            )
             let task = Task.detached(priority: priority) { [weak self] in
                 guard let self = self else { return }
                 let resolved = await self.resolveTextlessKeyArtPipeline(
@@ -1040,20 +1350,25 @@ public final class PosterImageLoader: @unchecked Sendable {
                     tmdbApiKey: trimmedTmdbKey,
                     cacheKey: cacheKey,
                     maxPixelDimension: boundedMaxPx,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    videoId: videoId,
+                    videoBackdropUrl: videoBackdropUrl
                 )
                 guard !Task.isCancelled else { return }
 
                 if let resolved = resolved {
                     let cost = Self.imageMemoryCost(resolved.image)
                     self.textlessKeyArtCache.setObject(resolved.image, forKey: cacheKey as NSString, cost: cost)
-
-                    self.textlessLock.lock()
-                    if let resolvedUrl = resolved.resolvedUrl, !resolvedUrl.isEmpty {
-                        self.textlessKeyArtUrlCache[cacheKey] = resolvedUrl
+                    if let yKey = yearlessKey, yKey != cacheKey {
+                        self.textlessKeyArtCache.setObject(resolved.image, forKey: yKey as NSString, cost: cost)
                     }
-                    self.textlessKeyArtMissUntil.removeValue(forKey: missKey)
-                    self.textlessLock.unlock()
+
+                    self.recordResolvedTextlessMetadataSync(
+                        cacheKey: cacheKey,
+                        yearlessKey: yearlessKey,
+                        missKey: missKey,
+                        resolvedUrl: resolved.resolvedUrl
+                    )
 
                     if let dataToSave = resolved.data, !dataToSave.isEmpty {
                         let diskKey = Self.textlessDiskCacheKey(cacheKey)
@@ -1065,9 +1380,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 } else {
                     let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
                     if !isDemo {
-                        self.textlessLock.lock()
-                        self.textlessKeyArtMissUntil[missKey] = Date().addingTimeInterval(Self.textlessKeyArtMissTtlSeconds)
-                        self.textlessLock.unlock()
+                        self.recordTextlessMissSync(missKey: missKey)
                     }
                     self.completeInFlightTextlessKeyArt(cacheKey: cacheKey, image: nil)
                 }
@@ -1087,6 +1400,29 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
 
         return waiterID
+    }
+
+    private func recordResolvedTextlessMetadataSync(
+        cacheKey: String,
+        yearlessKey: String?,
+        missKey: String,
+        resolvedUrl: String?
+    ) {
+        textlessLock.lock()
+        if let resolvedUrl = resolvedUrl, !resolvedUrl.isEmpty {
+            textlessKeyArtUrlCache[cacheKey] = resolvedUrl
+            if let yKey = yearlessKey, yKey != cacheKey {
+                textlessKeyArtUrlCache[yKey] = resolvedUrl
+            }
+        }
+        textlessKeyArtMissUntil.removeValue(forKey: missKey)
+        textlessLock.unlock()
+    }
+
+    private func recordTextlessMissSync(missKey: String) {
+        textlessLock.lock()
+        textlessKeyArtMissUntil[missKey] = Date().addingTimeInterval(Self.textlessKeyArtMissTtlSeconds)
+        textlessLock.unlock()
     }
 
     private static func deliverTextlessCompletion(
@@ -1254,6 +1590,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     public func purgePrivateMemoryCache() {
         privateMemoryCache.removeAllObjects()
         privateColorCache.removeAllObjects()
+        CinemaDepthTitleView.purgePrivateDecodedLogoCache()
         stateQueue.async { [weak self] in
             guard let self = self else { return }
             let privPrefetchKeys = self.prefetchTokens.compactMap { $0.value.isPrivate ? $0.key : nil }
@@ -1321,6 +1658,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
         purgePrivateMemoryCache()
 
+        diskIndexLock.lock()
+        diskFilenameIndex = Set<String>()
+        diskIndexLock.unlock()
+        standardUrlCache.removeAllCachedResponses()
+
         diskQueue.async { [weak self] in
             guard let self = self else {
                 DispatchQueue.main.async { completion?() }
@@ -1334,6 +1676,9 @@ public final class PosterImageLoader: @unchecked Sendable {
                     }
                 }
             }
+            self.diskIndexLock.lock()
+            self.diskFilenameIndex = Set<String>()
+            self.diskIndexLock.unlock()
             DispatchQueue.main.async { completion?() }
         }
     }
@@ -1419,7 +1764,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             return comps.url
         }
 
-        // 1. Douban CDN (`*.doubanio.com`)
+        // 1. Douban CDN (`*.doubanio.com`): zero-403 fast path (2-4 concise attempts, zero `/view/photo/l/public/` or `/raw/` retries)
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
             let desktopDouban: [String: String] = mergeHeaders(base: preservedAuth, override: [
                 "User-Agent": desktopChromeUA,
@@ -1432,75 +1777,29 @@ public final class PosterImageLoader: @unchecked Sendable {
                 "Accept": modernAccept,
             ])
 
-            var nodes: [String] = []
-            if host != "img9.doubanio.com" {
-                nodes.append(host)
-            }
-            for fallbackNode in ["img3.doubanio.com", "img1.doubanio.com", "img2.doubanio.com"] where !nodes.contains(fallbackNode) {
-                nodes.append(fallbackNode)
-            }
+            let primaryNode = (host == "img9.doubanio.com") ? "img3.doubanio.com" : host
+            let fallbackNode = (primaryNode == "img3.doubanio.com") ? "img1.doubanio.com" : "img3.doubanio.com"
 
             let primaryPath = primaryUrl.path
-            let jpgPath: String? = primaryPath.lowercased().hasSuffix(".webp")
+            let primaryJpgPath = primaryPath.lowercased().hasSuffix(".webp")
                 ? String(primaryPath.dropLast(5)) + ".jpg"
-                : nil
+                : primaryPath
 
-            // Primary node fast attempts first (desktop + mobile + .jpg fallback)
-            if let firstNode = nodes.first {
-                let firstUrl = rewriteURL(primaryUrl, scheme: "https", host: firstNode)
-                addAttempt(firstUrl, desktopDouban)
-                if let jp = jpgPath {
-                    addAttempt(rewriteURL(primaryUrl, scheme: "https", host: firstNode, path: jp), desktopDouban)
+            // 1st priority: upgraded primary URL (`/l_ratio_poster/` for HD, `/m_ratio_poster/` for cards)
+            addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: primaryJpgPath), desktopDouban)
+
+            if primaryJpgPath.contains("/l_ratio_poster/") {
+                // 2nd priority: `/m_ratio_poster/` fallback on primary node, then secondary edge node fallbacks
+                let mRatioPath = primaryJpgPath.replacingOccurrences(of: "/l_ratio_poster/", with: "/m_ratio_poster/")
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: mRatioPath), desktopDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: primaryJpgPath), mobileDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: mRatioPath), mobileDouban)
+            } else {
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: primaryJpgPath), desktopDouban)
+                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: fallbackNode, path: primaryJpgPath), mobileDouban)
+                if primaryPath != primaryJpgPath {
+                    addAttempt(rewriteURL(primaryUrl, scheme: "https", host: primaryNode, path: primaryPath), desktopDouban)
                 }
-                addAttempt(firstUrl, mobileDouban)
-            }
-
-            // Remaining Douban edge nodes
-            for node in nodes.dropFirst() {
-                let swapped = rewriteURL(primaryUrl, scheme: "https", host: node)
-                addAttempt(swapped, desktopDouban)
-                if let jp = jpgPath {
-                    addAttempt(rewriteURL(primaryUrl, scheme: "https", host: node, path: jp), desktopDouban)
-                }
-                addAttempt(swapped, mobileDouban)
-            }
-
-            // `/view/photo/l/public/` -> `/view/photo/raw/public/`, then `/view/photo/l_ratio_poster/public/` -> `/view/photo/m_ratio_poster/public/`
-            if primaryPath.contains("/view/photo/l/public/") {
-                if preferHighRes {
-                    let rawPath = primaryPath.replacingOccurrences(of: "/view/photo/l/public/", with: "/view/photo/raw/public/")
-                    let rawJpg = rawPath.lowercased().hasSuffix(".webp") ? String(rawPath.dropLast(5)) + ".jpg" : rawPath
-                    let rawHost = nodes.first ?? "img3.doubanio.com"
-                    addAttempt(rewriteURL(primaryUrl, scheme: "https", host: rawHost, path: rawPath), desktopDouban)
-                    addAttempt(rewriteURL(primaryUrl, scheme: "https", host: rawHost, path: rawJpg), desktopDouban)
-                    if rawHost != "img3.doubanio.com" {
-                        addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: rawJpg), desktopDouban)
-                    }
-                }
-                let lRatio = primaryPath.replacingOccurrences(of: "/view/photo/l/public/", with: "/view/photo/l_ratio_poster/public/")
-                let lRatioJpg = lRatio.lowercased().hasSuffix(".webp") ? String(lRatio.dropLast(5)) + ".jpg" : lRatio
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: lRatioJpg), desktopDouban)
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img1.doubanio.com", path: lRatioJpg), mobileDouban)
-                let mRatio = primaryPath.replacingOccurrences(of: "/view/photo/l/public/", with: "/view/photo/m_ratio_poster/public/")
-                let mRatioJpg = mRatio.lowercased().hasSuffix(".webp") ? String(mRatio.dropLast(5)) + ".jpg" : mRatio
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: mRatioJpg), desktopDouban)
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img1.doubanio.com", path: mRatioJpg), mobileDouban)
-            } else if primaryPath.contains("/view/photo/l/") {
-                let lRatio = primaryPath.replacingOccurrences(of: "/view/photo/l/", with: "/view/photo/l_ratio_poster/")
-                let lRatioJpg = lRatio.lowercased().hasSuffix(".webp") ? String(lRatio.dropLast(5)) + ".jpg" : lRatio
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: lRatioJpg), desktopDouban)
-                let mRatio = primaryPath.replacingOccurrences(of: "/view/photo/l/", with: "/view/photo/m_ratio_poster/")
-                let mRatioJpg = mRatio.lowercased().hasSuffix(".webp") ? String(mRatio.dropLast(5)) + ".jpg" : mRatio
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: mRatioJpg), desktopDouban)
-            }
-
-            // `/l_ratio_poster/` -> `/m_ratio_poster/` fallback
-            if primaryPath.contains("/l_ratio_poster/") {
-                let mPath = primaryPath.replacingOccurrences(of: "/l_ratio_poster/", with: "/m_ratio_poster/")
-                let mJpg = mPath.lowercased().hasSuffix(".webp") ? String(mPath.dropLast(5)) + ".jpg" : mPath
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: mPath), desktopDouban)
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img3.doubanio.com", path: mJpg), desktopDouban)
-                addAttempt(rewriteURL(primaryUrl, scheme: "https", host: "img1.doubanio.com", path: mJpg), mobileDouban)
             }
 
             return attempts
@@ -1653,7 +1952,7 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     // MARK: - Unified Async Pipeline (Data URL / File / Disk / Network / Metadata Backfill / UHD Auto-Upgrade)
 
-    private struct UhdUpgradePlan {
+    private struct UhdUpgradePlan: @unchecked Sendable {
         let primaryKey: String
         let rawUrlString: String
         let callerHeaders: [String: String]
@@ -1665,7 +1964,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let fallbackImage: UIImage
     }
 
-    private struct PipelineOutcome {
+    private struct PipelineOutcome: @unchecked Sendable {
         let image: UIImage?
         let uhdUpgradePlan: UhdUpgradePlan?
     }
@@ -1738,11 +2037,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             : Self.backfillDiskCacheKey(title: title, year: year, preferHighRes: preferHighRes)
 
         // 3. Disk cache lookup (standard public images ONLY; strictly skipped when isPrivate)
-        // Disk stores raw original bytes separated cleanly by HD tier (`disk|hd|...` vs `disk|std|...`),
-        // decoded fresh at the requested `maxPixelDimension` so thumb/card never pollute `.heroUhd`.
+        // Uses 0ms in-memory filename Set index + high-priority `.userInitiated` `diskReadQueue`.
         if !isPrivate {
             if let dKey = directDiskKey,
-               let diskImg = readFromDiskSync(
+               let diskImg = await readDiskImage(
                    cacheKey: dKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
@@ -1775,7 +2073,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             }
             if rawUrlString.isEmpty,
                let bDiskKey = backfillDiskKey,
-               let diskImg = readFromDiskSync(
+               let diskImg = await readDiskImage(
                    cacheKey: bDiskKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
@@ -1863,7 +2161,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             // Check disk cache for matching HD-tier backfill key first
             if !rawUrlString.isEmpty,
                let bDiskKey = backfillDiskKey,
-               let diskBackfill = readFromDiskSync(
+               let diskBackfill = await readDiskImage(
                    cacheKey: bDiskKey,
                    maxPixelDimension: maxPixelDimension,
                    displayScale: displayScale
@@ -1933,6 +2231,9 @@ public final class PosterImageLoader: @unchecked Sendable {
         } else {
             session = allowInvalidCert ? standardInsecureSession : standardSession
         }
+        let cachePolicy: URLRequest.CachePolicy = (isPrivate || allowInvalidCert)
+            ? .reloadIgnoringLocalCacheData
+            : .useProtocolCachePolicy
 
         for attempt in attempts {
             if Task.isCancelled { return nil }
@@ -1965,7 +2266,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 continue
             }
 
-            var request = URLRequest(url: attempt.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            var request = URLRequest(url: attempt.url, cachePolicy: cachePolicy, timeoutInterval: 8)
             request.httpMethod = "GET"
             let finalHeaders = scopedHeaders.isEmpty
                 ? attempt.headers
@@ -2185,7 +2486,50 @@ public final class PosterImageLoader: @unchecked Sendable {
         )
     }
 
-    // MARK: - Textless Key-Art Dual-Channel Racing Pipeline (Douban Official Stills vs TMDB w1280)
+    // MARK: - Textless Key-Art Dual-Channel Racing Pipeline (Douban Mobile Rexxar Stills vs TMDB w1280)
+
+    private func readCachedTextlessUrlSync(cacheKey: String, yearlessKey: String?) -> String? {
+        textlessLock.lock()
+        defer { textlessLock.unlock() }
+        if let exact = textlessKeyArtUrlCache[cacheKey], !exact.isEmpty {
+            return exact
+        }
+        if let yKey = yearlessKey, yKey != cacheKey,
+           let fallback = textlessKeyArtUrlCache[yKey], !fallback.isEmpty
+        {
+            return fallback
+        }
+        return nil
+    }
+
+    private func clearCachedTextlessUrlIfMatchesSync(cacheKey: String, yearlessKey: String?, expectedUrl: String) {
+        textlessLock.lock()
+        if textlessKeyArtUrlCache[cacheKey] == expectedUrl {
+            textlessKeyArtUrlCache.removeValue(forKey: cacheKey)
+        }
+        if let yKey = yearlessKey, textlessKeyArtUrlCache[yKey] == expectedUrl {
+            textlessKeyArtUrlCache.removeValue(forKey: yKey)
+        }
+        textlessLock.unlock()
+    }
+
+    private static func isCleanNonPosterStillUrl(_ rawUrl: String) -> Bool {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return false }
+        let blockedTokens = [
+            "ratio_poster",
+            "/view/subject/",
+            "movie_default",
+            "tv_default",
+            "/icon/",
+        ]
+        for token in blockedTokens where lower.contains(token) {
+            return false
+        }
+        return true
+    }
 
     private func resolveTextlessKeyArtPipeline(
         title: String,
@@ -2194,29 +2538,43 @@ public final class PosterImageLoader: @unchecked Sendable {
         tmdbApiKey: String,
         cacheKey: String,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        videoId: String? = nil,
+        videoBackdropUrl: String? = nil
     ) async -> TextlessKeyArtResult? {
         let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
         guard !isDemo, !Task.isCancelled else { return nil }
 
-        // 1. Disk cache hit (already downloaded clean key-art bytes)
+        let yearlessKey = Self.textlessKeyArtCacheKey(
+            title: title,
+            year: nil,
+            preferPortrait: preferPortrait
+        )
+
+        // 1. Indexed disk cache hit (already downloaded clean key-art bytes)
         let diskKey = Self.textlessDiskCacheKey(cacheKey)
-        if let diskImage = readFromDiskSync(
+        if let diskImage = await readDiskImage(
             cacheKey: diskKey,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
         ) {
             return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
         }
+        if let yKey = yearlessKey, yKey != cacheKey {
+            let yearlessDiskKey = Self.textlessDiskCacheKey(yKey)
+            if let diskImage = await readDiskImage(
+                cacheKey: yearlessDiskKey,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
+            ) {
+                return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
+            }
+        }
 
         guard !Task.isCancelled else { return nil }
 
         // 2. Session-cached verified URL fast-path (e.g. after memory warning eviction)
-        textlessLock.lock()
-        let knownUrl = textlessKeyArtUrlCache[cacheKey]
-        textlessLock.unlock()
-
-        if let knownUrl = knownUrl, !knownUrl.isEmpty {
+        if let knownUrl = readCachedTextlessUrlSync(cacheKey: cacheKey, yearlessKey: yearlessKey) {
             if let redownloaded = await downloadKnownTextlessUrl(
                 knownUrl,
                 maxPixelDimension: maxPixelDimension,
@@ -2224,16 +2582,35 @@ public final class PosterImageLoader: @unchecked Sendable {
             ) {
                 return redownloaded
             }
-            textlessLock.lock()
-            if textlessKeyArtUrlCache[cacheKey] == knownUrl {
-                textlessKeyArtUrlCache.removeValue(forKey: cacheKey)
-            }
-            textlessLock.unlock()
+            clearCachedTextlessUrlIfMatchesSync(
+                cacheKey: cacheKey,
+                yearlessKey: yearlessKey,
+                expectedUrl: knownUrl
+            )
         }
 
         guard !Task.isCancelled else { return nil }
 
-        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Stills vs TMDB Mirror/Circuit-Breaker
+        // 2b. Clean non-poster curated backdrop fast-path (skips Rexxar & TMDB queries when already known)
+        var candidateBackdrop = (videoBackdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidateBackdrop.isEmpty, let vid = videoId?.trimmingCharacters(in: .whitespacesAndNewlines), !vid.isEmpty {
+            let synthetic = CmsVideo(id: vid, title: title)
+            candidateBackdrop = CuratedDiscoveryService.backdropFor(synthetic)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if Self.isCleanNonPosterStillUrl(candidateBackdrop) {
+            if let directStill = await downloadKnownTextlessUrl(
+                candidateBackdrop,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
+            ) {
+                return directStill
+            }
+        }
+
+        guard !Task.isCancelled else { return nil }
+
+        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Mobile Rexxar Stills vs TMDB Mirror/Circuit-Breaker
         let canUseTmdb = !tmdbApiKey.isEmpty
             && TmdbNetworkCoordinator.shared.canAttemptApi()
             && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
@@ -2244,6 +2621,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchDoubanCleanStillKeyArt(
                     title: title,
                     year: year,
+                    videoId: videoId,
                     maxPixelDimension: maxPixelDimension,
                     displayScale: displayScale
                 )
@@ -2324,75 +2702,177 @@ public final class PosterImageLoader: @unchecked Sendable {
         return TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: rawUrl)
     }
 
+    private enum StillRaceOutcome: @unchecked Sendable {
+        case image(TextlessKeyArtResult)
+        case failed
+        case timedOut
+    }
+
+    private static func normalizeDoubanRexxarStillUrl(_ rawUrl: String) -> String? {
+        var trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("//") {
+            trimmed = "https:" + trimmed
+        }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return nil }
+        if lower.contains("movie_default") || lower.contains("tv_default") || lower.contains("/icon/") {
+            return nil
+        }
+        return upgradeUrlToHd(trimmed, preferHighRes: true)
+    }
+
+    private static func extractDoubanRexxarStillUrls(from jsonObject: Any) -> [String] {
+        guard let dict = jsonObject as? [String: Any],
+              let photos = dict["photos"] as? [[String: Any]]
+        else {
+            return []
+        }
+        var seen = Set<String>()
+        var urls: [String] = []
+        for photo in photos {
+            var candidates: [String] = []
+            if let imgObj = photo["image"] as? [String: Any] {
+                if let large = imgObj["large"] as? [String: Any], let u = large["url"] as? String {
+                    candidates.append(u)
+                }
+                if let normal = imgObj["normal"] as? [String: Any], let u = normal["url"] as? String {
+                    candidates.append(u)
+                }
+            }
+            if let directImg = photo["image"] as? String {
+                candidates.append(directImg)
+            }
+            if let directUrl = photo["url"] as? String {
+                candidates.append(directUrl)
+            }
+
+            for raw in candidates {
+                guard let normalized = normalizeDoubanRexxarStillUrl(raw),
+                      seen.insert(normalized).inserted
+                else {
+                    continue
+                }
+                urls.append(normalized)
+                break
+            }
+            if urls.count >= 6 { break }
+        }
+        return urls
+    }
+
     private func fetchDoubanCleanStillKeyArt(
         title: String,
         year: String?,
+        videoId: String? = nil,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
-        guard let subjectId = await resolveDoubanSubjectId(title: title, year: year),
-              !subjectId.isEmpty,
-              !Task.isCancelled,
-              let photosUrl = URL(string: "https://movie.douban.com/subject/\(subjectId)/photos?type=S")
-        else {
+
+        // 1. Direct numeric subjectId extraction from `curated:douban:<id>` or `curated:<module>:<numericId>`
+        let subjectId: String?
+        if let directId = Self.extractDoubanSubjectId(fromVideoId: videoId) {
+            subjectId = directId
+        } else {
+            subjectId = await resolveDoubanSubjectId(title: title, year: year)
+        }
+        guard let sid = subjectId, !sid.isEmpty, !Task.isCancelled else {
             return nil
         }
 
-        var pageRequest = URLRequest(url: photosUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        pageRequest.httpMethod = "GET"
-        pageRequest.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
-        pageRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-        pageRequest.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        pageRequest.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-
-        guard let (htmlData, pageResponse) = try? await standardSession.marcoData(for: pageRequest),
-              !Task.isCancelled,
-              let pageHttp = pageResponse as? HTTPURLResponse,
-              (200...299).contains(pageHttp.statusCode),
-              !htmlData.isEmpty
-        else {
-            return nil
-        }
-
-        let html = String(decoding: htmlData, as: UTF8.self)
-        let photoIds = Self.extractDoubanStillPhotoIds(from: html)
-        guard !photoIds.isEmpty else { return nil }
-
-        for pid in photoIds.prefix(3) {
+        // 2. Query mobile Rexxar JSON API (`movie` then `tv`) instead of HTML scraping
+        var stillUrls: [String] = []
+        for mediaKind in ["movie", "tv"] {
             if Task.isCancelled { return nil }
-            let candidateUrls = [
-                "https://img1.doubanio.com/view/photo/l/public/\(pid).jpg",
-                "https://img3.doubanio.com/view/photo/l/public/\(pid).jpg",
-            ]
-            for urlString in candidateUrls {
-                if Task.isCancelled { return nil }
-                guard let imgUrl = URL(string: urlString) else { continue }
-                var imgRequest = URLRequest(url: imgUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-                imgRequest.httpMethod = "GET"
-                imgRequest.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
-                imgRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
-                imgRequest.setValue(Self.modernAccept, forHTTPHeaderField: "Accept")
+            guard let apiUrl = URL(string: "https://m.douban.com/rexxar/api/v2/\(mediaKind)/\(sid)/photos?type=S&count=6") else {
+                continue
+            }
+            var req = URLRequest(url: apiUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 4.0)
+            req.httpMethod = "GET"
+            req.setValue(Self.mobileSafariUA, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.douban.com/movie/subject/\(sid)/", forHTTPHeaderField: "Referer")
+            req.setValue("https://m.douban.com", forHTTPHeaderField: "Origin")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
 
-                guard let (data, response) = try? await standardSession.marcoData(for: imgRequest),
-                      !Task.isCancelled,
-                      let http = response as? HTTPURLResponse,
-                      (200...299).contains(http.statusCode),
-                      !data.isEmpty,
-                      data.count <= Self.maxImageBytes,
-                      let image = Self.decodeDownsampledImage(
-                          from: data,
-                          maxPixelDimension: maxPixelDimension,
-                          scale: displayScale
-                      ),
-                      Self.isAcceptableKeyArtDimensions(image)
-                else {
-                    continue
-                }
-                return TextlessKeyArtResult(image: image, data: data, resolvedUrl: urlString)
+            guard let (data, response) = try? await standardSession.marcoData(for: req),
+                  !Task.isCancelled,
+                  let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty,
+                  let jsonObj = try? JSONSerialization.jsonObject(with: data)
+            else {
+                continue
+            }
+            let extracted = Self.extractDoubanRexxarStillUrls(from: jsonObj)
+            if !extracted.isEmpty {
+                stillUrls = extracted
+                break
             }
         }
-        return nil
+
+        let topCandidates = Array(stillUrls.prefix(3))
+        guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
+
+        // 3. Parallel-race the top 3 clean stills with a strict 2.0s timeout
+        return await withTaskGroup(of: StillRaceOutcome.self) { group in
+            for urlString in topCandidates {
+                group.addTask { [weak self] in
+                    guard let self = self,
+                          !Task.isCancelled,
+                          let imgUrl = Self.makeSafeURL(from: urlString)
+                    else {
+                        return .failed
+                    }
+                    var imgRequest = URLRequest(url: imgUrl, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 2.0)
+                    imgRequest.httpMethod = "GET"
+                    imgRequest.setValue(Self.desktopChromeUA, forHTTPHeaderField: "User-Agent")
+                    imgRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                    imgRequest.setValue(Self.modernAccept, forHTTPHeaderField: "Accept")
+
+                    guard let (data, response) = try? await self.standardSession.marcoData(for: imgRequest),
+                          !Task.isCancelled,
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          !data.isEmpty,
+                          data.count <= Self.maxImageBytes,
+                          let image = Self.decodeDownsampledImage(
+                              from: data,
+                              maxPixelDimension: maxPixelDimension,
+                              scale: displayScale
+                          ),
+                          Self.isAcceptableKeyArtDimensions(image)
+                    else {
+                        return .failed
+                    }
+                    return .image(TextlessKeyArtResult(image: image, data: data, resolvedUrl: urlString))
+                }
+            }
+
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                return .timedOut
+            }
+
+            var remainingFetches = topCandidates.count
+            for await outcome in group {
+                switch outcome {
+                case .image(let winner):
+                    group.cancelAll()
+                    return winner
+                case .timedOut:
+                    group.cancelAll()
+                    return nil
+                case .failed:
+                    remainingFetches -= 1
+                    if remainingFetches <= 0 {
+                        group.cancelAll()
+                        return nil
+                    }
+                }
+            }
+            return nil
+        }
     }
 
     private func fetchTmdbCleanTextlessKeyArt(
@@ -2945,7 +3425,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             )
         }
 
-        // Douban CDN (`*.doubanio.com`)
+        // Douban CDN (`*.doubanio.com`): direct `/view/photo/l_ratio_poster/public/*.jpg` for HD (~30ms zero-403),
+        // keeping `s_ratio_poster` -> `m_ratio_poster` for standard cards.
         if host == "doubanio.com" || host.hasSuffix(".doubanio.com") {
             comps.scheme = "https"
             if host == "img9.doubanio.com" {
@@ -2958,26 +3439,33 @@ public final class PosterImageLoader: @unchecked Sendable {
             {
                 comps.host = "img3.doubanio.com"
                 comps.query = nil
-                let tier = preferHighRes ? "l" : "m_ratio_poster"
-                comps.path = "/view/photo/\(tier)/public/\(p[range])"
+                let tier = preferHighRes ? "l_ratio_poster" : "m_ratio_poster"
+                var fileName = String(p[range])
+                if preferHighRes && fileName.lowercased().hasSuffix(".webp") {
+                    fileName = String(fileName.dropLast(5)) + ".jpg"
+                }
+                comps.path = "/view/photo/\(tier)/public/\(fileName)"
                 return comps.url?.absoluteString ?? u
             }
 
             if preferHighRes {
                 p = p
-                    .replacingOccurrences(of: "/view/photo/s_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/m_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/l_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/s_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/m_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/l_ratio_poster/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/spic/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/mpic/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l/")
-                    .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l/")
+                    .replacingOccurrences(of: "/view/photo/s_ratio_poster/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/m_ratio_poster/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/raw/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/l/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/m/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/s/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/spic/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/mpic/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/view/photo/sqxs/", with: "/view/photo/l_ratio_poster/")
+                    .replacingOccurrences(of: "/s_ratio_poster/", with: "/l_ratio_poster/")
+                    .replacingOccurrences(of: "/m_ratio_poster/", with: "/l_ratio_poster/")
                     .replacingOccurrences(of: "/view/subject/s/", with: "/view/subject/l/")
                     .replacingOccurrences(of: "/view/subject/m/", with: "/view/subject/l/")
+                if p.contains("/l_ratio_poster/"), p.lowercased().hasSuffix(".webp") {
+                    p = String(p.dropLast(5)) + ".jpg"
+                }
             } else {
                 p = p
                     .replacingOccurrences(of: "/s_ratio_poster/", with: "/m_ratio_poster/")
@@ -3321,28 +3809,93 @@ public final class PosterImageLoader: @unchecked Sendable {
         diskCacheURL?.appendingPathComponent(Self.sha256Hex(cacheKey) + ".img")
     }
 
-    private func readFromDiskSync(
+    private func buildDiskFilenameIndex() {
+        guard let dir = diskCacheURL else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        diskIndexLock.lock()
+        if var existing = diskFilenameIndex {
+            existing.formUnion(names)
+            diskFilenameIndex = existing
+        } else {
+            diskFilenameIndex = Set(names)
+        }
+        diskIndexLock.unlock()
+    }
+
+    /// Returns `false` immediately in 0ms when the filename index is populated and does not contain `fileName`
+    /// (avoiding a filesystem `stat()` syscall on every cache miss).
+    private func diskIndexMayContainSync(_ fileName: String) -> Bool {
+        diskIndexLock.lock()
+        defer { diskIndexLock.unlock() }
+        guard let index = diskFilenameIndex else { return true }
+        return index.contains(fileName)
+    }
+
+    private func diskIndexInsertSync(_ fileName: String) {
+        diskIndexLock.lock()
+        if diskFilenameIndex != nil {
+            diskFilenameIndex?.insert(fileName)
+        }
+        diskIndexLock.unlock()
+    }
+
+    private func diskIndexRemoveSync(_ fileNames: [String]) {
+        guard !fileNames.isEmpty else { return }
+        diskIndexLock.lock()
+        if diskFilenameIndex != nil {
+            for name in fileNames {
+                diskFilenameIndex?.remove(name)
+            }
+        }
+        diskIndexLock.unlock()
+    }
+
+    private func readDiskImage(
         cacheKey: String,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat
-    ) -> UIImage? {
-        guard let fileURL = diskFileURL(for: cacheKey),
-              let data = try? Data(contentsOf: fileURL),
-              !data.isEmpty
-        else {
-            return nil
+    ) async -> UIImage? {
+        guard let fileURL = diskFileURL(for: cacheKey) else { return nil }
+        let fileName = fileURL.lastPathComponent
+        guard diskIndexMayContainSync(fileName) else { return nil }
+
+        return await withCheckedContinuation { continuation in
+            diskReadQueue.async { [weak self] in
+                guard let self = self else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+                    self.diskIndexRemoveSync([fileName])
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let decoded = Self.decodeDownsampledImage(
+                    from: data,
+                    maxPixelDimension: maxPixelDimension,
+                    scale: displayScale
+                )
+                if decoded != nil {
+                    self.diskQueue.async {
+                        try? FileManager.default.setAttributes(
+                            [.modificationDate: Date()],
+                            ofItemAtPath: fileURL.path
+                        )
+                    }
+                }
+                continuation.resume(returning: decoded)
+            }
         }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: fileURL.path)
-        return Self.decodeDownsampledImage(
-            from: data,
-            maxPixelDimension: maxPixelDimension,
-            scale: displayScale
-        )
     }
 
     private func writeToDisk(data: Data, cacheKey: String) {
         guard let fileURL = diskFileURL(for: cacheKey) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        do {
+            try data.write(to: fileURL, options: [.atomic])
+            diskIndexInsertSync(fileURL.lastPathComponent)
+        } catch {
+            // Ignore transient disk cache write failure.
+        }
     }
 
     private func pruneDiskCacheIfNeeded() {
@@ -3360,6 +3913,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let cutoff = Date().addingTimeInterval(-Self.maxDiskAgeSeconds)
         var entries: [(url: URL, size: Int64, modDate: Date)] = []
         var totalSize: Int64 = 0
+        var removedNames: [String] = []
 
         for file in files {
             let values = try? file.resourceValues(forKeys: Set(keys))
@@ -3367,6 +3921,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             let modDate = values?.contentModificationDate ?? Date.distantPast
             if modDate < cutoff {
                 try? fm.removeItem(at: file)
+                removedNames.append(file.lastPathComponent)
             } else {
                 entries.append((file, size, modDate))
                 totalSize += size
@@ -3377,9 +3932,12 @@ public final class PosterImageLoader: @unchecked Sendable {
             entries.sort { $0.modDate < $1.modDate }
             for entry in entries where totalSize > Self.maxDiskCacheBytes {
                 try? fm.removeItem(at: entry.url)
+                removedNames.append(entry.url.lastPathComponent)
                 totalSize -= entry.size
             }
         }
+
+        diskIndexRemoveSync(removedNames)
     }
 
     private static func imageMemoryCost(_ image: UIImage) -> Int {

@@ -404,7 +404,6 @@ public final class ResilientHttpClient: @unchecked Sendable {
         if nsError.domain == NSURLErrorDomain {
             if nsError.code == NSURLErrorCannotFindHost
                 || nsError.code == NSURLErrorDNSLookupFailed
-                || nsError.code == NSURLErrorCannotConnectToHost
             {
                 return true
             }

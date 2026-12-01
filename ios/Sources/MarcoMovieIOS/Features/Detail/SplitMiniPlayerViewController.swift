@@ -93,9 +93,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private var episodeMetaByNumber: [Int: EpisodeRichMetadata]
     private var fallbackStillUrls: [String]
+    private var initialPosterImage: UIImage?
     private var currentPosterImage: UIImage?
     private var activeSeriesOverride: SeriesScrapeOverride?
     private var activeEpisodeOverride: EpisodeScrapeOverride?
+    private var isSynopsisExpanded: Bool = false
+    private var lastHeaderLayoutWidth: CGFloat = 0
+
+    private var selectedDepotOptionId: String = ""
+    private var depotSourcePools: [String: [WorkSourceRef]] = [:]
+    private var searchedDepotOptionIds: Set<String> = []
+    private var isLoadingSelectedSourceLines: Bool = false
+    private var loadingSourceName: String?
 
     private var isDiscoveringSources = false
     private var isSwitchingDepot = false
@@ -112,6 +121,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var metadataScrapeTask: Task<Void, Never>?
     private var miniResolveTask: Task<Void, Never>?
     private var depotSwitchTask: Task<Void, Never>?
+    private var depotSearchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
     private var artworkLoadGeneration: UInt64 = 0
     private var stateObserver: NSObjectProtocol?
@@ -147,10 +157,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private let scrollView = UIScrollView()
     private let mainStack = UIStackView()
 
-    // 1. Compact Header Bar
+    // 1. Compact Header Bar (Left-Aligned CinemaDepthTitleView + Matched Filename + Expandable 2-Line Synopsis)
     private let compactHeaderSection = UIView()
-    private let titleLabel = UILabel()
+    private let depthTitleView = CinemaDepthTitleView()
+    private let leftHeaderStack = UIStackView()
     private let matchedFileNameLabel = UILabel()
+    private let synopsisLabel = UILabel()
+    private let synopsisToggleHintLabel = UILabel()
     private let downloadButton = DetailCompactActionButton(title: "下载", symbolName: "arrow.down.circle")
     private let favoriteButton = DetailCompactActionButton(title: "收藏", symbolName: "heart")
 
@@ -194,6 +207,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         episodeMetadataMap: [Int: EpisodeRichMetadata] = [:],
         existingSharedSession: MarcoSharedPlaybackSession? = nil,
         fallbackStillUrls: [String] = [],
+        initialPosterImage: UIImage? = nil,
+        initialDepotOptionId: String = "",
         onActorSearch: ((String) -> Void)? = nil
     ) {
         self.store = store
@@ -204,6 +219,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         self.initialStartPositionMs = max(0, startPositionMs)
         self.episodeMetaByNumber = episodeMetadataMap
         self.fallbackStillUrls = fallbackStillUrls
+        self.initialPosterImage = initialPosterImage
+        self.currentPosterImage = initialPosterImage
         self.onActorSearch = onActorSearch
 
         let currentIdentity = WorkAggregationService.extractIdentity(from: video)
@@ -218,6 +235,35 @@ public final class SplitMiniPlayerViewController: UIViewController,
         self.activeSourceId = currentRef.id
         if !video.lines.isEmpty {
             self.sourceDetailCache[currentRef.id] = video
+        }
+
+        let resolvedDepotId: String = {
+            if !initialDepotOptionId.isEmpty { return initialDepotOptionId }
+            if let existing = existingSharedSession, !existing.syncedActiveDepotIdentifier.isEmpty {
+                return existing.syncedActiveDepotIdentifier
+            }
+            return store.activeDepotOption(for: site)?.id
+                ?? store.allSelectableDepotOptions().first(where: { $0.isActive })?.id
+                ?? store.allSelectableDepotOptions().first?.id
+                ?? ""
+        }()
+        self.selectedDepotOptionId = resolvedDepotId
+        if !resolvedDepotId.isEmpty {
+            let matchingInitial = mergedSources.filter { ref in
+                guard let opt = store.allSelectableDepotOptions().first(where: { $0.id == resolvedDepotId }) else {
+                    return true
+                }
+                let depotSites = store.sitesInDepotOption(opt)
+                if !depotSites.isEmpty {
+                    let keys = Set(depotSites.map(\.key))
+                    let rawKeys = Set(depotSites.map(\.rawKey))
+                    return keys.contains(ref.site.key) || (ref.site.subscriptionId == opt.subscriptionId && rawKeys.contains(ref.site.rawKey))
+                }
+                return ref.site.subscriptionId == opt.subscriptionId
+            }
+            if !matchingInitial.isEmpty {
+                self.depotSourcePools[resolvedDepotId] = matchingInitial
+            }
         }
 
         if let existing = existingSharedSession {
@@ -241,7 +287,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 startPositionMs: max(0, startPositionMs),
                 isLive: site.isLiveRoomSource,
                 isPrivate: site.isEffectivelyPrivate,
-                demoPreviewMode: store.isSimulatorDemoMode
+                demoPreviewMode: store.isSimulatorDemoMode,
+                aggregatedSources: mergedSources,
+                activeDepotIdentifier: resolvedDepotId
             )
             self.sharedPlaybackSession = MarcoSharedPlaybackSession(
                 context: initialCtx,
@@ -268,6 +316,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         metadataScrapeTask?.cancel()
         miniResolveTask?.cancel()
         depotSwitchTask?.cancel()
+        depotSearchTask?.cancel()
         posterToken?.cancel()
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -280,7 +329,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
-    // MARK: - Testing Hooks (V6 Stage 2)
+    // MARK: - Testing Hooks (V6/V8 Stage 2)
 
     public var miniPlayerStageViewForTesting: UIView {
         miniPlayerStageContainer
@@ -295,12 +344,76 @@ public final class SplitMiniPlayerViewController: UIViewController,
         false
     }
 
+    public var depthTitleViewForTesting: CinemaDepthTitleView {
+        depthTitleView
+    }
+
+    public var synopsisLabelForTesting: UILabel {
+        synopsisLabel
+    }
+
+    public func injectSynopsisForTesting(_ text: String, expanded: Bool = false) {
+        loadViewIfNeeded()
+        video.description = text
+        if var ov = activeSeriesOverride {
+            ov.synopsis = text
+            activeSeriesOverride = ov
+        }
+        isSynopsisExpanded = expanded
+        renderCompactHeader()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+    }
+
     public var matchedFileNameTextForTesting: String {
         matchedFileNameLabel.text ?? ""
     }
 
     public var routeControlCardForTesting: PlaybackRouteControlCardView {
         routeControlCard
+    }
+
+    public var selectedDepotOptionIdForTesting: String {
+        selectedDepotOptionId
+    }
+
+    public var activeSourceIdForTesting: String {
+        activeSourceId
+    }
+
+    public var isLoadingSelectedSourceLinesForTesting: Bool {
+        isLoadingSelectedSourceLines
+    }
+
+    public var sourcesForCurrentDepotForTesting: [WorkSourceRef] {
+        sourcesBelongingToSelectedDepot()
+    }
+
+    public func selectDepotOptionForTesting(at index: Int) {
+        loadViewIfNeeded()
+        let options = store.allSelectableDepotOptions()
+        guard options.indices.contains(index) else { return }
+        routeControlCard.selectDepotOptionForTesting(at: index)
+    }
+
+    public func selectDepotOptionForTesting(_ option: AppStateStore.SelectableDepotOption) {
+        loadViewIfNeeded()
+        selectDepotOption(option)
+    }
+
+    public func injectSourcesForTesting(_ sources: [WorkSourceRef], depotOptionId: String? = nil) {
+        loadViewIfNeeded()
+        for ref in sources where !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            aggregatedSources.append(ref)
+        }
+        if let depotId = depotOptionId, !depotId.isEmpty {
+            var pool = depotSourcePools[depotId] ?? []
+            for ref in sources where !pool.contains(where: { $0.id == ref.id }) {
+                pool.append(ref)
+            }
+            depotSourcePools[depotId] = pool
+        }
+        refreshRouteControlCard()
     }
 
     public var orderedSectionMinYsForTesting: [(id: String, minY: CGFloat)] {
@@ -465,6 +578,25 @@ public final class SplitMiniPlayerViewController: UIViewController,
         syncMiniStageHeightForCurrentBounds()
         updateMiniScrimFrames()
         updateScrollInsetsForCurrentTraits()
+
+        let safeW = view.safeAreaLayoutGuide.layoutFrame.width > 1
+            ? view.safeAreaLayoutGuide.layoutFrame.width
+            : view.bounds.width
+        if safeW > 1 {
+            let fullSynopsisW = max(120, safeW - 32)
+            if abs(synopsisLabel.preferredMaxLayoutWidth - fullSynopsisW) > 0.5 {
+                synopsisLabel.preferredMaxLayoutWidth = fullSynopsisW
+            }
+            let leftW = leftHeaderStack.bounds.width
+            let matchedMaxW = leftW > 40 ? leftW : max(120, safeW - 32 - 162)
+            if abs(matchedFileNameLabel.preferredMaxLayoutWidth - matchedMaxW) > 0.5 {
+                matchedFileNameLabel.preferredMaxLayoutWidth = matchedMaxW
+            }
+            if abs(lastHeaderLayoutWidth - safeW) > 4.0 {
+                lastHeaderLayoutWidth = safeW
+                configureStage2DepthTitle(availableSafeWidth: safeW)
+            }
+        }
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -774,17 +906,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
         mainStack.alignment = .fill
         scrollView.addSubview(mainStack)
 
+        let mainWidth = mainStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+        mainWidth.priority = .required
+
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: lowerDetailContainer.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: lowerDetailContainer.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: lowerDetailContainer.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: lowerDetailContainer.bottomAnchor),
 
-            mainStack.topAnchor.constraint(equalTo: scrollView.topAnchor),
-            mainStack.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
-            mainStack.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
-            mainStack.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: -24),
-            mainStack.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+            mainStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -24),
+            mainWidth,
         ])
     }
 
@@ -793,12 +928,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
         compactHeaderSection.accessibilityIdentifier = "marco.stage2.section.header"
         mainStack.addArrangedSubview(compactHeaderSection)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 18, weight: .bold)
-        titleLabel.textColor = MarcoColors.primaryText
-        titleLabel.numberOfLines = 2
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        depthTitleView.translatesAutoresizingMaskIntoConstraints = false
+        depthTitleView.accessibilityIdentifier = "marco.stage2.depth_title"
+        depthTitleView.adaptsToInterfaceStyle = true
+        depthTitleView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         matchedFileNameLabel.translatesAutoresizingMaskIntoConstraints = false
         matchedFileNameLabel.accessibilityIdentifier = "marco.stage2.matched_filename_label"
@@ -808,12 +941,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
         matchedFileNameLabel.lineBreakMode = .byTruncatingMiddle
         matchedFileNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let leftStack = UIStackView(arrangedSubviews: [titleLabel, matchedFileNameLabel])
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
-        leftStack.axis = .vertical
-        leftStack.spacing = 4
-        leftStack.alignment = .fill
-        leftStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leftHeaderStack.translatesAutoresizingMaskIntoConstraints = false
+        leftHeaderStack.axis = .vertical
+        leftHeaderStack.spacing = 4
+        leftHeaderStack.alignment = .fill
+        leftHeaderStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        leftHeaderStack.addArrangedSubview(depthTitleView)
+        leftHeaderStack.addArrangedSubview(matchedFileNameLabel)
 
         downloadButton.accessibilityIdentifier = "marco.stage2.download_button"
         downloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
@@ -829,18 +963,48 @@ public final class SplitMiniPlayerViewController: UIViewController,
         rightActions.setContentHuggingPriority(.required, for: .horizontal)
         rightActions.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let headerRow = UIStackView(arrangedSubviews: [leftStack, rightActions])
+        let headerRow = UIStackView(arrangedSubviews: [leftHeaderStack, rightActions])
         headerRow.translatesAutoresizingMaskIntoConstraints = false
         headerRow.axis = .horizontal
         headerRow.spacing = 10
         headerRow.alignment = .top
-        compactHeaderSection.addSubview(headerRow)
+
+        synopsisLabel.translatesAutoresizingMaskIntoConstraints = false
+        synopsisLabel.accessibilityIdentifier = "marco.stage2.synopsis"
+        synopsisLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .regular)
+        synopsisLabel.textColor = MarcoColors.secondaryText
+        synopsisLabel.textAlignment = .left
+        synopsisLabel.numberOfLines = 2
+        synopsisLabel.lineBreakMode = .byTruncatingTail
+        synopsisLabel.isUserInteractionEnabled = true
+        synopsisLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let synopsisTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
+        synopsisLabel.addGestureRecognizer(synopsisTap)
+
+        synopsisToggleHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        synopsisToggleHintLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        synopsisToggleHintLabel.textColor = MarcoColors.accentTint
+        synopsisToggleHintLabel.textAlignment = .left
+        synopsisToggleHintLabel.text = "展开 ▾"
+        synopsisToggleHintLabel.isUserInteractionEnabled = true
+        synopsisToggleHintLabel.isHidden = true
+        let hintTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
+        synopsisToggleHintLabel.addGestureRecognizer(hintTap)
+
+        let headerOuterStack = UIStackView(arrangedSubviews: [headerRow, synopsisLabel, synopsisToggleHintLabel])
+        headerOuterStack.translatesAutoresizingMaskIntoConstraints = false
+        headerOuterStack.axis = .vertical
+        headerOuterStack.alignment = .fill
+        headerOuterStack.spacing = 4
+        headerOuterStack.setCustomSpacing(8, after: headerRow)
+        headerOuterStack.setCustomSpacing(2, after: synopsisLabel)
+        compactHeaderSection.addSubview(headerOuterStack)
 
         NSLayoutConstraint.activate([
-            headerRow.topAnchor.constraint(equalTo: compactHeaderSection.topAnchor, constant: 12),
-            headerRow.bottomAnchor.constraint(equalTo: compactHeaderSection.bottomAnchor),
-            headerRow.leadingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            headerRow.trailingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            headerOuterStack.topAnchor.constraint(equalTo: compactHeaderSection.topAnchor, constant: 12),
+            headerOuterStack.bottomAnchor.constraint(equalTo: compactHeaderSection.bottomAnchor),
+            headerOuterStack.leadingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            headerOuterStack.trailingAnchor.constraint(equalTo: compactHeaderSection.safeAreaLayoutGuide.trailingAnchor, constant: -16),
         ])
     }
 
@@ -880,6 +1044,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func setupRouteControlCardSection() {
+        routeControlCard.onSelectDepotOption = { [weak self] option in
+            self?.selectDepotOption(option)
+        }
         routeControlCard.onSelectDepot = { [weak self] depot, sub in
             self?.switchQuickDepot(depot, in: sub)
         }
@@ -1436,8 +1603,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         isLive: liveMode,
                         isPrivate: targetSite.isEffectivelyPrivate,
                         liveChannelName: liveMode ? targetVideo.title : nil,
-                        demoPreviewMode: false
+                        demoPreviewMode: false,
+                        aggregatedSources: self.aggregatedSources,
+                        activeDepotIdentifier: self.selectedDepotOptionId
                     )
+                    session.syncedSite = targetSite
+                    session.syncedVideo = targetVideo
+                    session.syncedAggregatedSources = self.aggregatedSources
+                    session.syncedActiveDepotIdentifier = self.selectedDepotOptionId
 
                     self.startMiniEnginePlayback(
                         tier: decision.effectiveExecutionTier,
@@ -1804,6 +1977,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
         miniResolveTask?.cancel()
         isSessionHandedOffToFullscreen = true
 
+        sharedPlaybackSession.syncedSite = activeSite
+        sharedPlaybackSession.syncedVideo = displayVideo
+        sharedPlaybackSession.syncedAggregatedSources = aggregatedSources
+        sharedPlaybackSession.syncedActiveDepotIdentifier = selectedDepotOptionId
+
         store.presentPlayer(
             from: self,
             video: displayVideo,
@@ -1817,6 +1995,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
             demoPreviewMode: store.isSimulatorDemoMode,
             sharedSession: sharedPlaybackSession,
             initialPresentationMode: mode,
+            aggregatedSources: aggregatedSources,
+            activeDepotIdentifier: selectedDepotOptionId,
             onReturnToMiniDetail: { [weak self] returnedSession in
                 guard let self = self else { return }
                 self.reclaimSharedSessionFromFullscreen(returnedSession)
@@ -1829,14 +2009,57 @@ public final class SplitMiniPlayerViewController: UIViewController,
         isSessionHandedOffToFullscreen = false
         isEscalatingSilently = false
 
+        if !returnedSession.syncedActiveDepotIdentifier.isEmpty {
+            selectedDepotOptionId = returnedSession.syncedActiveDepotIdentifier
+        }
+        if !returnedSession.syncedAggregatedSources.isEmpty {
+            for ref in returnedSession.syncedAggregatedSources {
+                _ = recordSourceIntoDepotPools(ref, insertAtFront: false)
+            }
+        }
+
+        let returnedSite = returnedSession.syncedSite ?? returnedSession.currentContext.site
+        let returnedVideo = returnedSession.syncedVideo ?? returnedSession.currentContext.video
+        let siteChanged = returnedSite.map { $0.key != activeSite.key || $0.subscriptionId != activeSite.subscriptionId } ?? false
+        let videoChanged = returnedVideo.id != video.id || returnedVideo.lines.count != video.lines.count
+
+        if let nextSite = returnedSite, siteChanged || videoChanged {
+            if returnedVideo.poster != video.poster {
+                initialPosterImage = nil
+                currentPosterImage = nil
+            }
+            activeSite = nextSite
+            video = returnedVideo
+            let identity = WorkAggregationService.extractIdentity(from: returnedVideo)
+            let activeRef = WorkSourceRef(site: nextSite, video: returnedVideo, identity: identity)
+            activeSourceId = activeRef.id
+            if !returnedVideo.lines.isEmpty {
+                sourceDetailCache[activeRef.id] = returnedVideo
+            }
+            _ = recordSourceIntoDepotPools(
+                activeRef,
+                preferredDepotOptionId: selectedDepotOptionId.isEmpty ? nil : selectedDepotOptionId,
+                insertAtFront: true
+            )
+            loadScrapeOverrides()
+        }
+
         if video.lines.indices.contains(returnedSession.currentLineIndex) {
             selectedLineIndex = returnedSession.currentLineIndex
+        } else if !video.lines.isEmpty {
+            selectedLineIndex = 0
         }
         rebuildEpisodeOrderingForCurrentLine()
         focusEpisodeIndex(returnedSession.currentEpisodeIndex)
 
         attachSharedSessionToMiniPlayer()
+        if siteChanged || videoChanged {
+            renderMiniStagePosterArtwork()
+            renderCastSection()
+            rebuildMultiSeasonBar()
+        }
         renderCompactHeader()
+        updateNoticeBanner()
         refreshRouteControlCard()
         renderEpisodesSection()
     }
@@ -1927,7 +2150,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func fetchDetailForCurrentSite() {
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode && !video.lines.isEmpty {
+            isLoadingSelectedSourceLines = false
+            loadingSourceName = nil
+            sourceDetailCache[activeSourceId] = video
+            applyLineSortingAndScrape()
+            renderAllSections()
+            autoStartMiniPlayerIfReady()
+            return
+        }
+        #endif
         if let cached = sourceDetailCache[activeSourceId], !cached.lines.isEmpty {
+            isLoadingSelectedSourceLines = false
+            loadingSourceName = nil
             video = cached
             applyLineSortingAndScrape()
             renderAllSections()
@@ -1975,11 +2211,19 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 }
             }
 
-            guard !Task.isCancelled, let hydrated = stage1Video else { return }
+            guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self = self, self.activeSourceId == targetSourceId else { return }
+                self.isLoadingSelectedSourceLines = false
+                self.loadingSourceName = nil
+                guard let hydrated = stage1Video else {
+                    self.refreshRouteControlCard()
+                    self.renderEpisodesSection()
+                    return
+                }
                 self.video = hydrated
                 self.sourceDetailCache[targetSourceId] = hydrated
+                self.selectedLineIndex = 0
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
                 self.autoStartMiniPlayerIfReady()
@@ -1995,6 +2239,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let prevLineName = currentActiveLine?.name
         video = merged
         sourceDetailCache[sourceId] = merged
+        isLoadingSelectedSourceLines = false
+        loadingSourceName = nil
 
         let prefs = store.storage.preferences()
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
@@ -2040,13 +2286,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let currentSiteKey = activeSite.key
         let existingKeys = Set(aggregatedSources.map(\.siteIdentityKey))
 
-        let candidateSites = store.visibleAvailableSites().filter { site in
+        let scopedPool: [CmsSite]
+        let activeOption = resolvedSelectedDepotOption()
+        if let opt = activeOption {
+            let depotSites = store.sitesInDepotOption(opt)
+            scopedPool = depotSites.isEmpty ? store.visibleAvailableSites() : depotSites
+        } else {
+            scopedPool = store.visibleAvailableSites()
+        }
+
+        let candidateSites = scopedPool.filter { site in
             site.supported
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
+                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
                 && site.key != currentSiteKey
                 && !existingKeys.contains("\(site.subscriptionId):\(site.key)")
         }
@@ -2055,7 +2311,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         isDiscoveringSources = true
         refreshRouteControlCard()
 
-        let cappedSites = Array(candidateSites.prefix(10))
+        let cappedSites = Array(candidateSites.prefix(12))
+        let targetDepotId = activeOption?.id
         let cmsClient = store.cmsClient
         let storage = store.storage
 
@@ -2063,14 +2320,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
         aggregationTask = Task { [weak self] in
             await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [DetailSiblingSeasonItem]).self) { group in
                 var nextIdx = 0
-                let maxConcurrent = 4
+                let maxConcurrent = 6
 
                 func enqueue() {
                     guard nextIdx < cappedSites.count else { return }
                     let site = cappedSites[nextIdx]
                     nextIdx += 1
                     group.addTask {
-                        guard let hits = try? await cmsClient.search(site: site, keyword: query, page: 1, storage: storage) else {
+                        guard let hits = await Self.searchSiteWithTimeout(
+                            site: site,
+                            keyword: query,
+                            timeoutSeconds: 4.0,
+                            cmsClient: cmsClient,
+                            storage: storage
+                        ) else {
                             return ([], [])
                         }
                         var refs: [WorkSourceRef] = []
@@ -2097,9 +2360,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         await MainActor.run { [weak self] in
                             guard let self = self else { return }
                             var changedSources = false
-                            for ref in batch.sameWork where !self.aggregatedSources.contains(where: { $0.id == ref.id }) {
-                                self.aggregatedSources.append(ref)
-                                changedSources = true
+                            for ref in batch.sameWork {
+                                if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false) {
+                                    changedSources = true
+                                }
                             }
                             var changedSeasons = false
                             for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
@@ -2120,8 +2384,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
 
             await MainActor.run { [weak self] in
-                self?.isDiscoveringSources = false
-                self?.refreshRouteControlCard()
+                guard let self = self else { return }
+                if let targetDepotId = targetDepotId, !targetDepotId.isEmpty {
+                    self.searchedDepotOptionIds.insert(targetDepotId)
+                }
+                self.isDiscoveringSources = false
+                self.refreshRouteControlCard()
             }
         }
     }
@@ -2415,33 +2683,32 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let backdropUrl = resolvedSeriesBackdropFallbackUrl
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
         let primaryUrl = !backdropUrl.isEmpty ? backdropUrl : posterUrl
+        let lookupTitle = displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawLookupYear = displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
 
-        let placeholder = PosterImageLoader.makeStudioPlaceholder(
-            title: displayVideo.title,
-            subtitle: displayVideo.remarks,
-            seed: displayVideo.id,
-            aspectRatio: 16.0 / 9.0,
-            includeText: false
-        )
-
-        if let cached = PosterImageLoader.shared.cachedImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: displayVideo.title,
-            year: displayVideo.year
-        ) {
-            miniStagePosterView.image = cached
-            currentPosterImage = cached
-        } else {
-            miniStagePosterView.image = placeholder
-            if currentPosterImage == nil {
-                currentPosterImage = placeholder
-            }
-        }
-
-        guard !primaryUrl.isEmpty else { return }
-        posterToken = PosterImageLoader.shared.loadImage(
+        // Priority 1: 0ms handoff image passed directly from Stage 1 (zero placeholder flash)
+        var hasImmediateArtwork = false
+        if let handedOff = initialPosterImage {
+            miniStagePosterView.image = handedOff
+            currentPosterImage = handedOff
+            hasImmediateArtwork = true
+        } else if !isPrivate, !lookupTitle.isEmpty,
+                  let cachedKeyArt = PosterImageLoader.shared.cachedTextlessKeyArt(
+                      title: lookupTitle,
+                      year: lookupYear,
+                      preferPortrait: false
+                  ) ?? PosterImageLoader.shared.cachedTextlessKeyArt(
+                      title: lookupTitle,
+                      year: lookupYear,
+                      preferPortrait: true
+                  )
+        {
+            // Priority 2: 0ms shared textless key-art cache (landscape preferred, portrait fallback)
+            miniStagePosterView.image = cachedKeyArt
+            currentPosterImage = cachedKeyArt
+            hasImmediateArtwork = true
+        } else if let cached = PosterImageLoader.shared.cachedImage(
             urlString: primaryUrl,
             headers: siteHeaders,
             isPrivate: isPrivate,
@@ -2449,6 +2716,36 @@ public final class SplitMiniPlayerViewController: UIViewController,
             year: displayVideo.year,
             preferHighRes: true,
             maxPixelDimension: 1440
+        ) {
+            // Priority 3: 0ms high-res memory cache hit
+            miniStagePosterView.image = cached
+            currentPosterImage = cached
+            hasImmediateArtwork = true
+        } else {
+            // Priority 4: Studio placeholder only if all 3 zero-latency paths miss
+            let placeholder = PosterImageLoader.makeStudioPlaceholder(
+                title: displayVideo.title,
+                subtitle: displayVideo.remarks,
+                seed: displayVideo.id,
+                aspectRatio: 16.0 / 9.0,
+                includeText: false
+            )
+            miniStagePosterView.image = placeholder
+            if currentPosterImage == nil {
+                currentPosterImage = placeholder
+            }
+        }
+
+        guard !hasImmediateArtwork, !primaryUrl.isEmpty else { return }
+        posterToken = PosterImageLoader.shared.loadImage(
+            urlString: primaryUrl,
+            headers: siteHeaders,
+            isPrivate: isPrivate,
+            title: displayVideo.title,
+            year: displayVideo.year,
+            preferHighRes: true,
+            maxPixelDimension: 1440,
+            priority: .heroImmediate
         ) { [weak self] img in
             guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
             self.currentPosterImage = img
@@ -2456,10 +2753,52 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
+    private func configureStage2DepthTitle(availableSafeWidth: CGFloat? = nil) {
+        let displayVideo = effectiveVideoForDisplay
+        let safeW: CGFloat = {
+            if let explicit = availableSafeWidth, explicit > 1 { return explicit }
+            let layoutW = view.safeAreaLayoutGuide.layoutFrame.width
+            if layoutW > 1 { return layoutW }
+            if view.bounds.width > 1 { return view.bounds.width }
+            return UIScreen.main.bounds.width
+        }()
+        let measuredLeft = leftHeaderStack.bounds.width
+        let availableLeftWidth = measuredLeft > 120 ? measuredLeft : max(180, safeW - 32 - 162)
+
+        depthTitleView.adaptsToInterfaceStyle = true
+        depthTitleView.configure(
+            video: displayVideo,
+            override: activeSeriesOverride,
+            headers: activeSite.headers,
+            tmdbApiKey: store.storage.tmdbApiKey(),
+            isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked,
+            maxWidth: max(180, availableLeftWidth),
+            maxHeight: 50,
+            alignment: .left
+        )
+    }
+
     private func renderCompactHeader() {
         let displayVideo = effectiveVideoForDisplay
-        titleLabel.text = displayVideo.title
+        configureStage2DepthTitle()
         matchedFileNameLabel.text = resolvedMatchedFileName()
+
+        let rawSynopsis = displayVideo.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawSynopsis.isEmpty {
+            synopsisLabel.text = nil
+            synopsisLabel.isHidden = true
+            synopsisToggleHintLabel.isHidden = true
+        } else {
+            synopsisLabel.isHidden = false
+            synopsisLabel.text = rawSynopsis
+            synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+            let isLong = rawSynopsis.count > 48
+            synopsisToggleHintLabel.isHidden = !isLong
+            synopsisToggleHintLabel.text = isSynopsisExpanded ? "收起 ▴" : "展开 ▾"
+            synopsisLabel.accessibilityHint = isLong
+                ? (isSynopsisExpanded ? "轻点收起剧情简介" : "轻点展开完整剧情简介")
+                : nil
+        }
 
         let isFav = store.storage.isFavorite(site: activeSite.key, id: video.id)
         favoriteButton.setContent(
@@ -2496,13 +2835,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private func refreshRouteControlCard() {
         let activeSub = store.activeMultiDepotSubscription()
         let visibleDepots = activeSub?.depots.filter { store.isPrivacySpaceUnlocked || !$0.isPrivate } ?? []
-        let sourcesToRender: [WorkSourceRef] = {
-            if aggregatedSources.isEmpty {
-                let identity = WorkAggregationService.extractIdentity(from: video)
-                return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
-            }
-            return aggregatedSources
-        }()
+        let depotOptions = store.allSelectableDepotOptions()
+        let selectedOption = resolvedSelectedDepotOption()
+        let sourcesToRender = sourcesBelongingToSelectedDepot()
+
         var lineCounts: [String: Int] = [:]
         for (sourceId, cached) in sourceDetailCache where !cached.lines.isEmpty {
             lineCounts[sourceId] = cached.lines.count
@@ -2520,9 +2856,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
             isDiscoveringSources: isDiscoveringSources,
             lines: video.lines,
             selectedLineIndex: selectedLineIndex,
-            isResolvingLines: video.lines.isEmpty,
+            isResolvingLines: video.lines.isEmpty && isLoadingSelectedSourceLines,
             placeholderLineTitle: video.lines.isEmpty ? "正在展开剧集…" : nil,
-            loggedInDrives: loggedInDrives
+            loggedInDrives: loggedInDrives,
+            depotOptions: depotOptions,
+            selectedDepotOptionId: selectedOption?.id ?? selectedDepotOptionId,
+            loadingSourceName: loadingSourceName ?? activeSite.name,
+            isLoadingSelectedSourceLines: isLoadingSelectedSourceLines
         )
     }
 
@@ -2713,6 +3053,21 @@ public final class SplitMiniPlayerViewController: UIViewController,
         openFullscreenPlayer(mode: .landscapeCinema)
     }
 
+    @objc private func toggleSynopsisExpansion() {
+        MarcoHaptics.light()
+        isSynopsisExpanded.toggle()
+        synopsisLabel.numberOfLines = isSynopsisExpanded ? 0 : 2
+        synopsisToggleHintLabel.text = isSynopsisExpanded ? "收起 ▴" : "展开 ▾"
+        synopsisLabel.accessibilityHint = isSynopsisExpanded ? "轻点收起剧情简介" : "轻点展开完整剧情简介"
+        if UIAccessibility.isReduceMotionEnabled {
+            view.layoutIfNeeded()
+        } else {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                self.view.layoutIfNeeded()
+            }
+        }
+    }
+
     private func handleOpenMultiDepotManager() {
         MarcoHaptics.selection()
         MultiDepotPickerViewController.presentManagementSheet(from: self, store: store) { [weak self] in
@@ -2720,7 +3075,339 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
+    // MARK: - Strict Depot -> Source -> Line Cascading State Machine
+
+    private func resolvedSelectedDepotOption() -> AppStateStore.SelectableDepotOption? {
+        let options = store.allSelectableDepotOptions()
+        guard !options.isEmpty else { return nil }
+        if !selectedDepotOptionId.isEmpty,
+           let matched = options.first(where: { $0.id == selectedDepotOptionId })
+        {
+            return matched
+        }
+        if let activeOpt = store.activeDepotOption(for: activeSite) {
+            selectedDepotOptionId = activeOpt.id
+            return activeOpt
+        }
+        let fallback = options.first(where: { $0.isActive }) ?? options.first
+        if let id = fallback?.id {
+            selectedDepotOptionId = id
+        }
+        return fallback
+    }
+
+    private func sourcesBelongingToSelectedDepot() -> [WorkSourceRef] {
+        guard let option = resolvedSelectedDepotOption() else {
+            if aggregatedSources.isEmpty {
+                let identity = WorkAggregationService.extractIdentity(from: video)
+                return [WorkSourceRef(site: activeSite, video: video, identity: identity)]
+            }
+            return aggregatedSources
+        }
+
+        let depotSites = store.sitesInDepotOption(option)
+        let depotSiteKeys = Set(depotSites.map(\.key))
+        let depotRawKeys = Set(depotSites.map(\.rawKey))
+
+        var combined: [WorkSourceRef] = []
+        var seenIds = Set<String>()
+        if let pooled = depotSourcePools[option.id] {
+            for ref in pooled where seenIds.insert(ref.id).inserted {
+                combined.append(ref)
+            }
+        }
+        for ref in aggregatedSources where seenIds.insert(ref.id).inserted {
+            combined.append(ref)
+        }
+
+        return combined.filter { ref in
+            if !depotSiteKeys.isEmpty {
+                if depotSiteKeys.contains(ref.site.key) { return true }
+                if ref.site.subscriptionId == option.subscriptionId && depotRawKeys.contains(ref.site.rawKey) {
+                    return true
+                }
+                return false
+            }
+            if option.depot != nil && !option.isActive {
+                return depotSourcePools[option.id]?.contains(where: { $0.id == ref.id }) ?? false
+            }
+            return ref.site.subscriptionId == option.subscriptionId
+        }
+    }
+
+    @discardableResult
+    private func recordSourceIntoDepotPools(
+        _ ref: WorkSourceRef,
+        preferredDepotOptionId: String? = nil,
+        insertAtFront: Bool
+    ) -> Bool {
+        var changed = false
+        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
+            if insertAtFront {
+                aggregatedSources.insert(ref, at: 0)
+            } else {
+                aggregatedSources.append(ref)
+            }
+            changed = true
+        }
+        let targetDepotId: String? = {
+            if let preferred = preferredDepotOptionId, !preferred.isEmpty {
+                return preferred
+            }
+            if let matchedOpt = store.activeDepotOption(for: ref.site) {
+                return matchedOpt.id
+            }
+            if !selectedDepotOptionId.isEmpty {
+                return selectedDepotOptionId
+            }
+            return nil
+        }()
+        if let depotId = targetDepotId, !depotId.isEmpty {
+            var pool = depotSourcePools[depotId] ?? []
+            if !pool.contains(where: { $0.id == ref.id }) {
+                if insertAtFront {
+                    pool.insert(ref, at: 0)
+                } else {
+                    pool.append(ref)
+                }
+                depotSourcePools[depotId] = pool
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func selectDepotOption(_ option: AppStateStore.SelectableDepotOption) {
+        MarcoHaptics.selection()
+        selectedDepotOptionId = option.id
+        depotSwitchTask?.cancel()
+        depotSearchTask?.cancel()
+        aggregationTask?.cancel()
+
+        let cachedSites = store.sitesInDepotOption(option)
+        let existingSources = sourcesBelongingToSelectedDepot()
+        isSwitchingDepot = cachedSites.isEmpty && !option.isActive
+        if existingSources.isEmpty && !store.isSimulatorDemoMode {
+            isDiscoveringSources = true
+        }
+        refreshRouteControlCard()
+
+        depotSwitchTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let depotSites = try await self.store.activateDepotOption(option)
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self, self.selectedDepotOptionId == option.id else { return }
+                    self.isSwitchingDepot = false
+                    let currentInDepot = self.sourcesBelongingToSelectedDepot()
+                    if !currentInDepot.isEmpty {
+                        self.depotSourcePools[option.id] = currentInDepot
+                    }
+                    self.refreshRouteControlCard()
+
+                    if self.store.isSimulatorDemoMode {
+                        self.isDiscoveringSources = false
+                        if let firstHit = currentInDepot.first,
+                           !currentInDepot.contains(where: { $0.id == self.activeSourceId })
+                        {
+                            self.switchToSource(firstHit)
+                        } else {
+                            self.refreshRouteControlCard()
+                        }
+                        return
+                    }
+
+                    if currentInDepot.isEmpty || !self.searchedDepotOptionIds.contains(option.id) {
+                        self.searchSourcesInDepot(option: option, depotSites: depotSites)
+                    } else {
+                        self.isDiscoveringSources = false
+                        if let best = currentInDepot.first,
+                           !currentInDepot.contains(where: { $0.id == self.activeSourceId })
+                        {
+                            self.switchToSource(best)
+                        } else {
+                            self.refreshRouteControlCard()
+                        }
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run { [weak self] in
+                    guard let self = self else { return }
+                    self.isSwitchingDepot = false
+                    self.isDiscoveringSources = false
+                    self.refreshRouteControlCard()
+                    self.showAlert(title: "切换仓库失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func searchSourcesInDepot(
+        option: AppStateStore.SelectableDepotOption,
+        depotSites: [CmsSite]
+    ) {
+        let query = CspBridge.searchTitleForVideo(effectiveVideoForDisplay)
+        guard !query.isEmpty else {
+            isDiscoveringSources = false
+            refreshRouteControlCard()
+            return
+        }
+
+        let targetIdentity = WorkAggregationService.extractIdentity(from: effectiveVideoForDisplay)
+        let baseVideo = effectiveVideoForDisplay
+        let existingKeysInDepot = Set((depotSourcePools[option.id] ?? []).map(\.siteIdentityKey))
+
+        let searchableSites = depotSites.filter { site in
+            site.supported
+                && site.searchable
+                && !site.isBannerNoticeSite
+                && !site.isPickerHiddenUtilitySite
+                && !site.isDoubanSearchUtilitySite
+                && !CuratedDiscoveryService.isCuratedSite(site)
+                && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
+                && !existingKeysInDepot.contains("\(site.subscriptionId):\(site.key)")
+        }
+
+        guard !searchableSites.isEmpty else {
+            searchedDepotOptionIds.insert(option.id)
+            isDiscoveringSources = false
+            refreshRouteControlCard()
+            return
+        }
+
+        isDiscoveringSources = true
+        refreshRouteControlCard()
+
+        let cappedSites = Array(searchableSites.prefix(18))
+        let cmsClient = store.cmsClient
+        let storage = store.storage
+        let targetDepotId = option.id
+
+        depotSearchTask?.cancel()
+        depotSearchTask = Task { [weak self] in
+            var hasAutoSelectedInDepot = false
+            await withTaskGroup(of: (sameWork: [WorkSourceRef], seasons: [DetailSiblingSeasonItem]).self) { group in
+                var nextIdx = 0
+                let maxConcurrent = 6
+
+                func enqueue() {
+                    guard nextIdx < cappedSites.count else { return }
+                    let site = cappedSites[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        guard let hits = await Self.searchSiteWithTimeout(
+                            site: site,
+                            keyword: query,
+                            timeoutSeconds: 3.5,
+                            cmsClient: cmsClient,
+                            storage: storage
+                        ) else {
+                            return ([], [])
+                        }
+                        var refs: [WorkSourceRef] = []
+                        var seasons: [DetailSiblingSeasonItem] = []
+                        for hit in hits {
+                            let candId = WorkAggregationService.extractIdentity(from: hit)
+                            if WorkAggregationService.isSameWorkIdentity(targetIdentity, candId) {
+                                refs.append(WorkSourceRef(site: site, video: hit, identity: candId))
+                            } else if let seasonMatch = WorkAggregationService.isSameFranchiseSeasonCandidate(base: baseVideo, candidate: hit),
+                                      let sNum = seasonMatch.seasonNumber
+                            {
+                                seasons.append(DetailSiblingSeasonItem(seasonNumber: sNum, label: seasonMatch.label, site: site, video: hit))
+                            }
+                        }
+                        return (refs, seasons)
+                    }
+                }
+
+                for _ in 0..<min(maxConcurrent, cappedSites.count) { enqueue() }
+
+                for await batch in group {
+                    if Task.isCancelled { break }
+                    if !batch.sameWork.isEmpty || !batch.seasons.isEmpty {
+                        let shouldAutoSelect = !hasAutoSelectedInDepot
+                        let didAutoSelect: Bool = await MainActor.run { [weak self] in
+                            guard let self = self, self.selectedDepotOptionId == targetDepotId else { return false }
+                            var firstNewHit: WorkSourceRef?
+                            for ref in batch.sameWork {
+                                if self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: targetDepotId, insertAtFront: false),
+                                   firstNewHit == nil
+                                {
+                                    firstNewHit = ref
+                                }
+                            }
+                            var changedSeasons = false
+                            for s in batch.seasons where !self.siblingSeasons.contains(where: { $0.seasonNumber == s.seasonNumber }) {
+                                self.siblingSeasons.append(s)
+                                changedSeasons = true
+                            }
+                            if changedSeasons {
+                                self.siblingSeasons.sort { $0.seasonNumber < $1.seasonNumber }
+                                self.rebuildMultiSeasonBar()
+                            }
+
+                            let currentDepotSources = self.sourcesBelongingToSelectedDepot()
+                            let activeBelongsToDepot = currentDepotSources.contains(where: { $0.id == self.activeSourceId })
+                            if shouldAutoSelect, !activeBelongsToDepot, let bestHit = firstNewHit ?? currentDepotSources.first {
+                                self.switchToSource(bestHit)
+                                return true
+                            } else {
+                                self.refreshRouteControlCard()
+                                return false
+                            }
+                        }
+                        if didAutoSelect {
+                            hasAutoSelectedInDepot = true
+                        }
+                    }
+                    enqueue()
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                if !Task.isCancelled {
+                    self.searchedDepotOptionIds.insert(targetDepotId)
+                }
+                if self.selectedDepotOptionId == targetDepotId {
+                    self.isDiscoveringSources = false
+                    self.refreshRouteControlCard()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func searchSiteWithTimeout(
+        site: CmsSite,
+        keyword: String,
+        timeoutSeconds: Double,
+        cmsClient: CmsClient,
+        storage: IOSStorageManager
+    ) async -> [CmsVideo]? {
+        await withTaskGroup(of: [CmsVideo]?.self) { group in
+            group.addTask {
+                try? await cmsClient.search(site: site, keyword: keyword, page: 1, storage: storage)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(0.5, timeoutSeconds) * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     private func switchQuickDepot(_ depot: CmsDepot, in subscription: SubscriptionEntry) {
+        if let matched = store.allSelectableDepotOptions().first(where: {
+            $0.subscriptionId == subscription.id
+                && ($0.depot?.url == depot.url || $0.depot?.name == depot.name)
+        }) {
+            selectDepotOption(matched)
+            return
+        }
         guard !isSwitchingDepot else { return }
         MarcoHaptics.selection()
         isSwitchingDepot = true
@@ -2748,6 +3435,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func handleMultiDepotUpdated() {
+        if let opt = store.activeDepotOption(for: activeSite) ?? store.allSelectableDepotOptions().first(where: { $0.isActive }) {
+            selectedDepotOptionId = opt.id
+        }
         refreshRouteControlCard()
         if !isLiveRoomDetail && !store.isSimulatorDemoMode {
             discoverAdditionalCrossSiteSourcesInBackground()
@@ -2755,15 +3445,34 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func switchToSource(_ ref: WorkSourceRef) {
-        guard ref.id != activeSourceId else { return }
         MarcoHaptics.selection()
-        let nextVideo = sourceDetailCache[ref.id] ?? ref.video
+        let cachedDetail = sourceDetailCache[ref.id]
+        let nextVideo = cachedDetail ?? ref.video
+        let hasReadyLines = !nextVideo.lines.isEmpty
+
+        if ref.id == activeSourceId {
+            if !hasReadyLines {
+                isLoadingSelectedSourceLines = true
+                loadingSourceName = ref.sourceLabel
+                refreshRouteControlCard()
+                fetchDetailForCurrentSite()
+            } else {
+                isLoadingSelectedSourceLines = false
+                loadingSourceName = nil
+                refreshRouteControlCard()
+            }
+            return
+        }
+
         if nextVideo.poster != video.poster {
+            initialPosterImage = nil
             currentPosterImage = nil
         }
         activeSourceId = ref.id
         activeSite = ref.site
         video = nextVideo
+        isLoadingSelectedSourceLines = !hasReadyLines
+        loadingSourceName = hasReadyLines ? nil : ref.sourceLabel
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0
@@ -2778,15 +3487,16 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard !(item.video.id == video.id && item.site.key == activeSite.key) else { return }
         MarcoHaptics.selection()
         if item.video.poster != video.poster {
+            initialPosterImage = nil
             currentPosterImage = nil
         }
         activeSite = item.site
         video = item.video
         let ref = WorkSourceRef(site: item.site, video: item.video, identity: WorkAggregationService.extractIdentity(from: item.video))
         activeSourceId = ref.id
-        if !aggregatedSources.contains(where: { $0.id == ref.id }) {
-            aggregatedSources.insert(ref, at: 0)
-        }
+        _ = recordSourceIntoDepotPools(ref, insertAtFront: true)
+        isLoadingSelectedSourceLines = item.video.lines.isEmpty
+        loadingSourceName = item.video.lines.isEmpty ? ref.sourceLabel : nil
         selectedLineIndex = 0
         selectedPage = 0
         focusedVisibleIndex = 0
