@@ -4974,9 +4974,18 @@ public final class CinemaPlayerViewController: UIViewController,
         onPlaybackStateChanged?(currentLineIndex, currentEpisodeIndex, currentPositionMs, currentDurationMs)
 
         // Strictly restore portrait orientation on iPhone BEFORE dismissing (for BOTH VOD and Live TV).
-        if !context.demoPreviewMode && UIDevice.current.userInterfaceIdiom == .phone {
-            preferredOrientationMask = .portrait
-            requestDeviceOrientation(.portrait)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let rootVC = view.window?.rootViewController ?? presentingViewController?.view.window?.rootViewController
+            let restoreMask: UIInterfaceOrientationMask
+            if let root = rootVC, !(root is RootNavigationCoordinator) {
+                restoreMask = root.supportedInterfaceOrientations
+            } else {
+                restoreMask = .portrait
+            }
+            preferredOrientationMask = restoreMask
+            if !context.demoPreviewMode || restoreMask != .portrait {
+                requestDeviceOrientation(restoreMask)
+            }
         }
 
         let canReturnToMiniDetail = (onReturnToMiniDetail != nil) || (!context.isLive && !context.demoPreviewMode)

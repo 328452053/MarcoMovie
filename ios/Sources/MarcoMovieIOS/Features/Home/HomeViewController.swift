@@ -2947,7 +2947,7 @@ public final class HomeViewController: UIViewController,
             guard indexPath.section < sections.count else { return header }
             switch sections[indexPath.section] {
             case .continueWatching:
-                header.configure(title: "继续观看", subtitle: "从上次中断的位置无缝续播", actionTitle: "片库") { [weak self] in
+                header.configure(title: "继续观看", subtitle: "从上次中断的位置无缝续播", actionTitle: "我的") { [weak self] in
                     self?.marcoRootCoordinator?.selectSection(.library)
                 }
             case .curatedWidescreenRadar:

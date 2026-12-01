@@ -2478,6 +2478,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         popAllNavigationStacks(under: coordinator)
         await settle(seconds: 0.3)
 
+        if wantLandscape && !isPad {
+            if #available(iOS 16.0, *) {
+                host.setNeedsUpdateOfSupportedInterfaceOrientations()
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight)) { _ in }
+                await settle(seconds: 0.35)
+            }
+            let screenBounds = window.screen.bounds
+            let targetSize = CGSize(
+                width: max(screenBounds.width, screenBounds.height),
+                height: min(screenBounds.width, screenBounds.height)
+            )
+            if window.bounds.width < window.bounds.height {
+                window.frame = CGRect(origin: .zero, size: targetSize)
+                window.bounds = CGRect(origin: .zero, size: targetSize)
+            }
+            host.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+        }
+
         // D. Studio 3D Ribbon Helix Gallery (No Hint Pill + Large Bold Title + Top-Right StudioLensDialSwitcherView)
         coordinator.pushStudioRibbonHelix(
             initialPresetId: "marvel",
@@ -2502,14 +2522,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(helixVC.focusTitleZPositionForTesting, 200.0)
 
         let lensDial = helixVC.lensDialSwitcherViewForTesting
+        lensDial.setNeedsLayout()
+        lensDial.layoutIfNeeded()
         XCTAssertFalse(lensDial.isHidden, "Top-right StudioLensDialSwitcherView must be visible")
         XCTAssertGreaterThan(lensDial.alpha, 0.01)
         let dialFrame = lensDial.convert(lensDial.bounds, to: helixVC.view)
-        let helixSafeMaxX = helixVC.view.safeAreaLayoutGuide.layoutFrame.maxX
-        XCTAssertGreaterThanOrEqual(dialFrame.width, 120.0, "Lens dial width too small: \(dialFrame)")
+        let helixSafeFrame = helixVC.view.safeAreaLayoutGuide.layoutFrame
+        XCTAssertGreaterThanOrEqual(dialFrame.width, 160.0, "Lens dial width too small: \(dialFrame)")
         XCTAssertEqual(dialFrame.height, 38.0, accuracy: 2.0, "Lens dial height must be ~38pt: \(dialFrame)")
-        XCTAssertGreaterThanOrEqual(dialFrame.minX, helixVC.view.bounds.midX - 60.0)
-        XCTAssertLessThanOrEqual(dialFrame.maxX, helixSafeMaxX + 2.0)
+        XCTAssertGreaterThanOrEqual(dialFrame.minX, helixSafeFrame.minX + 44.0, "Lens dial overlapped back button: \(dialFrame) vs safe=\(helixSafeFrame)")
+        XCTAssertGreaterThanOrEqual(dialFrame.midX, helixSafeFrame.midX - 10.0, "Lens dial must sit on top-right half: \(dialFrame) vs safe=\(helixSafeFrame)")
+        XCTAssertLessThanOrEqual(dialFrame.maxX, helixSafeFrame.maxX + 2.0, "Lens dial overflowed right safe area: \(dialFrame) vs safe=\(helixSafeFrame)")
+        for studioId in ["disney", "marvel", "dc"] {
+            let studioLabel = try XCTUnwrap(
+                findView(accessibilityIdentifier: "marco.studio.lens_dial.\(studioId)", in: lensDial),
+                "Missing StudioLensDialSwitcherView optical label for \(studioId)"
+            )
+            XCTAssertGreaterThanOrEqual(studioLabel.bounds.width, 30.0, "Optical label '\(studioId)' collapsed: \(studioLabel.bounds)")
+            XCTAssertGreaterThanOrEqual(studioLabel.bounds.height, 12.0, "Optical label '\(studioId)' height collapsed: \(studioLabel.bounds)")
+            XCTAssertGreaterThan(studioLabel.alpha, 0.3, "Optical label '\(studioId)' invisible")
+        }
 
         helixVC.selectStudioViaDialForTesting("disney")
         helixVC.view.layoutIfNeeded()

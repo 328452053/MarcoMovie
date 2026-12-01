@@ -170,17 +170,30 @@ public final class StudioLensDialSwitcherView: UIView, UIGestureRecognizerDelega
         bounds.insetBy(dx: -8, dy: -8).contains(point)
     }
 
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let b = bounds
         guard b.width > 4, b.height > 4 else { return }
+
+        glassCapsule.layoutIfNeeded()
+        let contentBounds = (glassCapsule.contentView.bounds.width > 4 && glassCapsule.contentView.bounds.height > 4)
+            ? glassCapsule.contentView.bounds
+            : b
 
         let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         let onePx = 1.0 / scale
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        obsidianVeilView.frame = glassCapsule.contentView.bounds
+        obsidianVeilView.frame = contentBounds
         let borderRect = b.insetBy(dx: onePx * 0.5, dy: onePx * 0.5)
         specularBorderLayer.frame = b
         specularBorderLayer.lineWidth = onePx
@@ -188,7 +201,7 @@ public final class StudioLensDialSwitcherView: UIView, UIGestureRecognizerDelega
             roundedRect: borderRect,
             cornerRadius: borderRect.height * 0.5
         ).cgPath
-        rebuildTickMarksPath(in: glassCapsule.contentView.bounds)
+        rebuildTickMarksPath(in: contentBounds)
         CATransaction.commit()
 
         layoutSegmentsAndPill(animated: false)
@@ -303,7 +316,8 @@ public final class StudioLensDialSwitcherView: UIView, UIGestureRecognizerDelega
     }
 
     private func layoutSegmentsAndPill(animated: Bool) {
-        let contentBounds = glassCapsule.contentView.bounds
+        let rawContentBounds = glassCapsule.contentView.bounds
+        let contentBounds = (rawContentBounds.width > 8 && rawContentBounds.height > 8) ? rawContentBounds : bounds
         guard contentBounds.width > 8, contentBounds.height > 8, !tabs.isEmpty else { return }
 
         let count = tabs.count
