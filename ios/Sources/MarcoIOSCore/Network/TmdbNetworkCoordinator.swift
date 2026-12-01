@@ -515,6 +515,366 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         return nil
     }
 
+    // MARK: - Clean Textless Key-Art Selection & Fetch
+
+    /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`).
+    /// Priority ALWAYS puts textless images (`iso_639_1` nil / `NSNull` / `""` / `"xx"` / `"null"`)
+    /// ahead of any text-printed language-tagged poster or backdrop.
+    public static func selectBestTextlessKeyArtPath(
+        fromImagesJson root: [String: Any],
+        preferPortrait: Bool
+    ) -> String? {
+        let rawPosters = (root["posters"] as? [[String: Any]]) ?? []
+        let rawBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
+
+        let posterCandidates = extractKeyArtCandidates(from: rawPosters, isBackdrop: false)
+        let backdropCandidates = extractKeyArtCandidates(from: rawBackdrops, isBackdrop: true)
+
+        let textlessPosters = posterCandidates.filter { $0.isTextless }
+        let textlessBackdrops = backdropCandidates.filter { $0.isTextless }
+        let taggedPosters = posterCandidates.filter { !$0.isTextless }
+        let taggedBackdrops = backdropCandidates.filter { !$0.isTextless }
+
+        if preferPortrait {
+            if let best = pickHighestQualityCandidate(in: textlessPosters) {
+                return best.filePath
+            }
+            if let best = pickHighestQualityCandidate(in: textlessBackdrops) {
+                return best.filePath
+            }
+            if let best = pickBestTaggedCandidate(in: taggedPosters) {
+                return best.filePath
+            }
+            if let best = pickBestTaggedCandidate(in: taggedBackdrops) {
+                return best.filePath
+            }
+            return nil
+        } else {
+            if let best = pickHighestQualityCandidate(in: textlessBackdrops) {
+                return best.filePath
+            }
+            if let best = pickHighestQualityCandidate(in: textlessPosters) {
+                return best.filePath
+            }
+            if let best = pickBestTaggedCandidate(in: taggedBackdrops) {
+                return best.filePath
+            }
+            if let best = pickBestTaggedCandidate(in: taggedPosters) {
+                return best.filePath
+            }
+            return nil
+        }
+    }
+
+    /// Queries TMDB `/3/search/multi` + `/3/{movie|tv}/{id}/images?include_image_language=null,zh,en`
+    /// and returns a `/t/p/w1280` clean textless key-art URL (mirror-rewritten when configured).
+    /// Immediately returns `nil` in 0ms when `apiKey` is empty or either `.api`/`.image` circuit is open.
+    public func fetchTmdbCleanTextlessKeyArtUrl(
+        title: String,
+        year: String? = nil,
+        preferPortrait: Bool = true,
+        apiKey: String,
+        session: URLSession,
+        storage: IOSStorageManager = .shared
+    ) async -> String? {
+        if Task.isCancelled { return nil }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty,
+              canAttemptApi(storage: storage),
+              isImageLikelyReachable(storage: storage)
+        else {
+            return nil
+        }
+
+        let cleaned = EpisodeScraperService.cleanSeriesTitle(title)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleaned.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+        guard !effectiveTitle.isEmpty else { return nil }
+
+        // Step 1: Search multi for best matching movie/tv id
+        guard var searchComps = URLComponents(string: "\(Self.officialApiBaseUrl)/3/search/multi") else {
+            return nil
+        }
+        searchComps.queryItems = [
+            URLQueryItem(name: "api_key", value: trimmedKey),
+            URLQueryItem(name: "query", value: effectiveTitle),
+            URLQueryItem(name: "language", value: "zh-CN"),
+            URLQueryItem(name: "include_adult", value: "false"),
+        ]
+        guard let searchUrlString = searchComps.url?.absoluteString else { return nil }
+
+        guard let searchData = await fetchApiData(
+            urlString: searchUrlString,
+            session: session,
+            storage: storage
+        ) else {
+            return nil
+        }
+        if Task.isCancelled { return nil }
+
+        guard let match = Self.pickBestMultiSearchMatch(
+            from: searchData,
+            title: effectiveTitle,
+            year: year
+        ) else {
+            return nil
+        }
+
+        // Step 2: Query `/3/{movie|tv}/{id}/images?include_image_language=null,zh,en`
+        guard var imagesComps = URLComponents(
+            string: "\(Self.officialApiBaseUrl)/3/\(match.mediaType)/\(match.id)/images"
+        ) else {
+            return nil
+        }
+        imagesComps.queryItems = [
+            URLQueryItem(name: "api_key", value: trimmedKey),
+            URLQueryItem(name: "include_image_language", value: "null,zh,en"),
+        ]
+        guard let imagesUrlString = imagesComps.url?.absoluteString else { return nil }
+
+        guard let imagesData = await fetchApiData(
+            urlString: imagesUrlString,
+            session: session,
+            storage: storage
+        ) else {
+            return nil
+        }
+        if Task.isCancelled { return nil }
+
+        guard let imagesRoot = (try? JSONSerialization.jsonObject(with: imagesData)) as? [String: Any] else {
+            return nil
+        }
+
+        // Step 3: Select cleanest textless key-art path
+        guard let filePath = Self.selectBestTextlessKeyArtPath(
+            fromImagesJson: imagesRoot,
+            preferPortrait: preferPortrait
+        ) else {
+            return nil
+        }
+
+        // Step 4: Normalize strictly to `/t/p/w1280` (never `/original/`) + custom mirror rewrite
+        let normalizedPath = filePath.hasPrefix("/") ? filePath : "/\(filePath)"
+        let rawHeroUrl = "\(Self.officialImageBaseUrl)/t/p/\(TmdbImageSize.hero.rawValue)\(normalizedPath)"
+        let normalizedUrl = normalizeTmdbImageUrl(rawHeroUrl, preferredSize: .hero, storage: storage)
+        return normalizedUrl.isEmpty ? nil : normalizedUrl
+    }
+
+    private struct KeyArtCandidate {
+        let filePath: String
+        let language: String?
+        let isTextless: Bool
+        let qualityScore: Double
+        let index: Int
+    }
+
+    private static func normalizedIso639Language(_ raw: Any?) -> String? {
+        guard let raw = raw, !(raw is NSNull) else { return nil }
+        guard let str = raw as? String else { return nil }
+        let cleaned = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if cleaned.isEmpty || cleaned == "xx" || cleaned == "null" {
+            return nil
+        }
+        return cleaned
+    }
+
+    private static func keyArtLanguageFallbackRank(_ language: String?) -> Int {
+        guard let lang = language else { return 0 }
+        if lang == "zh" || lang == "cn" || lang == "tw" || lang.hasPrefix("zh-") {
+            return 3
+        }
+        if lang == "en" || lang.hasPrefix("en-") {
+            return 2
+        }
+        return 1
+    }
+
+    private static func extractKeyArtCandidates(
+        from entries: [[String: Any]],
+        isBackdrop: Bool
+    ) -> [KeyArtCandidate] {
+        let targetAspect: Double = isBackdrop ? (16.0 / 9.0) : (2.0 / 3.0)
+        let pixelCap: Double = 4_000_000.0
+        var seen = Set<String>()
+        var out: [KeyArtCandidate] = []
+
+        for (idx, entry) in entries.enumerated() {
+            guard let rawPath = entry["file_path"] as? String else { continue }
+            let trimmedPath = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else { continue }
+            let lowerPath = trimmedPath.lowercased()
+            guard !lowerPath.hasSuffix(".svg") else { continue }
+
+            let normalizedPath = trimmedPath.hasPrefix("/") ? trimmedPath : "/\(trimmedPath)"
+            guard seen.insert(normalizedPath).inserted else { continue }
+
+            let lang = normalizedIso639Language(entry["iso_639_1"])
+            let isTextless = (lang == nil)
+
+            let width = max(0, (entry["width"] as? NSNumber)?.intValue ?? 0)
+            let height = max(0, (entry["height"] as? NSNumber)?.intValue ?? 0)
+            let pixels = Double(width) * Double(height)
+            let cappedPixels = min(pixels, pixelCap)
+            let resolutionScore: Double = (cappedPixels / pixelCap) * 40.0
+
+            let explicitAspect = (entry["aspect_ratio"] as? NSNumber)?.doubleValue ?? 0.0
+            let computedAspect: Double
+            if explicitAspect > 0.0 {
+                computedAspect = explicitAspect
+            } else if width > 0 && height > 0 {
+                computedAspect = Double(width) / Double(height)
+            } else {
+                computedAspect = 0.0
+            }
+
+            let aspectScore: Double
+            if computedAspect > 0.0 {
+                let aspectDiff = abs(computedAspect - targetAspect)
+                aspectScore = max(0.0, 25.0 - aspectDiff * 35.0)
+            } else {
+                aspectScore = 0.0
+            }
+
+            let rawVoteAvg = (entry["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
+            let clampedVoteAvg = min(max(rawVoteAvg, 0.0), 10.0)
+            let voteAvgScore: Double = clampedVoteAvg * 2.5
+
+            let rawVoteCount = max(0, (entry["vote_count"] as? NSNumber)?.intValue ?? 0)
+            let voteCountScore: Double = min(log10(Double(rawVoteCount) + 1.0) * 6.0, 12.0)
+
+            let qualityScore = resolutionScore + aspectScore + voteAvgScore + voteCountScore
+            out.append(
+                KeyArtCandidate(
+                    filePath: normalizedPath,
+                    language: lang,
+                    isTextless: isTextless,
+                    qualityScore: qualityScore,
+                    index: idx
+                )
+            )
+        }
+        return out
+    }
+
+    private static func pickHighestQualityCandidate(in candidates: [KeyArtCandidate]) -> KeyArtCandidate? {
+        candidates.min { lhs, rhs in
+            if lhs.qualityScore != rhs.qualityScore {
+                return lhs.qualityScore > rhs.qualityScore
+            }
+            return lhs.index < rhs.index
+        }
+    }
+
+    private static func pickBestTaggedCandidate(in candidates: [KeyArtCandidate]) -> KeyArtCandidate? {
+        candidates.min { lhs, rhs in
+            let lhsRank = keyArtLanguageFallbackRank(lhs.language)
+            let rhsRank = keyArtLanguageFallbackRank(rhs.language)
+            if lhsRank != rhsRank {
+                return lhsRank > rhsRank
+            }
+            if lhs.qualityScore != rhs.qualityScore {
+                return lhs.qualityScore > rhs.qualityScore
+            }
+            return lhs.index < rhs.index
+        }
+    }
+
+    private static func pickBestMultiSearchMatch(
+        from data: Data,
+        title: String,
+        year: String?
+    ) -> (mediaType: String, id: Int)? {
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let results = decoded["results"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        let targetYear = extractFourDigitYear(year)
+        var best: (mediaType: String, id: Int, score: Double)?
+
+        for (idx, item) in results.enumerated() {
+            let mediaType = ((item["media_type"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard mediaType == "movie" || mediaType == "tv",
+                  let id = (item["id"] as? NSNumber)?.intValue,
+                  id > 0
+            else {
+                continue
+            }
+
+            let candidateTitles = [
+                item["title"] as? String,
+                item["name"] as? String,
+                item["original_title"] as? String,
+                item["original_name"] as? String,
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+
+            var titleScore = 0
+            for candTitle in candidateTitles {
+                let score = CuratedDiscoveryService.titleMatchScore(
+                    targetTitle: title,
+                    candidateTitle: candTitle
+                )
+                if score > titleScore {
+                    titleScore = score
+                }
+            }
+
+            let rawDate = (item["release_date"] as? String) ?? (item["first_air_date"] as? String)
+            let candYear = extractFourDigitYear(rawDate)
+            var yearBonus = 0.0
+            if let ty = targetYear, let cy = candYear {
+                let delta = abs(cy - ty)
+                if delta == 0 {
+                    yearBonus = 50.0
+                } else if delta == 1 {
+                    yearBonus = 15.0
+                } else if delta > 2 {
+                    if titleScore == 0 {
+                        continue
+                    }
+                    yearBonus = -25.0
+                }
+            }
+
+            let popularity = max(0.0, (item["popularity"] as? NSNumber)?.doubleValue ?? 0.0)
+            let popularityBonus = min(popularity, 200.0) * 0.05
+            let orderBonus = max(0.0, 4.0 - Double(idx) * 0.4)
+            let totalScore = Double(titleScore) + yearBonus + popularityBonus + orderBonus
+
+            if best == nil || totalScore > best!.score {
+                best = (mediaType, id, totalScore)
+            }
+        }
+
+        guard let winner = best else { return nil }
+        return (winner.mediaType, winner.id)
+    }
+
+    private static func extractFourDigitYear(_ raw: String?) -> Int? {
+        guard let raw = raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chars = Array(trimmed)
+        guard chars.count >= 4 else { return nil }
+        var i = 0
+        while i + 3 < chars.count {
+            if chars[i].isASCII && chars[i].isNumber,
+               chars[i + 1].isASCII && chars[i + 1].isNumber,
+               chars[i + 2].isASCII && chars[i + 2].isNumber,
+               chars[i + 3].isASCII && chars[i + 3].isNumber
+            {
+                let yearStr = String(chars[i...(i + 3)])
+                if let parsed = Int(yearStr), (1900...2099).contains(parsed) {
+                    return parsed
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
     // MARK: - Private Network & Path Monitor Helpers
 
     private func ensurePathMonitorStarted() {

@@ -47,8 +47,11 @@ public final class CinemaDepthTitleView: UIView {
 
     private var resolveTask: Task<Void, Never>?
     private var activeRequestToken: UInt64 = 0
-    private var verticalParallaxOffset: CGFloat = 0
-    private var horizontalParallaxOffset: CGFloat = 0
+    private var lastHorizontalRelativeOffset: CGFloat = 0
+    private var lastContainerWidth: CGFloat = 0
+    private var lastVerticalScrollOffset: CGFloat = 0
+    private var lastTiltOffset: CGPoint = .zero
+    private var lastTiltShadowOffset: CGPoint = .zero
 
     // MARK: - Lifecycle
 
@@ -86,9 +89,9 @@ public final class CinemaDepthTitleView: UIView {
         foregroundContainer.clipsToBounds = false
         foregroundContainer.isUserInteractionEnabled = false
         foregroundContainer.layer.shadowColor = UIColor.black.cgColor
-        foregroundContainer.layer.shadowRadius = 14
-        foregroundContainer.layer.shadowOpacity = 0.58
-        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 5)
+        foregroundContainer.layer.shadowRadius = 12.0
+        foregroundContainer.layer.shadowOpacity = 0.54
+        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 4.0)
         addSubview(foregroundContainer)
 
         logoImageView.contentMode = .scaleAspectFit
@@ -117,9 +120,7 @@ public final class CinemaDepthTitleView: UIView {
 
     @objc private func handleReduceMotionChanged() {
         if UIAccessibility.isReduceMotionEnabled {
-            verticalParallaxOffset = 0
-            horizontalParallaxOffset = 0
-            applyParallaxTransform()
+            resetPlane2MotionStateAndLayer()
         }
     }
 
@@ -266,40 +267,141 @@ public final class CinemaDepthTitleView: UIView {
         }
     }
 
-    public func applyVerticalParallax(_ offsetY: CGFloat) {
+    // MARK: - Plane 2 Pure-GPU Motion (Horizontal Lead-Glide, Vertical Detach-Float & Gyroscope Micro-Parallax)
+
+    public var currentPlane2TransformForTesting: CATransform3D {
+        foregroundContainer.layer.transform
+    }
+
+    public var currentShadowRadiusForTesting: CGFloat {
+        foregroundContainer.layer.shadowRadius
+    }
+
+    public func applyPlane2Motion(
+        horizontalRelativeOffset clampedRel: CGFloat,
+        containerWidth: CGFloat,
+        verticalScrollOffset offsetY: CGFloat,
+        tiltOffset: CGPoint = .zero,
+        tiltShadowOffset: CGPoint = .zero
+    ) {
+        lastHorizontalRelativeOffset = clampedRel
+        lastContainerWidth = containerWidth
+        lastVerticalScrollOffset = offsetY
+        lastTiltOffset = tiltOffset
+        lastTiltShadowOffset = tiltShadowOffset
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         if UIAccessibility.isReduceMotionEnabled {
-            verticalParallaxOffset = 0
-            applyParallaxTransform()
+            foregroundContainer.layer.transform = CATransform3DIdentity
+            foregroundContainer.alpha = 1.0
+            foregroundContainer.layer.shadowRadius = 12.0
+            foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 4.0)
+            foregroundContainer.layer.shadowOpacity = 0.54
             return
         }
-        // Subtle foreground parallax complementing poster background moving at 0.86x
-        let clamped = min(max(offsetY, -120.0), 220.0)
-        verticalParallaxOffset = -clamped * 0.08
-        applyParallaxTransform()
+
+        // 1. Horizontal lead-glide + center bloom
+        let progress: CGFloat = containerWidth > 1.0
+            ? min(abs(clampedRel) / containerWidth, 1.0)
+            : 0.0
+        let horizTx: CGFloat = -clampedRel * 0.42
+        let horizTy: CGFloat = 12.0 * progress
+        let horizScale: CGFloat = 1.0 - 0.10 * progress
+        let targetAlpha: CGFloat = max(0.0, min(1.0, 1.0 - 0.28 * progress))
+
+        // 2. Vertical detach-float lift + optical shadow breathing
+        let vertScale: CGFloat
+        let vertTy: CGFloat
+        let shadowRadius: CGFloat
+        let shadowOffsetY: CGFloat
+        let shadowOpacity: Float
+        if offsetY < 0 {
+            let pull: CGFloat = min(abs(offsetY) / 160.0, 1.0)
+            vertScale = 1.0 + pull * 0.09
+            vertTy = abs(offsetY) * 0.18
+            shadowRadius = 12.0 + (26.0 - 12.0) * pull
+            shadowOffsetY = 4.0 + (16.0 - 4.0) * pull
+            shadowOpacity = Float(0.54 + (0.76 - 0.54) * pull)
+        } else {
+            vertScale = 1.0
+            vertTy = -offsetY * 0.28
+            shadowRadius = 12.0
+            shadowOffsetY = 4.0
+            shadowOpacity = 0.54
+        }
+
+        // 3. Gyroscope micro-parallax composition on single GPU CATransform3D
+        let totalTx: CGFloat = horizTx + tiltOffset.x
+        let totalTy: CGFloat = horizTy + vertTy + tiltOffset.y
+        let totalScale: CGFloat = horizScale * vertScale
+
+        var transform = CATransform3DIdentity
+        transform.m34 = -1.0 / 1200.0
+        transform = CATransform3DTranslate(transform, totalTx, totalTy, 0)
+        transform = CATransform3DScale(transform, totalScale, totalScale, 1.0)
+        foregroundContainer.layer.transform = transform
+        foregroundContainer.alpha = targetAlpha
+        foregroundContainer.layer.shadowRadius = shadowRadius
+        foregroundContainer.layer.shadowOffset = CGSize(
+            width: tiltShadowOffset.x,
+            height: shadowOffsetY + tiltShadowOffset.y
+        )
+        foregroundContainer.layer.shadowOpacity = shadowOpacity
+    }
+
+    public func applyParallaxOffset(
+        horizontalRelativeOffset clampedRel: CGFloat = 0,
+        containerWidth: CGFloat = 0,
+        verticalScrollOffset offsetY: CGFloat = 0
+    ) {
+        applyPlane2Motion(
+            horizontalRelativeOffset: clampedRel,
+            containerWidth: containerWidth,
+            verticalScrollOffset: offsetY,
+            tiltOffset: lastTiltOffset,
+            tiltShadowOffset: lastTiltShadowOffset
+        )
+    }
+
+    public func applyVerticalParallax(_ offsetY: CGFloat) {
+        applyPlane2Motion(
+            horizontalRelativeOffset: lastHorizontalRelativeOffset,
+            containerWidth: lastContainerWidth,
+            verticalScrollOffset: offsetY,
+            tiltOffset: lastTiltOffset,
+            tiltShadowOffset: lastTiltShadowOffset
+        )
     }
 
     public func applyHorizontalParallax(_ deltaX: CGFloat) {
-        if UIAccessibility.isReduceMotionEnabled {
-            horizontalParallaxOffset = 0
-            applyParallaxTransform()
-            return
-        }
-        horizontalParallaxOffset = min(max(deltaX, -48.0), 48.0)
-        applyParallaxTransform()
+        let clampedDelta = min(max(deltaX, -48.0), 48.0)
+        let equivalentRel: CGFloat = abs(clampedDelta) < 0.01 ? 0.0 : (-clampedDelta / 0.42)
+        applyPlane2Motion(
+            horizontalRelativeOffset: equivalentRel,
+            containerWidth: 0.0,
+            verticalScrollOffset: lastVerticalScrollOffset,
+            tiltOffset: lastTiltOffset,
+            tiltShadowOffset: lastTiltShadowOffset
+        )
     }
 
-    private func applyParallaxTransform() {
+    private func resetPlane2MotionStateAndLayer() {
+        lastHorizontalRelativeOffset = 0
+        lastContainerWidth = 0
+        lastVerticalScrollOffset = 0
+        lastTiltOffset = .zero
+        lastTiltShadowOffset = .zero
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if abs(verticalParallaxOffset) < 0.01 && abs(horizontalParallaxOffset) < 0.01 {
-            foregroundContainer.layer.transform = CATransform3DIdentity
-        } else {
-            foregroundContainer.layer.transform = CATransform3DMakeTranslation(
-                horizontalParallaxOffset,
-                verticalParallaxOffset,
-                0
-            )
-        }
+        foregroundContainer.layer.transform = CATransform3DIdentity
+        foregroundContainer.alpha = 1.0
+        foregroundContainer.layer.shadowRadius = 12.0
+        foregroundContainer.layer.shadowOffset = CGSize(width: 0, height: 4.0)
+        foregroundContainer.layer.shadowOpacity = 0.54
         CATransaction.commit()
     }
 
@@ -318,9 +420,7 @@ public final class CinemaDepthTitleView: UIView {
         titleLabel.isHidden = false
         titleLabel.alpha = 1.0
         accessibilityLabel = nil
-        verticalParallaxOffset = 0
-        horizontalParallaxOffset = 0
-        applyParallaxTransform()
+        resetPlane2MotionStateAndLayer()
     }
 
     // MARK: - Clearlogo Application

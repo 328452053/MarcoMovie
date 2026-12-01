@@ -257,17 +257,27 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var editorialBottomConstraint: NSLayoutConstraint?
 
     private var imageToken: PosterImageLoadToken?
+    private var textlessLoadToken: UUID?
+    private var textlessRequestGeneration: UInt64 = 0
+    private var hasAppliedTextlessKeyArt = false
     private var currentVideoId: String?
     private var hasLoadedRealImage: Bool = false
     private var overscrollAmount: CGFloat = 0
-    private var scrollParallaxOffsetY: CGFloat = 0
-    private var horizontalParallaxX: CGFloat = 0
+    private var lastHorizontalRel: CGFloat = 0
+    private var lastContainerWidth: CGFloat = 0
+    private var lastVerticalOffset: CGFloat = 0
+    private var lastTilt: DeviceTiltParallaxDriver.TiltOffset = .zero
 
     var onDominantColorResolved: ((String, UIColor) -> Void)?
 
     var zoomSourceView: UIView { artworkView }
     var isEditorialCentered: Bool { editorialStack.alignment == .center }
     var currentHeroVideoId: String? { currentVideoId }
+    var currentHorizontalRel: CGFloat { lastHorizontalRel }
+    var currentPlane0Transform: CATransform3D { artworkView.layer.transform }
+    var currentPlane1Transform: CATransform3D { metaLabel.layer.transform }
+    var currentPlane2Transform: CATransform3D { depthTitleView.currentPlane2TransformForTesting }
+    var currentTitleShadowRadius: CGFloat { depthTitleView.currentShadowRadiusForTesting }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -277,6 +287,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        imageToken?.cancel()
+        if let token = textlessLoadToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+        }
     }
 
     private func setup() {
@@ -505,12 +522,28 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         super.prepareForReuse()
         imageToken?.cancel()
         imageToken = nil
+        if let token = textlessLoadToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessLoadToken = nil
+        }
+        textlessRequestGeneration &+= 1
+        hasAppliedTextlessKeyArt = false
         currentVideoId = nil
         hasLoadedRealImage = false
         artworkView.image = nil
         overscrollAmount = 0
-        scrollParallaxOffsetY = 0
-        horizontalParallaxX = 0
+        lastHorizontalRel = 0
+        lastContainerWidth = 0
+        lastVerticalOffset = 0
+        lastTilt = .zero
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkView.layer.transform = CATransform3DIdentity
+        badgeRow.layer.transform = CATransform3DIdentity
+        metaLabel.layer.transform = CATransform3DIdentity
+        castLabel.layer.transform = CATransform3DIdentity
+        overviewLabel.layer.transform = CATransform3DIdentity
+        CATransaction.commit()
         metaLabel.attributedText = nil
         metaLabel.text = nil
         castLabel.attributedText = nil
@@ -529,7 +562,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         if contentView.bounds.width > 1 && contentView.bounds.height > 1 {
             contentView.layoutIfNeeded()
         }
-        layoutArtworkForOverscroll()
+        layoutArtworkBaseGeometry()
+        applyThreePlaneParallax(
+            horizontalRelativeOffset: lastHorizontalRel,
+            containerWidth: max(lastContainerWidth, contentView.bounds.width),
+            verticalScrollOffset: lastVerticalOffset,
+            tilt: lastTilt
+        )
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -572,51 +611,99 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         editorialStack.setCustomSpacing(isCompactVertical ? 4 : 6, after: castLabel)
     }
 
-    func applyVerticalScrollOffset(_ effectiveOffsetY: CGFloat) {
-        let nextOverscroll = max(0, -effectiveOffsetY)
-        let nextParallax = max(0, min(effectiveOffsetY, max(contentView.bounds.height, 600.0)))
-        if abs(nextOverscroll - overscrollAmount) > 0.25 || abs(nextParallax - scrollParallaxOffsetY) > 0.25 {
-            overscrollAmount = nextOverscroll
-            scrollParallaxOffsetY = nextParallax
-            layoutArtworkForOverscroll()
-        }
-        depthTitleView.applyVerticalParallax(effectiveOffsetY)
-    }
+    /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gyro tilt).
+    func applyThreePlaneParallax(
+        horizontalRelativeOffset clampedRel: CGFloat,
+        containerWidth: CGFloat,
+        verticalScrollOffset offsetY: CGFloat,
+        tilt: DeviceTiltParallaxDriver.TiltOffset
+    ) {
+        let effectiveWidth = max(containerWidth, contentView.bounds.width, 1.0)
+        let boundedRel = max(-effectiveWidth, min(effectiveWidth, clampedRel))
+        lastHorizontalRel = boundedRel
+        lastContainerWidth = effectiveWidth
+        lastVerticalOffset = offsetY
+        lastTilt = tilt
 
-    /// Subtle horizontal swipe parallax: poster artwork travels at `0.86x` while single-plane title glides ahead.
-    func applyHorizontalScrollParallax(relativeOffsetX: CGFloat) {
-        if UIAccessibility.isReduceMotionEnabled {
-            if abs(horizontalParallaxX) > 0.1 {
-                horizontalParallaxX = 0
-                layoutArtworkForOverscroll()
-            }
-            depthTitleView.applyHorizontalParallax(0)
-            return
-        }
-        let width = max(contentView.bounds.width, 1.0)
-        let clampedRel = min(max(relativeOffsetX, -width), width)
-        let nextShift = clampedRel * 0.14
-        if abs(nextShift - horizontalParallaxX) > 0.25 {
-            horizontalParallaxX = nextShift
-            layoutArtworkForOverscroll()
-        }
-        depthTitleView.applyHorizontalParallax(-clampedRel * 0.08)
-    }
-
-    private func layoutArtworkForOverscroll() {
-        let b = contentView.bounds
-        let stretchedH = b.height + overscrollAmount
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        artworkContainer.frame = CGRect(x: 0, y: -overscrollAmount, width: b.width, height: stretchedH)
-        let stretchScale = min(1.0 + (overscrollAmount / max(b.height, 1.0)) * 0.52, 1.38)
-        let horizontalCoverScale = b.width > 1.0 ? (1.0 + (abs(horizontalParallaxX) * 2.0) / b.width) : 1.0
-        let effectiveScale = max(stretchScale, horizontalCoverScale)
-        let backgroundParallaxY = UIAccessibility.isReduceMotionEnabled ? 0 : (scrollParallaxOffsetY * 0.14)
-        artworkView.transform = .identity
-        artworkView.frame = artworkContainer.bounds
-        artworkView.transform = CGAffineTransform(translationX: horizontalParallaxX, y: backgroundParallaxY)
-            .scaledBy(x: effectiveScale, y: effectiveScale)
+        defer { CATransaction.commit() }
+
+        let nextOverscroll = max(0, -offsetY)
+        let b = contentView.bounds
+        if b.width > 1 && b.height > 1 && abs(nextOverscroll - overscrollAmount) > 0.25 {
+            overscrollAmount = nextOverscroll
+            artworkContainer.frame = CGRect(x: 0, y: -nextOverscroll, width: b.width, height: b.height + nextOverscroll)
+            artworkView.bounds = CGRect(origin: .zero, size: b.size)
+            artworkView.center = CGPoint(x: b.width * 0.5, y: nextOverscroll + b.height * 0.5)
+            artworkAlphaMaskLayer.frame = artworkContainer.bounds
+            let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
+            topVignetteLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: safeTop + 86.0)
+        }
+
+        if UIAccessibility.isReduceMotionEnabled {
+            artworkView.layer.transform = CATransform3DIdentity
+            badgeRow.layer.transform = CATransform3DIdentity
+            metaLabel.layer.transform = CATransform3DIdentity
+            castLabel.layer.transform = CATransform3DIdentity
+            overviewLabel.layer.transform = CATransform3DIdentity
+            depthTitleView.applyPlane2Motion(
+                horizontalRelativeOffset: 0,
+                containerWidth: effectiveWidth,
+                verticalScrollOffset: 0,
+                tiltOffset: .zero,
+                tiltShadowOffset: .zero
+            )
+            return
+        }
+
+        // Plane 0 (artworkView.layer, z = 0): 0.36x horizontal lag with 1.08x overscan & top-anchored pull elastic zoom
+        let tx = boundedRel * 0.36
+        let baseScale: CGFloat = 1.08
+        let finalScale: CGFloat
+        let ty: CGFloat
+        if offsetY < 0 {
+            let pull = min(abs(offsetY) / 220.0, 1.0)
+            let elasticScale = 1.0 + pull * 0.32
+            finalScale = baseScale * elasticScale
+            ty = offsetY * 0.5
+        } else {
+            finalScale = baseScale
+            ty = offsetY * 0.34
+        }
+        let scaleTransform = CATransform3DMakeScale(finalScale, finalScale, 1.0)
+        let translateTransform = CATransform3DMakeTranslation(tx, ty, 0)
+        artworkView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
+
+        // Plane 1 (midground metadata, z = +18)
+        let midTx = -boundedRel * 0.18
+        let midTy: CGFloat = offsetY < 0 ? (-offsetY * 0.06) : (-offsetY * 0.14)
+        let midTransform = CATransform3DMakeTranslation(midTx, midTy, 0)
+        badgeRow.layer.transform = midTransform
+        metaLabel.layer.transform = midTransform
+        castLabel.layer.transform = midTransform
+        overviewLabel.layer.transform = midTransform
+
+        // Plane 2 (depthTitleView, z = +40)
+        depthTitleView.applyPlane2Motion(
+            horizontalRelativeOffset: boundedRel,
+            containerWidth: effectiveWidth,
+            verticalScrollOffset: offsetY,
+            tiltOffset: tilt.titleOffset,
+            tiltShadowOffset: tilt.shadowOffset
+        )
+    }
+
+    private func layoutArtworkBaseGeometry() {
+        let b = contentView.bounds
+        let overscroll = max(0, -lastVerticalOffset)
+        overscrollAmount = overscroll
+        let stretchedH = b.height + overscroll
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkContainer.frame = CGRect(x: 0, y: -overscroll, width: b.width, height: stretchedH)
+        artworkView.bounds = CGRect(origin: .zero, size: b.size)
+        artworkView.center = CGPoint(x: b.width * 0.5, y: overscroll + b.height * 0.5)
         let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
         topVignetteLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: safeTop + 86.0)
         artworkAlphaMaskLayer.frame = artworkContainer.bounds
@@ -734,13 +821,21 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         override: SeriesScrapeOverride? = nil,
         headers: [String: String],
         tmdbApiKey: String,
-        isPrivate: Bool
+        isPrivate: Bool,
+        preferPortrait explicitPreferPortrait: Bool? = nil
     ) {
         imageToken?.cancel()
         imageToken = nil
+        if let token = textlessLoadToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessLoadToken = nil
+        }
+        textlessRequestGeneration &+= 1
+        let expectedTextlessGen = textlessRequestGeneration
+        hasAppliedTextlessKeyArt = false
         currentVideoId = video.id
         hasLoadedRealImage = false
-        horizontalParallaxX = 0
+        lastHorizontalRel = 0
 
         let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
         remarksPill.text = rawBadge.isEmpty ? "影院推荐" : rawBadge
@@ -764,8 +859,88 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let expectedId = video.id
         let posterUrl = video.poster
+        let preferPortrait = explicitPreferPortrait ?? (bounds.width <= bounds.height)
+        let overrideTitle = override?.matchedTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lookupTitle = !overrideTitle.isEmpty
+            ? overrideTitle
+            : video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let overrideYear = override?.matchedYear.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawLookupYear = !overrideYear.isEmpty
+            ? overrideYear
+            : video.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
 
-        // 1. Strict `.heroUhd` (2600px) memory cache fast-path
+        // 0. 0ms Clean Textless Key-Art memory cache fast-path (ZERO flicker, ZERO second network request)
+        if !isPrivate,
+           !lookupTitle.isEmpty,
+           let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
+               title: lookupTitle,
+               year: lookupYear,
+               preferPortrait: preferPortrait
+           )
+        {
+            hasAppliedTextlessKeyArt = true
+            hasLoadedRealImage = true
+            artworkView.image = cachedTextless
+            resolveCinemaBackdropColor(
+                for: cachedTextless,
+                videoId: expectedId,
+                posterUrl: posterUrl,
+                headers: headers,
+                isPrivate: isPrivate,
+                forceExtract: true
+            )
+            return
+        }
+
+        // 1. Kick off background clean textless key-art resolution with 0.20s cross-dissolve swap
+        if !isPrivate && !lookupTitle.isEmpty {
+            let token = PosterImageLoader.shared.loadTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: preferPortrait,
+                tmdbApiKey: tmdbApiKey
+            ) { @MainActor [weak self] cleanImage in
+                guard let self = self,
+                      self.currentVideoId == expectedId,
+                      self.textlessRequestGeneration == expectedTextlessGen,
+                      let cleanImage = cleanImage
+                else { return }
+                self.textlessLoadToken = nil
+                self.hasAppliedTextlessKeyArt = true
+                self.hasLoadedRealImage = true
+                if cleanImage !== self.artworkView.image {
+                    if UIAccessibility.isReduceMotionEnabled {
+                        self.artworkView.image = cleanImage
+                    } else {
+                        UIView.transition(
+                            with: self.artworkView,
+                            duration: 0.20,
+                            options: [.transitionCrossDissolve, .allowUserInteraction],
+                            animations: {
+                                self.artworkView.image = cleanImage
+                            }
+                        )
+                    }
+                }
+                self.resolveCinemaBackdropColor(
+                    for: cleanImage,
+                    videoId: expectedId,
+                    posterUrl: posterUrl,
+                    headers: headers,
+                    isPrivate: isPrivate,
+                    forceExtract: true
+                )
+            }
+            if textlessRequestGeneration == expectedTextlessGen {
+                textlessLoadToken = token
+            }
+        }
+
+        // If loadTextlessKeyArt resolved synchronously, skip fallback poster painting
+        guard !hasAppliedTextlessKeyArt else { return }
+
+        // 2. Strict `.heroUhd` (2600px) memory cache fast-path for initial poster
         if let cachedUhd = PosterImageLoader.shared.cachedImage(
             urlString: posterUrl,
             headers: headers,
@@ -788,7 +963,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             return
         }
 
-        // 2. Display lower-bucket preview immediately if cached (zero blank flash), else studio placeholder
+        // 3. Display lower-bucket preview immediately if cached (zero blank flash), else studio placeholder
         if let cachedPreview = PosterImageLoader.shared.cachedImage(
             urlString: posterUrl,
             headers: headers,
@@ -830,7 +1005,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        // 3. Always fetch full 2600px UHD Hero artwork (with 0.22s crossfade on TMDB/Douban UHD auto-upgrade)
+        // 4. Fetch full 2600px UHD fallback poster (strictly guarded so it never overwrites clean textless key-art)
         imageToken = PosterImageLoader.shared.loadImage(
             urlString: posterUrl,
             headers: headers,
@@ -840,7 +1015,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             preferHighRes: true,
             maxPixelDimension: 2600,
             onHighResUpgrade: { [weak self] upgraded in
-                guard let self = self, self.currentVideoId == expectedId else { return }
+                guard let self = self,
+                      self.currentVideoId == expectedId,
+                      !self.hasAppliedTextlessKeyArt
+                else { return }
                 self.hasLoadedRealImage = true
                 if upgraded !== self.artworkView.image {
                     if UIAccessibility.isReduceMotionEnabled {
@@ -866,7 +1044,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 )
             },
             completion: { [weak self] loaded in
-                guard let self = self, self.currentVideoId == expectedId, let loaded = loaded else { return }
+                guard let self = self,
+                      self.currentVideoId == expectedId,
+                      !self.hasAppliedTextlessKeyArt,
+                      let loaded = loaded
+                else { return }
                 let wasPlaceholder = !self.hasLoadedRealImage
                 self.hasLoadedRealImage = true
                 if loaded !== self.artworkView.image {
@@ -1809,10 +1991,16 @@ public final class HomeViewController: UIViewController,
     private var lastAppliedTmdbApiKey: String = ""
     private var lastAppliedTmdbMirrors: String = ""
 
-    // Hero Dominant Color Cache, Orthogonal Paging & Auto-Scroll Timer
+    // Hero Dominant Color Cache, Orthogonal Paging, 3-Plane Parallax & Auto-Scroll Timer
     private var dominantColorByVideoId: [String: UIColor] = [:]
     private var activeHeroSlideIndex: Int = 0
-    private var currentHeroScrollOffsetY: CGFloat = 0
+    private var currentVerticalScrollOffset: CGFloat = 0
+    private var currentHeroTiltOffset: DeviceTiltParallaxDriver.TiltOffset = .zero
+    private var lastHeroHorizontalOffsetX: CGFloat = 0
+    private var lastHeroPageWidth: CGFloat = 0
+    private var lastPrefetchedHeroSlideIndex: Int?
+    private var lastPrefetchedHeroVersion: Int = -1
+    private var isRegisteredWithTiltDriver: Bool = false
     private var heroAutoScrollTimer: Timer?
     private var isHomeScreenVisible: Bool = false
     private var lastManualHeroSwipeAt: CFTimeInterval = 0
@@ -1862,6 +2050,11 @@ public final class HomeViewController: UIViewController,
         loadTask?.cancel()
         curatedTask?.cancel()
         heroEnrichmentTask?.cancel()
+        if isRegisteredWithTiltDriver {
+            Task { @MainActor in
+                DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+            }
+        }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1896,10 +2089,26 @@ public final class HomeViewController: UIViewController,
         restartHeroAutoScrollTimer()
     }
 
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isRegisteredWithTiltDriver = true
+        DeviceTiltParallaxDriver.shared.register(id: "home.hero") { @MainActor [weak self] tilt in
+            guard let self = self else { return }
+            self.currentHeroTiltOffset = tilt
+            guard self.hasActiveHero else { return }
+            self.pushHeroThreePlaneParallaxToVisibleCells()
+        }
+    }
+
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         isHomeScreenVisible = false
         stopHeroAutoScrollTimer()
+        if isRegisteredWithTiltDriver {
+            isRegisteredWithTiltDriver = false
+            DeviceTiltParallaxDriver.shared.unregister(id: "home.hero")
+        }
+        currentHeroTiltOffset = .zero
     }
 
     public override func viewDidLayoutSubviews() {
@@ -2048,6 +2257,32 @@ public final class HomeViewController: UIViewController,
     public var heroHasDetailButtonForTesting: Bool { false }
 
     public var heroPlayButtonTitleForTesting: String? { nil }
+
+    public func simulateHeroParallaxForTesting(
+        horizontalRel: CGFloat,
+        verticalOffset: CGFloat
+    ) -> (plane0Transform: CATransform3D, plane1Transform: CATransform3D, plane2Transform: CATransform3D, shadowRadius: CGFloat)? {
+        guard let cv = collectionView else { return nil }
+        view.layoutIfNeeded()
+        cv.layoutIfNeeded()
+        guard let heroCell = cv.visibleCells.compactMap({ $0 as? HomeHeroSlideCell }).first else {
+            return nil
+        }
+        let width = max(cv.bounds.width, view.bounds.width, 390.0)
+        currentVerticalScrollOffset = verticalOffset
+        heroCell.applyThreePlaneParallax(
+            horizontalRelativeOffset: horizontalRel,
+            containerWidth: width,
+            verticalScrollOffset: verticalOffset,
+            tilt: currentHeroTiltOffset
+        )
+        return (
+            plane0Transform: heroCell.currentPlane0Transform,
+            plane1Transform: heroCell.currentPlane1Transform,
+            plane2Transform: heroCell.currentPlane2Transform,
+            shadowRadius: heroCell.currentTitleShadowRadius
+        )
+    }
 
     internal var collectionViewForTesting: UICollectionView { collectionView }
 
@@ -2373,6 +2608,16 @@ public final class HomeViewController: UIViewController,
         return prefs.showHeroBanner && !heroSlides.isEmpty
     }
 
+    /// Unified portrait/landscape key rule shared with Stage-1 Detail so Home -> Detail hits 0ms textless cache.
+    private var isPortraitHeroLayout: Bool {
+        let size = view.bounds.size
+        if size.width > 1 && size.height > 1 {
+            return size.width <= size.height
+        }
+        let screen = UIScreen.main.bounds.size
+        return screen.width <= screen.height
+    }
+
     /// Rebuilds the 3 fixed uniform top-right glass pills (`多仓`, `源管理`, `配置`) on state or trait changes (NEVER called per-frame during scroll!).
     private func updateFloatingHeaderControls() {
         let effectiveFade = hasActiveHero ? currentBackdropFadeProgress : 1.0
@@ -2640,8 +2885,9 @@ public final class HomeViewController: UIViewController,
                     alignment: .bottom
                 )
                 sec.boundarySupplementaryItems = [footer]
-                sec.visibleItemsInvalidationHandler = { [weak self] _, contentOffset, layoutEnv in
+                sec.visibleItemsInvalidationHandler = { [weak self] visibleItems, contentOffset, layoutEnv in
                     self?.handleHeroOrthogonalScroll(
+                        visibleItems: visibleItems,
                         offsetX: contentOffset.x,
                         pageWidth: layoutEnv.container.effectiveContentSize.width
                     )
@@ -2878,9 +3124,24 @@ public final class HomeViewController: UIViewController,
                     override: seriesOverride,
                     headers: slideIsCurated ? [:] : activeHeaders,
                     tmdbApiKey: self.cachedTmdbApiKey,
-                    isPrivate: effectivePrivate
+                    isPrivate: effectivePrivate,
+                    preferPortrait: self.isPortraitHeroLayout
                 )
-                cell.applyVerticalScrollOffset(self.currentHeroScrollOffsetY)
+                let heroWidth = max(self.lastHeroPageWidth, collectionView.bounds.width, 1.0)
+                let initialRel: CGFloat
+                if self.lastHeroPageWidth > 1 {
+                    let itemCenterX = (CGFloat(slideIndex) + 0.5) * heroWidth
+                    let visibleCenterX = self.lastHeroHorizontalOffsetX + heroWidth * 0.5
+                    initialRel = max(-heroWidth, min(heroWidth, itemCenterX - visibleCenterX))
+                } else {
+                    initialRel = 0
+                }
+                cell.applyThreePlaneParallax(
+                    horizontalRelativeOffset: initialRel,
+                    containerWidth: heroWidth,
+                    verticalScrollOffset: self.currentVerticalScrollOffset,
+                    tilt: self.currentHeroTiltOffset
+                )
                 cell.onDominantColorResolved = { [weak self] videoId, color in
                     self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
                 }
@@ -3273,20 +3534,40 @@ public final class HomeViewController: UIViewController,
 
     private static let defaultCinemaSlideColor = UIColor(hue: 0.60, saturation: 0.46, brightness: 0.21, alpha: 1.0)
 
-    private func handleHeroOrthogonalScroll(offsetX: CGFloat, pageWidth: CGFloat) {
-        guard pageWidth > 1, !heroSlides.isEmpty else { return }
+    private func handleHeroOrthogonalScroll(
+        visibleItems: [NSCollectionLayoutVisibleItem],
+        offsetX: CGFloat,
+        pageWidth: CGFloat
+    ) {
+        let width = max(pageWidth, collectionView.bounds.width, 1.0)
+        guard width > 1, !heroSlides.isEmpty else { return }
 
-        // Apply subtle horizontal swipe parallax (artwork at 0.86x, single-plane title gliding ahead)
+        lastHeroHorizontalOffsetX = offsetX
+        lastHeroPageWidth = width
+        let visibleCenterX = offsetX + width * 0.5
+
+        var centerXByIndexPath: [IndexPath: CGFloat] = [:]
+        for layoutItem in visibleItems where layoutItem.representedElementCategory == .cell {
+            centerXByIndexPath[layoutItem.indexPath] = layoutItem.center.x
+        }
+
+        // Pure-GPU 3-plane parallax across visible Hero slides (NEVER mutates constraints)
         for cell in collectionView.visibleCells {
             guard let heroCell = cell as? HomeHeroSlideCell,
                   let ip = collectionView.indexPath(for: heroCell)
             else { continue }
-            let relativeOffsetX = offsetX - CGFloat(ip.item) * pageWidth
-            heroCell.applyHorizontalScrollParallax(relativeOffsetX: relativeOffsetX)
+            let itemCenterX = centerXByIndexPath[ip] ?? ((CGFloat(ip.item) + 0.5) * width)
+            let clampedRel = max(-width, min(width, itemCenterX - visibleCenterX))
+            heroCell.applyThreePlaneParallax(
+                horizontalRelativeOffset: clampedRel,
+                containerWidth: width,
+                verticalScrollOffset: currentVerticalScrollOffset,
+                tilt: currentHeroTiltOffset
+            )
         }
 
         guard heroSlides.count > 1 else { return }
-        let rawPage = offsetX / pageWidth
+        let rawPage = offsetX / width
         let clamped = min(max(rawPage, 0), CGFloat(heroSlides.count - 1))
         let lower = Int(floor(clamped))
         let upper = min(lower + 1, heroSlides.count - 1)
@@ -3298,8 +3579,58 @@ public final class HomeViewController: UIViewController,
         if frac > 0.005 && frac < 0.995 {
             lastManualHeroSwipeAt = CACurrentMediaTime()
             handleHeroHorizontalSwipe(fromIndex: lower, toIndex: upper, progress: frac)
+            if nearest != lastPrefetchedHeroSlideIndex {
+                prefetchAdjacentHeroSlides(around: nearest)
+            }
         } else if nearest != activeHeroSlideIndex {
             handleActiveHeroSlideChanged(index: nearest)
+        }
+    }
+
+    private func pushHeroThreePlaneParallaxToVisibleCells() {
+        guard collectionView != nil else { return }
+        let width = max(lastHeroPageWidth, collectionView.bounds.width, 1.0)
+        for cell in collectionView.visibleCells {
+            guard let heroCell = cell as? HomeHeroSlideCell else { continue }
+            heroCell.applyThreePlaneParallax(
+                horizontalRelativeOffset: heroCell.currentHorizontalRel,
+                containerWidth: width,
+                verticalScrollOffset: currentVerticalScrollOffset,
+                tilt: currentHeroTiltOffset
+            )
+        }
+    }
+
+    private func prefetchAdjacentHeroSlides(around index: Int) {
+        let count = heroSlides.count
+        guard count > 1, hasActiveHero else { return }
+        lastPrefetchedHeroSlideIndex = index
+        lastPrefetchedHeroVersion = heroDataVersion
+
+        let isPrivateSite = store.activeSite?.isEffectivelyPrivate ?? false
+        let preferPortrait = isPortraitHeroLayout
+        let tmdbKey = cachedTmdbApiKey
+        var prefetchedIndices = Set<Int>([index])
+
+        for offset in [1, 2] {
+            let targetIndex = (index + offset) % count
+            guard targetIndex >= 0,
+                  targetIndex < count,
+                  prefetchedIndices.insert(targetIndex).inserted
+            else { continue }
+            let item = heroSlides[targetIndex]
+            let slideIsCurated = heroSlidesAreCuratedFallback || item.id.hasPrefix("curated:")
+            let effectivePrivate = slideIsCurated ? false : isPrivateSite
+            guard !effectivePrivate else { continue }
+            let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanTitle.isEmpty else { continue }
+            let cleanYear = item.year.trimmingCharacters(in: .whitespacesAndNewlines)
+            PosterImageLoader.shared.prefetchTextlessKeyArtAndLogo(
+                title: cleanTitle,
+                year: cleanYear.isEmpty ? nil : cleanYear,
+                preferPortrait: preferPortrait,
+                tmdbApiKey: tmdbKey
+            )
         }
     }
 
@@ -3322,6 +3653,7 @@ public final class HomeViewController: UIViewController,
     private func handleActiveHeroSlideChanged(index: Int) {
         activeHeroSlideIndex = index
         heroPageIndicatorView?.updateCurrentPage(index)
+        prefetchAdjacentHeroSlides(around: index)
         guard index < heroSlides.count else { return }
         if let cached = dominantColorByVideoId[heroSlides[index].id] {
             ambientGlowView.setDominantColor(cached, animated: true)
@@ -4122,6 +4454,9 @@ public final class HomeViewController: UIViewController,
         )
         heroPageIndicatorView?.applyInkFadeProgress(currentBackdropFadeProgress, traitCollection: traitCollection)
         restartHeroAutoScrollTimer()
+        if hasActiveHero && (lastPrefetchedHeroVersion != heroDataVersion || lastPrefetchedHeroSlideIndex != activeHeroSlideIndex) {
+            prefetchAdjacentHeroSlides(around: activeHeroSlideIndex)
+        }
         enrichHeroSlidesMetadataIfNeeded()
     }
 
@@ -4157,14 +4492,12 @@ public final class HomeViewController: UIViewController,
             isDragging: scrollView.isDragging || scrollView.isTracking
         )
 
-        // 4. Hero overscroll stretch-zoom + 0.86x background & single-plane title vertical parallax
+        // 4. Hero 3-plane 120Hz pure-GPU CATransform3D vertical parallax + top-anchored pull elastic zoom
         let overscroll = max(0, -effectiveOffsetY)
         let heroRangeLimit = heroHeightForCurrentTraits + 120.0
-        if hasActiveHero && (effectiveOffsetY <= heroRangeLimit || currentHeroScrollOffsetY <= heroRangeLimit) {
-            currentHeroScrollOffsetY = effectiveOffsetY
-            for cell in collectionView.visibleCells {
-                (cell as? HomeHeroSlideCell)?.applyVerticalScrollOffset(effectiveOffsetY)
-            }
+        if hasActiveHero && (effectiveOffsetY <= heroRangeLimit || currentVerticalScrollOffset <= heroRangeLimit) {
+            currentVerticalScrollOffset = effectiveOffsetY
+            pushHeroThreePlaneParallaxToVisibleCells()
         }
 
         // 5. Floating pull-to-refresh capsule

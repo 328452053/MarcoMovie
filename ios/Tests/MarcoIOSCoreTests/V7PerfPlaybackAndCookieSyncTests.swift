@@ -8,6 +8,12 @@ import Darwin
 import Foundation
 import Network
 import XCTest
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+#if canImport(ImageIO)
+import ImageIO
+#endif
 @testable import MarcoIOSCore
 
 // MARK: - Isolated Offline Helpers & Mocks for V7 Tests
@@ -429,6 +435,66 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
         }
         return prewarmer.cachedPlayback(siteKey: siteKey, lineId: lineId, episodeUrl: episodeUrl)
     }
+
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    /// Builds a deterministic 8-bit RGBA PNG with transparent background (`alpha == 0`)
+    /// and centered opaque strokes (`alpha == 255`) satisfying strict `TransparentLogoValidator`.
+    private func makeSyntheticTransparentLogoPng(
+        width: Int = 400,
+        height: Int = 120,
+        opaqueRects: [(x: Int, y: Int, w: Int, h: Int)] = [(x: 50, y: 20, w: 300, h: 80)]
+    ) throws -> Data {
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        for rect in opaqueRects {
+            let x0 = max(0, rect.x)
+            let y0 = max(0, rect.y)
+            let x1 = min(width, rect.x + rect.w)
+            let y1 = min(height, rect.y + rect.h)
+            guard x1 > x0, y1 > y0 else { continue }
+            for y in y0..<y1 {
+                let row = y * bytesPerRow
+                for x in x0..<x1 {
+                    let off = row + x * 4
+                    pixels[off] = 255
+                    pixels[off + 1] = 255
+                    pixels[off + 2] = 255
+                    pixels[off + 3] = 255
+                }
+            }
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let cgImage: CGImage = try pixels.withUnsafeMutableBytes { rawBuf in
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: rawBuf.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            return try XCTUnwrap(ctx.makeImage())
+        }
+
+        let out = NSMutableData()
+        let dest = try XCTUnwrap(
+            CGImageDestinationCreateWithData(
+                out as CFMutableData,
+                "public.png" as CFString,
+                1,
+                nil
+            )
+        )
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return out as Data
+    }
+    #endif
 
     // MARK: - 1. PlaybackStreamPrewarmer Lease Liveness & Single-Ownership Handoff
 
@@ -1621,5 +1687,513 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
             "Domestic Bilibili still URL must be preserved when TMDB image circuit breaker is open"
         )
         XCTAssertFalse(ep1.stillUrl.contains("image.tmdb.org"))
+    }
+
+    // MARK: - 8. TMDB Clean Textless Key-Art Selection & ClearLogo Parallel Racing
+
+    func testTmdbTextlessKeyArtSelectionAndClearLogoParallelRacing() async throws {
+        // 8A. TmdbNetworkCoordinator.selectBestTextlessKeyArtPath strict textless-first priority
+        let zhTextPoster: [String: Any] = [
+            "file_path": "/zh_text_poster.jpg",
+            "iso_639_1": "zh",
+            "width": 2000,
+            "height": 3000,
+            "aspect_ratio": 0.667,
+            "vote_average": 9.5,
+            "vote_count": 250,
+        ]
+        let svgTextlessPoster: [String: Any] = [
+            "file_path": "/textless_vector.svg",
+            "iso_639_1": NSNull(),
+            "width": 2000,
+            "height": 3000,
+            "aspect_ratio": 0.667,
+            "vote_average": 10.0,
+            "vote_count": 500,
+        ]
+        let textlessPoster: [String: Any] = [
+            "file_path": "/textless_p.jpg",
+            "iso_639_1": NSNull(),
+            "width": 1000,
+            "height": 1500,
+            "aspect_ratio": 0.667,
+            "vote_average": 7.0,
+            "vote_count": 12,
+        ]
+        let textlessBackdrop: [String: Any] = [
+            "file_path": "/textless_bg.jpg",
+            "iso_639_1": "",
+            "width": 1920,
+            "height": 1080,
+            "aspect_ratio": 1.778,
+            "vote_average": 7.5,
+            "vote_count": 40,
+        ]
+        let enTextPoster: [String: Any] = [
+            "file_path": "/en_text_poster.jpg",
+            "iso_639_1": "en",
+            "width": 2000,
+            "height": 3000,
+            "aspect_ratio": 0.667,
+            "vote_average": 9.8,
+            "vote_count": 300,
+        ]
+
+        let mixedPosters: [[String: Any]] = [zhTextPoster, svgTextlessPoster, textlessPoster]
+        let textlessBackdrops: [[String: Any]] = [textlessBackdrop]
+        let imagesWithTextlessPoster: [String: Any] = [
+            "posters": mixedPosters,
+            "backdrops": textlessBackdrops,
+        ]
+
+        // Portrait preference: clean textless poster beats high-vote zh text-printed poster (and excludes .svg)
+        XCTAssertEqual(
+            TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: imagesWithTextlessPoster,
+                preferPortrait: true
+            ),
+            "/textless_p.jpg",
+            "preferPortrait: true must pick clean textless poster over high-vote zh text-printed poster"
+        )
+
+        // Landscape preference: textless backdrop beats textless poster
+        XCTAssertEqual(
+            TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: imagesWithTextlessPoster,
+                preferPortrait: false
+            ),
+            "/textless_bg.jpg",
+            "preferPortrait: false must prefer textless backdrop ahead of textless poster"
+        )
+
+        // Portrait preference with ONLY text-printed en posters still prefers textless backdrop
+        let enOnlyPosters: [[String: Any]] = [enTextPoster]
+        let imagesOnlyTaggedPosters: [String: Any] = [
+            "posters": enOnlyPosters,
+            "backdrops": textlessBackdrops,
+        ]
+        XCTAssertEqual(
+            TmdbNetworkCoordinator.selectBestTextlessKeyArtPath(
+                fromImagesJson: imagesOnlyTaggedPosters,
+                preferPortrait: true
+            ),
+            "/textless_bg.jpg",
+            "preferPortrait: true must still prefer textless backdrop ahead of text-printed en poster"
+        )
+
+        // 8B. TmdbNetworkCoordinator.fetchTmdbCleanTextlessKeyArtUrl offline mock, mirror rewrite & breaker short-circuit
+        TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+        TmdbNetworkCoordinator.shared.clearMirrorOverrides()
+        defer {
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            TmdbNetworkCoordinator.shared.clearMirrorOverrides()
+        }
+
+        let keyArtStorage = makeIsolatedStorage(name: "v7_tmdb_textless_keyart")
+        let sawIncludeImageLanguage = V7LockedBox<Bool>(false)
+
+        V7MockURLProtocol.setHandler { request in
+            guard let url = request.url, let host = url.host?.lowercased() else {
+                return V7MockHttpReply.text("Not Found", statusCode: 404)
+            }
+            if host == "api.themoviedb.org", url.path == "/3/search/multi" {
+                let movieHit: [String: Any] = [
+                    "media_type": "movie",
+                    "id": 999,
+                    "title": "苍穹纪元",
+                    "original_title": "苍穹纪元",
+                    "release_date": "2025-05-01",
+                    "popularity": 120.0,
+                ]
+                let results: [[String: Any]] = [movieHit]
+                let searchRoot: [String: Any] = ["results": results]
+                return V7MockHttpReply.json(searchRoot)
+            }
+            if host == "api.themoviedb.org", url.path == "/3/movie/999/images" {
+                let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let langParam = queryItems.first(where: { $0.name == "include_image_language" })?.value
+                if langParam == "null,zh,en" {
+                    sawIncludeImageLanguage.value = true
+                }
+                let taggedZh: [String: Any] = [
+                    "file_path": "/zh_printed_999.jpg",
+                    "iso_639_1": "zh",
+                    "width": 2000,
+                    "height": 3000,
+                    "aspect_ratio": 0.667,
+                    "vote_average": 9.6,
+                    "vote_count": 180,
+                ]
+                let cleanPoster: [String: Any] = [
+                    "file_path": "/textless_keyart.jpg",
+                    "iso_639_1": NSNull(),
+                    "width": 1000,
+                    "height": 1500,
+                    "aspect_ratio": 0.667,
+                    "vote_average": 7.2,
+                    "vote_count": 20,
+                ]
+                let posters: [[String: Any]] = [taggedZh, cleanPoster]
+                let emptyBackdrops: [[String: Any]] = []
+                let imagesRoot: [String: Any] = [
+                    "id": 999,
+                    "posters": posters,
+                    "backdrops": emptyBackdrops,
+                ]
+                return V7MockHttpReply.json(imagesRoot)
+            }
+            return V7MockHttpReply.text("Not Found", statusCode: 404)
+        }
+
+        let keyArtSession = makeMockSession()
+        defer { keyArtSession.invalidateAndCancel() }
+
+        let officialKeyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            title: "苍穹纪元",
+            year: "2025",
+            preferPortrait: true,
+            apiKey: "v7_textless_unit_key",
+            session: keyArtSession,
+            storage: keyArtStorage
+        )
+        XCTAssertTrue(
+            sawIncludeImageLanguage.value,
+            "Expected /3/movie/999/images request to pass include_image_language=null,zh,en"
+        )
+        XCTAssertEqual(
+            officialKeyArtUrl,
+            "https://image.tmdb.org/t/p/w1280/textless_keyart.jpg"
+        )
+        XCTAssertTrue(officialKeyArtUrl?.contains("/t/p/w1280/") == true)
+        XCTAssertFalse(officialKeyArtUrl?.contains("/original/") == true)
+
+        // Custom tmdbImageMirror rewrites origin while strictly preserving /t/p/w1280/
+        keyArtStorage.setTmdbMirrors(apiMirror: "", imageMirror: "https://tmdb-img.example")
+        let mirroredKeyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            title: "苍穹纪元",
+            year: "2025",
+            preferPortrait: true,
+            apiKey: "v7_textless_unit_key",
+            session: keyArtSession,
+            storage: keyArtStorage
+        )
+        XCTAssertEqual(
+            mirroredKeyArtUrl,
+            "https://tmdb-img.example/t/p/w1280/textless_keyart.jpg"
+        )
+        XCTAssertTrue(mirroredKeyArtUrl?.contains("/t/p/w1280/") == true)
+        XCTAssertFalse(mirroredKeyArtUrl?.contains("/original/") == true)
+
+        // Trip .api circuit breaker -> 0ms short-circuit (< 0.1s) with zero network requests
+        keyArtStorage.setTmdbMirrors(apiMirror: "", imageMirror: "")
+        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        V7MockURLProtocol.setHandler { _ in
+            V7MockHttpReply.text("Slow TMDB", statusCode: 200, delaySeconds: 2.0)
+        }
+        let breakerStart = Date()
+        let shortCircuitedUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            title: "苍穹纪元",
+            year: "2025",
+            preferPortrait: true,
+            apiKey: "v7_textless_unit_key",
+            session: keyArtSession,
+            storage: keyArtStorage
+        )
+        let breakerElapsed = Date().timeIntervalSince(breakerStart)
+        XCTAssertNil(shortCircuitedUrl, "Open .api circuit breaker must short-circuit to nil")
+        XCTAssertLessThan(
+            breakerElapsed,
+            0.1,
+            "Open .api circuit breaker must return nil in < 0.1s (actual: \(breakerElapsed)s)"
+        )
+        XCTAssertTrue(
+            V7MockURLProtocol.requests(matchingHost: "api.themoviedb.org").isEmpty,
+            "Open .api circuit breaker must issue zero TMDB API requests"
+        )
+        keyArtSession.invalidateAndCancel()
+
+        // 8C. StylizedTitleLogoService.rankTmdbLogoFilePaths strict language ordering & SVG exclusion
+        let svgLogo: [String: Any] = [
+            "file_path": "/logo_cn_vector.svg",
+            "iso_639_1": "zh",
+            "iso_3166_1": "CN",
+            "width": 1000,
+            "height": 300,
+            "aspect_ratio": 3.33,
+            "vote_average": 10.0,
+        ]
+        let nullLogo: [String: Any] = [
+            "file_path": "/logo_null.png",
+            "iso_639_1": NSNull(),
+            "width": 800,
+            "height": 200,
+            "aspect_ratio": 4.0,
+            "vote_average": 9.9,
+        ]
+        let jaLogo: [String: Any] = [
+            "file_path": "/logo_ja.png",
+            "iso_639_1": "ja",
+            "iso_3166_1": "JP",
+            "width": 800,
+            "height": 200,
+            "aspect_ratio": 4.0,
+            "vote_average": 9.5,
+        ]
+        let enLogo: [String: Any] = [
+            "file_path": "/logo_en.png",
+            "iso_639_1": "en",
+            "iso_3166_1": "US",
+            "width": 800,
+            "height": 200,
+            "aspect_ratio": 4.0,
+            "vote_average": 9.0,
+        ]
+        let zhGenericLogo: [String: Any] = [
+            "file_path": "/logo_zh.png",
+            "iso_639_1": "zh",
+            "width": 600,
+            "height": 200,
+            "aspect_ratio": 3.0,
+            "vote_average": 8.5,
+        ]
+        let zhHkLogo: [String: Any] = [
+            "file_path": "/logo_zh_hk.png",
+            "iso_639_1": "zh",
+            "iso_3166_1": "HK",
+            "width": 600,
+            "height": 200,
+            "aspect_ratio": 3.0,
+            "vote_average": 7.0,
+        ]
+        let zhTwLogo: [String: Any] = [
+            "file_path": "/logo_zh_tw.png",
+            "iso_639_1": "zh",
+            "iso_3166_1": "TW",
+            "width": 600,
+            "height": 200,
+            "aspect_ratio": 3.0,
+            "vote_average": 8.2,
+        ]
+        let zhSgLogo: [String: Any] = [
+            "file_path": "/logo_zh_sg.png",
+            "iso_639_1": "zh",
+            "iso_3166_1": "SG",
+            "width": 600,
+            "height": 200,
+            "aspect_ratio": 3.0,
+            "vote_average": 6.5,
+        ]
+        let zhCnLogo: [String: Any] = [
+            "file_path": "/logo_zh_cn.png",
+            "iso_639_1": "zh",
+            "iso_3166_1": "CN",
+            "width": 600,
+            "height": 200,
+            "aspect_ratio": 3.0,
+            "vote_average": 7.8,
+        ]
+
+        let mixedLogos: [[String: Any]] = [
+            svgLogo,
+            nullLogo,
+            jaLogo,
+            enLogo,
+            zhGenericLogo,
+            zhHkLogo,
+            zhTwLogo,
+            zhSgLogo,
+            zhCnLogo,
+        ]
+        let rankedLogoPaths = StylizedTitleLogoService.rankTmdbLogoFilePaths(from: mixedLogos)
+        XCTAssertFalse(
+            rankedLogoPaths.contains(where: { $0.lowercased().hasSuffix(".svg") }),
+            "rankTmdbLogoFilePaths must exclude .svg entries"
+        )
+        XCTAssertEqual(
+            rankedLogoPaths,
+            [
+                "/logo_zh_cn.png",
+                "/logo_zh_sg.png",
+                "/logo_zh_tw.png",
+                "/logo_zh_hk.png",
+                "/logo_zh.png",
+                "/logo_en.png",
+                "/logo_ja.png",
+                "/logo_null.png",
+            ],
+            "rankTmdbLogoFilePaths must enforce zh-CN/zh-SG -> zh-TW/zh-HK -> zh -> en -> ja -> null"
+        )
+
+        // 8D. StylizedTitleLogoService parallel domestic racing + breaker fast-return + shared RAM cache
+        #if canImport(CoreGraphics) && canImport(ImageIO)
+        let validLogoPng = try makeSyntheticTransparentLogoPng(
+            width: 400,
+            height: 120,
+            opaqueRects: [(x: 50, y: 20, w: 300, h: 80)]
+        )
+        let syntheticCheck = TransparentLogoValidator.validate(imageData: validLogoPng, strict: true)
+        XCTAssertTrue(
+            syntheticCheck.isValid,
+            "Synthetic transparent logo PNG must satisfy strict TransparentLogoValidator (reason: \(syntheticCheck.reason))"
+        )
+
+        let logoCacheDir = tempRoot.appendingPathComponent("v7_clearlogo_race_cache", isDirectory: true)
+        let logoService = StylizedTitleLogoService(cacheDirectory: logoCacheDir)
+        defer { logoService.clearAllCaches() }
+
+        // 8D-1. Parallel racing: domestic cn.bing.com (10ms) beats hanging TMDB (2.0s) in < 1.0s
+        TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+        TmdbNetworkCoordinator.shared.setMirrorOverrides(apiMirror: "", imageMirror: "")
+
+        let raceBingPngUrl = "https://cdn.marco.test/logos/v7_race_bing.png"
+        let raceBingHtml = """
+        <a m="{&quot;murl&quot;:&quot;\(raceBingPngUrl)&quot;,&quot;t&quot;:&quot;星际远航 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;科幻电影片名透明PNG&quot;}"></a>
+        """
+        V7MockURLProtocol.setHandler { request in
+            guard let url = request.url, let host = url.host?.lowercased() else {
+                return V7MockHttpReply.text("Not Found", statusCode: 404)
+            }
+            if host == "api.themoviedb.org" {
+                let emptyResults: [[String: Any]] = []
+                let slowRoot: [String: Any] = ["results": emptyResults]
+                return V7MockHttpReply.json(slowRoot, delaySeconds: 2.0)
+            }
+            if host == "cn.bing.com" {
+                return V7MockHttpReply.text(
+                    raceBingHtml,
+                    statusCode: 200,
+                    contentType: "text/html; charset=utf-8",
+                    delaySeconds: 0.01
+                )
+            }
+            if host == "cdn.marco.test", url.path == "/logos/v7_race_bing.png" {
+                return V7MockHttpReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "image/png"],
+                    body: validLogoPng,
+                    delaySeconds: 0.01
+                )
+            }
+            return V7MockHttpReply.text("Not Found", statusCode: 404)
+        }
+
+        let raceSession = makeMockSession()
+        defer { raceSession.invalidateAndCancel() }
+
+        let raceVideo = CmsVideo(
+            id: "v7_race_001",
+            title: "星际远航",
+            year: "2025"
+        )
+        let raceStart = Date()
+        let raceResolvedOpt = await logoService.resolveLogo(
+            for: raceVideo,
+            tmdbApiKey: "v7_race_tmdb_key",
+            isPrivate: false,
+            session: raceSession
+        )
+        let raceElapsed = Date().timeIntervalSince(raceStart)
+        raceSession.invalidateAndCancel()
+
+        let raceResolved = try XCTUnwrap(
+            raceResolvedOpt,
+            "Parallel clearlogo race should resolve via domestic cn.bing.com"
+        )
+        XCTAssertLessThan(
+            raceElapsed,
+            1.0,
+            "Domestic Bing parallel race must finish in < 1.0s even when TMDB hangs 2.0s (actual: \(raceElapsed)s)"
+        )
+        XCTAssertEqual(raceResolved.tier, 3)
+        XCTAssertEqual(raceResolved.sourceUrl, raceBingPngUrl)
+        XCTAssertEqual(Array(raceResolved.imageData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        XCTAssertEqual(raceResolved.pixelWidth, 304)
+        XCTAssertEqual(raceResolved.pixelHeight, 84)
+
+        // Shared title/year RAM cache hits immediately for both exact year and yearless lookups
+        let ramHitExact = logoService.cachedLogo(title: "星际远航", year: "2025", isPrivate: false)
+        XCTAssertEqual(ramHitExact, raceResolved, "cachedLogo(title:year:isPrivate:false) must hit RAM immediately")
+        let ramHitYearless = logoService.cachedLogo(title: "星际远航", year: nil, isPrivate: false)
+        XCTAssertEqual(ramHitYearless, raceResolved, "Yearless shared RAM cache lookup must also hit immediately")
+        XCTAssertNil(
+            logoService.cachedLogo(title: "星际远航", year: "2025", isPrivate: true),
+            "Public RAM logo cache must stay isolated from private space"
+        )
+
+        // 8D-2. Open .api circuit breaker: 0ms TMDB skip + instant domestic Bing resolution
+        TmdbNetworkCoordinator.shared.recordFailure(for: .api)
+        let breakerBingPngUrl = "https://cdn.marco.test/logos/v7_breaker_bing.png"
+        let breakerBingHtml = """
+        <a m="{&quot;murl&quot;:&quot;\(breakerBingPngUrl)&quot;,&quot;t&quot;:&quot;星渊传说 电影 透明 clearlogo&quot;,&quot;desc&quot;:&quot;奇幻电影片名透明PNG&quot;}"></a>
+        """
+        let breakerTmdbHits = V7LockedBox<Int>(0)
+        V7MockURLProtocol.setHandler { request in
+            guard let url = request.url, let host = url.host?.lowercased() else {
+                return V7MockHttpReply.text("Not Found", statusCode: 404)
+            }
+            if host == "api.themoviedb.org" {
+                breakerTmdbHits.withLock { $0 += 1 }
+                let emptyResults: [[String: Any]] = []
+                let slowRoot: [String: Any] = ["results": emptyResults]
+                return V7MockHttpReply.json(slowRoot, delaySeconds: 2.0)
+            }
+            if host == "cn.bing.com" {
+                return V7MockHttpReply.text(
+                    breakerBingHtml,
+                    statusCode: 200,
+                    contentType: "text/html; charset=utf-8",
+                    delaySeconds: 0.01
+                )
+            }
+            if host == "cdn.marco.test", url.path == "/logos/v7_breaker_bing.png" {
+                return V7MockHttpReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "image/png"],
+                    body: validLogoPng,
+                    delaySeconds: 0.01
+                )
+            }
+            return V7MockHttpReply.text("Not Found", statusCode: 404)
+        }
+
+        let breakerSession = makeMockSession()
+        defer { breakerSession.invalidateAndCancel() }
+
+        let breakerVideo = CmsVideo(
+            id: "v7_race_002",
+            title: "星渊传说",
+            year: "2024"
+        )
+        let breakerLogoStart = Date()
+        let breakerResolvedOpt = await logoService.resolveLogo(
+            for: breakerVideo,
+            tmdbApiKey: "v7_race_tmdb_key",
+            isPrivate: false,
+            session: breakerSession
+        )
+        let breakerLogoElapsed = Date().timeIntervalSince(breakerLogoStart)
+
+        let breakerResolved = try XCTUnwrap(
+            breakerResolvedOpt,
+            "Domestic Bing clearlogo must resolve immediately when TMDB .api breaker is open"
+        )
+        XCTAssertLessThan(
+            breakerLogoElapsed,
+            1.0,
+            "Domestic Bing resolution with open TMDB breaker must finish in < 1.0s (actual: \(breakerLogoElapsed)s)"
+        )
+        XCTAssertEqual(breakerResolved.tier, 3)
+        XCTAssertEqual(breakerResolved.sourceUrl, breakerBingPngUrl)
+        XCTAssertEqual(breakerTmdbHits.value, 0, "Open TMDB .api breaker must skip TMDB channel completely")
+        XCTAssertTrue(
+            V7MockURLProtocol.requests(matchingHost: "api.themoviedb.org").isEmpty,
+            "Open TMDB .api breaker must issue zero TMDB API requests"
+        )
+        XCTAssertEqual(
+            logoService.cachedLogo(title: "星渊传说", year: "2024", isPrivate: false),
+            breakerResolved,
+            "cachedLogo(title:year:isPrivate:false) must hit RAM immediately after breaker fast-return"
+        )
+        #endif
     }
 }

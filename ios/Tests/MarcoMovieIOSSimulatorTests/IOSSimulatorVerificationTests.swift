@@ -3006,6 +3006,137 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         popAllNavigationStacks(under: coordinator)
         await settle(seconds: 0.2)
+
+        // 5. Home Hero 3-Plane 120Hz Pure-GPU Parallax Verification
+        coordinator.presentDemoScreen("home")
+        await settle(seconds: 0.65)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        let homeVC = try XCTUnwrap(
+            findDescendant(ofType: HomeViewController.self, in: coordinator),
+            "HomeViewController missing after presentDemoScreen(\"home\")"
+        )
+        homeVC.view.setNeedsLayout()
+        homeVC.view.layoutIfNeeded()
+        homeVC.collectionViewForTesting.layoutIfNeeded()
+
+        let homeHoriz = try XCTUnwrap(
+            homeVC.simulateHeroParallaxForTesting(horizontalRel: 120, verticalOffset: 0),
+            "Visible HomeHeroSlideCell missing for horizontal 3-plane parallax verification"
+        )
+        XCTAssertGreaterThan(
+            homeHoriz.plane0Transform.m41,
+            30.0,
+            "Home Hero Plane 0 must lag positively on horizontal swipe (m41=\(homeHoriz.plane0Transform.m41))"
+        )
+        XCTAssertGreaterThanOrEqual(
+            homeHoriz.plane0Transform.m11,
+            1.07,
+            "Home Hero Plane 0 must maintain overscan scale >= 1.07 (m11=\(homeHoriz.plane0Transform.m11))"
+        )
+        XCTAssertLessThan(
+            homeHoriz.plane1Transform.m41,
+            -15.0,
+            "Home Hero Plane 1 metadata must lead mildly on horizontal swipe (m41=\(homeHoriz.plane1Transform.m41))"
+        )
+        XCTAssertLessThan(
+            homeHoriz.plane2Transform.m41,
+            -40.0,
+            "Home Hero Plane 2 CinemaDepthTitleView must lead strongly on horizontal swipe (m41=\(homeHoriz.plane2Transform.m41))"
+        )
+        let homeHorizGap: CGFloat = homeHoriz.plane0Transform.m41 - homeHoriz.plane2Transform.m41
+        XCTAssertGreaterThan(
+            homeHorizGap,
+            75.0,
+            "Home Hero horizontal differential gap (plane0.m41 - plane2.m41) must exceed 75.0pt (got \(homeHorizGap))"
+        )
+
+        let homePull = try XCTUnwrap(
+            homeVC.simulateHeroParallaxForTesting(horizontalRel: 0, verticalOffset: -120),
+            "Visible HomeHeroSlideCell missing for pull-down overscroll parallax verification"
+        )
+        XCTAssertGreaterThan(
+            homePull.plane0Transform.m11,
+            1.15,
+            "Home Hero Plane 0 must scale up elastically on pull-down overscroll (m11=\(homePull.plane0Transform.m11))"
+        )
+        XCTAssertGreaterThan(
+            homePull.plane2Transform.m11,
+            1.04,
+            "Home Hero Plane 2 must float/scale up on pull-down overscroll (m11=\(homePull.plane2Transform.m11))"
+        )
+        XCTAssertGreaterThan(
+            homePull.shadowRadius,
+            16.0,
+            "Home Hero Plane 2 optical shadow must breathe deeper on pull-down overscroll (shadowRadius=\(homePull.shadowRadius))"
+        )
+
+        let homeScrollDown = try XCTUnwrap(
+            homeVC.simulateHeroParallaxForTesting(horizontalRel: 0, verticalOffset: 100),
+            "Visible HomeHeroSlideCell missing for vertical scroll-down parallax verification"
+        )
+        XCTAssertGreaterThan(
+            homeScrollDown.plane0Transform.m42,
+            25.0,
+            "Home Hero Plane 0 must sink on vertical scroll-down (m42=\(homeScrollDown.plane0Transform.m42))"
+        )
+        XCTAssertLessThan(
+            homeScrollDown.plane2Transform.m42,
+            -20.0,
+            "Home Hero Plane 2 must rise on vertical scroll-down (m42=\(homeScrollDown.plane2Transform.m42))"
+        )
+        let homeVertGap: CGFloat = homeScrollDown.plane0Transform.m42 - homeScrollDown.plane2Transform.m42
+        XCTAssertGreaterThan(
+            homeVertGap,
+            50.0,
+            "Home Hero vertical differential gap (plane0.m42 - plane2.m42) must exceed 50.0pt (got \(homeVertGap))"
+        )
+        _ = homeVC.simulateHeroParallaxForTesting(horizontalRel: 0, verticalOffset: 0)
+
+        // 6. Stage-1 Detail 3-Plane 120Hz Pure-GPU Vertical Parallax Verification
+        coordinator.presentDemoScreen("detail")
+        await settle(seconds: 0.75)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        let detailVC = try XCTUnwrap(
+            findDescendant(ofType: VideoDetailViewController.self, in: coordinator),
+            "Stage 1 VideoDetailViewController missing after presentDemoScreen(\"detail\")"
+        )
+        detailVC.view.setNeedsLayout()
+        detailVC.view.layoutIfNeeded()
+
+        let detailPull = detailVC.simulateDetailHeroScrollParallaxForTesting(verticalOffset: -120)
+        XCTAssertGreaterThan(
+            detailPull.plane0Transform.m11,
+            1.10,
+            "Stage 1 Detail Plane 0 must scale up elastically on pull-down (m11=\(detailPull.plane0Transform.m11))"
+        )
+        XCTAssertGreaterThan(
+            detailPull.plane2Transform.m11,
+            1.04,
+            "Stage 1 Detail Plane 2 must float/scale up on pull-down (m11=\(detailPull.plane2Transform.m11))"
+        )
+        XCTAssertGreaterThan(
+            detailPull.shadowRadius,
+            16.0,
+            "Stage 1 Detail Plane 2 optical shadow must breathe deeper on pull-down (shadowRadius=\(detailPull.shadowRadius))"
+        )
+
+        let detailScrollDown = detailVC.simulateDetailHeroScrollParallaxForTesting(verticalOffset: 100)
+        XCTAssertGreaterThan(
+            detailScrollDown.plane0Transform.m42,
+            25.0,
+            "Stage 1 Detail Plane 0 must sink on scroll-down (m42=\(detailScrollDown.plane0Transform.m42))"
+        )
+        XCTAssertLessThan(
+            detailScrollDown.plane2Transform.m42,
+            -20.0,
+            "Stage 1 Detail Plane 2 must rise on scroll-down (m42=\(detailScrollDown.plane2Transform.m42))"
+        )
+        _ = detailVC.simulateDetailHeroScrollParallaxForTesting(verticalOffset: 0)
+
+        popAllNavigationStacks(under: coordinator)
+        await settle(seconds: 0.2)
     }
 }
 #endif

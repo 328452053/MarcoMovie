@@ -1074,10 +1074,62 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         # prewarmer liveness handoff, MPV/AVPlayer diagnostics, QuickJS immediate abort & 11-drive CatPaw iOS patches
         v7_required_sources = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift",
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "DeviceTiltParallaxDriver.swift",
             IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V7PerfPlaybackAndCookieSyncTests.swift",
         )
         for v7_src in v7_required_sources:
             self.assertTrue(v7_src.is_file(), f"Missing required V7 source file: {v7_src.relative_to(IOS_DIR)}")
+
+        # Rex V7 3-plane 120Hz pure-GPU parallax, textless key art & logo ranking guardrails
+        self.assertIn(
+            "applyPlane2Motion",
+            depth_title_src,
+            "CinemaDepthTitleView must implement applyPlane2Motion for Plane 2 3-plane parallax",
+        )
+        tmdb_coord_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "selectBestTextlessKeyArtPath",
+            tmdb_coord_src,
+            "TmdbNetworkCoordinator must implement selectBestTextlessKeyArtPath for clean key art selection",
+        )
+        self.assertIn(
+            "fetchTmdbCleanTextlessKeyArtUrl",
+            tmdb_coord_src,
+            "TmdbNetworkCoordinator must expose fetchTmdbCleanTextlessKeyArtUrl for clean key art fetch",
+        )
+        title_logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "rankTmdbLogoFilePaths",
+            title_logo_src,
+            "StylizedTitleLogoService must implement rankTmdbLogoFilePaths for TMDB logo ranking",
+        )
+        self.assertIn(
+            "applyThreePlaneParallax",
+            home_src,
+            "HomeViewController must implement applyThreePlaneParallax for 3-plane Hero parallax",
+        )
+        self.assertIn(
+            "prefetchAdjacentHeroSlides",
+            home_src,
+            "HomeViewController must implement prefetchAdjacentHeroSlides for adjacent Hero slide preloading",
+        )
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "applyDetailThreePlaneParallax",
+            detail_src,
+            "VideoDetailViewController must implement applyDetailThreePlaneParallax for Stage-1 vertical parallax",
+        )
+        self.assertIn(
+            "cachedTextlessKeyArt",
+            detail_src,
+            "VideoDetailViewController must check cachedTextlessKeyArt for clean textless Hero key art",
+        )
 
         app_state_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "AppStateStore.swift"

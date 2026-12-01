@@ -122,6 +122,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let maxImageBytes: Int = 16 * 1024 * 1024
     private static let backfillFailureTtlSeconds: TimeInterval = 10 * 60
     private static let uhdUpgradeFailureTtlSeconds: TimeInterval = 10 * 60
+    private static let textlessKeyArtMissTtlSeconds: TimeInterval = 10 * 60
     private static let minUhdPixelWidth: Int = 720
 
     private static let desktopChromeUA =
@@ -172,6 +173,17 @@ public final class PosterImageLoader: @unchecked Sendable {
         )
     }()
 
+    private static let doubanStillsPhotoIdRegex: NSRegularExpression = {
+        try! NSRegularExpression(
+            pattern: #"doubanio\.com/view/photo/[^"'\s]+/(p\d+)\.(?:jpg|webp)"#,
+            options: [.caseInsensitive]
+        )
+    }()
+
+    private static let doubanSubjectUrlRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"/subject/(\d+)"#, options: [])
+    }()
+
     private final class InFlightRequest {
         let isPrivate: Bool
         var asyncTask: Task<Void, Never>?
@@ -185,6 +197,17 @@ public final class PosterImageLoader: @unchecked Sendable {
     private final class InFlightUhdUpgrade {
         var asyncTask: Task<Void, Never>?
         var waiters: [(id: UUID, callback: (UIImage) -> Void)] = []
+    }
+
+    private final class InFlightTextlessKeyArt {
+        var asyncTask: Task<Void, Never>?
+        var waiters: [(id: UUID, completion: @MainActor (UIImage?) -> Void)] = []
+    }
+
+    private struct TextlessKeyArtResult: @unchecked Sendable {
+        let image: UIImage
+        let data: Data?
+        let resolvedUrl: String?
     }
 
     private struct MediaServerPolicy {
@@ -205,6 +228,13 @@ public final class PosterImageLoader: @unchecked Sendable {
     private let privateMemoryCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 120
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+
+    private let textlessKeyArtCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
         cache.totalCostLimit = 48 * 1024 * 1024
         return cache
     }()
@@ -233,6 +263,12 @@ public final class PosterImageLoader: @unchecked Sendable {
     private var backfillUrlCache: [String: String] = [:]
     private var backfillFailedAt: [String: Date] = [:]
     private var uhdUpgradeFailedAt: [String: Date] = [:]
+
+    private let textlessLock = NSLock()
+    private var textlessKeyArtUrlCache: [String: String] = [:]
+    private var textlessKeyArtMissUntil: [String: Date] = [:]
+    private var inFlightTextlessKeyArt: [String: InFlightTextlessKeyArt] = [:]
+    private var doubanSubjectIdCache: [String: String] = [:]
 
     private let scaleLock = NSLock()
     private var cachedDisplayScale: CGFloat = 2.0
@@ -355,6 +391,7 @@ public final class PosterImageLoader: @unchecked Sendable {
     @objc private func handleMemoryWarning() {
         standardMemoryCache.removeAllObjects()
         privateMemoryCache.removeAllObjects()
+        textlessKeyArtCache.removeAllObjects()
     }
 
     // MARK: - Resolution Buckets & Testing Helpers
@@ -766,6 +803,348 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
+    // MARK: - Textless Key-Art Dual-Channel Loader (Home Hero <-> VideoDetail Shared RAM/Disk Cache)
+
+    /// Exposes the canonical shared textless key-art cache key for unit and simulator tests.
+    public static func textlessKeyArtCacheKeyForTesting(
+        title: String,
+        year: String?,
+        preferPortrait: Bool
+    ) -> String {
+        textlessKeyArtCacheKey(title: title, year: year, preferPortrait: preferPortrait) ?? ""
+    }
+
+    /// Extracts ordered, deduplicated official Douban still photo IDs (`p\d+`) from `photos?type=S` HTML,
+    /// skipping sidebar text posters (`ratio_poster`).
+    public static func extractDoubanStillPhotoIds(from html: String) -> [String] {
+        guard !html.isEmpty else { return [] }
+        let fullRange = NSRange(html.startIndex..., in: html)
+        let matches = doubanStillsPhotoIdRegex.matches(in: html, options: [], range: fullRange)
+        var seen = Set<String>()
+        var ids: [String] = []
+        for match in matches {
+            guard let fullSwiftRange = Range(match.range, in: html),
+                  let idSwiftRange = Range(match.range(at: 1), in: html)
+            else {
+                continue
+            }
+            let matchedSegment = String(html[fullSwiftRange]).lowercased()
+            if matchedSegment.contains("ratio_poster") {
+                continue
+            }
+            let pid = String(html[idSwiftRange])
+            if !pid.isEmpty && seen.insert(pid).inserted {
+                ids.append(pid)
+            }
+        }
+        return ids
+    }
+
+    /// Synchronous O(1) RAM lookup for textless key-art shared across Home Hero and VideoDetailViewController.
+    public func cachedTextlessKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool
+    ) -> UIImage? {
+        guard let key = Self.textlessKeyArtCacheKey(
+            title: title,
+            year: year,
+            preferPortrait: preferPortrait
+        ) else {
+            return nil
+        }
+        if let exact = textlessKeyArtCache.object(forKey: key as NSString) {
+            return exact
+        }
+        let cleanYear = String((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        if !cleanYear.isEmpty,
+           let yearlessKey = Self.textlessKeyArtCacheKey(
+               title: title,
+               year: nil,
+               preferPortrait: preferPortrait
+           ),
+           yearlessKey != key
+        {
+            return textlessKeyArtCache.object(forKey: yearlessKey as NSString)
+        }
+        return nil
+    }
+
+    /// Loads clean textless key-art using parallel dual-channel racing (Domestic Zero-VPN Douban official
+    /// stills vs TMDB Mirror + 1.8s Circuit-Breaker `iso_639_1 == null` w1280 key-art).
+    /// Returns `nil` immediately and calls `completion(cached)` synchronously when already in RAM cache.
+    @discardableResult
+    public func loadTextlessKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        tmdbApiKey: String,
+        maxPixelDimension: CGFloat = 1280,
+        completion: @escaping @MainActor (UIImage?) -> Void
+    ) -> UUID? {
+        startTextlessKeyArtLoad(
+            title: title,
+            year: year,
+            preferPortrait: preferPortrait,
+            tmdbApiKey: tmdbApiKey,
+            maxPixelDimension: maxPixelDimension,
+            priority: .userInitiated,
+            completion: completion
+        )
+    }
+
+    /// Cancels a pending `loadTextlessKeyArt(...)` waiter token; stops the underlying task if no waiters remain.
+    public func cancelTextlessKeyArtLoad(_ token: UUID) {
+        var taskToCancel: Task<Void, Never>?
+        textlessLock.lock()
+        for (key, entry) in inFlightTextlessKeyArt {
+            let before = entry.waiters.count
+            entry.waiters.removeAll { $0.id == token }
+            if entry.waiters.count != before {
+                if entry.waiters.isEmpty {
+                    taskToCancel = entry.asyncTask
+                    inFlightTextlessKeyArt.removeValue(forKey: key)
+                }
+                break
+            }
+        }
+        textlessLock.unlock()
+        taskToCancel?.cancel()
+    }
+
+    /// Background `.utility` warm-up of both shared textless key-art AND official transparent title clearlogo
+    /// ahead of Hero paging or detail transition.
+    public func prefetchTextlessKeyArtAndLogo(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        tmdbApiKey: String
+    ) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return }
+
+        let cleanYear = String((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        let optionalYear: String? = cleanYear.isEmpty ? nil : cleanYear
+        let trimmedKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let needsKeyArt = cachedTextlessKeyArt(
+            title: cleanTitle,
+            year: optionalYear,
+            preferPortrait: preferPortrait
+        ) == nil
+
+        let normKey = CuratedDiscoveryService.normalizeMatchKey(cleanTitle)
+        let syntheticVideo = CmsVideo(
+            id: "prefetch_\(normKey.isEmpty ? "item" : normKey)",
+            title: cleanTitle,
+            year: cleanYear
+        )
+        let needsLogo = StylizedTitleLogoService.shared.cachedLogo(
+            for: syntheticVideo,
+            override: nil,
+            isPrivate: false
+        ) == nil
+
+        guard needsKeyArt || needsLogo else { return }
+
+        Task.detached(priority: .utility) { [weak self] in
+            let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
+            guard !isDemo, !Task.isCancelled else { return }
+
+            if needsKeyArt, let self = self {
+                _ = self.startTextlessKeyArtLoad(
+                    title: cleanTitle,
+                    year: optionalYear,
+                    preferPortrait: preferPortrait,
+                    tmdbApiKey: trimmedKey,
+                    maxPixelDimension: 1280,
+                    priority: .utility
+                ) { _ in }
+            }
+
+            if needsLogo {
+                _ = await StylizedTitleLogoService.shared.resolveLogo(
+                    for: syntheticVideo,
+                    override: nil,
+                    headers: [:],
+                    tmdbApiKey: trimmedKey,
+                    isPrivate: false
+                )
+            }
+        }
+    }
+
+    private func startTextlessKeyArtLoad(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        tmdbApiKey: String,
+        maxPixelDimension: CGFloat,
+        priority: TaskPriority,
+        completion: @escaping @MainActor (UIImage?) -> Void
+    ) -> UUID? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let cacheKey = Self.textlessKeyArtCacheKey(
+            title: cleanTitle,
+            year: year,
+            preferPortrait: preferPortrait
+        ) else {
+            Self.deliverTextlessCompletion(nil, synchronouslyIfMain: true, to: completion)
+            return nil
+        }
+
+        if let cached = cachedTextlessKeyArt(
+            title: cleanTitle,
+            year: year,
+            preferPortrait: preferPortrait
+        ) {
+            Self.deliverTextlessCompletion(cached, synchronouslyIfMain: true, to: completion)
+            return nil
+        }
+
+        let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let missKey = "\(cacheKey)|tmdb:\(trimmedTmdbKey.isEmpty ? "0" : "1")"
+        let now = Date()
+
+        textlessLock.lock()
+        if let until = textlessKeyArtMissUntil[missKey] {
+            if now < until {
+                textlessLock.unlock()
+                Self.deliverTextlessCompletion(nil, synchronouslyIfMain: true, to: completion)
+                return nil
+            }
+            textlessKeyArtMissUntil.removeValue(forKey: missKey)
+        }
+
+        let waiterID = UUID()
+        var shouldStart = false
+        if let existing = inFlightTextlessKeyArt[cacheKey] {
+            existing.waiters.append((id: waiterID, completion: completion))
+        } else {
+            let entry = InFlightTextlessKeyArt()
+            entry.waiters.append((id: waiterID, completion: completion))
+            inFlightTextlessKeyArt[cacheKey] = entry
+            shouldStart = true
+        }
+        textlessLock.unlock()
+
+        if shouldStart {
+            let displayScale = currentDisplayScale()
+            let boundedMaxPx = max(320, maxPixelDimension)
+            let task = Task.detached(priority: priority) { [weak self] in
+                guard let self = self else { return }
+                let resolved = await self.resolveTextlessKeyArtPipeline(
+                    title: cleanTitle,
+                    year: year,
+                    preferPortrait: preferPortrait,
+                    tmdbApiKey: trimmedTmdbKey,
+                    cacheKey: cacheKey,
+                    maxPixelDimension: boundedMaxPx,
+                    displayScale: displayScale
+                )
+                guard !Task.isCancelled else { return }
+
+                if let resolved = resolved {
+                    let cost = Self.imageMemoryCost(resolved.image)
+                    self.textlessKeyArtCache.setObject(resolved.image, forKey: cacheKey as NSString, cost: cost)
+
+                    self.textlessLock.lock()
+                    if let resolvedUrl = resolved.resolvedUrl, !resolvedUrl.isEmpty {
+                        self.textlessKeyArtUrlCache[cacheKey] = resolvedUrl
+                    }
+                    self.textlessKeyArtMissUntil.removeValue(forKey: missKey)
+                    self.textlessLock.unlock()
+
+                    if let dataToSave = resolved.data, !dataToSave.isEmpty {
+                        let diskKey = Self.textlessDiskCacheKey(cacheKey)
+                        self.diskQueue.async { [weak self] in
+                            self?.writeToDisk(data: dataToSave, cacheKey: diskKey)
+                        }
+                    }
+                    self.completeInFlightTextlessKeyArt(cacheKey: cacheKey, image: resolved.image)
+                } else {
+                    let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
+                    if !isDemo {
+                        self.textlessLock.lock()
+                        self.textlessKeyArtMissUntil[missKey] = Date().addingTimeInterval(Self.textlessKeyArtMissTtlSeconds)
+                        self.textlessLock.unlock()
+                    }
+                    self.completeInFlightTextlessKeyArt(cacheKey: cacheKey, image: nil)
+                }
+            }
+
+            var shouldCancel = false
+            textlessLock.lock()
+            if let entry = inFlightTextlessKeyArt[cacheKey] {
+                entry.asyncTask = task
+            } else {
+                shouldCancel = true
+            }
+            textlessLock.unlock()
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        return waiterID
+    }
+
+    private static func deliverTextlessCompletion(
+        _ image: UIImage?,
+        synchronouslyIfMain: Bool,
+        to completion: @escaping @MainActor (UIImage?) -> Void
+    ) {
+        if synchronouslyIfMain && Thread.isMainThread {
+            MainActor.assumeIsolated {
+                completion(image)
+            }
+        } else {
+            Task { @MainActor in
+                completion(image)
+            }
+        }
+    }
+
+    private func completeInFlightTextlessKeyArt(cacheKey: String, image: UIImage?) {
+        textlessLock.lock()
+        let waiters = inFlightTextlessKeyArt.removeValue(forKey: cacheKey)?.waiters ?? []
+        textlessLock.unlock()
+
+        guard !waiters.isEmpty else { return }
+        Task { @MainActor in
+            for waiter in waiters {
+                waiter.completion(image)
+            }
+        }
+    }
+
+    private static func textlessKeyArtCacheKey(
+        title: String,
+        year: String?,
+        preferPortrait: Bool
+    ) -> String? {
+        let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTitle.isEmpty else { return nil }
+        let normalizedTitle = CuratedDiscoveryService.normalizeMatchKey(rawTitle)
+        guard !normalizedTitle.isEmpty else { return nil }
+        let cleanYear = String((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        let orient = preferPortrait ? "P" : "L"
+        return "\(normalizedTitle)|\(cleanYear)|\(orient)"
+    }
+
+    private static func textlessDiskCacheKey(_ cacheKey: String) -> String {
+        "disk|textless|\(cacheKey)"
+    }
+
+    private static func doubanSubjectCacheKey(title: String, year: String?) -> String? {
+        let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTitle.isEmpty else { return nil }
+        let normalizedTitle = CuratedDiscoveryService.normalizeMatchKey(rawTitle)
+        guard !normalizedTitle.isEmpty else { return nil }
+        let cleanYear = String((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
+        return "\(normalizedTitle)|\(cleanYear)"
+    }
+
     /// Returns a cached dominant color for a URL if already computed.
     public func cachedDominantColor(
         for urlString: String?,
@@ -900,7 +1279,36 @@ public final class PosterImageLoader: @unchecked Sendable {
     public func clearAllCaches(completion: (() -> Void)? = nil) {
         standardMemoryCache.removeAllObjects()
         standardColorCache.removeAllObjects()
+        textlessKeyArtCache.removeAllObjects()
         Self.placeholderCache.removeAllObjects()
+
+        var textlessTasksToCancel: [Task<Void, Never>] = []
+        var textlessWaitersToClear: [@MainActor (UIImage?) -> Void] = []
+        textlessLock.lock()
+        textlessKeyArtUrlCache.removeAll()
+        textlessKeyArtMissUntil.removeAll()
+        doubanSubjectIdCache.removeAll()
+        for (_, entry) in inFlightTextlessKeyArt {
+            if let task = entry.asyncTask {
+                textlessTasksToCancel.append(task)
+            }
+            textlessWaitersToClear.append(contentsOf: entry.waiters.map { $0.completion })
+        }
+        inFlightTextlessKeyArt.removeAll()
+        textlessLock.unlock()
+
+        for task in textlessTasksToCancel {
+            task.cancel()
+        }
+        if !textlessWaitersToClear.isEmpty {
+            let pendingCallbacks = textlessWaitersToClear
+            Task { @MainActor in
+                for callback in pendingCallbacks {
+                    callback(nil)
+                }
+            }
+        }
+
         stateQueue.async { [weak self] in
             guard let self = self else { return }
             self.backfillUrlCache.removeAll()
@@ -1264,6 +1672,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     private static func decodedPixelWidth(of image: UIImage) -> Int {
         image.cgImage?.width ?? Int(round(image.size.width * image.scale))
+    }
+
+    private static func decodedPixelHeight(of image: UIImage) -> Int {
+        image.cgImage?.height ?? Int(round(image.size.height * image.scale))
     }
 
     private func resolveImagePipeline(
@@ -1760,75 +2172,388 @@ public final class PosterImageLoader: @unchecked Sendable {
     private func queryTmdbHeroPoster(title: String, year: String?, apiKey: String) async -> String? {
         guard !apiKey.isEmpty,
               TmdbNetworkCoordinator.shared.canAttemptApi(),
-              TmdbNetworkCoordinator.shared.isImageLikelyReachable(),
-              var comps = URLComponents(string: "https://api.themoviedb.org/3/search/multi")
+              TmdbNetworkCoordinator.shared.isImageLikelyReachable()
         else {
             return nil
         }
-        comps.queryItems = [
-            URLQueryItem(name: "api_key", value: apiKey),
-            URLQueryItem(name: "query", value: title),
-            URLQueryItem(name: "language", value: "zh-CN"),
-            URLQueryItem(name: "include_adult", value: "false"),
-        ]
-        guard let url = comps.url else { return nil }
-
-        guard let data = await TmdbNetworkCoordinator.shared.fetchApiData(
-            urlString: url.absoluteString,
+        return await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            title: title,
+            year: year,
+            preferPortrait: true,
+            apiKey: apiKey,
             session: standardSession
-        ),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let results = root["results"] as? [[String: Any]]
+        )
+    }
+
+    // MARK: - Textless Key-Art Dual-Channel Racing Pipeline (Douban Official Stills vs TMDB w1280)
+
+    private func resolveTextlessKeyArtPipeline(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        tmdbApiKey: String,
+        cacheKey: String,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
+        guard !isDemo, !Task.isCancelled else { return nil }
+
+        // 1. Disk cache hit (already downloaded clean key-art bytes)
+        let diskKey = Self.textlessDiskCacheKey(cacheKey)
+        if let diskImage = readFromDiskSync(
+            cacheKey: diskKey,
+            maxPixelDimension: maxPixelDimension,
+            displayScale: displayScale
+        ) {
+            return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
+        }
+
+        guard !Task.isCancelled else { return nil }
+
+        // 2. Session-cached verified URL fast-path (e.g. after memory warning eviction)
+        textlessLock.lock()
+        let knownUrl = textlessKeyArtUrlCache[cacheKey]
+        textlessLock.unlock()
+
+        if let knownUrl = knownUrl, !knownUrl.isEmpty {
+            if let redownloaded = await downloadKnownTextlessUrl(
+                knownUrl,
+                maxPixelDimension: maxPixelDimension,
+                displayScale: displayScale
+            ) {
+                return redownloaded
+            }
+            textlessLock.lock()
+            if textlessKeyArtUrlCache[cacheKey] == knownUrl {
+                textlessKeyArtUrlCache.removeValue(forKey: cacheKey)
+            }
+            textlessLock.unlock()
+        }
+
+        guard !Task.isCancelled else { return nil }
+
+        // 3. Parallel Dual-Channel Race: Domestic Zero-VPN Douban Stills vs TMDB Mirror/Circuit-Breaker
+        let canUseTmdb = !tmdbApiKey.isEmpty
+            && TmdbNetworkCoordinator.shared.canAttemptApi()
+            && TmdbNetworkCoordinator.shared.isImageLikelyReachable()
+
+        return await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
+            group.addTask { [weak self] in
+                guard let self = self else { return nil }
+                return await self.fetchDoubanCleanStillKeyArt(
+                    title: title,
+                    year: year,
+                    maxPixelDimension: maxPixelDimension,
+                    displayScale: displayScale
+                )
+            }
+
+            if canUseTmdb {
+                group.addTask { [weak self] in
+                    guard let self = self else { return nil }
+                    return await self.fetchTmdbCleanTextlessKeyArt(
+                        title: title,
+                        year: year,
+                        preferPortrait: preferPortrait,
+                        apiKey: tmdbApiKey,
+                        maxPixelDimension: maxPixelDimension,
+                        displayScale: displayScale
+                    )
+                }
+            }
+
+            for await candidate in group {
+                if let winner = candidate {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
+    }
+
+    private func downloadKnownTextlessUrl(
+        _ rawUrl: String,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        guard let url = Self.makeSafeURL(from: rawUrl) else { return nil }
+        if Self.isTmdbImageURL(url) {
+            guard let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
+                rawUrl: rawUrl,
+                preferredSize: .hero,
+                session: standardSession
+            ), !Task.isCancelled else {
+                return nil
+            }
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                return nil
+            }
+            guard !data.isEmpty,
+                  data.count <= Self.maxImageBytes,
+                  let image = Self.decodeDownsampledImage(
+                      from: data,
+                      maxPixelDimension: maxPixelDimension,
+                      scale: displayScale
+                  ),
+                  Self.isAcceptableKeyArtDimensions(image)
+            else {
+                return nil
+            }
+            return TextlessKeyArtResult(image: image, data: data, resolvedUrl: rawUrl)
+        }
+
+        let attempts = Self.buildFetchAttempts(
+            rawUrlString: rawUrl,
+            callerHeaders: [:],
+            preferHighRes: true
+        )
+        guard !attempts.isEmpty,
+              let fetched = await executeFetchAttempts(
+                  attempts,
+                  isPrivate: false,
+                  policy: nil,
+                  maxPixelDimension: maxPixelDimension,
+                  displayScale: displayScale
+              ),
+              Self.isAcceptableKeyArtDimensions(fetched.image)
+        else {
+            return nil
+        }
+        return TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: rawUrl)
+    }
+
+    private func fetchDoubanCleanStillKeyArt(
+        title: String,
+        year: String?,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        guard !Task.isCancelled else { return nil }
+        guard let subjectId = await resolveDoubanSubjectId(title: title, year: year),
+              !subjectId.isEmpty,
+              !Task.isCancelled,
+              let photosUrl = URL(string: "https://movie.douban.com/subject/\(subjectId)/photos?type=S")
+        else {
+            return nil
+        }
+
+        var pageRequest = URLRequest(url: photosUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        pageRequest.httpMethod = "GET"
+        pageRequest.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
+        pageRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        pageRequest.setValue("text/html,application/xhtml+xml,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        pageRequest.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+
+        guard let (htmlData, pageResponse) = try? await standardSession.marcoData(for: pageRequest),
+              !Task.isCancelled,
+              let pageHttp = pageResponse as? HTTPURLResponse,
+              (200...299).contains(pageHttp.statusCode),
+              !htmlData.isEmpty
+        else {
+            return nil
+        }
+
+        let html = String(decoding: htmlData, as: UTF8.self)
+        let photoIds = Self.extractDoubanStillPhotoIds(from: html)
+        guard !photoIds.isEmpty else { return nil }
+
+        for pid in photoIds.prefix(3) {
+            if Task.isCancelled { return nil }
+            let candidateUrls = [
+                "https://img1.doubanio.com/view/photo/l/public/\(pid).jpg",
+                "https://img3.doubanio.com/view/photo/l/public/\(pid).jpg",
+            ]
+            for urlString in candidateUrls {
+                if Task.isCancelled { return nil }
+                guard let imgUrl = URL(string: urlString) else { continue }
+                var imgRequest = URLRequest(url: imgUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                imgRequest.httpMethod = "GET"
+                imgRequest.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
+                imgRequest.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+                imgRequest.setValue(Self.modernAccept, forHTTPHeaderField: "Accept")
+
+                guard let (data, response) = try? await standardSession.marcoData(for: imgRequest),
+                      !Task.isCancelled,
+                      let http = response as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode),
+                      !data.isEmpty,
+                      data.count <= Self.maxImageBytes,
+                      let image = Self.decodeDownsampledImage(
+                          from: data,
+                          maxPixelDimension: maxPixelDimension,
+                          scale: displayScale
+                      ),
+                      Self.isAcceptableKeyArtDimensions(image)
+                else {
+                    continue
+                }
+                return TextlessKeyArtResult(image: image, data: data, resolvedUrl: urlString)
+            }
+        }
+        return nil
+    }
+
+    private func fetchTmdbCleanTextlessKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        apiKey: String,
+        maxPixelDimension: CGFloat,
+        displayScale: CGFloat
+    ) async -> TextlessKeyArtResult? {
+        guard !Task.isCancelled, !apiKey.isEmpty else { return nil }
+        guard let keyArtUrl = await TmdbNetworkCoordinator.shared.fetchTmdbCleanTextlessKeyArtUrl(
+            title: title,
+            year: year,
+            preferPortrait: preferPortrait,
+            apiKey: apiKey,
+            session: standardSession
+        ), !keyArtUrl.isEmpty, !Task.isCancelled else {
+            return nil
+        }
+
+        guard let (data, response) = await TmdbNetworkCoordinator.shared.fetchImageData(
+            rawUrl: keyArtUrl,
+            preferredSize: .hero,
+            session: standardSession
+        ), !Task.isCancelled else {
+            return nil
+        }
+
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return nil
+        }
+        guard !data.isEmpty,
+              data.count <= Self.maxImageBytes,
+              let image = Self.decodeDownsampledImage(
+                  from: data,
+                  maxPixelDimension: maxPixelDimension,
+                  scale: displayScale
+              ),
+              Self.isAcceptableKeyArtDimensions(image)
+        else {
+            return nil
+        }
+
+        let normalizedUrl = TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
+            keyArtUrl,
+            preferredSize: .hero
+        )
+        return TextlessKeyArtResult(image: image, data: data, resolvedUrl: normalizedUrl)
+    }
+
+    private static func isAcceptableKeyArtDimensions(_ image: UIImage) -> Bool {
+        let pxW = decodedPixelWidth(of: image)
+        let pxH = decodedPixelHeight(of: image)
+        return max(pxW, pxH) >= 480 && min(pxW, pxH) >= 200
+    }
+
+    private func resolveDoubanSubjectId(title: String, year: String?) async -> String? {
+        let subjectKey = Self.doubanSubjectCacheKey(title: title, year: year)
+        if let key = subjectKey {
+            textlessLock.lock()
+            let cached = doubanSubjectIdCache[key]
+            textlessLock.unlock()
+            if let cached = cached, !cached.isEmpty {
+                return cached
+            }
+        }
+
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#/")
+        guard let encoded = title.addingPercentEncoding(withAllowedCharacters: allowed),
+              !encoded.isEmpty,
+              let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(encoded)")
+        else {
+            return nil
+        }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "GET"
+        request.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        guard let (data, response) = try? await standardSession.marcoData(for: request),
+              !Task.isCancelled,
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
         else {
             return nil
         }
 
         let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         var bestScore = 0
-        var bestPosterPath: String?
+        var bestSubjectId: String?
 
-        for item in results {
-            let mediaType = ((item["media_type"] as? String) ?? "").lowercased()
-            guard mediaType == "movie" || mediaType == "tv" else { continue }
-            guard let posterPath = (item["poster_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  posterPath.hasPrefix("/")
-            else {
-                continue
-            }
+        for item in list {
+            guard let subjectId = Self.extractDoubanSubjectId(from: item) else { continue }
+            let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let candSub = (item["sub_title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-            let candidateNames = [
-                item["title"] as? String,
-                item["name"] as? String,
-                item["original_title"] as? String,
-                item["original_name"] as? String,
-            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-
-            var score = 0
-            for cand in candidateNames {
-                score = max(score, CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: cand))
-            }
+            let tScore = CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candTitle)
+            let sScore = candSub.isEmpty
+                ? 0
+                : CuratedDiscoveryService.titleMatchScore(targetTitle: title, candidateTitle: candSub)
+            var score = max(tScore, sScore)
             guard score >= 60 else { continue }
 
-            let dateStr = (item["release_date"] as? String) ?? (item["first_air_date"] as? String) ?? ""
-            if let ty = targetYear, let cy = Int(dateStr.prefix(4)) {
+            let candYearStr = (item["year"] as? String) ?? (item["year"] as? NSNumber)?.stringValue ?? ""
+            if let ty = targetYear, let cy = Int(candYearStr.prefix(4)) {
                 if ty == cy {
                     score += 25
                 } else if abs(ty - cy) > 2 {
                     score -= 15
                 }
             }
+            let itemType = ((item["type"] as? String) ?? "").lowercased()
+            if itemType == "movie" || itemType == "tv" {
+                score += 5
+            }
 
             if score > bestScore {
                 bestScore = score
-                bestPosterPath = posterPath
+                bestSubjectId = subjectId
             }
         }
 
-        guard bestScore >= 60, let winnerPath = bestPosterPath else { return nil }
-        return TmdbNetworkCoordinator.shared.normalizeTmdbImageUrl(
-            "https://image.tmdb.org/t/p/w1280\(winnerPath)",
-            preferredSize: .hero
-        )
+        guard bestScore >= 60, let winnerId = bestSubjectId else { return nil }
+        if let key = subjectKey {
+            textlessLock.lock()
+            doubanSubjectIdCache[key] = winnerId
+            textlessLock.unlock()
+        }
+        return winnerId
+    }
+
+    private static func extractDoubanSubjectId(from item: [String: Any]) -> String? {
+        if let rawId = item["id"] as? String {
+            let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber) {
+                return trimmed
+            }
+        } else if let numId = item["id"] as? NSNumber {
+            let val = numId.int64Value
+            if val > 0 {
+                return String(val)
+            }
+        }
+        if let rawUrl = item["url"] as? String,
+           let match = doubanSubjectUrlRegex.firstMatch(
+               in: rawUrl,
+               range: NSRange(rawUrl.startIndex..., in: rawUrl)
+           ),
+           let range = Range(match.range(at: 1), in: rawUrl)
+        {
+            let extracted = String(rawUrl[range])
+            if !extracted.isEmpty {
+                return extracted
+            }
+        }
+        return nil
     }
 
     private func resolveBackfillByMetadata(
@@ -1932,6 +2657,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         let targetYear = Int((year ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
         var bestScore = 0
         var bestImg: String?
+        var bestSubjectId: String?
 
         for item in list {
             let candTitle = (item["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1966,7 +2692,18 @@ public final class PosterImageLoader: @unchecked Sendable {
             if score > bestScore {
                 bestScore = score
                 bestImg = rawImg
+                bestSubjectId = Self.extractDoubanSubjectId(from: item)
             }
+        }
+
+        if bestScore >= 60,
+           let winnerSubjectId = bestSubjectId,
+           !winnerSubjectId.isEmpty,
+           let subjectKey = Self.doubanSubjectCacheKey(title: title, year: year)
+        {
+            textlessLock.lock()
+            doubanSubjectIdCache[subjectKey] = winnerSubjectId
+            textlessLock.unlock()
         }
 
         guard bestScore >= 60, let winner = bestImg else { return nil }

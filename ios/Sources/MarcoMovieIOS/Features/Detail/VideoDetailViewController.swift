@@ -860,7 +860,14 @@ public final class VideoDetailViewController: UIViewController,
     private var metadataScrapeTask: Task<Void, Never>?
     private var depotSwitchTask: Task<Void, Never>?
     private var posterToken: PosterImageLoadToken?
+    private var textlessKeyArtToken: UUID?
+    private var hasAppliedTextlessKeyArt = false
     private var artworkLoadGeneration: UInt64 = 0
+    private var textlessKeyArtGeneration: UInt64 = 0
+    private var currentTiltOffset: DeviceTiltParallaxDriver.TiltOffset = .zero
+    private var currentDetailScrollY: CGFloat = 0
+    private let tiltDriverId: String = "detail.hero.\(UUID().uuidString)"
+    private var isRegisteredWithTiltDriver: Bool = false
     private var stateObserver: NSObjectProtocol?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
@@ -1017,6 +1024,17 @@ public final class VideoDetailViewController: UIViewController,
         metadataScrapeTask?.cancel()
         depotSwitchTask?.cancel()
         posterToken?.cancel()
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessKeyArtToken = nil
+        }
+        textlessKeyArtGeneration &+= 1
+        if isRegisteredWithTiltDriver {
+            let driverId = tiltDriverId
+            Task { @MainActor in
+                DeviceTiltParallaxDriver.shared.unregister(id: driverId)
+            }
+        }
         if let observer = stateObserver {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -1107,6 +1125,22 @@ public final class VideoDetailViewController: UIViewController,
             let rect = sectionView.convert(sectionView.bounds, to: scrollView)
             return (id: id, minY: rect.minY)
         }
+    }
+
+    public func simulateDetailHeroScrollParallaxForTesting(
+        verticalOffset: CGFloat
+    ) -> (plane0Transform: CATransform3D, plane2Transform: CATransform3D, shadowRadius: CGFloat) {
+        view.layoutIfNeeded()
+        currentDetailScrollY = verticalOffset
+        applyDetailThreePlaneParallax(
+            verticalScrollOffset: verticalOffset,
+            tilt: currentTiltOffset
+        )
+        return (
+            plane0Transform: heroPosterImageView.layer.transform,
+            plane2Transform: depthTitleView.currentPlane2TransformForTesting,
+            shadowRadius: depthTitleView.currentShadowRadiusForTesting
+        )
     }
 
     // MARK: - Stage 1 -> Stage 2 Navigation Trigger
@@ -1261,10 +1295,26 @@ public final class VideoDetailViewController: UIViewController,
         if pendingLegacySharedSession != nil && !hasHandedOffLegacySession {
             enterStage2MiniPlayer(animated: false)
         }
+
+        let driverId = tiltDriverId
+        isRegisteredWithTiltDriver = true
+        DeviceTiltParallaxDriver.shared.register(id: driverId) { @MainActor [weak self] tilt in
+            guard let self = self else { return }
+            self.currentTiltOffset = tilt
+            self.applyDetailThreePlaneParallax(
+                verticalScrollOffset: self.currentDetailScrollY,
+                tilt: tilt
+            )
+        }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if isRegisteredWithTiltDriver {
+            isRegisteredWithTiltDriver = false
+            DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
+        }
+        currentTiltOffset = .zero
         if let popGesture = navigationController?.interactivePopGestureRecognizer,
            popGesture.delegate === self
         {
@@ -1369,40 +1419,38 @@ public final class VideoDetailViewController: UIViewController,
         heroPosterImageView.layer.mask = heroArtworkAlphaMaskLayer
     }
 
+    /// Unified portrait/landscape key rule matching Home Hero so Home -> Detail hits 0ms textless cache.
+    private var isPortraitHeroLayout: Bool {
+        let size = view.bounds.size
+        if size.width > 1 && size.height > 1 {
+            return size.width <= size.height
+        }
+        let screen = UIScreen.main.bounds.size
+        return screen.width <= screen.height
+    }
+
     private func updateHeroArtworkGeometry() {
         let width = heroContainer.bounds.width > 1 ? heroContainer.bounds.width : view.bounds.width
         let baseHeight = max(currentHeroStageHeight, 1.0)
         guard width > 1 else { return }
 
         let offsetY = scrollView.contentOffset.y
-        let overscroll = max(0, -offsetY)
-        let stretchedHeight = baseHeight + overscroll
+        currentDetailScrollY = offsetY
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        heroArtworkContainer.frame = CGRect(x: 0, y: -overscroll, width: width, height: stretchedHeight)
-        let containerBounds = heroArtworkContainer.bounds
-
-        heroPosterImageView.transform = .identity
-        if overscroll > 0 {
-            heroPosterImageView.frame = containerBounds
-            let stretchScale = min(1.0 + (overscroll / baseHeight) * 0.38, 1.30)
-            heroPosterImageView.transform = CGAffineTransform(scaleX: stretchScale, y: stretchScale)
-        } else {
-            let parallaxShift = UIAccessibility.isReduceMotionEnabled
-                ? 0
-                : min(max(0, offsetY), baseHeight) * 0.14
-            heroPosterImageView.frame = CGRect(
-                x: 0,
-                y: parallaxShift,
-                width: containerBounds.width,
-                height: containerBounds.height
-            )
-        }
+        heroArtworkContainer.frame = CGRect(x: 0, y: 0, width: width, height: baseHeight)
+        heroPosterImageView.bounds = CGRect(x: 0, y: 0, width: width, height: baseHeight)
+        heroPosterImageView.center = CGPoint(x: width * 0.5, y: baseHeight * 0.5)
 
         heroArtworkAlphaMaskLayer.frame = heroPosterImageView.bounds
-        heroTopVignetteLayer.frame = CGRect(x: 0, y: 0, width: width, height: min(124.0, baseHeight * 0.24))
+        heroTopVignetteLayer.frame = CGRect(
+            x: 0,
+            y: min(0, offsetY),
+            width: width,
+            height: min(124.0, baseHeight * 0.24)
+        )
         heroReadabilityScrimLayer.frame = CGRect(
             x: 0,
             y: baseHeight * 0.34,
@@ -1411,7 +1459,76 @@ public final class VideoDetailViewController: UIViewController,
         )
 
         CATransaction.commit()
-        depthTitleView.applyVerticalParallax(offsetY)
+        applyDetailThreePlaneParallax(verticalScrollOffset: offsetY, tilt: currentTiltOffset)
+    }
+
+    /// Pure-GPU 120Hz 3-plane CATransform3D vertical parallax + gyro tilt (ZERO Auto Layout mutation).
+    private func applyDetailThreePlaneParallax(
+        verticalScrollOffset offsetY: CGFloat,
+        tilt: DeviceTiltParallaxDriver.TiltOffset
+    ) {
+        let containerWidth = max(1.0, view.bounds.width)
+        let baseHeight = max(currentHeroStageHeight, 1.0)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let artworkWidth = heroContainer.bounds.width > 1 ? heroContainer.bounds.width : containerWidth
+        heroTopVignetteLayer.frame = CGRect(
+            x: 0,
+            y: min(0, offsetY),
+            width: artworkWidth,
+            height: min(124.0, baseHeight * 0.24)
+        )
+
+        if UIAccessibility.isReduceMotionEnabled {
+            heroPosterImageView.layer.transform = CATransform3DIdentity
+            mediaBadgeRow.layer.transform = CATransform3DIdentity
+            heroMetaLabel.layer.transform = CATransform3DIdentity
+            synopsisLabel.layer.transform = CATransform3DIdentity
+            synopsisToggleHintLabel.layer.transform = CATransform3DIdentity
+            depthTitleView.applyPlane2Motion(
+                horizontalRelativeOffset: 0,
+                containerWidth: containerWidth,
+                verticalScrollOffset: 0,
+                tiltOffset: .zero,
+                tiltShadowOffset: .zero
+            )
+            return
+        }
+
+        // Plane 0 (heroPosterImageView.layer, z = 0): top-anchored pull elastic zoom (1.0 -> 1.32) or 0.34x slow sink
+        let scale: CGFloat
+        let ty: CGFloat
+        if offsetY < 0 {
+            let pull = min(abs(offsetY) / 220.0, 1.0)
+            scale = 1.0 + pull * 0.32
+            ty = offsetY * 0.5
+        } else {
+            scale = 1.0
+            ty = offsetY * 0.34
+        }
+        let scaleTransform = CATransform3DMakeScale(scale, scale, 1.0)
+        let translateTransform = CATransform3DMakeTranslation(0, ty, 0)
+        heroPosterImageView.layer.transform = CATransform3DConcat(scaleTransform, translateTransform)
+
+        // Plane 1 (midground metadata: mediaBadgeRow, heroMetaLabel, synopsisLabel, synopsisToggleHintLabel, z = +18)
+        let midTy: CGFloat = offsetY < 0 ? (-offsetY * 0.06) : (-offsetY * 0.14)
+        let midTransform = CATransform3DMakeTranslation(0, midTy, 0)
+        mediaBadgeRow.layer.transform = midTransform
+        heroMetaLabel.layer.transform = midTransform
+        synopsisLabel.layer.transform = midTransform
+        synopsisToggleHintLabel.layer.transform = midTransform
+
+        // Plane 2 (depthTitleView / CinemaDepthTitleView, z = +40)
+        depthTitleView.applyPlane2Motion(
+            horizontalRelativeOffset: 0,
+            containerWidth: containerWidth,
+            verticalScrollOffset: offsetY,
+            tiltOffset: tilt.titleOffset,
+            tiltShadowOffset: tilt.shadowOffset
+        )
     }
 
     private func updateScrollInsetsForCurrentTraits() {
@@ -1584,6 +1701,7 @@ public final class VideoDetailViewController: UIViewController,
         heroContentStack.axis = .vertical
         heroContentStack.alignment = .center
         heroContentStack.spacing = 8
+        heroContentStack.clipsToBounds = false
         heroContainer.addSubview(heroContentStack)
 
         // 1. Single-plane depth title / studio clearlogo (strictly centered)
@@ -2829,11 +2947,19 @@ public final class VideoDetailViewController: UIViewController,
 
         posterToken?.cancel()
         posterToken = nil
+        if let token = textlessKeyArtToken {
+            PosterImageLoader.shared.cancelTextlessKeyArtLoad(token)
+            textlessKeyArtToken = nil
+        }
         artworkLoadGeneration &+= 1
+        textlessKeyArtGeneration &+= 1
         let expectedGen = artworkLoadGeneration
+        let expectedTextlessGen = textlessKeyArtGeneration
+        hasAppliedTextlessKeyArt = false
 
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
         let backdropUrl = resolvedSeriesBackdropFallbackUrl
+        let preferPortrait = isPortraitHeroLayout
         let isLandscapeOrPad = UIDevice.current.userInterfaceIdiom == .pad
             || traitCollection.verticalSizeClass == .compact
             || (view.bounds.width > view.bounds.height && view.bounds.width > 1)
@@ -2841,6 +2967,33 @@ public final class VideoDetailViewController: UIViewController,
             ? (!backdropUrl.isEmpty ? backdropUrl : posterUrl)
             : (!posterUrl.isEmpty ? posterUrl : backdropUrl)
 
+        let lookupTitle = displayVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawLookupYear = displayVideo.year.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lookupYear: String? = rawLookupYear.isEmpty ? nil : rawLookupYear
+        let tmdbApiKey = store.storage.tmdbApiKey()
+
+        // 1. 0ms Shared Clean Textless Key-Art cache fast-path (exact Home Hero key match, ZERO flicker, ZERO second request)
+        if !isPrivate,
+           !lookupTitle.isEmpty,
+           let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
+               title: lookupTitle,
+               year: lookupYear,
+               preferPortrait: preferPortrait
+           )
+        {
+            hasAppliedTextlessKeyArt = true
+            applyHeroPosterImage(
+                cachedTextless,
+                urlString: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate,
+                animated: false,
+                forceDirectColorExtraction: true
+            )
+            return
+        }
+
+        // 2. Immediate cached/placeholder initial artwork so first frame is never blank
         let placeholder = PosterImageLoader.makeStudioPlaceholder(
             title: displayVideo.title,
             subtitle: displayVideo.remarks,
@@ -2875,7 +3028,37 @@ public final class VideoDetailViewController: UIViewController,
             }
         }
 
-        guard !primaryUrl.isEmpty else { return }
+        // 3. Async clean textless key-art resolution with 0.20s cross-dissolve swap
+        if !isPrivate && !lookupTitle.isEmpty {
+            let token = PosterImageLoader.shared.loadTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: preferPortrait,
+                tmdbApiKey: tmdbApiKey
+            ) { @MainActor [weak self] cleanImage in
+                guard let self = self,
+                      self.textlessKeyArtGeneration == expectedTextlessGen,
+                      let cleanImage = cleanImage
+                else { return }
+                self.textlessKeyArtToken = nil
+                self.hasAppliedTextlessKeyArt = true
+                self.applyHeroPosterImage(
+                    cleanImage,
+                    urlString: primaryUrl,
+                    headers: siteHeaders,
+                    isPrivate: isPrivate,
+                    animated: true,
+                    transitionDuration: 0.20,
+                    forceDirectColorExtraction: true
+                )
+            }
+            if textlessKeyArtGeneration == expectedTextlessGen {
+                textlessKeyArtToken = token
+            }
+        }
+
+        // 4. Fallback regular poster fetch — strictly guarded so it NEVER overwrites clean textless key-art
+        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt else { return }
         posterToken = PosterImageLoader.shared.loadImage(
             urlString: primaryUrl,
             headers: siteHeaders,
@@ -2885,7 +3068,10 @@ public final class VideoDetailViewController: UIViewController,
             preferHighRes: true,
             maxPixelDimension: 2160,
             onHighResUpgrade: { [weak self] upgraded in
-                guard let self = self, self.artworkLoadGeneration == expectedGen else { return }
+                guard let self = self,
+                      self.artworkLoadGeneration == expectedGen,
+                      !self.hasAppliedTextlessKeyArt
+                else { return }
                 self.applyHeroPosterImage(
                     upgraded,
                     urlString: primaryUrl,
@@ -2895,7 +3081,11 @@ public final class VideoDetailViewController: UIViewController,
                 )
             }
         ) { [weak self] img in
-            guard let self = self, self.artworkLoadGeneration == expectedGen, let img = img else { return }
+            guard let self = self,
+                  self.artworkLoadGeneration == expectedGen,
+                  !self.hasAppliedTextlessKeyArt,
+                  let img = img
+            else { return }
             self.applyHeroPosterImage(
                 img,
                 urlString: primaryUrl,
@@ -2911,15 +3101,28 @@ public final class VideoDetailViewController: UIViewController,
         urlString: String,
         headers: [String: String],
         isPrivate: Bool,
-        animated: Bool
+        animated: Bool,
+        transitionDuration: TimeInterval = 0.24,
+        forceDirectColorExtraction: Bool = false
     ) {
         currentPosterImage = image
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.transition(with: heroPosterImageView, duration: 0.24, options: [.transitionCrossDissolve]) {
-                self.heroPosterImageView.image = image
+        if image !== heroPosterImageView.image {
+            if animated && !UIAccessibility.isReduceMotionEnabled {
+                UIView.transition(
+                    with: heroPosterImageView,
+                    duration: transitionDuration,
+                    options: [.transitionCrossDissolve, .allowUserInteraction]
+                ) {
+                    self.heroPosterImageView.image = image
+                }
+            } else {
+                heroPosterImageView.image = image
             }
-        } else {
-            heroPosterImageView.image = image
+        }
+
+        if forceDirectColorExtraction {
+            ambientGlowView.updateFromImage(image, animated: animated)
+            return
         }
 
         PosterImageLoader.shared.dominantColor(
@@ -3521,9 +3724,11 @@ public final class VideoDetailViewController: UIViewController,
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === self.scrollView else { return }
-        let fadeProgress = ambientGlowView.updateCinemaBackdropScrollOffset(scrollView.contentOffset.y)
+        let offsetY = scrollView.contentOffset.y
+        currentDetailScrollY = offsetY
+        let fadeProgress = ambientGlowView.updateCinemaBackdropScrollOffset(offsetY)
         updateAtmosphereInkForFadeProgress(fadeProgress)
-        updateHeroArtworkGeometry()
+        applyDetailThreePlaneParallax(verticalScrollOffset: offsetY, tilt: currentTiltOffset)
     }
 
     // MARK: - Dual-Row Linked Episodes UICollectionViewDataSource & Delegate
