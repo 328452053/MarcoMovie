@@ -243,8 +243,11 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             "CAOpenGLLayer",
             "CVDisplayLink",
             "MarcoCinemaTopBar",
+            "MarcoWindowTopInsetObserver",
             "MarcoAmbientBackdropStore",
             "MarcoScrollActivityMonitor",
+            "MarcoSearchStore",
+            "MarcoNetdiskAuditSummaryView",
             "NSScrollView.willStartLiveScrollNotification",
             "MarcoSpatialHoverCardModifier",
             "MarcoPosterDecodeTier",
@@ -412,6 +415,9 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             self.assertNotIn("FlutterView", content, f"{name} must not reference FlutterView")
             # Zero `deinit {` in macos_native/*.swift (MainFlutterWindow owns the single `deinit {`)
             self.assertNotIn("deinit {", content, f"{name} must not contain 'deinit {{'")
+            # Zero `.onContinuousHover` on all browsing/card/shell/search/preferences/sheet surfaces
+            if name != "MarcoNativePlayerView.swift":
+                self.assertNotIn(".onContinuousHover", content, f"{name} must not use .onContinuousHover")
             # Zero deprecated NSApp.activate(ignoringOtherApps:)
             self.assertNotIn(
                 "NSApp.activate(ignoringOtherApps:",
@@ -430,11 +436,17 @@ class PrepareMacosRunnerTests(unittest.TestCase):
                         f"{name}:{idx + 1} View struct {m.group(1)} must be annotated with @MainActor",
                     )
 
-        self.assertGreaterEqual(total_view_structs, 39)
+        self.assertGreaterEqual(total_view_structs, 42)
 
         # Pure native sidebar-less Spatial Cinema shell + standalone Preferences & About windows + native Menu bar
         self.assertNotIn("NavigationSplitView", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoCinemaTopBar", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("MarcoWindowTopInsetObserver", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("windowedTrafficLightStripHeight", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("screenSafeAreaTop", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn("topBarTopPadding", all_swift["MarcoNativeShellView.swift"])
+        self.assertIn('Text("多仓")', all_swift["MarcoNativeShellView.swift"])
+        self.assertIn('Text("换源")', all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoNativePlayerView(", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoImmersiveBrandWordmark", all_swift["MarcoNativeShellView.swift"])
         self.assertIn("MarcoBrandAssetLoader", all_swift["MarcoNativeShellView.swift"])
@@ -462,14 +474,27 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("复制官方账号名", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("revealDownloadedUpdateInFinder", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("syncNetdiskToAllSources", all_swift["MarcoAuxiliarySheets.swift"])
+        self.assertIn("auditNetdiskSync", all_swift["MarcoAuxiliarySheets.swift"])
+        self.assertIn("核验全源", all_swift["MarcoAuxiliarySheets.swift"])
+        self.assertIn("MarcoNetdiskAuditSummaryView", all_swift["MarcoAuxiliarySheets.swift"])
         self.assertIn("toolbarStyle = .preference", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("MarcoAboutWindowController", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("MarcoBrandLogoGlyph", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("MarcoImmersiveBrandWordmark", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn('Section("TMDB 剧集海报刮削")', all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("saveTmdbConfig", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("testTmdbConnection", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("clearTmdbCache", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("核验全源同步", all_swift["MarcoPreferencesWindow.swift"])
+        self.assertIn("MarcoNetdiskAuditSummaryView", all_swift["MarcoPreferencesWindow.swift"])
         self.assertIn("NSApp.mainMenu", all_swift["MarcoMenuBarAndWindow.swift"])
         self.assertIn("openAboutPanel", all_swift["MarcoMenuBarAndWindow.swift"])
         self.assertIn("import Combine", all_swift["MarcoLiveAndSearchViews.swift"])
         self.assertIn("deleteStandaloneLive", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("MarcoSearchContentView", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("@ObservedObject var searchStore: MarcoSearchStore", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("localPreviewVideos", all_swift["MarcoLiveAndSearchViews.swift"])
+        self.assertIn("forceRefresh: true", all_swift["MarcoLiveAndSearchViews.swift"])
         self.assertIn("clearScrapeOverride", all_swift["MarcoDetailAndLibraryViews.swift"])
         self.assertIn("MarcoEpisodeRichCard", all_swift["MarcoDetailAndLibraryViews.swift"])
         self.assertIn("MarcoEpisodeMiniPreviewPopover", all_swift["MarcoDetailAndLibraryViews.swift"])
@@ -521,7 +546,7 @@ class PrepareMacosRunnerTests(unittest.TestCase):
         self.assertIn("decodeTier: .card", video_card_section)
         self.assertNotIn("onDominantColor:", video_card_section)
 
-        # Bidirectional core JSON bridge + ImageIO LRU poster cache + scroll monitor + decoupled ambient store + optimistic detail seed
+        # Bidirectional core JSON bridge + ImageIO LRU poster cache + scroll monitor + decoupled ambient & search stores + TMDB + Netdisk audit
         core_swift = all_swift["MarcoCoreBridge.swift"]
         for required in (
             "import CryptoKit",
@@ -532,6 +557,16 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             '"resolveHeroBackdrop"',
             '"fetchEpisodeMetadata"',
             '"netdiskSyncToAllSources"',
+            '"netdiskAuditSync"',
+            '"tmdbGetConfig"',
+            '"tmdbSaveConfig"',
+            '"tmdbTestConnection"',
+            '"tmdbResolvePoster"',
+            '"tmdbClearCache"',
+            '"tmdbPostersUpdated"',
+            '"searchProgress"',
+            "final class MarcoSearchStore: ObservableObject",
+            "let searchStore = MarcoSearchStore()",
             "enum MarcoPosterDecodeTier",
             "CGImageSourceCreateThumbnailAtIndex",
             "kCGImageSourceThumbnailMaxPixelSize",
@@ -565,6 +600,17 @@ class PrepareMacosRunnerTests(unittest.TestCase):
             app_store_section,
             "MarcoAppStore.ambientGlowColor must not be @Published so hover never triggers full-app re-diffs",
         )
+        for forbidden_search_pub in (
+            "@Published var searchQuery",
+            "@Published var searchBatches",
+            "@Published var isSearching",
+            "@Published var searchSelectedSiteKey",
+        ):
+            self.assertNotIn(
+                forbidden_search_pub,
+                app_store_section,
+                f"MarcoAppStore must not declare {forbidden_search_pub} (owned by decoupled MarcoSearchStore)",
+            )
 
         # Full-bleed y=0 Discover Hero + Rex Collection Portals + Multi-Format Shelves (Tasks 1 & 7)
         discover_swift = all_swift["MarcoDiscoverAndCatalogViews.swift"]

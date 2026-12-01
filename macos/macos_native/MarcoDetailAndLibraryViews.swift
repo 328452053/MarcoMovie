@@ -280,7 +280,7 @@ struct MarcoDetailView: View {
       )
       .frame(maxWidth: 780, alignment: .leading)
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-      .padding(.top, 120)
+      .padding(.top, 136)
       .padding(.bottom, 44)
     }
     .frame(maxWidth: .infinity, minHeight: heroHeight, alignment: .bottomLeading)
@@ -1203,21 +1203,31 @@ private struct MarcoDetailHeroBackdropLayer: View {
         endPoint: .bottomTrailing
       )
 
-      // 2. Frame-0 GPU-rasterized instant poster soft backdrop + asynchronous HD 1920px landscape crossfade
+      // 2. Frame-0 instant softly-veiled poster wash (zero live blur) + asynchronous HD 1920px landscape crossfade
       ZStack {
-        if let instantPoster = instantCachedPoster {
+        if !hdBackdropReady, let instantPoster = instantCachedPoster {
           Color.clear
-            .overlay {
+            .overlay(alignment: .marcoDetailHeroUpperFraming) {
               Image(nsImage: instantPoster)
                 .resizable()
-                .interpolation(.medium)
+                .interpolation(.low)
                 .aspectRatio(contentMode: .fill)
-                .blur(radius: 34)
-                .scaleEffect(1.16)
-                .opacity(0.82)
+                .opacity(0.32)
             }
             .clipped()
-            .drawingGroup()
+            .mask(
+              RadialGradient(
+                gradient: Gradient(stops: [
+                  .init(color: .black.opacity(0.92), location: 0.0),
+                  .init(color: .black.opacity(0.48), location: 0.54),
+                  .init(color: .clear, location: 1.0),
+                ]),
+                center: UnitPoint(x: 0.66, y: 0.34),
+                startRadius: 24,
+                endRadius: 680
+              )
+            )
+            .transition(.opacity)
         }
 
         MarcoPosterImageView(
@@ -1247,7 +1257,6 @@ private struct MarcoDetailHeroBackdropLayer: View {
           },
           decodeTier: .hero
         )
-        .drawingGroup()
         .opacity(hdBackdropReady ? 1.0 : 0.0)
         .animation(.easeInOut(duration: 0.45), value: hdBackdropReady)
 
@@ -1281,7 +1290,6 @@ private struct MarcoDetailHeroBackdropLayer: View {
               .opacity(0.86)
               .padding(.trailing, 32)
           }
-          .drawingGroup()
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1750,10 +1758,18 @@ private struct MarcoEpisodeRichCard: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .padding(12)
-    .background(
-      RoundedRectangle(cornerRadius: 15, style: .continuous)
-        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered || isHighlighted))
-    )
+    .background {
+      ZStack {
+        if isHovered {
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .fill(Color.black.opacity(0.16))
+            .shadow(color: .black.opacity(0.22), radius: 12, y: 6)
+            .allowsHitTesting(false)
+        }
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+          .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered || isHighlighted))
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 15, style: .continuous)
         .strokeBorder(
@@ -1762,11 +1778,6 @@ private struct MarcoEpisodeRichCard: View {
             : (isResumed ? Color.cyan.opacity(0.68) : marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered)),
           lineWidth: isHighlighted ? 1.6 : (isHovered || isResumed ? 1.1 : 0.8)
         )
-    )
-    .shadow(
-      color: .black.opacity(isHovered ? 0.22 : 0.0),
-      radius: isHovered ? 12 : 0,
-      y: isHovered ? 6 : 0
     )
     .scaleEffect(isHovered ? 1.015 : 1.0)
     .offset(y: isHovered ? -2 : 0)
@@ -2922,21 +2933,28 @@ private struct MarcoHistoryRowView: View {
       .help("删除此条观看记录")
     }
     .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
-    )
+    .background {
+      ZStack {
+        if isHovered {
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill((cachedAccent ?? Color.black).opacity(0.16))
+            .shadow(
+              color: (cachedAccent ?? Color.black).opacity(0.22),
+              radius: 12,
+              y: 6
+            )
+            .allowsHitTesting(false)
+        }
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(
           marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered),
           lineWidth: isHovered ? 1.05 : 0.8
         )
-    )
-    .shadow(
-      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.22 : 0.0),
-      radius: isHovered ? 12 : 0,
-      y: isHovered ? 6 : 0
     )
     .offset(y: isHovered ? -2 : 0)
     .contentShape(Rectangle())
@@ -3246,18 +3264,25 @@ private struct MarcoDownloadTaskRow: View {
       }
     }
     .padding(14)
-    .background(
-      RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
-    )
+    .background {
+      ZStack {
+        if isHovered {
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill((cachedAccent ?? Color.black).opacity(0.16))
+            .shadow(
+              color: (cachedAccent ?? Color.black).opacity(0.20),
+              radius: 12,
+              y: 5
+            )
+            .allowsHitTesting(false)
+        }
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+          .fill(marcoDetailGlassFill(isDark: colorScheme == .dark, hovered: isHovered))
+      }
+    }
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(marcoDetailGlassBorder(isDark: colorScheme == .dark, hovered: isHovered), lineWidth: 0.85)
-    )
-    .shadow(
-      color: (cachedAccent ?? Color.black).opacity(isHovered ? 0.20 : 0.0),
-      radius: isHovered ? 12 : 0,
-      y: isHovered ? 5 : 0
     )
     .offset(y: isHovered ? -1.5 : 0)
     .onHover { hovering in

@@ -37,6 +37,7 @@ final class MarcoCoreBridge {
   private var isCoreReady = false
   private var readyContinuations: [CheckedContinuation<Void, Never>] = []
   var onCoreEvent: ((String, [String: Any]) -> Void)?
+  var onRawSearchBatchEvent: ((String) -> Void)?
 
   init(binaryMessenger: FlutterBinaryMessenger) {
     self.channel = FlutterMethodChannel(
@@ -60,6 +61,11 @@ final class MarcoCoreBridge {
   }
 
   private func handleIncomingEvent(_ jsonString: String) {
+    if let rawHandler = onRawSearchBatchEvent,
+       (jsonString.contains("\"event\":\"searchBatch\"") || jsonString.contains("\"event\": \"searchBatch\"")) {
+      rawHandler(jsonString)
+      return
+    }
     guard let data = jsonString.data(using: .utf8),
           let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let eventName = root["event"] as? String else {
@@ -84,6 +90,7 @@ final class MarcoCoreBridge {
 
   func invalidate() {
     onCoreEvent = nil
+    onRawSearchBatchEvent = nil
     channel.setMethodCallHandler(nil)
     markReady()
   }
@@ -1425,6 +1432,89 @@ final class MarcoPosterImageCache {
     inflight[key] = nil
     return result
   }
+
+  /// Pre-warms newly resolved TMDB HD poster and 16:9 backdrop URLs into memory LRU and disk cache.
+  func prewarmTmdbArtwork(
+    posterUrl: String,
+    backdropUrl: String,
+    title: String = "",
+    year: String = "",
+    videoId: String = "",
+    siteKey: String = ""
+  ) {
+    let cleanPoster = posterUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanBackdrop = backdropUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanYear = year.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if !cleanPoster.isEmpty,
+       cachedImageSync(rawUrl: cleanPoster, title: cleanTitle, year: cleanYear, tier: .card) == nil {
+      Task(priority: .utility) { @MainActor [weak self] in
+        _ = await self?.load(
+          urlString: cleanPoster,
+          title: cleanTitle,
+          year: cleanYear,
+          videoId: videoId,
+          siteKey: siteKey,
+          preferHd: false,
+          isLandscape: false,
+          tier: .card
+        )
+      }
+    }
+
+    if !cleanBackdrop.isEmpty {
+      let backdropNorm = Self.normalizeUrlKey(cleanBackdrop)
+      let landscapeSlot = primarySlotKey(
+        rawUrl: cleanPoster.isEmpty ? cleanBackdrop : cleanPoster,
+        title: cleanTitle,
+        year: cleanYear,
+        isLandscape: true
+      )
+      if cachedImageSync(rawUrl: cleanBackdrop, tier: .hero) == nil {
+        Task(priority: .utility) { @MainActor [weak self] in
+          guard let self = self,
+                let req = self.sanitizeAndUpgradeRequest(rawUrl: cleanBackdrop, extraHeaders: [:]) else {
+            return
+          }
+          let diskKey = landscapeSlot.isEmpty ? backdropNorm : landscapeSlot
+          guard let (payload, resolved) = await self.fetchDirectDecoded(
+            req: req,
+            maxPixels: MarcoPosterDecodeTier.hero.rawValue,
+            diskKey: diskKey,
+            normUrl: backdropNorm,
+            isLandscape: true
+          ) else {
+            return
+          }
+          let cacheKey = self.cacheKey(
+            urlString: cleanPoster.isEmpty ? cleanBackdrop : cleanPoster,
+            title: cleanTitle,
+            year: cleanYear,
+            preferHd: true,
+            isLandscape: true,
+            tier: .hero
+          )
+          let image = self.commitDecodedPoster(
+            payload,
+            slotKey: landscapeSlot,
+            normalizedUrl: backdropNorm,
+            rawUrl: cleanBackdrop,
+            resolvedUrl: resolved,
+            siteKey: siteKey,
+            videoId: videoId,
+            title: cleanTitle,
+            cacheKey: cacheKey,
+            tier: .hero,
+            isLandscape: true
+          )
+          if !backdropNorm.isEmpty {
+            self.memoryLRU.set(image, forKey: MarcoPosterLRUKey(normalizedUrl: backdropNorm, tier: MarcoPosterDecodeTier.hero.rawValue))
+          }
+        }
+      }
+    }
+  }
 }
 
 // MARK: - 120fps Native NSScrollView Live Scroll Activity Monitor (Zero SwiftUI Tree Diffs)
@@ -1840,6 +1930,352 @@ private struct MarcoBridgeEpisodeMetaRes: Decodable {
   let stills: [String]?
 }
 
+private struct MarcoBridgeTmdbClearCacheRes: Decodable {
+  let success: Bool?
+  let cacheCount: Int?
+}
+
+private struct MarcoSearchBatchPayload: Decodable, Sendable {
+  let searchId: String
+  let siteKey: String
+  let siteName: String
+  let videos: [MarcoVideo]
+
+  enum CodingKeys: String, CodingKey {
+    case searchId, siteKey, siteName, videos
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.searchId = c.decodeString(.searchId)
+    self.siteKey = c.decodeString(.siteKey)
+    let fallbackSiteKey = self.siteKey
+    self.siteName = c.decodeString(.siteName, default: fallbackSiteKey)
+    self.videos = (try? c.decodeIfPresent([MarcoVideo].self, forKey: .videos)) ?? []
+  }
+}
+
+private struct MarcoSearchBatchEventEnvelope: Decodable, Sendable {
+  let event: String
+  let payload: MarcoSearchBatchPayload?
+}
+
+// MARK: - Decoupled 100x Global Search Store (Zero MarcoAppStore Streaming Redraws)
+
+@MainActor
+final class MarcoSearchStore: ObservableObject {
+  @Published var query: String = ""
+  @Published var batches: [MarcoSearchResultBatch] = []
+  @Published var isSearching: Bool = false
+  @Published var selectedSiteKey: String = ""
+  @Published var completedSites: Int = 0
+  @Published var totalSites: Int = 0
+  @Published var hitSiteCount: Int = 0
+  @Published var elapsedMs: Int = 0
+  @Published var localPreviewVideos: [MarcoVideo] = []
+
+  var activeSearchId: String?
+
+  private var pendingBatches: [String: MarcoSearchResultBatch] = [:]
+  private var hasFlushedFirstBatch: Bool = false
+  private var flushTask: Task<Void, Never>?
+  private var inFlightDecodes: Int = 0
+  private var deferredDone: (searchId: String, totalSites: Int, elapsedMs: Int)? = nil
+  private var searchStartedAt: Date? = nil
+
+  nonisolated static func titleRelevanceTier(title: String, normalizedQuery: String) -> Int {
+    guard !normalizedQuery.isEmpty else { return 3 }
+    let t = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if t == normalizedQuery { return 0 }
+    if t.hasPrefix(normalizedQuery) { return 1 }
+    if t.contains(normalizedQuery) { return 2 }
+    return 3
+  }
+
+  nonisolated static func sortVideosByRelevance(_ videos: [MarcoVideo], query: String) -> [MarcoVideo] {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.isEmpty, videos.count > 1 else { return videos }
+    return videos
+      .enumerated()
+      .sorted { lhs, rhs in
+        let lr = titleRelevanceTier(title: lhs.element.title, normalizedQuery: q)
+        let rr = titleRelevanceTier(title: rhs.element.title, normalizedQuery: q)
+        if lr != rr { return lr < rr }
+        return lhs.offset < rhs.offset
+      }
+      .map(\.element)
+  }
+
+  func resetForNewSearch(
+    searchId: String,
+    keyword: String,
+    estimatedTotalSites: Int,
+    localPreview: [MarcoVideo]
+  ) {
+    flushTask?.cancel()
+    flushTask = nil
+    pendingBatches.removeAll(keepingCapacity: true)
+    deferredDone = nil
+    hasFlushedFirstBatch = false
+    activeSearchId = searchId
+    query = keyword
+    batches = []
+    selectedSiteKey = ""
+    completedSites = 0
+    totalSites = max(0, estimatedTotalSites)
+    hitSiteCount = 0
+    elapsedMs = 0
+    localPreviewVideos = localPreview
+    searchStartedAt = Date()
+    isSearching = true
+  }
+
+  func updateTotalSites(_ count: Int, forSearchId searchId: String) {
+    guard searchId == activeSearchId, count > 0 else { return }
+    totalSites = count
+  }
+
+  func cancelActive() -> String? {
+    let sid = activeSearchId
+    flushTask?.cancel()
+    flushTask = nil
+    pendingBatches.removeAll()
+    deferredDone = nil
+    activeSearchId = nil
+    isSearching = false
+    return sid
+  }
+
+  func clearAll() {
+    flushTask?.cancel()
+    flushTask = nil
+    pendingBatches.removeAll()
+    deferredDone = nil
+    hasFlushedFirstBatch = false
+    activeSearchId = nil
+    query = ""
+    batches = []
+    selectedSiteKey = ""
+    isSearching = false
+    completedSites = 0
+    totalSites = 0
+    hitSiteCount = 0
+    elapsedMs = 0
+    localPreviewVideos = []
+    searchStartedAt = nil
+  }
+
+  func updateProgress(
+    searchId: String,
+    completed: Int,
+    total: Int,
+    hitSites: Int,
+    elapsedMs: Int
+  ) {
+    guard searchId == activeSearchId else { return }
+    if completed > completedSites {
+      completedSites = completed
+    }
+    if total > 0 && total != totalSites {
+      totalSites = total
+    }
+    let effectiveHits = max(hitSiteCount, hitSites, batches.count)
+    if effectiveHits != hitSiteCount {
+      hitSiteCount = effectiveHits
+    }
+    if elapsedMs > 0 {
+      self.elapsedMs = elapsedMs
+    } else if let started = searchStartedAt {
+      self.elapsedMs = max(self.elapsedMs, Int(Date().timeIntervalSince(started) * 1000))
+    }
+  }
+
+  /// Decodes raw JSON `searchBatch` event and sorts videos off the main thread.
+  func decodeAndIngestRawBatchEvent(_ jsonString: String) {
+    guard let expectedSearchId = activeSearchId else { return }
+    let currentQuery = query
+    inFlightDecodes += 1
+
+    Task.detached(priority: .userInitiated) { [weak self] in
+      let decoded: (String, String, String, [MarcoVideo])? = {
+        guard let data = jsonString.data(using: .utf8),
+              let env = try? JSONDecoder().decode(MarcoSearchBatchEventEnvelope.self, from: data),
+              env.event == "searchBatch",
+              let payload = env.payload,
+              payload.searchId == expectedSearchId,
+              !payload.videos.isEmpty else {
+          return nil
+        }
+        let sorted = Self.sortVideosByRelevance(payload.videos, query: currentQuery)
+        return (payload.searchId, payload.siteKey, payload.siteName, sorted)
+      }()
+
+      await MainActor.run { [weak self] in
+        guard let self = self else { return }
+        self.inFlightDecodes = max(0, self.inFlightDecodes - 1)
+        if let (sid, siteKey, siteName, videos) = decoded {
+          self.enqueueDecodedBatch(
+            searchId: sid,
+            siteKey: siteKey,
+            siteName: siteName,
+            videos: videos
+          )
+        }
+        if self.inFlightDecodes == 0, let done = self.deferredDone {
+          self.deferredDone = nil
+          self.finalizeSearchDone(
+            searchId: done.searchId,
+            totalSites: done.totalSites,
+            elapsedMs: done.elapsedMs
+          )
+        }
+      }
+    }
+  }
+
+  /// Fallback off-main decoder when `searchBatch` arrives as serialized `Data`.
+  func decodeAndIngestBatchData(
+    searchId: String,
+    siteKey: String,
+    siteName: String,
+    rawVideosData: Data
+  ) {
+    guard searchId == activeSearchId else { return }
+    let currentQuery = query
+    inFlightDecodes += 1
+
+    Task.detached(priority: .userInitiated) { [weak self] in
+      let sortedVideos: [MarcoVideo]? = {
+        guard let videos = try? JSONDecoder().decode([MarcoVideo].self, from: rawVideosData),
+              !videos.isEmpty else {
+          return nil
+        }
+        return Self.sortVideosByRelevance(videos, query: currentQuery)
+      }()
+
+      await MainActor.run { [weak self] in
+        guard let self = self else { return }
+        self.inFlightDecodes = max(0, self.inFlightDecodes - 1)
+        if let videos = sortedVideos {
+          self.enqueueDecodedBatch(
+            searchId: searchId,
+            siteKey: siteKey,
+            siteName: siteName,
+            videos: videos
+          )
+        }
+        if self.inFlightDecodes == 0, let done = self.deferredDone {
+          self.deferredDone = nil
+          self.finalizeSearchDone(
+            searchId: done.searchId,
+            totalSites: done.totalSites,
+            elapsedMs: done.elapsedMs
+          )
+        }
+      }
+    }
+  }
+
+  func enqueueDecodedBatch(
+    searchId: String,
+    siteKey: String,
+    siteName: String,
+    videos: [MarcoVideo]
+  ) {
+    guard searchId == activeSearchId, !videos.isEmpty else { return }
+    let resolvedName = siteName.isEmpty ? siteKey : siteName
+    let batch = MarcoSearchResultBatch(
+      id: "\(searchId)|\(siteKey)",
+      siteKey: siteKey,
+      siteName: resolvedName,
+      videos: videos
+    )
+    pendingBatches[siteKey] = batch
+
+    if !hasFlushedFirstBatch || !isSearching {
+      hasFlushedFirstBatch = true
+      flushTask?.cancel()
+      flushTask = nil
+      flushPendingBatchesNow()
+    } else if flushTask == nil {
+      flushTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 55_000_000)
+        guard !Task.isCancelled, let self = self else { return }
+        self.flushTask = nil
+        self.flushPendingBatchesNow()
+      }
+    }
+  }
+
+  func markSearchDone(searchId: String, totalSites: Int, elapsedMs: Int) {
+    guard searchId == activeSearchId else { return }
+    if inFlightDecodes > 0 {
+      deferredDone = (searchId, totalSites, elapsedMs)
+      return
+    }
+    finalizeSearchDone(searchId: searchId, totalSites: totalSites, elapsedMs: elapsedMs)
+  }
+
+  private func finalizeSearchDone(searchId: String, totalSites: Int, elapsedMs: Int) {
+    guard searchId == activeSearchId else { return }
+    flushTask?.cancel()
+    flushTask = nil
+    flushPendingBatchesNow()
+
+    if totalSites > 0 {
+      self.totalSites = totalSites
+      self.completedSites = max(self.completedSites, totalSites)
+    } else if self.totalSites > 0 {
+      self.completedSites = max(self.completedSites, self.totalSites)
+    }
+    self.hitSiteCount = max(self.hitSiteCount, batches.count)
+    if elapsedMs > 0 {
+      self.elapsedMs = elapsedMs
+    } else if let started = searchStartedAt {
+      self.elapsedMs = max(self.elapsedMs, Int(Date().timeIntervalSince(started) * 1000))
+    }
+    self.isSearching = false
+  }
+
+  private func flushPendingBatchesNow() {
+    guard !pendingBatches.isEmpty else { return }
+    var mergedBySite: [String: MarcoSearchResultBatch] = Dictionary(
+      uniqueKeysWithValues: batches.map { ($0.siteKey, $0) }
+    )
+    for (k, v) in pendingBatches {
+      mergedBySite[k] = v
+    }
+    pendingBatches.removeAll(keepingCapacity: true)
+
+    let normQ = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let ranked: [(batch: MarcoSearchResultBatch, bestTier: Int, topHits: Int)] = mergedBySite.values.map { batch in
+      var best = 3
+      var topHits = 0
+      for video in batch.videos {
+        let tier = Self.titleRelevanceTier(title: video.title, normalizedQuery: normQ)
+        if tier < best { best = tier }
+        if tier <= 1 { topHits += 1 }
+      }
+      return (batch, best, topHits)
+    }
+
+    let sorted = ranked.sorted { lhs, rhs in
+      if lhs.bestTier != rhs.bestTier { return lhs.bestTier < rhs.bestTier }
+      if lhs.topHits != rhs.topHits { return lhs.topHits > rhs.topHits }
+      if lhs.batch.videos.count != rhs.batch.videos.count {
+        return lhs.batch.videos.count > rhs.batch.videos.count
+      }
+      return lhs.batch.siteName.localizedCaseInsensitiveCompare(rhs.batch.siteName) == .orderedAscending
+    }.map(\.batch)
+
+    batches = sorted
+    hitSiteCount = max(hitSiteCount, sorted.count)
+    if elapsedMs == 0, let started = searchStartedAt {
+      elapsedMs = max(1, Int(Date().timeIntervalSince(started) * 1000))
+    }
+  }
+}
+
 // MARK: - Unified App Store
 
 @MainActor
@@ -1847,6 +2283,7 @@ final class MarcoAppStore: ObservableObject {
   static weak var shared: MarcoAppStore?
 
   let bridge: MarcoCoreBridge
+  let searchStore = MarcoSearchStore()
   weak var mainWindow: MainFlutterWindow?
 
   // Bootstrap & Meta
@@ -1877,9 +2314,17 @@ final class MarcoAppStore: ObservableObject {
   @Published var netdiskInitialDrive: String = ""
   @Published var isSyncingNetdisk = false
   @Published var lastNetdiskSyncMessage: String = ""
+  @Published var isAuditingNetdisk = false
+  @Published var lastNetdiskSyncAudit: MarcoNetdiskSyncAudit? = nil
   @Published var showPrivacyPinSheet = false
   @Published var showUpdateSheet = false
   @Published var showAuthorContactSheet = false
+
+  // TMDB Poster & Backdrop Scraping
+  @Published var tmdbConfig = MarcoTmdbConfig()
+  @Published var isSavingTmdbConfig = false
+  @Published var isTestingTmdb = false
+  @Published var lastTmdbTestResult: MarcoTmdbTestResult? = nil
 
   // Status Toast
   @Published var toastMessage: String?
@@ -1943,12 +2388,23 @@ final class MarcoAppStore: ObservableObject {
   @Published var liveProbeProgressText = ""
   private var activeLiveProbeId: String?
 
-  // Global Search
-  @Published var searchQuery = ""
-  @Published var searchBatches: [MarcoSearchResultBatch] = []
-  @Published var isSearching = false
-  @Published var searchSelectedSiteKey = ""
-  private var activeSearchId: String?
+  // Global Search (forwarded to decoupled searchStore so streaming causes 0 redraws on Discover/TopBar/RootShell)
+  var searchQuery: String {
+    get { searchStore.query }
+    set { searchStore.query = newValue }
+  }
+  var searchBatches: [MarcoSearchResultBatch] {
+    get { searchStore.batches }
+    set { searchStore.batches = newValue }
+  }
+  var isSearching: Bool {
+    get { searchStore.isSearching }
+    set { searchStore.isSearching = newValue }
+  }
+  var searchSelectedSiteKey: String {
+    get { searchStore.selectedSiteKey }
+    set { searchStore.selectedSiteKey = newValue }
+  }
 
   // Detail (optimistic seed video populated synchronously at 0ms on openDetail)
   @Published var detailSeedVideo: MarcoVideo? = nil
@@ -2017,6 +2473,9 @@ final class MarcoAppStore: ObservableObject {
     self.bridge = bridge
     self.mainWindow = mainWindow
     Self.shared = self
+    self.bridge.onRawSearchBatchEvent = { [weak self] rawJson in
+      self?.searchStore.decodeAndIngestRawBatchEvent(rawJson)
+    }
     self.bridge.onCoreEvent = { [weak self] event, payload in
       self?.handleCoreEvent(event: event, payload: payload)
     }
@@ -2051,31 +2510,41 @@ final class MarcoAppStore: ObservableObject {
       if !isBootstrapped && !isLoadingBootstrap {
         Task { await bootstrap() }
       }
+    case "searchProgress":
+      guard let sid = payload["searchId"] as? String else { return }
+      let completed = (payload["completed"] as? NSNumber)?.intValue ?? 0
+      let total = (payload["total"] as? NSNumber)?.intValue ?? 0
+      let hitSites = (payload["hitSites"] as? NSNumber)?.intValue ?? 0
+      let elapsedMs = (payload["elapsedMs"] as? NSNumber)?.intValue ?? 0
+      searchStore.updateProgress(
+        searchId: sid,
+        completed: completed,
+        total: total,
+        hitSites: hitSites,
+        elapsedMs: elapsedMs
+      )
     case "searchBatch":
-      guard let sid = payload["searchId"] as? String, sid == activeSearchId else { return }
+      guard let sid = payload["searchId"] as? String, sid == searchStore.activeSearchId else { return }
       let siteKey = (payload["siteKey"] as? String) ?? ""
       let siteName = (payload["siteName"] as? String) ?? siteKey
       if let rawVideos = payload["videos"],
          JSONSerialization.isValidJSONObject(rawVideos),
-         let data = try? JSONSerialization.data(withJSONObject: rawVideos),
-         let videos = try? JSONDecoder().decode([MarcoVideo].self, from: data),
-         !videos.isEmpty {
-        let batch = MarcoSearchResultBatch(
-          id: "\(sid)|\(siteKey)",
+         let data = try? JSONSerialization.data(withJSONObject: rawVideos) {
+        searchStore.decodeAndIngestBatchData(
+          searchId: sid,
           siteKey: siteKey,
           siteName: siteName,
-          videos: videos
+          rawVideosData: data
         )
-        if let idx = searchBatches.firstIndex(where: { $0.siteKey == siteKey }) {
-          searchBatches[idx] = batch
-        } else {
-          searchBatches.append(batch)
-        }
       }
     case "searchDone":
-      if let sid = payload["searchId"] as? String, sid == activeSearchId {
-        isSearching = false
+      if let sid = payload["searchId"] as? String {
+        let total = (payload["totalSites"] as? NSNumber)?.intValue ?? 0
+        let elapsed = (payload["elapsedMs"] as? NSNumber)?.intValue ?? 0
+        searchStore.markSearchDone(searchId: sid, totalSites: total, elapsedMs: elapsed)
       }
+    case "tmdbPostersUpdated":
+      applyTmdbPosterUpdates(payload)
     case "downloadsUpdated":
       if let raw = payload["downloads"],
          JSONSerialization.isValidJSONObject(raw),
@@ -2129,9 +2598,9 @@ final class MarcoAppStore: ObservableObject {
       let evVideoId = (payload["videoId"] as? String) ?? ""
       let evSiteKey = (payload["siteKey"] as? String) ?? ""
       let evTitle = (payload["title"] as? String) ?? ""
-      let currentVideoId = detailPayload?.video.id ?? presentedDetailTarget?.videoId ?? ""
-      let currentSiteKey = detailPayload?.siteKey ?? presentedDetailTarget?.siteKey ?? ""
-      let currentTitle = detailPayload?.video.title ?? presentedDetailTarget?.title ?? ""
+      let currentVideoId = detailPayload?.video.id ?? detailSeedVideo?.id ?? presentedDetailTarget?.videoId ?? ""
+      let currentSiteKey = detailPayload?.siteKey ?? detailSeedVideo?.siteKey ?? presentedDetailTarget?.siteKey ?? ""
+      let currentTitle = detailPayload?.video.title ?? detailSeedVideo?.title ?? presentedDetailTarget?.title ?? ""
       let matchesCurrent =
         (!evVideoId.isEmpty && evVideoId == currentVideoId && (evSiteKey.isEmpty || currentSiteKey.isEmpty || evSiteKey == currentSiteKey))
         || (!evTitle.isEmpty && evTitle == currentTitle && currentVideoId.isEmpty)
@@ -2156,8 +2625,207 @@ final class MarcoAppStore: ObservableObject {
         detailEpisodeMeta = merged
         isLoadingEpisodeMeta = false
       }
+
+      let evPoster = ((payload["poster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evBackdrop = ((payload["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let evOverview = ((payload["overview"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !evPoster.isEmpty || !evBackdrop.isEmpty || !evOverview.isEmpty {
+        let effectivePoster = !evPoster.isEmpty ? evPoster : evBackdrop
+        if let cur = detailPayload {
+          let nextPoster: String? = !effectivePoster.isEmpty ? effectivePoster : nil
+          let nextDesc: String? = (!evOverview.isEmpty && (cur.video.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || evOverview.count > cur.video.description.count))
+            ? evOverview
+            : nil
+          if nextPoster != nil || nextDesc != nil {
+            let upgradedVideo = cur.video.replacingArtwork(poster: nextPoster, description: nextDesc)
+            detailPayload = MarcoDetailPayload(
+              siteKey: cur.siteKey,
+              siteName: cur.siteName,
+              video: upgradedVideo,
+              isFavorite: cur.isFavorite,
+              history: cur.history,
+              skipIntroSec: cur.skipIntroSec,
+              skipOutroSec: cur.skipOutroSec,
+              scrapeOverride: cur.scrapeOverride,
+              recommendedLineIndex: cur.recommendedLineIndex
+            )
+            detailSeedVideo = upgradedVideo
+          }
+        } else if let seed = detailSeedVideo {
+          let nextPoster: String? = !effectivePoster.isEmpty ? effectivePoster : nil
+          let nextDesc: String? = (!evOverview.isEmpty && seed.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ? evOverview
+            : nil
+          if nextPoster != nil || nextDesc != nil {
+            detailSeedVideo = seed.replacingArtwork(poster: nextPoster, description: nextDesc)
+          }
+        }
+        if !effectivePoster.isEmpty || !evBackdrop.isEmpty {
+          MarcoPosterImageCache.shared.prewarmTmdbArtwork(
+            posterUrl: effectivePoster,
+            backdropUrl: evBackdrop,
+            title: currentTitle.isEmpty ? evTitle : currentTitle,
+            year: detailPayload?.video.year ?? detailSeedVideo?.year ?? "",
+            videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
+            siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey
+          )
+          if !effectivePoster.isEmpty {
+            MarcoAmbientBackdropStore.shared.focusPoster(
+              siteKey: currentSiteKey.isEmpty ? evSiteKey : currentSiteKey,
+              videoId: currentVideoId.isEmpty ? evVideoId : currentVideoId,
+              title: currentTitle.isEmpty ? evTitle : currentTitle,
+              rawUrl: effectivePoster
+            )
+          }
+        }
+      }
     default:
       break
+    }
+  }
+
+  private func applyTmdbPosterUpdates(_ payload: [String: Any]) {
+    guard let updates = payload["updates"] as? [[String: Any]], !updates.isEmpty else { return }
+
+    struct PosterUpgrade {
+      let siteKey: String
+      let videoId: String
+      let titleKey: String
+      let rawTitle: String
+      let poster: String
+      let backdrop: String
+
+      func matches(_ video: MarcoVideo) -> Bool {
+        if !videoId.isEmpty && video.id == videoId {
+          if siteKey.isEmpty || video.siteKey.isEmpty || video.siteKey == siteKey {
+            return true
+          }
+        }
+        if !titleKey.isEmpty && video.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == titleKey {
+          if siteKey.isEmpty || video.siteKey.isEmpty || video.siteKey == siteKey {
+            return true
+          }
+        }
+        return false
+      }
+    }
+
+    var parsed: [PosterUpgrade] = []
+    parsed.reserveCapacity(updates.count)
+    for item in updates {
+      let siteKey = ((item["siteKey"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let videoId = ((item["videoId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let rawTitle = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let poster = ((item["poster"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let backdrop = ((item["backdrop"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !poster.isEmpty || !backdrop.isEmpty else { continue }
+      parsed.append(
+        PosterUpgrade(
+          siteKey: siteKey,
+          videoId: videoId,
+          titleKey: rawTitle.lowercased(),
+          rawTitle: rawTitle,
+          poster: poster,
+          backdrop: backdrop
+        )
+      )
+    }
+    guard !parsed.isEmpty else { return }
+
+    func upgradeVideo(_ video: MarcoVideo) -> (MarcoVideo, Bool) {
+      guard let hit = parsed.first(where: { $0.matches(video) }) else {
+        return (video, false)
+      }
+      let nextPoster: String
+      if !hit.poster.isEmpty {
+        nextPoster = hit.poster
+      } else if video.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hit.backdrop.isEmpty {
+        nextPoster = hit.backdrop
+      } else {
+        nextPoster = video.poster
+      }
+      guard !nextPoster.isEmpty && nextPoster != video.poster else {
+        return (video, false)
+      }
+      return (video.replacingArtwork(poster: nextPoster), true)
+    }
+
+    var homeChanged = false
+    let nextHome = homeVideos.map { video -> MarcoVideo in
+      let (updated, changed) = upgradeVideo(video)
+      if changed { homeChanged = true }
+      return updated
+    }
+    if homeChanged {
+      homeVideos = nextHome
+    }
+
+    var curatedChanged = false
+    let nextCurated = curatedModules.map { module -> MarcoCuratedModule in
+      var modChanged = false
+      let nextVids = module.videos.map { video -> MarcoVideo in
+        let (updated, changed) = upgradeVideo(video)
+        if changed { modChanged = true }
+        return updated
+      }
+      if modChanged {
+        curatedChanged = true
+        return MarcoCuratedModule(
+          id: module.id,
+          title: module.title,
+          subtitle: module.subtitle,
+          badgeText: module.badgeText,
+          videos: nextVids
+        )
+      }
+      return module
+    }
+    if curatedChanged {
+      curatedModules = nextCurated
+    }
+
+    var categoryChanged = false
+    let nextCategory = categoryVideos.map { video -> MarcoVideo in
+      let (updated, changed) = upgradeVideo(video)
+      if changed { categoryChanged = true }
+      return updated
+    }
+    if categoryChanged {
+      categoryVideos = nextCategory
+    }
+
+    if let seed = detailSeedVideo {
+      let (updated, changed) = upgradeVideo(seed)
+      if changed {
+        detailSeedVideo = updated
+      }
+    }
+    if let cur = detailPayload {
+      let (updated, changed) = upgradeVideo(cur.video)
+      if changed {
+        detailPayload = MarcoDetailPayload(
+          siteKey: cur.siteKey,
+          siteName: cur.siteName,
+          video: updated,
+          isFavorite: cur.isFavorite,
+          history: cur.history,
+          skipIntroSec: cur.skipIntroSec,
+          skipOutroSec: cur.skipOutroSec,
+          scrapeOverride: cur.scrapeOverride,
+          recommendedLineIndex: cur.recommendedLineIndex
+        )
+      }
+    }
+
+    for hit in parsed.prefix(12) {
+      MarcoPosterImageCache.shared.prewarmTmdbArtwork(
+        posterUrl: hit.poster,
+        backdropUrl: hit.backdrop,
+        title: hit.rawTitle,
+        year: "",
+        videoId: hit.videoId,
+        siteKey: hit.siteKey
+      )
     }
   }
 
@@ -2242,6 +2910,9 @@ final class MarcoAppStore: ObservableObject {
       isBootstrapped = true
       if officialNoticeAckVersion != appVersion {
         showOfficialNoticeSheet = true
+      }
+      Task { @MainActor [weak self] in
+        await self?.loadTmdbConfig()
       }
       async let homeTask: Void = loadHome(forceRefresh: false)
       async let curatedTask: Void = loadCuratedModules(forceRefresh: false)
@@ -2400,37 +3071,104 @@ final class MarcoAppStore: ObservableObject {
 
   // MARK: - Search
 
-  func startGlobalSearch(_ query: String) async {
+  private func buildLocalSearchPreview(for keyword: String) -> [MarcoVideo] {
+    let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !q.isEmpty else { return [] }
+    var seen = Set<String>()
+    var scored: [(video: MarcoVideo, rank: Int, order: Int)] = []
+    var order = 0
+
+    func consider(_ video: MarcoVideo) {
+      let title = video.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      let actor = video.actor.trimmingCharacters(in: .whitespacesAndNewlines)
+      let lowerTitle = title.lowercased()
+      let lowerActor = actor.lowercased()
+      let rank: Int
+      if lowerTitle == q {
+        rank = 0
+      } else if lowerTitle.hasPrefix(q) {
+        rank = 1
+      } else if lowerTitle.contains(q) {
+        rank = 2
+      } else if !lowerActor.isEmpty && lowerActor.contains(q) {
+        rank = 3
+      } else {
+        return
+      }
+      let dedupKey = video.id.isEmpty
+        ? "\(video.siteKey)|\(lowerTitle)"
+        : "\(video.siteKey)|\(video.id)"
+      guard !seen.contains(dedupKey) else { return }
+      seen.insert(dedupKey)
+      scored.append((video, rank, order))
+      order += 1
+    }
+
+    for video in homeVideos {
+      consider(video)
+    }
+    for module in curatedModules {
+      for video in module.videos {
+        consider(video)
+      }
+    }
+    for video in categoryVideos {
+      consider(video)
+    }
+
+    return scored
+      .sorted { lhs, rhs in
+        if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+        return lhs.order < rhs.order
+      }
+      .prefix(24)
+      .map(\.video)
+  }
+
+  func startGlobalSearch(_ query: String, forceRefresh: Bool = false) async {
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    searchQuery = trimmed
-    if let prev = activeSearchId {
-      try? await bridge.callVoid("searchCancel", params: ["searchId": prev])
+    if let prev = searchStore.cancelActive(), !prev.isEmpty {
+      Task { [weak self] in
+        try? await self?.bridge.callVoid("searchCancel", params: ["searchId": prev])
+      }
     }
     guard !trimmed.isEmpty else {
-      searchBatches = []
-      isSearching = false
+      searchStore.clearAll()
       return
     }
     let sid = UUID().uuidString
-    activeSearchId = sid
-    searchBatches = []
-    searchSelectedSiteKey = ""
-    isSearching = true
+    let estimatedTotal = sites.filter { $0.searchable && $0.supported }.count
+    let localPreview = buildLocalSearchPreview(for: trimmed)
+    searchStore.resetForNewSearch(
+      searchId: sid,
+      keyword: trimmed,
+      estimatedTotalSites: estimatedTotal,
+      localPreview: localPreview
+    )
     if !searchHistory.contains(trimmed) {
       searchHistory.insert(trimmed, at: 0)
     }
     do {
-      try await bridge.callVoid("searchStart", params: ["searchId": sid, "keyword": trimmed])
+      let resp = try await bridge.callDictionary(
+        "searchStart",
+        params: [
+          "searchId": sid,
+          "keyword": trimmed,
+          "forceRefresh": forceRefresh,
+        ]
+      )
+      let totalSites = (resp["totalSites"] as? NSNumber)?.intValue ?? 0
+      searchStore.updateTotalSites(totalSites, forSearchId: sid)
     } catch {
-      isSearching = false
+      if searchStore.activeSearchId == sid {
+        searchStore.isSearching = false
+      }
       showToast("搜索失败：\(error.localizedDescription)", isError: true)
     }
   }
 
   func cancelGlobalSearch() async {
-    guard let sid = activeSearchId else { return }
-    activeSearchId = nil
-    isSearching = false
+    guard let sid = searchStore.cancelActive(), !sid.isEmpty else { return }
     try? await bridge.callVoid("searchCancel", params: ["searchId": sid])
   }
 
@@ -3383,6 +4121,7 @@ final class MarcoAppStore: ObservableObject {
     if let res: MarcoBridgeNetdiskStatusRes = try? await bridge.call("netdiskClearCredential", params: ["drive": drive]) {
       netdiskStatus = res.netdiskStatus
       driveOrder = res.driveOrder
+      lastNetdiskSyncAudit = nil
       showToast("已退出网盘账号")
     }
   }
@@ -3405,6 +4144,13 @@ final class MarcoAppStore: ObservableObject {
         driveOrder = res.driveOrder
       }
       lastNetdiskSyncMessage = res.message
+      if let audit = res.audit {
+        lastNetdiskSyncAudit = audit
+      } else if res.syncedDriveCount > 0 {
+        if let fetchedAudit: MarcoNetdiskSyncAudit = try? await bridge.call("netdiskAuditSync") {
+          lastNetdiskSyncAudit = fetchedAudit
+        }
+      }
       showToast(res.message, isError: res.syncedDriveCount == 0)
       return res
     } catch {
@@ -3412,6 +4158,135 @@ final class MarcoAppStore: ObservableObject {
       lastNetdiskSyncMessage = msg
       showToast(msg, isError: true)
       return nil
+    }
+  }
+
+  func auditNetdiskSync() async -> MarcoNetdiskSyncAudit? {
+    guard !isAuditingNetdisk else { return lastNetdiskSyncAudit }
+    isAuditingNetdisk = true
+    defer { isAuditingNetdisk = false }
+    do {
+      let audit: MarcoNetdiskSyncAudit = try await bridge.call("netdiskAuditSync")
+      lastNetdiskSyncAudit = audit
+      if !audit.summaryMessage.isEmpty {
+        lastNetdiskSyncMessage = audit.summaryMessage
+        showToast(audit.summaryMessage, isError: !audit.allSynced && audit.configuredDriveCount > 0)
+      }
+      return audit
+    } catch {
+      showToast("核验网盘同步状态失败：\(error.localizedDescription)", isError: true)
+      return nil
+    }
+  }
+
+  // MARK: - TMDB Poster & Backdrop Scraping
+
+  func loadTmdbConfig() async {
+    if let cfg: MarcoTmdbConfig = try? await bridge.call("tmdbGetConfig") {
+      tmdbConfig = cfg
+    }
+  }
+
+  func saveTmdbConfig(
+    enabled: Bool,
+    apiKey: String,
+    clearApiKey: Bool = false,
+    apiBaseUrl: String,
+    imageBaseUrl: String,
+    language: String
+  ) async -> Bool {
+    guard !isSavingTmdbConfig else { return false }
+    isSavingTmdbConfig = true
+    defer { isSavingTmdbConfig = false }
+    do {
+      let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+      var params: [String: Any] = [
+        "enabled": enabled,
+        "clearApiKey": clearApiKey,
+        "apiBaseUrl": apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+        "imageBaseUrl": imageBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+        "language": language.trimmingCharacters(in: .whitespacesAndNewlines),
+      ]
+      if !clearApiKey && !trimmedKey.isEmpty {
+        params["apiKey"] = trimmedKey
+      }
+      let updated: MarcoTmdbConfig = try await bridge.call("tmdbSaveConfig", params: params)
+      tmdbConfig = updated
+      if clearApiKey {
+        lastTmdbTestResult = nil
+        showToast("已清除 TMDB 凭据")
+      } else {
+        showToast("TMDB 海报配置已保存")
+      }
+      return true
+    } catch {
+      showToast("保存 TMDB 配置失败：\(error.localizedDescription)", isError: true)
+      return false
+    }
+  }
+
+  func testTmdbConnection(
+    apiKey: String,
+    apiBaseUrl: String,
+    imageBaseUrl: String,
+    language: String
+  ) async -> MarcoTmdbTestResult? {
+    guard !isTestingTmdb else { return lastTmdbTestResult }
+    isTestingTmdb = true
+    defer { isTestingTmdb = false }
+    do {
+      let params: [String: Any] = [
+        "apiKey": apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+        "apiBaseUrl": apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+        "imageBaseUrl": imageBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+        "language": language.trimmingCharacters(in: .whitespacesAndNewlines),
+      ]
+      let result: MarcoTmdbTestResult = try await bridge.call("tmdbTestConnection", params: params)
+      lastTmdbTestResult = result
+      if !result.message.isEmpty {
+        showToast(result.message, isError: !result.ok)
+      } else {
+        showToast(result.ok ? "TMDB 连接测试通过（\(result.latencyMs) ms）" : "TMDB 连接测试失败", isError: !result.ok)
+      }
+      return result
+    } catch {
+      let failed = MarcoTmdbTestResult(
+        ok: false,
+        latencyMs: 0,
+        statusCode: 0,
+        message: error.localizedDescription,
+        imageBaseUrl: ""
+      )
+      lastTmdbTestResult = failed
+      showToast("TMDB 连接测试失败：\(error.localizedDescription)", isError: true)
+      return failed
+    }
+  }
+
+  func resolveTmdbPoster(
+    title: String,
+    year: String = "",
+    preferTv: Bool = false
+  ) async -> MarcoTmdbPosterResolution? {
+    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedTitle.isEmpty else { return nil }
+    return try? await bridge.call(
+      "tmdbResolvePoster",
+      params: [
+        "title": trimmedTitle,
+        "year": year.trimmingCharacters(in: .whitespacesAndNewlines),
+        "preferTv": preferTv,
+      ]
+    )
+  }
+
+  func clearTmdbCache() async {
+    do {
+      let res: MarcoBridgeTmdbClearCacheRes = try await bridge.call("tmdbClearCache")
+      tmdbConfig.cacheCount = res.cacheCount ?? 0
+      showToast("已清空 TMDB 海报缓存")
+    } catch {
+      showToast("清空 TMDB 缓存失败：\(error.localizedDescription)", isError: true)
     }
   }
 

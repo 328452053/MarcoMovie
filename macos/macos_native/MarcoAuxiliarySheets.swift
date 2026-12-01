@@ -804,6 +804,31 @@ struct MarcoNetdiskCenterSheet: View {
         Spacer()
 
         Button {
+          Task { _ = await store.auditNetdiskSync() }
+        } label: {
+          HStack(spacing: 5) {
+            if store.isAuditingNetdisk {
+              ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.72)
+            } else {
+              Image(systemName: "checkmark.shield")
+                .font(.system(size: 11.5, weight: .semibold))
+            }
+            Text(store.isAuditingNetdisk ? "核验中…" : "核验全源")
+              .font(.system(size: 12, weight: .semibold))
+          }
+          .foregroundStyle(.primary)
+          .padding(.horizontal, 12)
+          .frame(height: 32)
+          .background(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07), in: Capsule())
+          .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isAuditingNetdisk || store.isSyncingNetdisk)
+        .help("实时核验网盘凭据在 CatPaw 磁盘、JS/DRPY、Python、Wogg 与云盘直连各引擎中的同步一致性")
+
+        Button {
           Task { _ = await store.syncNetdiskToAllSources() }
         } label: {
           HStack(spacing: 6) {
@@ -847,7 +872,12 @@ struct MarcoNetdiskCenterSheet: View {
 
       Divider().opacity(0.6)
 
-      if !store.lastNetdiskSyncMessage.isEmpty {
+      if let audit = store.lastNetdiskSyncAudit {
+        MarcoNetdiskAuditSummaryView(audit: audit, compact: false)
+          .padding(.horizontal, 18)
+          .padding(.vertical, 10)
+        Divider().opacity(0.45)
+      } else if !store.lastNetdiskSyncMessage.isEmpty {
         HStack(spacing: 8) {
           Image(systemName: "checkmark.seal.fill")
             .foregroundStyle(Color.green)
@@ -1358,13 +1388,17 @@ struct MarcoNetdiskCenterSheet: View {
             qrStatusText = result.message
           }
           if status == "confirmed" {
+            var saved = false
             if !result.credential.isEmpty {
-              _ = await store.saveNetdiskCredential(drive: drive, credential: result.credential)
+              saved = await store.saveNetdiskCredential(drive: drive, credential: result.credential)
+            }
+            if saved || result.credential.isEmpty {
+              _ = await store.syncNetdiskToAllSources()
             }
             pollingDrive = nil
             qrSession = nil
             qrImage = nil
-            qrStatusText = "扫码登录成功"
+            qrStatusText = "扫码登录成功，已同步至全部片源"
             break
           } else if status == "expired" {
             pollingDrive = nil
@@ -1400,6 +1434,302 @@ struct MarcoNetdiskCenterSheet: View {
     qrPollTask = nil
     if shouldAbort && !driveToAbort.isEmpty {
       Task { await store.abortNetdiskPoll(drive: driveToAbort) }
+    }
+  }
+}
+
+// MARK: - 4b. Netdisk Cookie Sync Verification Summary View
+
+@MainActor
+struct MarcoNetdiskAuditSummaryView: View {
+  let audit: MarcoNetdiskSyncAudit
+  let compact: Bool
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isExpanded: Bool
+
+  init(audit: MarcoNetdiskSyncAudit, compact: Bool = false) {
+    self.audit = audit
+    self.compact = compact
+    self._isExpanded = State(initialValue: !compact)
+  }
+
+  private var accentColor: Color {
+    if audit.allSynced {
+      return .green
+    }
+    if audit.configuredDriveCount == 0 {
+      return .secondary
+    }
+    return .orange
+  }
+
+  private var verdictIcon: String {
+    if audit.allSynced {
+      return "checkmark.shield.fill"
+    }
+    if audit.configuredDriveCount == 0 {
+      return "info.circle.fill"
+    }
+    return "exclamationmark.triangle.fill"
+  }
+
+  private var verdictTitle: String {
+    if audit.allSynced {
+      return "全源同步核验通过"
+    }
+    if audit.configuredDriveCount == 0 {
+      return "尚未配置网盘凭据"
+    }
+    return "检测到待同步项"
+  }
+
+  private var headlineSummary: String {
+    let trimmed = audit.summaryMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty {
+      return trimmed
+    }
+    return "已配置 \(audit.configuredDriveCount) 个网盘 · 已核验 \(audit.verifiedSiteCount)/\(audit.activeSiteCount) 个活跃片源 · \(audit.syncedSubscriptionCount)/\(audit.subscriptionCount) 个订阅"
+  }
+
+  private var configuredDrives: [MarcoNetdiskAuditDrive] {
+    audit.drives.filter(\.configured)
+  }
+
+  private func canonicalEngineLabel(_ engine: MarcoNetdiskAuditEngine) -> String {
+    let raw = engine.label.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !raw.isEmpty { return raw }
+    switch engine.engine.lowercased() {
+    case "catpaw": return "CatPaw 磁盘"
+    case "drpy", "js", "js_drpy": return "JS/DRPY"
+    case "python", "py": return "Python"
+    case "wogg", "netdisk": return "Wogg/网盘"
+    case "direct", "cloud", "cloud_direct": return "云盘直连"
+    default: return engine.engine.isEmpty ? "片源引擎" : engine.engine
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        Image(systemName: verdictIcon)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(accentColor)
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(verdictTitle)
+              .font(.system(size: 12.5, weight: .bold))
+              .foregroundStyle(.primary)
+
+            Text("\(audit.verifiedSiteCount)/\(audit.activeSiteCount) 源已核验")
+              .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+              .foregroundStyle(accentColor)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background(accentColor.opacity(0.14), in: Capsule())
+
+            if audit.subscriptionCount > 0 {
+              Text("\(audit.syncedSubscriptionCount)/\(audit.subscriptionCount) 订阅")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+          }
+
+          Text(headlineSummary)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+        }
+
+        Spacer(minLength: 6)
+
+        Button {
+          withAnimation(.easeInOut(duration: 0.18)) {
+            isExpanded.toggle()
+          }
+        } label: {
+          HStack(spacing: 4) {
+            Text(isExpanded ? "收起明细" : "展开明细")
+              .font(.system(size: 11, weight: .semibold))
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+              .font(.system(size: 9.5, weight: .bold))
+          }
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(Color.primary.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
+      }
+
+      if isExpanded {
+        VStack(alignment: .leading, spacing: 8) {
+          // Engine Coverage Badges (CatPaw 磁盘 / JS/DRPY / Python / Wogg/网盘 / 云盘直连)
+          engineCoverageRow
+
+          // Masked Drive Fingerprints
+          if !configuredDrives.isEmpty {
+            driveFingerprintsRow
+          }
+
+          // Per-Subscription Sync Breakdown
+          if !audit.subscriptions.isEmpty {
+            subscriptionBreakdownRows
+          }
+        }
+        .padding(.top, 2)
+      }
+    }
+    .padding(compact ? 10 : 12)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(accentColor.opacity(colorScheme == .dark ? 0.10 : 0.08))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .strokeBorder(accentColor.opacity(0.28), lineWidth: 0.85)
+    )
+  }
+
+  private var engineCoverageRow: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        // Explicit CatPaw Disk Status Badge
+        HStack(spacing: 5) {
+          Circle()
+            .fill(audit.catpawStatus.rootMatched || !audit.catpawStatus.initialized ? Color.green : Color.orange)
+            .frame(width: 6, height: 6)
+          Text("CatPaw 磁盘")
+            .font(.system(size: 11, weight: .semibold))
+          if audit.catpawStatus.stateDirCount > 0 {
+            Text("\(audit.catpawStatus.matchedStateDirs)/\(audit.catpawStatus.stateDirCount)")
+              .font(.system(size: 10, weight: .bold, design: .monospaced))
+              .foregroundStyle(.secondary)
+          } else if !audit.catpawStatus.initialized {
+            Text("待初始化")
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Capsule())
+        .help(audit.catpawStatus.message.isEmpty ? "CatPaw 本地配置中心磁盘状态" : audit.catpawStatus.message)
+
+        ForEach(audit.engines) { engine in
+          HStack(spacing: 5) {
+            Circle()
+              .fill(engine.synced ? Color.green : Color.orange)
+              .frame(width: 6, height: 6)
+            Text(canonicalEngineLabel(engine))
+              .font(.system(size: 11, weight: .semibold))
+            if engine.siteCount > 0 {
+              Text("\(engine.siteCount)")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+            }
+            if !engine.mode.isEmpty {
+              Text(engine.mode)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+          }
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Capsule())
+        }
+      }
+    }
+  }
+
+  private var driveFingerprintsRow: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(configuredDrives) { drive in
+          let meta = MarcoCloudDriveCardMeta.meta(for: drive.drive)
+          HStack(spacing: 5) {
+            Image(systemName: meta.symbol)
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(meta.accent)
+            Text(meta.name)
+              .font(.system(size: 11, weight: .semibold))
+            if !drive.maskedPreview.isEmpty {
+              Text(drive.maskedPreview)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+            if !drive.fingerprint.isEmpty {
+              Text("#\(String(drive.fingerprint.prefix(8)))")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+          }
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+          .background(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+      }
+    }
+  }
+
+  private var subscriptionBreakdownRows: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      ForEach(audit.subscriptions.prefix(compact ? 4 : 8)) { sub in
+        HStack(spacing: 8) {
+          Image(systemName: sub.allDrivesMatched ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            .font(.system(size: 11.5))
+            .foregroundStyle(sub.allDrivesMatched ? Color.green : Color.orange)
+
+          Text(sub.name.isEmpty ? sub.id : sub.name)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+
+          if sub.isMultiDepot && sub.depotCount > 0 {
+            Text("\(sub.depotCount) 仓")
+              .font(.system(size: 9.5, weight: .semibold))
+              .foregroundStyle(Color.cyan)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(Color.cyan.opacity(0.14), in: Capsule())
+          }
+
+          if sub.configHasCommonConfig {
+            Text("配置中心")
+              .font(.system(size: 9.5, weight: .medium))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1.5)
+              .background(Color.primary.opacity(0.07), in: Capsule())
+          }
+
+          Spacer(minLength: 4)
+
+          if !sub.missingDrives.isEmpty {
+            Text("缺: \(sub.missingDrives.joined(separator: ","))")
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(Color.orange)
+              .lineLimit(1)
+          }
+
+          Text(
+            sub.runtimeInjectedSites > 0
+              ? "\(sub.syncedSites)/\(sub.siteCount) 源 · \(sub.runtimeInjectedSites) 运行时注入"
+              : "\(sub.syncedSites)/\(sub.siteCount) 源"
+          )
+          .font(.system(size: 10.5, design: .monospaced))
+          .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.04), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+      }
     }
   }
 }

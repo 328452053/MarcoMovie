@@ -105,7 +105,7 @@ private func marcoDiscoverGlassBorder(isDark: Bool, hovered: Bool = false) -> Co
   return Color.black.opacity(hovered ? 0.18 : 0.09)
 }
 
-// MARK: - Seamless Hero-to-Content Ambient Backdrop Wash (Zero Live Blur, GPU-Rasterized)
+// MARK: - Seamless Hero-to-Content Ambient Backdrop Wash (Zero Live Blur, Fixed-Height Bounded)
 
 @MainActor
 struct MarcoDiscoverAmbientBackdropWash: View {
@@ -116,6 +116,8 @@ struct MarcoDiscoverAmbientBackdropWash: View {
 
   var body: some View {
     let isDark = colorScheme == .dark
+    let washHeight = heroHeight + 420
+
     ZStack(alignment: .top) {
       RadialGradient(
         gradient: Gradient(stops: [
@@ -129,7 +131,7 @@ struct MarcoDiscoverAmbientBackdropWash: View {
         startRadius: 20,
         endRadius: 760
       )
-      .frame(height: heroHeight + 460)
+      .frame(height: washHeight)
 
       RadialGradient(
         gradient: Gradient(stops: [
@@ -143,9 +145,10 @@ struct MarcoDiscoverAmbientBackdropWash: View {
         startRadius: 16,
         endRadius: 660
       )
-      .frame(height: heroHeight + 520)
+      .frame(height: washHeight)
     }
-    .frame(maxWidth: .infinity)
+    .frame(maxWidth: .infinity, minHeight: washHeight, maxHeight: washHeight, alignment: .top)
+    .clipped()
     .mask(
       LinearGradient(
         stops: [
@@ -158,7 +161,6 @@ struct MarcoDiscoverAmbientBackdropWash: View {
         endPoint: .bottom
       )
     )
-    .drawingGroup()
     .animation(.easeInOut(duration: 0.42), value: ambientStore.ambientGlowColor)
     .animation(.easeInOut(duration: 0.42), value: ambientStore.secondaryGlowColor)
     .animation(.easeInOut(duration: 0.42), value: ambientStore.highlightGlowColor)
@@ -173,12 +175,35 @@ struct MarcoDiscoverView: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.colorScheme) private var colorScheme
   @State private var presentedCollection: MarcoEditorialCollection? = nil
+  @State private var cachedCuratedModules: [MarcoCuratedModule] = []
+  @State private var cachedShowcaseEntries: [MarcoHeroShowcaseEntry] = []
+  @State private var cachedEditorialCollections: [MarcoEditorialCollection] = []
+  @State private var cachedIndexedHomeVideos: [MarcoDiscoverIndexedVideo] = []
+  @State private var lastComputedSignature: String = ""
 
-  private var nonEmptyCuratedModules: [MarcoCuratedModule] {
-    store.curatedModules.filter { !$0.videos.isEmpty }
+  private var discoverDataSignature: String {
+    let homeFirst = store.homeVideos.first?.id ?? ""
+    let homeLast = store.homeVideos.last?.id ?? ""
+    let curatedFirstMod = store.curatedModules.first?.id ?? ""
+    let curatedFirstVid = store.curatedModules.first?.videos.first?.id ?? ""
+    let curatedLastMod = store.curatedModules.last?.id ?? ""
+    let curatedVideoCount = store.curatedModules.reduce(0) { $0 + $1.videos.count }
+    let catFirst = store.homeCategories.first?.id ?? ""
+    return "\(store.selectedSiteKey)|h:\(store.homeVideos.count):\(homeFirst):\(homeLast)|c:\(store.curatedModules.count):\(curatedVideoCount):\(curatedFirstMod):\(curatedFirstVid):\(curatedLastMod)|cat:\(store.homeCategories.count):\(catFirst)|cur:\(store.settings.showCuratedDiscovery)"
   }
 
-  private var showcaseEntries: [MarcoHeroShowcaseEntry] {
+  private func recomputeDiscoverCachesIfNeeded() {
+    let signature = discoverDataSignature
+    guard signature != lastComputedSignature else { return }
+    let nonEmptyCurated = store.curatedModules.filter { !$0.videos.isEmpty }
+    cachedCuratedModules = store.settings.showCuratedDiscovery ? nonEmptyCurated : []
+    cachedShowcaseEntries = computeShowcaseEntries(nonEmptyCurated: nonEmptyCurated)
+    cachedEditorialCollections = computeEditorialCollections(nonEmptyCurated: nonEmptyCurated)
+    cachedIndexedHomeVideos = marcoDiscoverIndexedVideos(store.homeVideos, prefix: "home")
+    lastComputedSignature = signature
+  }
+
+  private func computeShowcaseEntries(nonEmptyCurated: [MarcoCuratedModule]) -> [MarcoHeroShowcaseEntry] {
     var result: [MarcoHeroShowcaseEntry] = []
     var seenTitles = Set<String>()
 
@@ -200,7 +225,7 @@ struct MarcoDiscoverView: View {
       appendUnique(video, curated: false, badge: "片源热映")
       if result.count >= 6 { return result }
     }
-    for module in nonEmptyCuratedModules.prefix(4) {
+    for module in nonEmptyCurated.prefix(4) {
       if let first = module.videos.first {
         appendUnique(first, curated: true, badge: module.title)
         if result.count >= 6 { return result }
@@ -213,7 +238,7 @@ struct MarcoDiscoverView: View {
     return result
   }
 
-  private var editorialCollections: [MarcoEditorialCollection] {
+  private func computeEditorialCollections(nonEmptyCurated: [MarcoCuratedModule]) -> [MarcoEditorialCollection] {
     let targetCount = 8
     var portals: [MarcoEditorialCollection] = []
     var seenTitles = Set<String>()
@@ -238,7 +263,7 @@ struct MarcoDiscoverView: View {
 
     // 1. Take non-empty curated modules first (up to 8)
     if store.settings.showCuratedDiscovery {
-      for module in nonEmptyCuratedModules {
+      for module in nonEmptyCurated {
         let subtitle = module.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           ? "精选策展影单 · 支持跨源 4K 秒播"
           : module.subtitle
@@ -269,7 +294,7 @@ struct MarcoDiscoverView: View {
       }
     }
     if store.settings.showCuratedDiscovery {
-      for module in nonEmptyCuratedModules {
+      for module in nonEmptyCurated {
         for video in module.videos {
           let key = videoIdentityKey(video)
           if seenPoolKeys.insert(key).inserted {
@@ -504,32 +529,41 @@ struct MarcoDiscoverView: View {
   }
 
   var body: some View {
-    if store.sites.isEmpty {
-      MarcoFirstRunWelcomeView(store: store)
-    } else {
-      GeometryReader { proxy in
-        let heroHeight = min(max(proxy.size.height * 0.74, 640), 780)
-        discoverScrollView(heroHeight: heroHeight, viewportWidth: proxy.size.width)
-          .frame(width: proxy.size.width, height: proxy.size.height)
+    Group {
+      if store.sites.isEmpty {
+        MarcoFirstRunWelcomeView(store: store)
+      } else {
+        GeometryReader { proxy in
+          let heroHeight = min(max(proxy.size.height * 0.74, 640), 780)
+          discoverScrollView(heroHeight: heroHeight, viewportWidth: proxy.size.width)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $presentedCollection) { collection in
+          MarcoCollectionDetailSheet(store: store, collection: collection)
+        }
       }
-      .ignoresSafeArea(.container, edges: .top)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .sheet(item: $presentedCollection) { collection in
-        MarcoCollectionDetailSheet(store: store, collection: collection)
-      }
+    }
+    .onAppear {
+      recomputeDiscoverCachesIfNeeded()
+    }
+    .task(id: discoverDataSignature) {
+      recomputeDiscoverCachesIfNeeded()
     }
   }
 
   private func discoverScrollView(heroHeight: CGFloat, viewportWidth: CGFloat) -> some View {
-    let curated = store.settings.showCuratedDiscovery ? nonEmptyCuratedModules : []
-    let collections = editorialCollections
+    let curated = cachedCuratedModules
+    let collections = cachedEditorialCollections
+    let showcase = cachedShowcaseEntries
 
     return ScrollView(.vertical, showsIndicators: false) {
       LazyVStack(alignment: .leading, spacing: 30) {
-        if store.settings.showHeroBanner, !showcaseEntries.isEmpty {
+        if store.settings.showHeroBanner, !showcase.isEmpty {
           MarcoImmersiveHeroStage(
             store: store,
-            entries: showcaseEntries,
+            entries: showcase,
             heroHeight: heroHeight
           )
         } else {
@@ -579,6 +613,7 @@ struct MarcoDiscoverView: View {
       .padding(.bottom, 54)
       .background(alignment: .top) {
         MarcoDiscoverAmbientBackdropWash(heroHeight: heroHeight)
+          .frame(height: heroHeight + 420)
       }
     }
     .ignoresSafeArea(.container, edges: .top)
@@ -685,12 +720,11 @@ struct MarcoDiscoverView: View {
         }
         .padding(.vertical, 24)
       } else {
-        let indexedHome = marcoDiscoverIndexedVideos(store.homeVideos, prefix: "home")
         LazyVGrid(
           columns: MarcoGridLayoutHelper.columns(for: store.settings.gridDensity),
           spacing: 24
         ) {
-          ForEach(indexedHome) { entry in
+          ForEach(cachedIndexedHomeVideos) { entry in
             MarcoVideoCardView(store: store, video: entry.video)
           }
         }
@@ -770,18 +804,18 @@ private struct MarcoImmersiveHeroStage: View {
 
   private var heroLegibilityScrims: some View {
     ZStack(alignment: .top) {
-      // Subtle top bar legibility gradient (0.26 -> 0.0 over top 110pt)
+      // Subtle top bar legibility gradient covering traffic-light/notch zone and lowered top bar
       VStack(spacing: 0) {
         LinearGradient(
           colors: [
-            Color.black.opacity(0.26),
+            Color.black.opacity(0.28),
             Color.black.opacity(0.10),
             Color.clear,
           ],
           startPoint: .top,
           endPoint: .bottom
         )
-        .frame(height: 110)
+        .frame(height: 148)
         Spacer(minLength: 0)
       }
 
@@ -829,7 +863,9 @@ private struct MarcoImmersiveHeroStage: View {
         alignment: MarcoHeroSubjectVerticalAlignment.framing,
         smartHeroFraming: true,
         onDominantColor: { detected in
-          MarcoAmbientBackdropStore.shared.updateColor(detected)
+          if store.selectedSection == .discover && store.presentedDetailTarget == nil {
+            MarcoAmbientBackdropStore.shared.updateColor(detected)
+          }
         },
         onImageAspectKnown: { isPortrait in
           heroIsPortraitOnly = isPortrait
@@ -847,14 +883,14 @@ private struct MarcoImmersiveHeroStage: View {
 
       heroLegibilityScrims
 
-      // Foreground Editorial Lockup + Showcase Selector (padded safely below floating top bar)
+      // Foreground Editorial Lockup + Showcase Selector (padded safely below lowered top bar)
       HStack(alignment: .bottom, spacing: 28) {
         editorialLockupColumn
         Spacer(minLength: 20)
         trailingShowcaseColumn
       }
       .padding(.horizontal, MarcoCinemaMetrics.horizontalGutter)
-      .padding(.top, 108)
+      .padding(.top, 132)
       .padding(.bottom, 52)
     }
     .frame(maxWidth: .infinity)
@@ -866,9 +902,15 @@ private struct MarcoImmersiveHeroStage: View {
     .onChange(of: current.id) { _, _ in
       focusHeroAmbient()
     }
+    .onChange(of: store.selectedSection) { _, next in
+      if next == .discover && store.presentedDetailTarget == nil {
+        focusHeroAmbient()
+      }
+    }
     .onReceive(rotationTimer) { _ in
       guard entries.count > 1,
             !isHoveringStage,
+            store.selectedSection == .discover,
             store.presentedDetailTarget == nil,
             store.activePlaybackRequest == nil else {
         return
@@ -886,6 +928,7 @@ private struct MarcoImmersiveHeroStage: View {
   }
 
   private func focusHeroAmbient() {
+    guard store.selectedSection == .discover && store.presentedDetailTarget == nil else { return }
     MarcoAmbientBackdropStore.shared.focusPoster(
       siteKey: current.video.siteKey,
       videoId: current.video.id,
@@ -1633,15 +1676,13 @@ private struct MarcoCollectionDetailSheet: View {
         )
         .frame(maxWidth: .infinity)
         .frame(height: 232)
-        .blur(radius: 18)
-        .scaleEffect(1.06)
+        .opacity(0.76)
         .clipped()
-        .drawingGroup()
         .mask(
           LinearGradient(
             stops: [
               .init(color: .black, location: 0.0),
-              .init(color: .black.opacity(0.82), location: 0.65),
+              .init(color: .black.opacity(0.84), location: 0.62),
               .init(color: .clear, location: 1.0),
             ],
             startPoint: .top,
@@ -1650,15 +1691,27 @@ private struct MarcoCollectionDetailSheet: View {
         )
       }
 
-      LinearGradient(
-        colors: [
-          Color.black.opacity(0.72),
-          Color.black.opacity(0.38),
-          Color.clear,
-        ],
-        startPoint: .leading,
-        endPoint: .trailing
-      )
+      ZStack {
+        LinearGradient(
+          colors: [
+            Color.black.opacity(0.82),
+            Color.black.opacity(0.46),
+            headerAccent.opacity(0.22),
+          ],
+          startPoint: .leading,
+          endPoint: .trailing
+        )
+
+        RadialGradient(
+          colors: [
+            Color.clear,
+            Color.black.opacity(0.56),
+          ],
+          center: UnitPoint(x: 0.72, y: 0.38),
+          startRadius: 40,
+          endRadius: 460
+        )
+      }
       .frame(height: 232)
       .mask(
         LinearGradient(

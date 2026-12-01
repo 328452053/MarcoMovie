@@ -255,6 +255,12 @@ struct MarcoGeneralPreferencesPane: View {
   @State private var isClearingCache = false
   @State private var showLocalUpdateSheet = false
 
+  @State private var tmdbEnabledDraft = true
+  @State private var tmdbApiKeyDraft = ""
+  @State private var tmdbApiBaseDraft = ""
+  @State private var tmdbImageBaseDraft = ""
+  @State private var tmdbLanguageDraft = "zh-CN"
+
   private var themeModeBinding: Binding<String> {
     Binding(
       get: {
@@ -293,6 +299,17 @@ struct MarcoGeneralPreferencesPane: View {
         Task { await store.updateSettings(["cardSubtitleMode": newValue]) }
       }
     )
+  }
+
+  private func syncTmdbDraftsFromStore() {
+    let cfg = store.tmdbConfig
+    tmdbEnabledDraft = cfg.enabled
+    let apiTrim = cfg.apiBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    tmdbApiBaseDraft = (apiTrim.isEmpty || apiTrim == "https://api.themoviedb.org") ? "" : apiTrim
+    let imgTrim = cfg.imageBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    tmdbImageBaseDraft = (imgTrim.isEmpty || imgTrim == "https://image.tmdb.org") ? "" : imgTrim
+    let lang = cfg.language.trimmingCharacters(in: .whitespacesAndNewlines)
+    tmdbLanguageDraft = ["zh-CN", "zh-TW", "en-US"].contains(lang) ? lang : "zh-CN"
   }
 
   var body: some View {
@@ -354,6 +371,160 @@ struct MarcoGeneralPreferencesPane: View {
         )
       }
 
+      Section("TMDB 剧集海报刮削") {
+        Toggle("优先获取 TMDB 高清剧集海报与剧照", isOn: $tmdbEnabledDraft)
+
+        LabeledContent("凭据状态") {
+          HStack(spacing: 8) {
+            Text(store.tmdbConfig.configured ? "已配置" : "未配置")
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background(
+                (store.tmdbConfig.configured ? Color.green : Color.secondary).opacity(0.16),
+                in: Capsule()
+              )
+              .foregroundStyle(store.tmdbConfig.configured ? Color.green : Color.secondary)
+
+            if store.tmdbConfig.configured && !store.tmdbConfig.apiKeyMasked.isEmpty {
+              Text(store.tmdbConfig.apiKeyMasked)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            }
+          }
+        }
+
+        SecureField(
+          "TMDB API Key (v3) 或 Read Access Token (v4)",
+          text: $tmdbApiKeyDraft,
+          prompt: Text(store.tmdbConfig.configured ? "已保存（留空保持不变）" : "输入 v3 API Key 或 v4 Token")
+        )
+
+        TextField(
+          "API 镜像地址（留空使用 api.themoviedb.org）",
+          text: $tmdbApiBaseDraft,
+          prompt: Text("https://api.themoviedb.org")
+        )
+
+        TextField(
+          "图片镜像地址（留空使用 image.tmdb.org）",
+          text: $tmdbImageBaseDraft,
+          prompt: Text("https://image.tmdb.org")
+        )
+
+        Picker("首选语言", selection: $tmdbLanguageDraft) {
+          Text("简体中文 (zh-CN)").tag("zh-CN")
+          Text("繁体中文 (zh-TW)").tag("zh-TW")
+          Text("English (en-US)").tag("en-US")
+        }
+
+        HStack(spacing: 8) {
+          Button {
+            Task {
+              let ok = await store.saveTmdbConfig(
+                enabled: tmdbEnabledDraft,
+                apiKey: tmdbApiKeyDraft,
+                clearApiKey: false,
+                apiBaseUrl: tmdbApiBaseDraft,
+                imageBaseUrl: tmdbImageBaseDraft,
+                language: tmdbLanguageDraft
+              )
+              if ok {
+                tmdbApiKeyDraft = ""
+              }
+            }
+          } label: {
+            if store.isSavingTmdbConfig {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.small)
+                Text("保存中…")
+              }
+            } else {
+              Text("保存 TMDB 配置")
+            }
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(store.isSavingTmdbConfig)
+
+          Button {
+            Task {
+              _ = await store.testTmdbConnection(
+                apiKey: tmdbApiKeyDraft,
+                apiBaseUrl: tmdbApiBaseDraft,
+                imageBaseUrl: tmdbImageBaseDraft,
+                language: tmdbLanguageDraft
+              )
+            }
+          } label: {
+            if store.isTestingTmdb {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.small)
+                Text("测试中…")
+              }
+            } else {
+              Text("测试连接")
+            }
+          }
+          .disabled(
+            store.isTestingTmdb
+              || (!store.tmdbConfig.configured
+                && tmdbApiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          )
+
+          if store.tmdbConfig.configured {
+            Button("清除 Key", role: .destructive) {
+              Task {
+                let ok = await store.saveTmdbConfig(
+                  enabled: tmdbEnabledDraft,
+                  apiKey: "",
+                  clearApiKey: true,
+                  apiBaseUrl: tmdbApiBaseDraft,
+                  imageBaseUrl: tmdbImageBaseDraft,
+                  language: tmdbLanguageDraft
+                )
+                if ok {
+                  tmdbApiKeyDraft = ""
+                }
+              }
+            }
+            .disabled(store.isSavingTmdbConfig)
+          }
+
+          Spacer()
+
+          Button("清空 TMDB 缓存 (\(store.tmdbConfig.cacheCount))") {
+            Task { await store.clearTmdbCache() }
+          }
+          .disabled(store.tmdbConfig.cacheCount <= 0)
+        }
+
+        if let testResult = store.lastTmdbTestResult {
+          HStack(spacing: 7) {
+            Image(systemName: testResult.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+              .foregroundStyle(testResult.ok ? Color.green : Color.red)
+            Text(
+              testResult.message.isEmpty
+                ? (testResult.ok ? "TMDB 接口连通正常" : "TMDB 接口连接失败")
+                : testResult.message
+            )
+            .font(.caption)
+            .foregroundStyle(testResult.ok ? Color.green : Color.red)
+            .lineLimit(2)
+            Spacer()
+            if testResult.latencyMs > 0 {
+              Text("\(testResult.latencyMs) ms")
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.secondary)
+            }
+          }
+        }
+
+        Text("配置后将自动为首页巨幕、剧集详情与缺失封面的影片补充 TMDB 高清海报与 16:9 剧照，凭据仅加密保存在本机沙盒保险库。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
       Section("缓存管理") {
         LabeledContent("磁盘缓存占用", value: MarcoFormatters.byteSize(store.cacheStats.diskCacheBytes))
         LabeledContent(
@@ -406,6 +577,13 @@ struct MarcoGeneralPreferencesPane: View {
       }
     }
     .formStyle(.grouped)
+    .onAppear {
+      syncTmdbDraftsFromStore()
+      Task { await store.loadTmdbConfig() }
+    }
+    .onChange(of: store.tmdbConfig) { _, _ in
+      syncTmdbDraftsFromStore()
+    }
     .sheet(isPresented: $showLocalUpdateSheet) {
       MarcoUpdateSheet(store: store)
     }
@@ -1322,7 +1500,7 @@ struct MarcoNetdiskPreferencesPane: View {
   var body: some View {
     Form {
       Section("一键同步至全部片源配置中心（含多仓子仓）") {
-        HStack {
+        HStack(spacing: 8) {
           VStack(alignment: .leading, spacing: 2) {
             Text("同步所有已配置网盘 Cookie / Token")
               .font(.body.weight(.medium))
@@ -1336,12 +1514,31 @@ struct MarcoNetdiskPreferencesPane: View {
           }
           Spacer()
           Button {
+            Task { _ = await store.auditNetdiskSync() }
+          } label: {
+            if store.isAuditingNetdisk {
+              HStack(spacing: 5) {
+                ProgressView().controlSize(.small)
+                Text("核验中…")
+              }
+            } else {
+              Text("核验全源同步")
+            }
+          }
+          .disabled(store.isAuditingNetdisk || store.isSyncingNetdisk)
+
+          Button {
             Task { _ = await store.syncNetdiskToAllSources() }
           } label: {
             Text(store.isSyncingNetdisk ? "同步中…" : "一键同步全部源")
           }
           .buttonStyle(.borderedProminent)
           .disabled(store.isSyncingNetdisk)
+        }
+
+        if let audit = store.lastNetdiskSyncAudit {
+          MarcoNetdiskAuditSummaryView(audit: audit, compact: true)
+            .padding(.top, 4)
         }
       }
 

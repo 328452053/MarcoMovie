@@ -154,11 +154,11 @@ enum MarcoPreferencesPane: String, CaseIterable, Identifiable {
 
   var preferredHeight: CGFloat {
     switch self {
-    case .general: return 460
+    case .general: return 620
     case .playback: return 620
     case .danmaku: return 580
     case .sources: return 560
-    case .netdisk: return 540
+    case .netdisk: return 620
     case .sync: return 580
     }
   }
@@ -454,7 +454,7 @@ struct MarcoCategory: Codable, Identifiable, Hashable {
   }
 }
 
-struct MarcoEpisode: Codable, Identifiable, Hashable {
+struct MarcoEpisode: Codable, Identifiable, Hashable, Sendable {
   let name: String
   let url: String
   let headers: [String: String]
@@ -507,7 +507,7 @@ struct MarcoEpisode: Codable, Identifiable, Hashable {
   }
 }
 
-struct MarcoLine: Codable, Identifiable, Hashable {
+struct MarcoLine: Codable, Identifiable, Hashable, Sendable {
   let name: String
   let episodes: [MarcoEpisode]
 
@@ -525,7 +525,7 @@ struct MarcoLine: Codable, Identifiable, Hashable {
   }
 }
 
-struct MarcoVideo: Codable, Identifiable, Hashable {
+struct MarcoVideo: Codable, Identifiable, Hashable, Sendable {
   let id: String
   let siteKey: String
   let siteName: String
@@ -602,6 +602,31 @@ struct MarcoVideo: Codable, Identifiable, Hashable {
     self.sourceWarnings = (try? c.decodeIfPresent([String].self, forKey: .sourceWarnings)) ?? []
     self.badges = (try? c.decodeIfPresent([String].self, forKey: .badges)) ?? []
   }
+
+  func replacingArtwork(
+    poster newPoster: String? = nil,
+    description newDescription: String? = nil
+  ) -> MarcoVideo {
+    MarcoVideo(
+      id: id,
+      siteKey: siteKey,
+      siteName: siteName,
+      title: title,
+      poster: newPoster ?? poster,
+      posterHeaders: newPoster != nil ? [:] : posterHeaders,
+      remarks: remarks,
+      year: year,
+      area: area,
+      actor: actor,
+      description: newDescription ?? description,
+      tag: tag,
+      doubanScore: doubanScore,
+      rtScore: rtScore,
+      lines: lines,
+      sourceWarnings: sourceWarnings,
+      badges: badges
+    )
+  }
 }
 
 struct MarcoListing: Codable {
@@ -644,6 +669,20 @@ struct MarcoCuratedModule: Codable, Identifiable {
   let subtitle: String
   let badgeText: String
   let videos: [MarcoVideo]
+
+  init(
+    id: String = "",
+    title: String = "",
+    subtitle: String = "",
+    badgeText: String = "",
+    videos: [MarcoVideo] = []
+  ) {
+    self.id = id
+    self.title = title
+    self.subtitle = subtitle
+    self.badgeText = badgeText
+    self.videos = videos
+  }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -732,10 +771,11 @@ struct MarcoNetdiskSyncResult: Decodable {
   let message: String
   let netdiskStatus: [MarcoNetdiskDriveStatus]
   let driveOrder: [String]
+  let audit: MarcoNetdiskSyncAudit?
 
   enum CodingKeys: String, CodingKey {
     case syncedDriveCount, syncedSubscriptionCount, syncedDepotCount, syncedSiteCount
-    case message, netdiskStatus, driveOrder
+    case message, netdiskStatus, driveOrder, audit
   }
 
   init(from decoder: Decoder) throws {
@@ -747,6 +787,7 @@ struct MarcoNetdiskSyncResult: Decodable {
     self.message = c.decodeString(.message)
     self.netdiskStatus = (try? c.decodeIfPresent([MarcoNetdiskDriveStatus].self, forKey: .netdiskStatus)) ?? []
     self.driveOrder = (try? c.decodeIfPresent([String].self, forKey: .driveOrder)) ?? []
+    self.audit = try? c.decodeIfPresent(MarcoNetdiskSyncAudit.self, forKey: .audit)
   }
 }
 
@@ -1844,7 +1885,331 @@ struct MarcoAppSnapshot: Codable {
   }
 }
 
-struct MarcoSearchResultBatch: Identifiable {
+// MARK: - TMDB Poster & Backdrop Config Models
+
+struct MarcoTmdbConfig: Codable, Equatable, Sendable {
+  var enabled: Bool
+  var apiKey: String
+  var apiKeyMasked: String
+  var configured: Bool
+  var apiBaseUrl: String
+  var imageBaseUrl: String
+  var language: String
+  var cacheCount: Int
+
+  init(
+    enabled: Bool = true,
+    apiKey: String = "",
+    apiKeyMasked: String = "",
+    configured: Bool = false,
+    apiBaseUrl: String = "https://api.themoviedb.org",
+    imageBaseUrl: String = "https://image.tmdb.org",
+    language: String = "zh-CN",
+    cacheCount: Int = 0
+  ) {
+    self.enabled = enabled
+    self.apiKey = apiKey
+    self.apiKeyMasked = apiKeyMasked
+    self.configured = configured
+    self.apiBaseUrl = apiBaseUrl
+    self.imageBaseUrl = imageBaseUrl
+    self.language = language
+    self.cacheCount = cacheCount
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.enabled = c.decodeBool(.enabled, default: true)
+    self.apiKey = c.decodeString(.apiKey)
+    self.apiKeyMasked = c.decodeString(.apiKeyMasked)
+    self.configured = c.decodeBool(.configured)
+    self.apiBaseUrl = c.decodeString(.apiBaseUrl, default: "https://api.themoviedb.org")
+    self.imageBaseUrl = c.decodeString(.imageBaseUrl, default: "https://image.tmdb.org")
+    self.language = c.decodeString(.language, default: "zh-CN")
+    self.cacheCount = c.decodeInt(.cacheCount)
+  }
+}
+
+struct MarcoTmdbTestResult: Codable, Equatable, Sendable {
+  let ok: Bool
+  let latencyMs: Int
+  let statusCode: Int
+  let message: String
+  let imageBaseUrl: String
+
+  init(
+    ok: Bool = false,
+    latencyMs: Int = 0,
+    statusCode: Int = 0,
+    message: String = "",
+    imageBaseUrl: String = ""
+  ) {
+    self.ok = ok
+    self.latencyMs = latencyMs
+    self.statusCode = statusCode
+    self.message = message
+    self.imageBaseUrl = imageBaseUrl
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.ok = c.decodeBool(.ok)
+    self.latencyMs = c.decodeInt(.latencyMs)
+    self.statusCode = c.decodeInt(.statusCode)
+    self.message = c.decodeString(.message)
+    self.imageBaseUrl = c.decodeString(.imageBaseUrl)
+  }
+}
+
+struct MarcoTmdbPosterResolution: Codable, Equatable, Sendable {
+  let found: Bool
+  let posterUrl: String
+  let backdropUrl: String
+  let title: String
+  let year: String
+  let overview: String
+  let rating: Double?
+  let mediaType: String
+  let tmdbId: Int
+
+  init(
+    found: Bool = false,
+    posterUrl: String = "",
+    backdropUrl: String = "",
+    title: String = "",
+    year: String = "",
+    overview: String = "",
+    rating: Double? = nil,
+    mediaType: String = "",
+    tmdbId: Int = 0
+  ) {
+    self.found = found
+    self.posterUrl = posterUrl
+    self.backdropUrl = backdropUrl
+    self.title = title
+    self.year = year
+    self.overview = overview
+    self.rating = rating
+    self.mediaType = mediaType
+    self.tmdbId = tmdbId
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.found = c.decodeBool(.found)
+    self.posterUrl = c.decodeString(.posterUrl)
+    self.backdropUrl = c.decodeString(.backdropUrl)
+    self.title = c.decodeString(.title)
+    self.year = c.decodeString(.year)
+    self.overview = c.decodeString(.overview)
+    self.rating = try? c.decodeIfPresent(Double.self, forKey: .rating)
+    self.mediaType = c.decodeString(.mediaType)
+    self.tmdbId = c.decodeInt(.tmdbId)
+  }
+}
+
+// MARK: - Netdisk Sync Audit Models
+
+struct MarcoNetdiskAuditDrive: Codable, Identifiable, Hashable, Sendable {
+  let drive: String
+  let configured: Bool
+  let maskedPreview: String
+  let fingerprint: String
+
+  var id: String { drive }
+
+  init(
+    drive: String = "",
+    configured: Bool = false,
+    maskedPreview: String = "",
+    fingerprint: String = ""
+  ) {
+    self.drive = drive
+    self.configured = configured
+    self.maskedPreview = maskedPreview
+    self.fingerprint = fingerprint
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.drive = c.decodeString(.drive)
+    self.configured = c.decodeBool(.configured)
+    self.maskedPreview = c.decodeString(.maskedPreview)
+    self.fingerprint = c.decodeString(.fingerprint)
+  }
+}
+
+struct MarcoNetdiskAuditSubscription: Codable, Identifiable, Hashable, Sendable {
+  let id: String
+  let name: String
+  let isMultiDepot: Bool
+  let depotCount: Int
+  let siteCount: Int
+  let syncedSites: Int
+  let runtimeInjectedSites: Int
+  let configHasCommonConfig: Bool
+  let allDrivesMatched: Bool
+  let missingDrives: [String]
+
+  init(
+    id: String = "",
+    name: String = "",
+    isMultiDepot: Bool = false,
+    depotCount: Int = 0,
+    siteCount: Int = 0,
+    syncedSites: Int = 0,
+    runtimeInjectedSites: Int = 0,
+    configHasCommonConfig: Bool = false,
+    allDrivesMatched: Bool = false,
+    missingDrives: [String] = []
+  ) {
+    self.id = id
+    self.name = name
+    self.isMultiDepot = isMultiDepot
+    self.depotCount = depotCount
+    self.siteCount = siteCount
+    self.syncedSites = syncedSites
+    self.runtimeInjectedSites = runtimeInjectedSites
+    self.configHasCommonConfig = configHasCommonConfig
+    self.allDrivesMatched = allDrivesMatched
+    self.missingDrives = missingDrives
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = c.decodeString(.id)
+    self.name = c.decodeString(.name)
+    self.isMultiDepot = c.decodeBool(.isMultiDepot)
+    self.depotCount = c.decodeInt(.depotCount)
+    self.siteCount = c.decodeInt(.siteCount)
+    self.syncedSites = c.decodeInt(.syncedSites)
+    self.runtimeInjectedSites = c.decodeInt(.runtimeInjectedSites)
+    self.configHasCommonConfig = c.decodeBool(.configHasCommonConfig)
+    self.allDrivesMatched = c.decodeBool(.allDrivesMatched)
+    self.missingDrives = (try? c.decodeIfPresent([String].self, forKey: .missingDrives)) ?? []
+  }
+}
+
+struct MarcoNetdiskAuditEngine: Codable, Identifiable, Hashable, Sendable {
+  let engine: String
+  let label: String
+  let siteCount: Int
+  let synced: Bool
+  let mode: String
+
+  var id: String { engine }
+
+  init(
+    engine: String = "",
+    label: String = "",
+    siteCount: Int = 0,
+    synced: Bool = false,
+    mode: String = ""
+  ) {
+    self.engine = engine
+    self.label = label
+    self.siteCount = siteCount
+    self.synced = synced
+    self.mode = mode
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.engine = c.decodeString(.engine)
+    self.label = c.decodeString(.label)
+    self.siteCount = c.decodeInt(.siteCount)
+    self.synced = c.decodeBool(.synced)
+    self.mode = c.decodeString(.mode)
+  }
+}
+
+struct MarcoNetdiskAuditCatpaw: Codable, Equatable, Sendable {
+  let initialized: Bool
+  let rootMatched: Bool
+  let stateDirCount: Int
+  let matchedStateDirs: Int
+  let message: String
+
+  init(
+    initialized: Bool = false,
+    rootMatched: Bool = false,
+    stateDirCount: Int = 0,
+    matchedStateDirs: Int = 0,
+    message: String = ""
+  ) {
+    self.initialized = initialized
+    self.rootMatched = rootMatched
+    self.stateDirCount = stateDirCount
+    self.matchedStateDirs = matchedStateDirs
+    self.message = message
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.initialized = c.decodeBool(.initialized)
+    self.rootMatched = c.decodeBool(.rootMatched)
+    self.stateDirCount = c.decodeInt(.stateDirCount)
+    self.matchedStateDirs = c.decodeInt(.matchedStateDirs)
+    self.message = c.decodeString(.message)
+  }
+}
+
+struct MarcoNetdiskSyncAudit: Codable, Equatable, Sendable {
+  let allSynced: Bool
+  let configuredDriveCount: Int
+  let subscriptionCount: Int
+  let syncedSubscriptionCount: Int
+  let activeSiteCount: Int
+  let verifiedSiteCount: Int
+  let summaryMessage: String
+  let catpawStatus: MarcoNetdiskAuditCatpaw
+  let drives: [MarcoNetdiskAuditDrive]
+  let subscriptions: [MarcoNetdiskAuditSubscription]
+  let engines: [MarcoNetdiskAuditEngine]
+
+  init(
+    allSynced: Bool = false,
+    configuredDriveCount: Int = 0,
+    subscriptionCount: Int = 0,
+    syncedSubscriptionCount: Int = 0,
+    activeSiteCount: Int = 0,
+    verifiedSiteCount: Int = 0,
+    summaryMessage: String = "",
+    catpawStatus: MarcoNetdiskAuditCatpaw = MarcoNetdiskAuditCatpaw(),
+    drives: [MarcoNetdiskAuditDrive] = [],
+    subscriptions: [MarcoNetdiskAuditSubscription] = [],
+    engines: [MarcoNetdiskAuditEngine] = []
+  ) {
+    self.allSynced = allSynced
+    self.configuredDriveCount = configuredDriveCount
+    self.subscriptionCount = subscriptionCount
+    self.syncedSubscriptionCount = syncedSubscriptionCount
+    self.activeSiteCount = activeSiteCount
+    self.verifiedSiteCount = verifiedSiteCount
+    self.summaryMessage = summaryMessage
+    self.catpawStatus = catpawStatus
+    self.drives = drives
+    self.subscriptions = subscriptions
+    self.engines = engines
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.allSynced = c.decodeBool(.allSynced)
+    self.configuredDriveCount = c.decodeInt(.configuredDriveCount)
+    self.subscriptionCount = c.decodeInt(.subscriptionCount)
+    self.syncedSubscriptionCount = c.decodeInt(.syncedSubscriptionCount)
+    self.activeSiteCount = c.decodeInt(.activeSiteCount)
+    self.verifiedSiteCount = c.decodeInt(.verifiedSiteCount)
+    self.summaryMessage = c.decodeString(.summaryMessage)
+    self.catpawStatus = (try? c.decodeIfPresent(MarcoNetdiskAuditCatpaw.self, forKey: .catpawStatus)) ?? MarcoNetdiskAuditCatpaw()
+    self.drives = (try? c.decodeIfPresent([MarcoNetdiskAuditDrive].self, forKey: .drives)) ?? []
+    self.subscriptions = (try? c.decodeIfPresent([MarcoNetdiskAuditSubscription].self, forKey: .subscriptions)) ?? []
+    self.engines = (try? c.decodeIfPresent([MarcoNetdiskAuditEngine].self, forKey: .engines)) ?? []
+  }
+}
+
+struct MarcoSearchResultBatch: Identifiable, Sendable {
   let id: String
   let siteKey: String
   let siteName: String

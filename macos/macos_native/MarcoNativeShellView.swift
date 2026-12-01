@@ -1,14 +1,138 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import AppKit
+import Combine
+import QuartzCore
 import SwiftUI
 
 // MARK: - Spatial Cinema Design Tokens & Window Drag Helper
 
 enum MarcoCinemaMetrics {
-  static let topBarHeight: CGFloat = 64
-  static let topBarClearance: CGFloat = 78
+  static let topBarHeight: CGFloat = 104
+  static let topBarClearance: CGFloat = 114
+  static let windowedTrafficLightStripHeight: CGFloat = 38
   static let horizontalGutter: CGFloat = 36
   static let posterCornerRadius: CGFloat = 14
+}
+
+@MainActor
+final class MarcoWindowTopInsetObserver: ObservableObject {
+  @Published private(set) var isFullScreen: Bool = false
+  @Published private(set) var screenSafeAreaTop: CGFloat = 0
+
+  private weak var observedWindow: NSWindow?
+  private var observers: [NSObjectProtocol] = []
+
+  init() {
+    refreshMetrics(using: NSApp.mainWindow ?? NSApp.keyWindow)
+  }
+
+  var topBarTopPadding: CGFloat {
+    if isFullScreen {
+      return max(screenSafeAreaTop + 12, 26)
+    }
+    return MarcoCinemaMetrics.windowedTrafficLightStripHeight
+  }
+
+  var topBarLeadingPadding: CGFloat {
+    MarcoCinemaMetrics.horizontalGutter
+  }
+
+  var topBarTrailingPadding: CGFloat {
+    28
+  }
+
+  var topScrimHeight: CGFloat {
+    max(136, topBarTopPadding + 92)
+  }
+
+  var dragRegionHeight: CGFloat {
+    max(MarcoCinemaMetrics.topBarHeight, topBarTopPadding + 62)
+  }
+
+  func attach(to window: NSWindow?) {
+    let targetWindow = window ?? observedWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+    if observedWindow === targetWindow && !observers.isEmpty {
+      refreshMetrics(using: targetWindow)
+      return
+    }
+    detach()
+    observedWindow = targetWindow
+    refreshMetrics(using: targetWindow)
+
+    let center = NotificationCenter.default
+
+    let screenParamsToken = center.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      if Thread.isMainThread {
+        MainActor.assumeIsolated {
+          self?.refreshMetrics()
+        }
+      } else {
+        Task { @MainActor [weak self] in
+          self?.refreshMetrics()
+        }
+      }
+    }
+    observers.append(screenParamsToken)
+
+    let windowNotifications: [Notification.Name] = [
+      NSWindow.didChangeScreenNotification,
+      NSWindow.didEnterFullScreenNotification,
+      NSWindow.didExitFullScreenNotification,
+    ]
+    for name in windowNotifications {
+      let token = center.addObserver(
+        forName: name,
+        object: targetWindow,
+        queue: nil
+      ) { [weak self] _ in
+        if Thread.isMainThread {
+          MainActor.assumeIsolated {
+            self?.refreshMetrics()
+          }
+        } else {
+          Task { @MainActor [weak self] in
+            self?.refreshMetrics()
+          }
+        }
+      }
+      observers.append(token)
+    }
+  }
+
+  func detach() {
+    guard !observers.isEmpty else { return }
+    let center = NotificationCenter.default
+    for token in observers {
+      center.removeObserver(token)
+    }
+    observers.removeAll()
+  }
+
+  func refreshMetrics(using explicitWindow: NSWindow? = nil) {
+    let win = explicitWindow ?? observedWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
+    if let win = win, observedWindow == nil {
+      observedWindow = win
+    }
+    let nextFullScreen = win?.styleMask.contains(.fullScreen) ?? false
+    let activeScreen = win?.screen ?? NSScreen.main
+    let nextSafeTop: CGFloat
+    if #available(macOS 12.0, *), let screen = activeScreen {
+      nextSafeTop = max(0, screen.safeAreaInsets.top)
+    } else {
+      nextSafeTop = 0
+    }
+
+    if isFullScreen != nextFullScreen {
+      isFullScreen = nextFullScreen
+    }
+    if abs(screenSafeAreaTop - nextSafeTop) > 0.5 {
+      screenSafeAreaTop = nextSafeTop
+    }
+  }
 }
 
 private final class MarcoMovableHostNSView: NSView {
@@ -40,8 +164,18 @@ struct MarcoWindowDragRegion: NSViewRepresentable {
 struct MarcoNativeRootView: View {
   @ObservedObject var store: MarcoAppStore
   @Environment(\.colorScheme) private var colorScheme
-  @State private var isWindowFullScreen = false
   @State private var lastSpaceSection: MarcoSidebarSection = .favorites
+  @State private var mountedTabs: Set<MarcoPrimaryTopTab> = [.discover]
+
+  private var activePrimaryTab: MarcoPrimaryTopTab {
+    switch store.selectedSection {
+    case .discover: return .discover
+    case .categories: return .categories
+    case .live: return .live
+    case .search: return .search
+    case .favorites, .history, .downloads, .netdisk: return .space
+    }
+  }
 
   private var isImmersiveStageActive: Bool {
     if store.presentedDetailTarget != nil { return true }
@@ -52,25 +186,28 @@ struct MarcoNativeRootView: View {
   }
 
   var body: some View {
+    let showSplash = !store.isBootstrapped && store.isLoadingBootstrap && store.sites.isEmpty
+    let isShowingDetail = store.presentedDetailTarget != nil
+
     ZStack(alignment: .top) {
       MarcoCinemaCanvasBackground()
         .ignoresSafeArea()
 
-      Group {
-        if let detailTarget = store.presentedDetailTarget {
-          MarcoDetailView(store: store, target: detailTarget)
-            .id(detailTarget.id)
-            .transition(.opacity.combined(with: .scale(scale: 0.992)))
-        } else if !store.isBootstrapped && store.isLoadingBootstrap && store.sites.isEmpty {
+      ZStack {
+        if showSplash {
           MarcoBrandSplashHeader(
             subtitle: "正在启动纯原生 macOS 空间影院引擎…",
             showSpinner: true
           )
           .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .transition(.opacity)
         } else {
-          activeSectionContent
-            .transition(.opacity)
+          mountedPrimaryTabsLayer(isHiddenByDetail: isShowingDetail)
+        }
+
+        if let detailTarget = store.presentedDetailTarget {
+          MarcoDetailView(store: store, target: detailTarget)
+            .id(detailTarget.id)
+            .zIndex(20)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,7 +216,6 @@ struct MarcoNativeRootView: View {
       if store.activePlaybackRequest == nil {
         MarcoCinemaTopBar(
           store: store,
-          isFullScreen: isWindowFullScreen,
           overImmersiveHero: isImmersiveStageActive,
           lastSpaceSection: $lastSpaceSection
         )
@@ -89,64 +225,107 @@ struct MarcoNativeRootView: View {
       if let playReq = store.activePlaybackRequest {
         MarcoNativePlayerView(store: store, request: playReq)
           .id(playReq.id)
-          .transition(.opacity)
           .zIndex(120)
           .ignoresSafeArea()
       }
 
-      if let toast = store.toastMessage {
-        VStack {
-          Spacer()
-          MarcoToastCapsuleView(message: toast, isError: store.toastIsError)
-            .padding(.bottom, 28)
-        }
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+      toastOverlayLayer
         .zIndex(220)
         .allowsHitTesting(false)
-      }
 
       hiddenKeyboardShortcutButtons
     }
-    .animation(.spring(response: 0.34, dampingFraction: 0.84), value: store.presentedDetailTarget)
-    .animation(.easeInOut(duration: 0.20), value: store.selectedSection)
-    .animation(.easeInOut(duration: 0.22), value: store.toastMessage)
     .modifier(MarcoRootSheetsModifier(store: store))
     .onChange(of: store.selectedSection) { _, next in
+      mountedTabs.insert(primaryTab(for: next))
       if MarcoSidebarSection.librarySections.contains(next) {
         lastSpaceSection = next
       }
     }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
-      isWindowFullScreen = true
-    }
-    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
-      isWindowFullScreen = false
-    }
     .onAppear {
+      mountedTabs.insert(activePrimaryTab)
       MarcoScrollActivityMonitor.shared.startIfNeeded()
     }
     .task {
-      isWindowFullScreen = store.mainWindow?.styleMask.contains(.fullScreen) ?? false
       if !store.isBootstrapped {
         await store.bootstrap()
       }
     }
   }
 
-  @ViewBuilder
-  private var activeSectionContent: some View {
-    switch store.selectedSection {
-    case .discover:
-      MarcoDiscoverView(store: store)
-    case .categories:
-      MarcoCategoriesView(store: store)
-    case .live:
-      MarcoLiveView(store: store)
-    case .search:
-      MarcoSearchView(store: store)
-    case .favorites, .history, .downloads, .netdisk:
-      MarcoSpaceHubContainerView(store: store)
+  private func primaryTab(for section: MarcoSidebarSection) -> MarcoPrimaryTopTab {
+    switch section {
+    case .discover: return .discover
+    case .categories: return .categories
+    case .live: return .live
+    case .search: return .search
+    case .favorites, .history, .downloads, .netdisk: return .space
     }
+  }
+
+  @ViewBuilder
+  private func mountedPrimaryTabsLayer(isHiddenByDetail: Bool) -> some View {
+    let active = activePrimaryTab
+    ZStack {
+      if mountedTabs.contains(.discover) || active == .discover {
+        let isActive = !isHiddenByDetail && active == .discover
+        MarcoDiscoverView(store: store)
+          .opacity(isActive ? 1 : 0)
+          .allowsHitTesting(isActive)
+          .accessibilityHidden(!isActive)
+          .zIndex(isActive ? 2 : 0)
+      }
+
+      if mountedTabs.contains(.categories) || active == .categories {
+        let isActive = !isHiddenByDetail && active == .categories
+        MarcoCategoriesView(store: store)
+          .opacity(isActive ? 1 : 0)
+          .allowsHitTesting(isActive)
+          .accessibilityHidden(!isActive)
+          .zIndex(isActive ? 2 : 0)
+      }
+
+      if mountedTabs.contains(.live) || active == .live {
+        let isActive = !isHiddenByDetail && active == .live
+        MarcoLiveView(store: store)
+          .opacity(isActive ? 1 : 0)
+          .allowsHitTesting(isActive)
+          .accessibilityHidden(!isActive)
+          .zIndex(isActive ? 2 : 0)
+      }
+
+      if mountedTabs.contains(.search) || active == .search {
+        let isActive = !isHiddenByDetail && active == .search
+        MarcoSearchView(store: store)
+          .opacity(isActive ? 1 : 0)
+          .allowsHitTesting(isActive)
+          .accessibilityHidden(!isActive)
+          .zIndex(isActive ? 2 : 0)
+      }
+
+      if mountedTabs.contains(.space) || active == .space {
+        let isActive = !isHiddenByDetail && active == .space
+        MarcoSpaceHubContainerView(store: store)
+          .opacity(isActive ? 1 : 0)
+          .allowsHitTesting(isActive)
+          .accessibilityHidden(!isActive)
+          .zIndex(isActive ? 2 : 0)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var toastOverlayLayer: some View {
+    VStack {
+      Spacer()
+      if let toast = store.toastMessage {
+        MarcoToastCapsuleView(message: toast, isError: store.toastIsError)
+          .padding(.bottom, 28)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .animation(.easeInOut(duration: 0.20), value: store.toastMessage)
   }
 
   private var hiddenKeyboardShortcutButtons: some View {
@@ -321,10 +500,10 @@ private enum MarcoPrimaryTopTab: String, CaseIterable, Identifiable {
 @MainActor
 struct MarcoCinemaTopBar: View {
   @ObservedObject var store: MarcoAppStore
-  let isFullScreen: Bool
   let overImmersiveHero: Bool
   @Binding var lastSpaceSection: MarcoSidebarSection
 
+  @StateObject private var topInsetObserver = MarcoWindowTopInsetObserver()
   @Environment(\.colorScheme) private var colorScheme
   @Namespace private var topTabNamespace
   @State private var logoTapCount = 0
@@ -358,17 +537,17 @@ struct MarcoCinemaTopBar: View {
 
   var body: some View {
     ZStack(alignment: .top) {
-      // Seamless progressive atmospheric scrim — zero hard divider lines
+      // Seamless progressive atmospheric scrim covering traffic-light/notch zone and lowered top bar
       LinearGradient(
         colors: topScrimColors,
         startPoint: .top,
         endPoint: .bottom
       )
-      .frame(height: 86)
+      .frame(height: topInsetObserver.topScrimHeight)
       .allowsHitTesting(false)
 
       MarcoWindowDragRegion()
-        .frame(height: MarcoCinemaMetrics.topBarHeight)
+        .frame(height: topInsetObserver.dragRegionHeight)
 
       // ZStack pins centerNavigationPillDock to exact mathematical window center
       ZStack {
@@ -380,51 +559,63 @@ struct MarcoCinemaTopBar: View {
 
         centerNavigationPillDock
       }
-      .padding(.leading, isFullScreen ? 26 : 84)
-      .padding(.trailing, 24)
-      .padding(.top, isFullScreen ? 12 : 10)
-      .padding(.bottom, 10)
+      .padding(.leading, topInsetObserver.topBarLeadingPadding)
+      .padding(.trailing, topInsetObserver.topBarTrailingPadding)
+      .padding(.top, topInsetObserver.topBarTopPadding)
+      .padding(.bottom, 12)
     }
     .ignoresSafeArea(.container, edges: .top)
+    .onAppear {
+      topInsetObserver.attach(to: store.mainWindow)
+    }
+    .task {
+      topInsetObserver.attach(to: store.mainWindow)
+    }
+    .onDisappear {
+      topInsetObserver.detach()
+    }
   }
 
   private var topScrimColors: [Color] {
     if overImmersiveHero {
       return [
-        Color.black.opacity(0.62),
-        Color.black.opacity(0.28),
+        Color.black.opacity(0.66),
+        Color.black.opacity(0.36),
+        Color.black.opacity(0.12),
         Color.clear,
       ]
     }
     if colorScheme == .dark {
       return [
-        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.90),
-        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.50),
+        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.92),
+        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.64),
+        Color(red: 0.035, green: 0.040, blue: 0.060).opacity(0.22),
         Color.clear,
       ]
     }
     return [
-      Color.white.opacity(0.88),
-      Color.white.opacity(0.52),
+      Color.white.opacity(0.90),
+      Color.white.opacity(0.62),
+      Color.white.opacity(0.22),
       Color.clear,
     ]
   }
 
   private var leadingCluster: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 12) {
       if store.presentedDetailTarget != nil {
         Button {
           store.presentedDetailTarget = nil
         } label: {
-          HStack(spacing: 5) {
+          HStack(spacing: 5.5) {
             Image(systemName: "chevron.left")
-              .font(.system(size: 11.5, weight: .bold))
+              .font(.system(size: 12.5, weight: .bold))
             Text("返回")
-              .font(.system(size: 12.5, weight: .semibold))
+              .font(.system(size: 13.5, weight: .semibold))
           }
           .foregroundStyle(useLightInk ? Color.white : Color.primary)
-          .padding(.horizontal, 12)
-          .frame(height: 32)
+          .padding(.horizontal, 14)
+          .frame(height: 36)
           .background(.ultraThinMaterial, in: Capsule())
           .overlay(
             Capsule()
@@ -455,13 +646,13 @@ struct MarcoCinemaTopBar: View {
         } label: {
           HStack(spacing: 5) {
             Image(systemName: "lock.open.fill")
-              .font(.system(size: 10, weight: .semibold))
-            Text("隐私空间 · 锁定")
               .font(.system(size: 11, weight: .semibold))
+            Text("隐私空间 · 锁定")
+              .font(.system(size: 11.5, weight: .semibold))
           }
           .foregroundStyle(Color(red: 0.86, green: 0.72, blue: 1.0))
-          .padding(.horizontal, 10)
-          .frame(height: 28)
+          .padding(.horizontal, 12)
+          .frame(height: 32)
           .background(Color.purple.opacity(0.24), in: Capsule())
           .overlay(
             Capsule()
@@ -481,23 +672,23 @@ struct MarcoCinemaTopBar: View {
         Button {
           selectTopTab(tab)
         } label: {
-          HStack(spacing: 6) {
+          HStack(spacing: 6.5) {
             Image(systemName: tab.symbol)
-              .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-            Text(tab.title)
               .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+            Text(tab.title)
+              .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
             if tab == .space && activeDownloadCount > 0 {
               Text("\(activeDownloadCount)")
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .font(.system(size: 10, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1.5)
                 .background(Color.cyan.opacity(0.88), in: Capsule())
             }
           }
           .foregroundStyle(tabLabelColor(isSelected: isSelected))
-          .padding(.horizontal, 14)
-          .frame(height: 30)
+          .padding(.horizontal, 16)
+          .frame(height: 34)
           .background {
             if isSelected {
               Capsule()
@@ -519,7 +710,7 @@ struct MarcoCinemaTopBar: View {
         .buttonStyle(.plain)
       }
     }
-    .padding(4)
+    .padding(5)
     .background(.ultraThinMaterial, in: Capsule())
     .overlay(
       Capsule()
@@ -536,6 +727,8 @@ struct MarcoCinemaTopBar: View {
         )
     )
     .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
+    .animation(.spring(response: 0.28, dampingFraction: 0.82), value: activeTopTab)
+    .animation(.spring(response: 0.28, dampingFraction: 0.82), value: store.presentedDetailTarget != nil)
   }
 
   private func tabLabelColor(isSelected: Bool) -> Color {
@@ -546,27 +739,25 @@ struct MarcoCinemaTopBar: View {
   }
 
   private func selectTopTab(_ tab: MarcoPrimaryTopTab) {
-    withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-      store.presentedDetailTarget = nil
-      switch tab {
-      case .discover:
-        store.selectedSection = .discover
-      case .categories:
-        store.selectedSection = .categories
-      case .live:
-        store.selectedSection = .live
-      case .search:
-        store.selectedSection = .search
-      case .space:
-        store.selectedSection = MarcoSidebarSection.librarySections.contains(lastSpaceSection)
-          ? lastSpaceSection
-          : .favorites
-      }
+    store.presentedDetailTarget = nil
+    switch tab {
+    case .discover:
+      store.selectedSection = .discover
+    case .categories:
+      store.selectedSection = .categories
+    case .live:
+      store.selectedSection = .live
+    case .search:
+      store.selectedSection = .search
+    case .space:
+      store.selectedSection = MarcoSidebarSection.librarySections.contains(lastSpaceSection)
+        ? lastSpaceSection
+        : .favorites
     }
   }
 
   private var trailingControlCluster: some View {
-    HStack(spacing: 7) {
+    HStack(spacing: 8) {
       if !store.depots.isEmpty {
         depotPopoverButton
       }
@@ -624,27 +815,27 @@ struct MarcoCinemaTopBar: View {
     Button {
       showDepotPopover.toggle()
     } label: {
-      HStack(spacing: 5) {
+      HStack(spacing: 6) {
         if store.isSwitchingDepot {
           ProgressView()
             .controlSize(.mini)
-            .scaleEffect(0.72)
+            .scaleEffect(0.75)
         } else {
           Image(systemName: "shippingbox.fill")
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Color.cyan)
         }
-        Text(store.activeDepotName.isEmpty ? "多仓" : store.activeDepotName)
-          .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.92) : Color.primary)
+        Text("多仓")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.94) : Color.primary)
           .lineLimit(1)
-          .frame(maxWidth: 88, alignment: .leading)
+          .fixedSize()
         Image(systemName: "chevron.down")
-          .font(.system(size: 8.5, weight: .bold))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.55) : Color.secondary)
+          .font(.system(size: 9.5, weight: .bold))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.58) : Color.secondary)
       }
-      .padding(.horizontal, 11)
-      .frame(height: 32)
+      .padding(.horizontal, 13)
+      .frame(height: 36)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
@@ -656,7 +847,7 @@ struct MarcoCinemaTopBar: View {
     }
     .buttonStyle(.plain)
     .disabled(store.isSwitchingDepot)
-    .help("切换多仓子仓库或批量合并线路")
+    .help(store.activeDepotName.isEmpty ? "多仓 · 切换子仓库或合并线路" : "多仓 · 当前：\(store.activeDepotName)")
     .popover(isPresented: $showDepotPopover, arrowEdge: .bottom) {
       MarcoDepotPickerPopover(store: store) {
         showDepotPopover = false
@@ -668,25 +859,25 @@ struct MarcoCinemaTopBar: View {
     Button {
       showSitePopover.toggle()
     } label: {
-      HStack(spacing: 6) {
+      HStack(spacing: 6.5) {
         Circle()
           .fill(
             store.activeSite == nil
               ? Color.gray.opacity(0.6)
               : (store.activeSite?.supported == true ? Color.green : Color.orange)
           )
-          .frame(width: 6.5, height: 6.5)
-        Text(store.activeSite?.name ?? "选择片源")
-          .font(.system(size: 11.5, weight: .medium))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.92) : Color.primary)
+          .frame(width: 7, height: 7)
+        Text("换源")
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.94) : Color.primary)
           .lineLimit(1)
-          .frame(maxWidth: 108, alignment: .leading)
+          .fixedSize()
         Image(systemName: "chevron.down")
-          .font(.system(size: 8.5, weight: .bold))
-          .foregroundStyle(useLightInk ? Color.white.opacity(0.55) : Color.secondary)
+          .font(.system(size: 9.5, weight: .bold))
+          .foregroundStyle(useLightInk ? Color.white.opacity(0.58) : Color.secondary)
       }
-      .padding(.horizontal, 11)
-      .frame(height: 32)
+      .padding(.horizontal, 13)
+      .frame(height: 36)
       .background(.ultraThinMaterial, in: Capsule())
       .overlay(
         Capsule()
@@ -697,7 +888,7 @@ struct MarcoCinemaTopBar: View {
       )
     }
     .buttonStyle(.plain)
-    .help("切换当前浏览片源与线路")
+    .help(store.activeSite.map { "换源 · 当前：\($0.name)" } ?? "换源 · 切换当前片源")
     .popover(isPresented: $showSitePopover, arrowEdge: .bottom) {
       MarcoSourcePickerPopover(store: store) {
         showSitePopover = false
@@ -1364,9 +1555,9 @@ private struct MarcoTopBarIconOrbLabel: View {
   var body: some View {
     ZStack(alignment: .topTrailing) {
       Image(systemName: symbol)
-        .font(.system(size: 12.5, weight: .semibold))
-        .foregroundStyle(brightForeground ? Color.white.opacity(0.92) : Color.primary)
-        .frame(width: 32, height: 32)
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(brightForeground ? Color.white.opacity(0.94) : Color.primary)
+        .frame(width: 36, height: 36)
         .background(.ultraThinMaterial, in: Circle())
         .overlay(
           Circle()
@@ -1380,7 +1571,7 @@ private struct MarcoTopBarIconOrbLabel: View {
       if let badge = badgeColor {
         Circle()
           .fill(badge)
-          .frame(width: 7, height: 7)
+          .frame(width: 7.5, height: 7.5)
           .overlay(Circle().stroke(Color.black.opacity(0.45), lineWidth: 1))
           .offset(x: -2, y: 2)
       }
@@ -1471,8 +1662,8 @@ enum MarcoBrandAssetLoader {
 struct MarcoImmersiveBrandWordmark: View {
   let useLightInk: Bool
   var overHero: Bool = false
-  var iconSize: CGFloat = 24
-  var fontSize: CGFloat = 16.5
+  var iconSize: CGFloat = 30
+  var fontSize: CGFloat = 20.5
   var lockupHeight: CGFloat? = nil
 
   private var primaryInk: Color {
@@ -1488,7 +1679,7 @@ struct MarcoImmersiveBrandWordmark: View {
   }
 
   private var resolvedLockupHeight: CGFloat {
-    lockupHeight ?? max(26, iconSize * 1.18)
+    lockupHeight ?? max(36, iconSize * 1.24)
   }
 
   var body: some View {
@@ -1504,9 +1695,9 @@ struct MarcoImmersiveBrandWordmark: View {
           y: 1
         )
         .padding(.horizontal, 2)
-        .frame(height: max(32, resolvedLockupHeight))
+        .frame(height: max(38, resolvedLockupHeight))
     } else {
-      HStack(spacing: 8) {
+      HStack(spacing: 9) {
         MarcoBrandLogoGlyph(size: iconSize)
           .shadow(color: .black.opacity(overHero ? 0.35 : 0.12), radius: 6, y: 2)
 
@@ -1524,7 +1715,7 @@ struct MarcoImmersiveBrandWordmark: View {
         .shadow(color: overHero ? Color.black.opacity(0.55) : Color.clear, radius: 8, y: 1)
       }
       .padding(.horizontal, 4)
-      .frame(height: 32)
+      .frame(height: max(38, resolvedLockupHeight))
     }
   }
 }
@@ -1614,17 +1805,24 @@ struct MarcoBrandSplashHeader: View {
 struct MarcoSpaceHubContainerView: View {
   @ObservedObject var store: MarcoAppStore
   @Namespace private var spaceSubTabNamespace
+  @State private var activeSpaceSection: MarcoSidebarSection = .favorites
+  @State private var mountedSubTabs: Set<MarcoSidebarSection> = [.favorites]
+
+  private var resolvedSpaceSection: MarcoSidebarSection {
+    MarcoSidebarSection.librarySections.contains(store.selectedSection)
+      ? store.selectedSection
+      : activeSpaceSection
+  }
 
   var body: some View {
+    let currentSub = resolvedSpaceSection
     VStack(spacing: 0) {
       HStack(spacing: 14) {
         HStack(spacing: 4) {
           ForEach(MarcoSidebarSection.librarySections) { sub in
-            let isSelected = store.selectedSection == sub
+            let isSelected = currentSub == sub
             Button {
-              withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                store.selectedSection = sub
-              }
+              store.selectedSection = sub
             } label: {
               HStack(spacing: 6) {
                 Image(systemName: sub.symbolName)
@@ -1665,6 +1863,7 @@ struct MarcoSpaceHubContainerView: View {
           Capsule()
             .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
         )
+        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: currentSub)
 
         Spacer()
       }
@@ -1672,21 +1871,56 @@ struct MarcoSpaceHubContainerView: View {
       .padding(.top, MarcoCinemaMetrics.topBarClearance)
       .padding(.bottom, 8)
 
-      Group {
-        switch store.selectedSection {
-        case .favorites:
+      ZStack {
+        if mountedSubTabs.contains(.favorites) || currentSub == .favorites {
+          let isActive = currentSub == .favorites
           MarcoFavoritesView(store: store)
-        case .history:
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 2 : 0)
+        }
+
+        if mountedSubTabs.contains(.history) || currentSub == .history {
+          let isActive = currentSub == .history
           MarcoHistoryView(store: store)
-        case .downloads:
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 2 : 0)
+        }
+
+        if mountedSubTabs.contains(.downloads) || currentSub == .downloads {
+          let isActive = currentSub == .downloads
           MarcoDownloadsView(store: store)
-        case .netdisk:
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 2 : 0)
+        }
+
+        if mountedSubTabs.contains(.netdisk) || currentSub == .netdisk {
+          let isActive = currentSub == .netdisk
           MarcoNetdiskLibraryView(store: store)
-        default:
-          MarcoFavoritesView(store: store)
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 2 : 0)
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .onAppear {
+      if MarcoSidebarSection.librarySections.contains(store.selectedSection) {
+        activeSpaceSection = store.selectedSection
+        mountedSubTabs.insert(store.selectedSection)
+      }
+    }
+    .onChange(of: store.selectedSection) { _, next in
+      if MarcoSidebarSection.librarySections.contains(next) {
+        activeSpaceSection = next
+        mountedSubTabs.insert(next)
+      }
     }
   }
 
@@ -1907,20 +2141,7 @@ struct MarcoPosterImageView: View {
 
       if let img = activeImage {
         if smartHeroFraming && isPortraitImage(img) {
-          // Never brutally zoom-crop a vertical poster across a 1400pt widescreen Hero stage:
-          // paint a lush blurred cinema atmosphere backdrop so heads & titles are never clipped.
-          Color.clear
-            .overlay {
-              Image(nsImage: img)
-                .resizable()
-                .interpolation(.medium)
-                .aspectRatio(contentMode: .fill)
-                .blur(radius: 34)
-                .scaleEffect(1.16)
-                .opacity(0.72)
-            }
-            .clipped()
-            .drawingGroup()
+          portraitHeroAtmosphereStage(for: img)
         } else {
           Color.clear
             .overlay(alignment: alignment) {
@@ -1938,6 +2159,15 @@ struct MarcoPosterImageView: View {
       let key = identityKey
       let tier = effectiveTier
 
+      // 0. Already holding the exact resolved image for this identity key: zero work
+      if loadedKey == key, let ready = loadedImage {
+        onImageAspectKnown?(isPortraitImage(ready))
+        if onDominantColor != nil {
+          await deliverDominantColorIfNeeded(key: key, image: ready)
+        }
+        return
+      }
+
       // 1. Exact or higher tier already hot in 900-entry strong LRU: zero blank flash
       if let exactHit = MarcoPosterImageCache.shared.cachedImageSync(
         rawUrl: urlString,
@@ -1953,7 +2183,9 @@ struct MarcoPosterImageView: View {
           loadedKey = key
         }
         onImageAspectKnown?(isPortraitImage(exactHit))
-        await deliverDominantColorIfNeeded(key: key, image: exactHit)
+        if onDominantColor != nil {
+          await deliverDominantColorIfNeeded(key: key, image: exactHit)
+        }
         return
       }
 
@@ -1972,7 +2204,46 @@ struct MarcoPosterImageView: View {
         }
       }
 
-      // 3. Load off-main via disk cache / network / ImageIO thumbnail decode
+      // 3. Scroll-aware cache-miss deferral: during fast flick scrolling, briefly sleep 55ms
+      // so offscreen-bound cards scrolled past are cancelled by SwiftUI before decoding.
+      if MarcoScrollActivityMonitor.shared.isScrolling {
+        do {
+          try await Task.sleep(nanoseconds: 55_000_000)
+        } catch {
+          return
+        }
+        guard !Task.isCancelled else { return }
+
+        if tier != .hero && MarcoScrollActivityMonitor.shared.isScrolling {
+          do {
+            try await Task.sleep(nanoseconds: 55_000_000)
+          } catch {
+            return
+          }
+          guard !Task.isCancelled else { return }
+        }
+
+        // Re-check synchronous LRU in case another sibling card resolved this URL during sleep
+        if let lateHit = MarcoPosterImageCache.shared.cachedImageSync(
+          rawUrl: urlString,
+          title: title,
+          year: year,
+          preferHd: preferHd,
+          isLandscape: isLandscape,
+          tier: tier,
+          allowSmallerFallback: false
+        ) {
+          loadedImage = lateHit
+          loadedKey = key
+          onImageAspectKnown?(isPortraitImage(lateHit))
+          if onDominantColor != nil {
+            await deliverDominantColorIfNeeded(key: key, image: lateHit)
+          }
+          return
+        }
+      }
+
+      // 4. Load off-main via disk cache / network / ImageIO thumbnail decode
       // Note: NEVER nil out loadedImage when the same URL/video re-enters viewport!
       let fetched = await MarcoPosterImageCache.shared.load(
         urlString: urlString,
@@ -1990,12 +2261,83 @@ struct MarcoPosterImageView: View {
         loadedImage = img
         loadedKey = key
         onImageAspectKnown?(isPortraitImage(img))
-        await deliverDominantColorIfNeeded(key: key, image: img)
+        if onDominantColor != nil {
+          await deliverDominantColorIfNeeded(key: key, image: img)
+        }
       } else if loadedKey != key {
         loadedImage = nil
         loadedKey = ""
       }
     }
+  }
+
+  /// Fast blur-free atmospheric backdrop for vertical posters inside widescreen Hero/Spotlight slots.
+  private func portraitHeroAtmosphereStage(for img: NSImage) -> some View {
+    let smallImg = MarcoPosterImageCache.shared.cachedImageSync(
+      rawUrl: urlString,
+      title: title,
+      year: year,
+      preferHd: false,
+      isLandscape: false,
+      tier: .card,
+      allowSmallerFallback: true
+    ) ?? img
+    let tintColor: Color = {
+      if let cached = MarcoPosterImageCache.shared.cachedDominantColor(
+        siteKey: siteKey,
+        videoId: videoId,
+        title: title,
+        rawUrl: urlString
+      ) {
+        return Color(nsColor: cached)
+      }
+      return Color(red: 0.14, green: 0.22, blue: 0.36)
+    }()
+
+    return ZStack {
+      LinearGradient(
+        colors: [
+          tintColor.opacity(0.68),
+          tintColor.opacity(0.32),
+          Color(red: 0.04, green: 0.05, blue: 0.08).opacity(0.92),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+
+      Color.clear
+        .overlay(alignment: alignment) {
+          Image(nsImage: smallImg)
+            .resizable()
+            .interpolation(.low)
+            .aspectRatio(contentMode: .fill)
+            .opacity(0.28)
+        }
+        .clipped()
+        .mask(
+          RadialGradient(
+            gradient: Gradient(stops: [
+              .init(color: .black.opacity(0.85), location: 0.0),
+              .init(color: .black.opacity(0.45), location: 0.55),
+              .init(color: .clear, location: 1.0),
+            ]),
+            center: UnitPoint(x: 0.68, y: 0.36),
+            startRadius: 20,
+            endRadius: 520
+          )
+        )
+
+      RadialGradient(
+        colors: [
+          tintColor.opacity(0.38),
+          Color.clear,
+        ],
+        center: UnitPoint(x: 0.28, y: 0.25),
+        startRadius: 12,
+        endRadius: 460
+      )
+    }
+    .drawingGroup()
   }
 
   private func deliverDominantColorIfNeeded(key: String, image: NSImage) async {
@@ -2189,6 +2531,41 @@ private struct MarcoActiveHoverMouseTracker: NSViewRepresentable {
   }
 }
 
+private struct MarcoSpatialTiltEffect: GeometryEffect {
+  var tiltXDegrees: Double
+  var tiltYDegrees: Double
+
+  var animatableData: AnimatablePair<Double, Double> {
+    get { AnimatablePair(tiltXDegrees, tiltYDegrees) }
+    set {
+      tiltXDegrees = newValue.first
+      tiltYDegrees = newValue.second
+    }
+  }
+
+  func effectValue(size: CGSize) -> ProjectionTransform {
+    guard abs(tiltXDegrees) > 0.001 || abs(tiltYDegrees) > 0.001,
+          size.width > 1,
+          size.height > 1 else {
+      return ProjectionTransform(CGAffineTransform.identity)
+    }
+    let rx = CGFloat(tiltXDegrees * .pi / 180.0)
+    let ry = CGFloat(tiltYDegrees * .pi / 180.0)
+    let cx = size.width * 0.5
+    let cy = size.height * 0.5
+    let perspectiveDepth = max(size.width, size.height) * 1.65
+
+    var t = CATransform3DTranslate(CATransform3DIdentity, cx, cy, 0)
+    var p = CATransform3DIdentity
+    p.m34 = -1.0 / perspectiveDepth
+    t = CATransform3DConcat(p, t)
+    t = CATransform3DRotate(t, rx, 1, 0, 0)
+    t = CATransform3DRotate(t, ry, 0, 1, 0)
+    t = CATransform3DTranslate(t, -cx, -cy, 0)
+    return ProjectionTransform(t)
+  }
+}
+
 @MainActor
 struct MarcoSpatialHoverCardModifier: ViewModifier {
   var cornerRadius: CGFloat = 14
@@ -2282,7 +2659,9 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
         if isHovered {
           MarcoActiveHoverMouseTracker(
             onNormalizedMove: { norm in
-              pointerNorm = norm
+              withAnimation(.interactiveSpring(response: 0.14, dampingFraction: 0.86)) {
+                pointerNorm = norm
+              }
             },
             onScrollCancel: {
               cancelHoverForScroll()
@@ -2290,38 +2669,44 @@ struct MarcoSpatialHoverCardModifier: ViewModifier {
           )
         }
       }
-      .rotation3DEffect(
-        .degrees(isHovered ? (-Double(pointerNorm.y) * maxTilt) : 0),
-        axis: (x: 1, y: 0, z: 0),
-        perspective: 0.65
-      )
-      .rotation3DEffect(
-        .degrees(isHovered ? (Double(pointerNorm.x) * maxTilt) : 0),
-        axis: (x: 0, y: 1, z: 0),
-        perspective: 0.65
+      .background {
+        if isHovered {
+          clipShape
+            .fill((glowColor ?? Color.black).opacity(0.26))
+            .shadow(
+              color: (glowColor ?? Color.black).opacity(0.46),
+              radius: 20,
+              x: -pointerNorm.x * 10,
+              y: 14 - pointerNorm.y * 6
+            )
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+      }
+      .modifier(
+        MarcoSpatialTiltEffect(
+          tiltXDegrees: isHovered ? (-Double(pointerNorm.y) * maxTilt) : 0,
+          tiltYDegrees: isHovered ? (Double(pointerNorm.x) * maxTilt) : 0
+        )
       )
       .scaleEffect(isHovered ? liftScale : 1.0)
       .offset(y: isHovered ? liftY : 0)
-      .shadow(
-        color: isHovered ? (glowColor ?? Color.black).opacity(0.46) : .clear,
-        radius: isHovered ? 20 : 0,
-        x: isHovered ? (-pointerNorm.x * 10) : 0,
-        y: isHovered ? (14 - pointerNorm.y * 6) : 0
-      )
       .zIndex(isHovered ? 20 : 0)
-      .animation(.interactiveSpring(response: 0.24, dampingFraction: 0.78), value: isHovered)
-      .animation(.interactiveSpring(response: 0.14, dampingFraction: 0.86), value: pointerNorm)
       .onHover { hovering in
         if hovering {
           guard !MarcoScrollActivityMonitor.shared.isScrolling else { return }
           if !isHovered {
-            isHovered = true
+            withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.78)) {
+              isHovered = true
+            }
             onHoverChanged?(true)
           }
         } else {
           guard isHovered else { return }
-          isHovered = false
-          pointerNorm = .zero
+          withAnimation(.interactiveSpring(response: 0.24, dampingFraction: 0.80)) {
+            isHovered = false
+            pointerNorm = .zero
+          }
           onHoverChanged?(false)
         }
       }

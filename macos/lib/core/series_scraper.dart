@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'container_metadata_reader.dart';
 import 'models.dart';
+import 'tmdb_service.dart';
 
 /// Broad media work form used to prevent cross-medium mismatches (especially
 /// separating `动态漫画 / 动态漫` from regular 3D/2D `动漫 / 动画` and live-action
@@ -331,17 +332,18 @@ class LineEpisodeScrapeResult {
   }
 }
 
-/// Search candidate returned by in-series manual scraping (Douban / Bangumi /
-/// Bilibili PGC) so the user can inspect and bind the exact official work.
+/// Search candidate returned by in-series manual scraping (TMDB / Douban /
+/// Bangumi / Bilibili PGC) so the user can inspect and bind the exact official
+/// work.
 class SeriesScrapeCandidate {
-  final String source; // 'douban' | 'bangumi' | 'bilibili'
+  final String source; // 'tmdb' | 'douban' | 'bangumi' | 'bilibili'
   final String subjectId;
   final String title;
   final String subtitle;
   final String year;
   final bool isTv;
   final bool isMotionComic;
-  final String mediaBadge; // e.g. '动漫' | '动态漫画' | '剧集' | '电影'
+  final String mediaBadge; // e.g. 'TMDB 剧集' | 'TMDB 电影' | '动漫' | '动态漫画' | '剧集' | '电影'
   final String posterUrl;
   final String backdropUrl;
   final String synopsis;
@@ -399,7 +401,7 @@ class SeriesScrapeCandidate {
 class SeriesScrapeOverride {
   final String matchedTitle;
   final String matchedYear;
-  final String source; // 'douban' | 'bangumi' | 'bilibili' | 'custom' | ''
+  final String source; // 'tmdb' | 'douban' | 'bangumi' | 'bilibili' | 'custom' | ''
   final String subjectId;
   final bool isTv;
   final bool isMotionComic;
@@ -2538,254 +2540,351 @@ class SeriesScraper {
     return null;
   }
 
-  /// Searches Douban Rexxar (`search/weixin`), Bangumi (`api.bgm.tv`), and
-  /// Bilibili PGC (`media_bangumi` / `media_ft`) for interactive in-series
-  /// scraping. [filter] may be `'all'`, `'standard'`, `'motion_comic'`, or
-  /// `'movie'`.
+  /// Searches TMDB (when user-configured), Douban Rexxar (`search/weixin`),
+  /// Bangumi (`api.bgm.tv`), and Bilibili PGC (`media_bangumi` / `media_ft`)
+  /// for interactive in-series scraping. [filter] may be `'all'`, `'standard'`,
+  /// `'motion_comic'`, or `'movie'`.
   static Future<List<SeriesScrapeCandidate>> searchCandidates(
     String keyword, {
     String filter = 'all',
   }) async {
     final q = keyword.trim();
     if (q.isEmpty) return const [];
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+    final inFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+    final tmdbConfigured = TmdbArtworkService.currentConfig.isConfigured;
+    if (inFlutterTest && !tmdbConfigured) {
       return const [];
     }
 
+    final tmdbList = <SeriesScrapeCandidate>[];
     final doubanList = <SeriesScrapeCandidate>[];
     final bangumiList = <SeriesScrapeCandidate>[];
     final biliList = <SeriesScrapeCandidate>[];
     final bidCookie = 'bid=${_randomBid()}';
 
     await Future.wait([
-      // 1. Douban Rexxar weixin search
-      () async {
-        final body = await _getText(
-          Uri.https('m.douban.com', '/rexxar/api/v2/search/weixin', {
-            'q': q,
-            'count': '12',
-          }),
-          headers: {
-            'User-Agent': _mobileUa,
-            'Referer': 'https://m.douban.com/',
-            'Cookie': bidCookie,
-            'Accept': 'application/json',
-          },
-        );
-        if (body == null) return;
-        try {
-          final decoded = jsonDecode(body);
-          if (decoded is! Map) return;
-          final subjects = decoded['subjects'];
-          final items =
-              (subjects is Map ? subjects['items'] : null) ?? decoded['items'];
-          if (items is! List) return;
-          for (final entry in items.whereType<Map>()) {
-            final target = entry['target'] is Map
-                ? Map<String, dynamic>.from(entry['target'] as Map)
-                : Map<String, dynamic>.from(entry);
-            final type =
-                (entry['target_type'] ?? target['type'] ?? '')
-                    .toString()
-                    .toLowerCase();
-            if (type != 'movie' && type != 'tv') continue;
-            final id = (target['id'] ?? '').toString().trim();
-            final title = (target['title'] ?? '').toString().trim();
-            if (id.isEmpty || title.isEmpty) continue;
-            final year = (target['year'] ?? '').toString().trim();
-            final cardSub = (target['card_subtitle'] ?? '').toString().trim();
-            final isMc = isMotionComicText(title, extraContext: cardSub);
-            final isAnime = cardSub.contains('动画') || cardSub.contains('动漫');
-            final badge = isMc
-                ? '动态漫画'
-                : (isAnime ? '动漫' : (type == 'tv' ? '剧集' : '电影'));
-            final ratingMap = target['rating'];
-            final rawRating =
-                ratingMap is Map ? ratingMap['value'] : target['rating'];
-            final rating = rawRating is num
-                ? rawRating.toDouble()
-                : double.tryParse('$rawRating');
-            final pic = target['pic'];
-            final rawCover = (target['cover_url'] ??
-                    (pic is Map ? (pic['large'] ?? pic['normal'] ?? '') : ''))
-                .toString()
-                .trim();
-            doubanList.add(
-              SeriesScrapeCandidate(
-                source: 'douban',
-                subjectId: id,
-                title: title,
-                subtitle: cardSub,
-                year: year,
-                isTv: type == 'tv',
-                isMotionComic: isMc,
-                mediaBadge: badge,
-                posterUrl: _upgradeCoverUrl(rawCover),
-                rating:
-                    (rating != null && rating >= 2.0 && rating <= 10.0)
-                        ? rating
-                        : null,
-              ),
-            );
-          }
-        } catch (_) {}
-      }(),
-
-      // 2. Bangumi Open API (great for anime & donghua)
-      () async {
-        final body = await _getText(
-          Uri.parse(
-            'https://api.bgm.tv/search/subject/${Uri.encodeComponent(q)}?responseGroup=large',
-          ),
-          headers: {
-            'User-Agent': _desktopUa,
-            'Accept': 'application/json',
-          },
-        );
-        if (body == null) return;
-        try {
-          final decoded = jsonDecode(body);
-          final list = decoded is Map ? decoded['list'] : null;
-          if (list is! List) return;
-          for (final item in list.whereType<Map>().take(10)) {
-            final t = item['type'];
-            if (t != 2 && t != 6) continue;
-            final id = (item['id'] ?? '').toString().trim();
-            final nameCn = (item['name_cn'] ?? '').toString().trim();
-            final name = (item['name'] ?? '').toString().trim();
-            final title = nameCn.isNotEmpty ? nameCn : name;
-            if (id.isEmpty || title.isEmpty) continue;
-            final airDate = (item['air_date'] ?? '').toString().trim();
-            final yMatch = RegExp(r'^((?:19|20)\d{2})').firstMatch(airDate);
-            final year = yMatch?.group(1) ?? '';
-            final summary = (item['summary'] ?? '').toString().trim();
-            final isMc = isMotionComicText(
-              '$nameCn $name',
-              extraContext: summary,
-            );
-            final badge = isMc ? '动态漫画' : (t == 2 ? '动漫' : '剧集');
-            final images = item['images'];
-            final cover = images is Map
-                ? (images['large'] ?? images['common'] ?? '').toString().trim()
-                : '';
-            final eps = (item['eps_count'] ?? item['eps']) as num?;
-            final ratingMap = item['rating'];
-            final rawScore = ratingMap is Map ? ratingMap['score'] : null;
-            final score = rawScore is num ? rawScore.toDouble() : null;
-            bangumiList.add(
-              SeriesScrapeCandidate(
-                source: 'bangumi',
-                subjectId: id,
-                title: title,
-                subtitle: [
-                  if (name.isNotEmpty && name != title) name,
-                  if (eps != null && eps.toInt() > 0) '共 ${eps.toInt()} 集',
-                  'Bangumi',
-                ].join(' · '),
-                year: year,
-                isTv: true,
-                isMotionComic: isMc,
-                mediaBadge: badge,
-                posterUrl: _upgradeCoverUrl(cover),
-                synopsis: summary,
-                rating: (score != null && score >= 2.0 && score <= 10.0)
-                    ? score
-                    : null,
-                episodeCount: eps?.toInt(),
-              ),
-            );
-          }
-        } catch (_) {}
-      }(),
-
-      // 3. Bilibili PGC (`media_bangumi` + `media_ft`)
-      () async {
-        for (final stype in const ['media_bangumi', 'media_ft']) {
-          final body = await _getText(
-            Uri.parse(
-              'https://api.bilibili.com/x/web-interface/search/type?search_type=$stype&keyword=${Uri.encodeQueryComponent(q)}',
-            ),
-            headers: {
-              'User-Agent': _desktopUa,
-              'Referer': 'https://search.bilibili.com/',
-              'Cookie': _biliCookie,
-              'Accept': 'application/json',
-            },
-          );
-          if (body == null) continue;
+      // 0. TMDB (only when user-configured; bounded 5s timeout & isolated errors)
+      if (tmdbConfigured)
+        () async {
           try {
-            final decoded = jsonDecode(body);
-            final list = decoded is Map && decoded['data'] is Map
-                ? decoded['data']['result']
-                : null;
-            if (list is! List) continue;
-            for (final item in list.whereType<Map>().take(6)) {
-              final sid =
-                  (item['season_id'] ?? item['media_id'] ?? '').toString().trim();
-              final title = (item['title'] ?? '')
-                  .toString()
-                  .replaceAll(RegExp(r'<[^>]+>'), '')
-                  .trim();
-              if (sid.isEmpty || title.isEmpty) continue;
-              final desc = (item['desc'] ?? '').toString().trim();
-              final styles = (item['styles'] ?? '').toString().trim();
-              final isMc = isMotionComicText(title, extraContext: '$styles $desc');
-              String year = '';
-              if (item['pubtime'] is num && (item['pubtime'] as num).toInt() > 0) {
-                year = DateTime.fromMillisecondsSinceEpoch(
-                  (item['pubtime'] as num).toInt() * 1000,
-                ).year.toString();
-              }
-              final cover = _upgradeCoverUrl((item['cover'] ?? '').toString());
-              final backdrop = _upgradeCoverUrl(
-                (item['horizontal_cover_16_9'] ??
-                        item['horizontal_cover_16_10'] ??
-                        '')
-                    .toString(),
+            final preferTv = filter == 'movie'
+                ? false
+                : (TmdbArtworkService.inferPreferTv(q) ? true : null);
+            final matches = await TmdbArtworkService.instance
+                .searchMatches(
+                  q,
+                  preferTv: preferTv,
+                  maxResults: 10,
+                )
+                .timeout(const Duration(seconds: 5));
+            for (final m in matches) {
+              final isTv = m.mediaType == 'tv';
+              final isMc = isMotionComicText(
+                m.title,
+                extraContext: '${m.originalTitle} ${m.overview}',
               );
-              final eps = item['eps'];
-              biliList.add(
+              tmdbList.add(
                 SeriesScrapeCandidate(
-                  source: 'bilibili',
-                  subjectId: sid,
-                  title: title,
-                  subtitle: [
-                    if (styles.isNotEmpty) styles,
-                    'B站官方',
-                  ].join(' · '),
-                  year: year,
-                  isTv: stype == 'media_bangumi' ||
-                      (eps is List && eps.length > 1),
+                  source: 'tmdb',
+                  subjectId: '${m.mediaType}:${m.tmdbId}',
+                  title: m.title,
+                  subtitle: m.originalTitle,
+                  year: m.year,
+                  isTv: isTv,
                   isMotionComic: isMc,
-                  mediaBadge: isMc
-                      ? '动态漫画'
-                      : (stype == 'media_bangumi' ? '动漫' : '影视'),
-                  posterUrl: cover,
-                  backdropUrl: backdrop,
-                  synopsis: desc,
-                  episodeCount: eps is List ? eps.length : null,
+                  mediaBadge: isTv ? 'TMDB 剧集' : 'TMDB 电影',
+                  posterUrl: m.posterUrl,
+                  backdropUrl: m.backdropUrl,
+                  synopsis: m.overview,
+                  rating: m.voteAverage,
+                  episodeCount: m.episodeCount,
                 ),
               );
             }
           } catch (_) {}
-        }
-      }(),
+        }(),
+
+      if (!inFlutterTest) ...[
+        // 1. Douban Rexxar weixin search
+        () async {
+          final body = await _getText(
+            Uri.https('m.douban.com', '/rexxar/api/v2/search/weixin', {
+              'q': q,
+              'count': '12',
+            }),
+            headers: {
+              'User-Agent': _mobileUa,
+              'Referer': 'https://m.douban.com/',
+              'Cookie': bidCookie,
+              'Accept': 'application/json',
+            },
+          );
+          if (body == null) return;
+          try {
+            final decoded = jsonDecode(body);
+            if (decoded is! Map) return;
+            final subjects = decoded['subjects'];
+            final items = (subjects is Map ? subjects['items'] : null) ??
+                decoded['items'];
+            if (items is! List) return;
+            for (final entry in items.whereType<Map>()) {
+              final target = entry['target'] is Map
+                  ? Map<String, dynamic>.from(entry['target'] as Map)
+                  : Map<String, dynamic>.from(entry);
+              final type = (entry['target_type'] ?? target['type'] ?? '')
+                  .toString()
+                  .toLowerCase();
+              if (type != 'movie' && type != 'tv') continue;
+              final id = (target['id'] ?? '').toString().trim();
+              final title = (target['title'] ?? '').toString().trim();
+              if (id.isEmpty || title.isEmpty) continue;
+              final year = (target['year'] ?? '').toString().trim();
+              final cardSub = (target['card_subtitle'] ?? '').toString().trim();
+              final isMc = isMotionComicText(title, extraContext: cardSub);
+              final isAnime = cardSub.contains('动画') || cardSub.contains('动漫');
+              final badge = isMc
+                  ? '动态漫画'
+                  : (isAnime ? '动漫' : (type == 'tv' ? '剧集' : '电影'));
+              final ratingMap = target['rating'];
+              final rawRating =
+                  ratingMap is Map ? ratingMap['value'] : target['rating'];
+              final rating = rawRating is num
+                  ? rawRating.toDouble()
+                  : double.tryParse('$rawRating');
+              final pic = target['pic'];
+              final rawCover = (target['cover_url'] ??
+                      (pic is Map ? (pic['large'] ?? pic['normal'] ?? '') : ''))
+                  .toString()
+                  .trim();
+              doubanList.add(
+                SeriesScrapeCandidate(
+                  source: 'douban',
+                  subjectId: id,
+                  title: title,
+                  subtitle: cardSub,
+                  year: year,
+                  isTv: type == 'tv',
+                  isMotionComic: isMc,
+                  mediaBadge: badge,
+                  posterUrl: _upgradeCoverUrl(rawCover),
+                  rating: (rating != null && rating >= 2.0 && rating <= 10.0)
+                      ? rating
+                      : null,
+                ),
+              );
+            }
+          } catch (_) {}
+        }(),
+
+        // 2. Bangumi Open API (great for anime & donghua)
+        () async {
+          final body = await _getText(
+            Uri.parse(
+              'https://api.bgm.tv/search/subject/${Uri.encodeComponent(q)}?responseGroup=large',
+            ),
+            headers: {
+              'User-Agent': _desktopUa,
+              'Accept': 'application/json',
+            },
+          );
+          if (body == null) return;
+          try {
+            final decoded = jsonDecode(body);
+            final list = decoded is Map ? decoded['list'] : null;
+            if (list is! List) return;
+            for (final item in list.whereType<Map>().take(10)) {
+              final t = item['type'];
+              if (t != 2 && t != 6) continue;
+              final id = (item['id'] ?? '').toString().trim();
+              final nameCn = (item['name_cn'] ?? '').toString().trim();
+              final name = (item['name'] ?? '').toString().trim();
+              final title = nameCn.isNotEmpty ? nameCn : name;
+              if (id.isEmpty || title.isEmpty) continue;
+              final airDate = (item['air_date'] ?? '').toString().trim();
+              final yMatch = RegExp(r'^((?:19|20)\d{2})').firstMatch(airDate);
+              final year = yMatch?.group(1) ?? '';
+              final summary = (item['summary'] ?? '').toString().trim();
+              final isMc = isMotionComicText(
+                '$nameCn $name',
+                extraContext: summary,
+              );
+              final badge = isMc ? '动态漫画' : (t == 2 ? '动漫' : '剧集');
+              final images = item['images'];
+              final cover = images is Map
+                  ? (images['large'] ?? images['common'] ?? '')
+                      .toString()
+                      .trim()
+                  : '';
+              final eps = (item['eps_count'] ?? item['eps']) as num?;
+              final ratingMap = item['rating'];
+              final rawScore = ratingMap is Map ? ratingMap['score'] : null;
+              final score = rawScore is num ? rawScore.toDouble() : null;
+              bangumiList.add(
+                SeriesScrapeCandidate(
+                  source: 'bangumi',
+                  subjectId: id,
+                  title: title,
+                  subtitle: [
+                    if (name.isNotEmpty && name != title) name,
+                    if (eps != null && eps.toInt() > 0) '共 ${eps.toInt()} 集',
+                    'Bangumi',
+                  ].join(' · '),
+                  year: year,
+                  isTv: true,
+                  isMotionComic: isMc,
+                  mediaBadge: badge,
+                  posterUrl: _upgradeCoverUrl(cover),
+                  synopsis: summary,
+                  rating: (score != null && score >= 2.0 && score <= 10.0)
+                      ? score
+                      : null,
+                  episodeCount: eps?.toInt(),
+                ),
+              );
+            }
+          } catch (_) {}
+        }(),
+
+        // 3. Bilibili PGC (`media_bangumi` + `media_ft`)
+        () async {
+          for (final stype in const ['media_bangumi', 'media_ft']) {
+            final body = await _getText(
+              Uri.parse(
+                'https://api.bilibili.com/x/web-interface/search/type?search_type=$stype&keyword=${Uri.encodeQueryComponent(q)}',
+              ),
+              headers: {
+                'User-Agent': _desktopUa,
+                'Referer': 'https://search.bilibili.com/',
+                'Cookie': _biliCookie,
+                'Accept': 'application/json',
+              },
+            );
+            if (body == null) continue;
+            try {
+              final decoded = jsonDecode(body);
+              final list = decoded is Map && decoded['data'] is Map
+                  ? decoded['data']['result']
+                  : null;
+              if (list is! List) continue;
+              for (final item in list.whereType<Map>().take(6)) {
+                final sid = (item['season_id'] ?? item['media_id'] ?? '')
+                    .toString()
+                    .trim();
+                final title = (item['title'] ?? '')
+                    .toString()
+                    .replaceAll(RegExp(r'<[^>]+>'), '')
+                    .trim();
+                if (sid.isEmpty || title.isEmpty) continue;
+                final desc = (item['desc'] ?? '').toString().trim();
+                final styles = (item['styles'] ?? '').toString().trim();
+                final isMc =
+                    isMotionComicText(title, extraContext: '$styles $desc');
+                String year = '';
+                if (item['pubtime'] is num &&
+                    (item['pubtime'] as num).toInt() > 0) {
+                  year = DateTime.fromMillisecondsSinceEpoch(
+                    (item['pubtime'] as num).toInt() * 1000,
+                  ).year.toString();
+                }
+                final cover =
+                    _upgradeCoverUrl((item['cover'] ?? '').toString());
+                final backdrop = _upgradeCoverUrl(
+                  (item['horizontal_cover_16_9'] ??
+                          item['horizontal_cover_16_10'] ??
+                          '')
+                      .toString(),
+                );
+                final eps = item['eps'];
+                biliList.add(
+                  SeriesScrapeCandidate(
+                    source: 'bilibili',
+                    subjectId: sid,
+                    title: title,
+                    subtitle: [
+                      if (styles.isNotEmpty) styles,
+                      'B站官方',
+                    ].join(' · '),
+                    year: year,
+                    isTv: stype == 'media_bangumi' ||
+                        (eps is List && eps.length > 1),
+                    isMotionComic: isMc,
+                    mediaBadge: isMc
+                        ? '动态漫画'
+                        : (stype == 'media_bangumi' ? '动漫' : '影视'),
+                    posterUrl: cover,
+                    backdropUrl: backdrop,
+                    synopsis: desc,
+                    episodeCount: eps is List ? eps.length : null,
+                  ),
+                );
+              }
+            } catch (_) {}
+          }
+        }(),
+      ],
     ]);
 
     final combined = <SeriesScrapeCandidate>[
+      ...tmdbList,
       ...doubanList,
       ...biliList,
       ...bangumiList,
     ];
 
-    return combined.where((c) {
+    final filtered = combined.where((c) {
       return switch (filter) {
         'motion_comic' => c.isMotionComic,
         'standard' => !c.isMotionComic,
         'movie' => !c.isTv && !c.isMotionComic,
         _ => true,
       };
-    }).toList(growable: false);
+    }).toList();
+
+    if (tmdbList.isNotEmpty && filtered.length > 1) {
+      final targetNorm = normalizeWorkCoreTitle(q);
+      double rankScore(SeriesScrapeCandidate c) {
+        var score = 0.0;
+        final titleNorm = normalizeWorkCoreTitle(c.title);
+        final subNorm = normalizeWorkCoreTitle(c.subtitle);
+        if (targetNorm.isNotEmpty) {
+          if (titleNorm == targetNorm || subNorm == targetNorm) {
+            score += 100.0;
+          } else if (titleNorm.startsWith(targetNorm) ||
+              targetNorm.startsWith(titleNorm) ||
+              titleNorm.contains(targetNorm) ||
+              (subNorm.isNotEmpty && subNorm.contains(targetNorm))) {
+            score += 50.0;
+          }
+        }
+        if (c.posterUrl.isNotEmpty) score += 12.0;
+        if (c.backdropUrl.isNotEmpty) score += 10.0;
+        if (c.rating != null && c.rating! > 0) {
+          score += math.min(5.0, c.rating! / 2.0);
+        }
+        score += switch (c.source) {
+          'tmdb' => 5.0,
+          'douban' => 4.0,
+          'bilibili' => 3.0,
+          'bangumi' => 2.0,
+          _ => 0.0,
+        };
+        return score;
+      }
+
+      final ranked = <({int index, SeriesScrapeCandidate candidate, double score})>[
+        for (int i = 0; i < filtered.length; i++)
+          (index: i, candidate: filtered[i], score: rankScore(filtered[i])),
+      ]..sort((a, b) {
+          final cmp = b.score.compareTo(a.score);
+          if (cmp != 0) return cmp;
+          return a.index.compareTo(b.index);
+        });
+      return List<SeriesScrapeCandidate>.unmodifiable(
+        ranked.map((e) => e.candidate),
+      );
+    }
+
+    return List<SeriesScrapeCandidate>.unmodifiable(filtered);
   }
 
   /// Enriches a user-selected [SeriesScrapeCandidate] with official high-res

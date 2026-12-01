@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -44,17 +45,88 @@ import 'web_media_resolver.dart';
 
 export 'doh_resolver.dart';
 
+class _SiteSearchHealth {
+  static const int cooldownErrorThreshold = 3;
+  static const Duration cooldownDuration = Duration(seconds: 120);
+
+  double ewmaLatencyMs = 0;
+  int sampleCount = 0;
+  int consecutiveErrors = 0;
+  DateTime? lastErrorAt;
+
+  bool isInCooldown(DateTime now) {
+    if (consecutiveErrors < cooldownErrorThreshold) return false;
+    final last = lastErrorAt;
+    if (last == null) return false;
+    return now.difference(last) < cooldownDuration;
+  }
+
+  void recordSuccess(int elapsedMs) {
+    final clamped = elapsedMs < 1 ? 1.0 : elapsedMs.toDouble();
+    if (sampleCount == 0) {
+      ewmaLatencyMs = clamped;
+    } else {
+      ewmaLatencyMs = ewmaLatencyMs * 0.65 + clamped * 0.35;
+    }
+    sampleCount++;
+    consecutiveErrors = 0;
+    lastErrorAt = null;
+  }
+
+  void recordFailure(DateTime now, {bool isTimeout = false}) {
+    consecutiveErrors = isTimeout
+        ? (consecutiveErrors + cooldownErrorThreshold)
+        : (consecutiveErrors + 1);
+    lastErrorAt = now;
+  }
+}
+
+class _SearchCacheEntry {
+  final DateTime cachedAt;
+  final List<(String sig, List<CmsVideo> videos)> hits;
+
+  const _SearchCacheEntry({
+    required this.cachedAt,
+    required this.hits,
+  });
+}
+
 /// HTTP CMS client with TVBox `okhttp/3.15` User-Agent parity, system certificate validation for third-party
 /// CMS hosts, multi-depot (`urls`/`storeHouse`) resolution, and bounded concurrent search.
 class CmsClient {
   static const int maxResponseBytes = 16 * 1024 * 1024;
   static const int maxZipExpandedBytes = 6 * 1024 * 1024;
-  static const int defaultSearchConcurrency = 6;
+  static const int defaultSearchConcurrency = 12;
+  static const int _maxSiteSearchHealthEntries = 512;
+  static const int _maxSearchCacheEntries = 48;
+  static const Duration _searchCacheTtl = Duration(minutes: 5);
   static const String tvBoxUserAgent = 'okhttp/3.15';
   static const String safariUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.15';
   static final Object _cancelKey = Object();
   static final Object _lifetimeCancelKey = Object();
+
+  static int _netdiskCredentialEpoch = 0;
+  static final LinkedHashMap<String, _SiteSearchHealth> _siteSearchHealth =
+      LinkedHashMap<String, _SiteSearchHealth>();
+  static final LinkedHashMap<String, _SearchCacheEntry> _searchCache =
+      LinkedHashMap<String, _SearchCacheEntry>();
+
+  @visibleForTesting
+  static int get netdiskCredentialEpochForTesting => _netdiskCredentialEpoch;
+
+  /// Bumps the netdisk credential epoch and clears stale search cache entries
+  /// so cached JS/Python script sessions refresh cleanly after login/logout.
+  static void invalidateNetdiskSessions() {
+    _netdiskCredentialEpoch++;
+    _searchCache.clear();
+  }
+
+  @visibleForTesting
+  static void resetSearchHealthForTesting() => _siteSearchHealth.clear();
+
+  @visibleForTesting
+  static void resetSearchCacheForTesting() => _searchCache.clear();
 
   /// Bind a screen-owned operation to its actual CMS/script requests. Leaving
   /// the screen stops the UI wait and cancels supported I/O; a late result is
@@ -311,9 +383,9 @@ class CmsClient {
   static http.Client? _sharedDirectClient;
   static http.Client _createDefaultClient({bool directOnly = false}) {
     final ioHttp = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8)
+      ..connectionTimeout = const Duration(seconds: 5)
       ..idleTimeout = const Duration(seconds: 20)
-      ..maxConnectionsPerHost = 6;
+      ..maxConnectionsPerHost = 12;
     if (directOnly) {
       ioHttp.findProxy = (_) => 'DIRECT';
     }
@@ -1388,6 +1460,7 @@ class CmsClient {
     site.subscriptionId, site.sourceKey, site.isEffectivelyPrivate,
     site.api, site.ext, site.pluginReference, site.headers,
     if (site.rawExtension != null) site.rawExtension,
+    if (_netdiskCredentialEpoch > 0) _netdiskCredentialEpoch,
   ]))).toString();
 
   /// Shared by catalogue, detail, and the player's separate CmsClient instance.
@@ -1603,6 +1676,43 @@ class CmsClient {
     return value['verified'] as bool;
   }
 
+  Future<Map<String, dynamic>?> _readRuntimeNetdiskPayload() async {
+    try {
+      final storage = await StorageService.init();
+      final creds = storage.getConfiguredNetdiskCredentials();
+      if (creds.isEmpty) return null;
+      return storage.buildNetdiskPanPayload(creds);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic> _mergeRuntimeNetdiskIntoExtension(
+    Map ext,
+    Map<String, dynamic> panPayload,
+  ) {
+    final merged = Map<String, dynamic>.from(ext);
+    final incomingPan = panPayload['pan'];
+    if (incomingPan is Map) {
+      final existingPan = merged['pan'];
+      final panMap = existingPan is Map
+          ? Map<String, dynamic>.from(existingPan)
+          : <String, dynamic>{};
+      incomingPan.forEach((key, value) {
+        panMap[key.toString()] = value;
+      });
+      merged['pan'] = panMap;
+    }
+    panPayload.forEach((key, value) {
+      if (key == 'pan' || value is! String || value.isEmpty) return;
+      final existing = merged[key];
+      if (existing == null || existing is String) {
+        merged[key] = value;
+      }
+    });
+    return merged;
+  }
+
   Future<String> _callJs(CmsSite site, String method, List<Object?> args) async {
     final cancellation = Zone.current[_cancelKey] as Completer<void>?;
     final generation = JsSourceHost.generation;
@@ -1677,8 +1787,28 @@ class CmsClient {
         try { extension = jsonDecode(rawExtension); } on FormatException { /* Plain-text extension. */ }
       }
     }
+    final runtimeNetdisk = await _readRuntimeNetdiskPayload();
+    if (runtimeNetdisk != null) {
+      if (extension is Map) {
+        extension = _mergeRuntimeNetdiskIntoExtension(extension, runtimeNetdisk);
+        rawExtension = jsonEncode(extension);
+      } else if (extension is String && extension.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(CmsParser.stripJsonComments(extension));
+          if (decoded is Map) {
+            final merged = _mergeRuntimeNetdiskIntoExtension(decoded, runtimeNetdisk);
+            final encoded = jsonEncode(merged);
+            extension = encoded;
+            rawExtension = encoded;
+          }
+        } catch (_) {}
+      }
+    }
     if (site.isPythonSource || CmsParser.looksLikePythonScript(modules[entry]!)) {
       if (_pythonHost.enabled) {
+        if (runtimeNetdisk != null) {
+          DesktopPythonBridge.updateSyncedNetdiskConfig(jsonEncode(runtimeNetdisk));
+        }
         return _pythonHost.invoke(sessionKey: sessionKey,
             expectedGeneration: pythonGeneration, method: method, arguments: args,
             cancellation: cancellation,
@@ -1689,7 +1819,7 @@ class CmsClient {
       final prelude = await loadPythonSourcePrelude();
       return JsSourceHost.invoke(entry: entry, modules: modules, method: method, arguments: args,
           extension: extension, headers: site.headers, pythonPrelude: prelude,
-          pythonPackage: pythonPackage,
+          pythonPackage: pythonPackage, netdiskConfig: runtimeNetdisk,
           sessionKey: sessionKey, expectedGeneration: generation, cancellation: cancellation);
     }
     if (CmsParser.looksLikeDrpyRule(modules[entry]!)) {
@@ -1821,6 +1951,7 @@ class CmsClient {
         arguments: args, catDetails: cat,
         extension: cat ? {'stype': 3, 'skey': site.key, 'ext': extension} : extension,
         rawExtension: rawExtension,
+        netdiskConfig: runtimeNetdisk,
         headers: site.headers, sessionKey: sessionKey, expectedGeneration: generation,
         cancellation: cancellation);
     } catch (error) {
@@ -3186,22 +3317,31 @@ export default _;
     }
     if (allUniqueShares.isEmpty) return video;
 
-    var preferredOrder = const ['quark', 'uc', 'baidu', 'ali'];
+    var preferredOrder = StorageService.allNetdiskDriveKeys;
     final loggedInProviders = <String>{};
     try {
       final storage = await StorageService.init();
       preferredOrder = storage.driveOrder;
-      if (storage.quarkCookie.trim().isNotEmpty) loggedInProviders.add('quark');
-      if (storage.ucCookie.trim().isNotEmpty) loggedInProviders.add('uc');
-      if (storage.baiduCookie.trim().isNotEmpty) loggedInProviders.add('baidu');
-      if (storage.aliToken.trim().isNotEmpty) loggedInProviders.add('ali');
+      for (final drive in StorageService.allNetdiskDriveKeys) {
+        if (storage.isNetdiskLoggedIn(drive) ||
+            storage.getNetdiskCred(drive).trim().isNotEmpty) {
+          loggedInProviders.add(drive);
+        }
+      }
     } catch (_) {
       // Unit tests without initialized platform storage keep original order.
     }
 
     int sharePriority(String shareUrl) {
-      final provider = ResilientHttpClient.cloudProviderForShare(shareUrl);
-      if (provider == null) return 100;
+      final rawProvider = ResilientHttpClient.cloudProviderForShare(shareUrl) ??
+          WoggNetdiskAdapter.extendedCloudProviderForShare(shareUrl);
+      if (rawProvider == null) return 100;
+      final provider = switch (rawProvider) {
+        '115' => 'pan115',
+        'xunlei' => 'thunder',
+        'mobile139' => 'yidong',
+        _ => rawProvider,
+      };
       final orderIdx = preferredOrder.indexOf(provider);
       final rank = orderIdx < 0 ? 50 : orderIdx;
       return loggedInProviders.contains(provider) ? rank : 10 + rank;
@@ -4313,11 +4453,53 @@ export default _;
     if (groups.isEmpty) throw const FormatException('来源未返回可播放的直播频道，请重试或切换直播来源');
     return groups;
   }
+  static _SiteSearchHealth _touchSiteHealth(String sig) {
+    final existing = _siteSearchHealth.remove(sig);
+    if (existing != null) {
+      _siteSearchHealth[sig] = existing;
+      return existing;
+    }
+    while (_siteSearchHealth.length >= _maxSiteSearchHealthEntries) {
+      _siteSearchHealth.remove(_siteSearchHealth.keys.first);
+    }
+    final created = _SiteSearchHealth();
+    _siteSearchHealth[sig] = created;
+    return created;
+  }
+
+  static void _recordSiteSearchSuccess(String sig, int elapsedMs) {
+    _touchSiteHealth(sig).recordSuccess(elapsedMs);
+  }
+
+  static void _recordSiteSearchFailure(String sig, {required bool isTimeout}) {
+    _touchSiteHealth(sig).recordFailure(DateTime.now(), isTimeout: isTimeout);
+  }
+
+  bool _isHeavyScriptSearchSite(CmsSite s) =>
+      s.isCatPaw ||
+      s.isDrpySource ||
+      s.isPythonSource ||
+      s.isJavaScriptSource ||
+      s.isRemoteScriptSource ||
+      _usesJarInspection(s);
+
+  Duration _perSiteSearchTimeout(CmsSite site, {required bool inCooldown}) {
+    final base = inCooldown
+        ? const Duration(seconds: 4)
+        : ((_usesJs(site) || site.isCatPaw)
+            ? const Duration(seconds: 12)
+            : const Duration(seconds: 7));
+    return timeout < base ? timeout : base;
+  }
+
   Stream<(CmsSite, List<CmsVideo>)> searchAcrossSites(
     List<CmsSite> sites,
     String keyword, {
     int maxConcurrency = defaultSearchConcurrency,
     void Function(CmsSite site, Object error)? onSourceError,
+    bool useCache = true,
+    void Function(int completed, int total, int hitSites, CmsSite site)?
+        onSiteProgress,
   }) {
     late final StreamController<(CmsSite, List<CmsVideo>)> controller;
     bool cancelled = false;
@@ -4331,7 +4513,7 @@ export default _;
       },
     );
     final seenBackends = <String>{};
-    final runnableSites = <CmsSite>[];
+    final candidates = <({CmsSite site, String sig, int originalIndex})>[];
     for (final s in sites) {
       if (!s.supported || !s.searchable) continue;
       if (CspBridge.isDoubanSite(s) ||
@@ -4340,16 +4522,32 @@ export default _;
           CspBridge.isDouyuSite(s)) {
         continue;
       }
+      final String sig;
       if (CspBridge.canHandleSite(s)) {
         final backends = CspBridge.backendsForSite(s);
-        final nativeAdapter = _usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway || CspBridge.usesWoggNetdiskAdapter(s) || CspRuleEngines.supports(s) || JarDexInspector.canInspectJarSite(s) || CspBridge.isBiliSite(s) || CspBridge.isFirstAidSite(s) || CspBridge.isTuxiaobeiSite(s);
+        final nativeAdapter = _usesJs(s) ||
+            s.usesAdapterPack ||
+            s.usesSpiderGateway ||
+            CspBridge.usesWoggNetdiskAdapter(s) ||
+            CspRuleEngines.supports(s) ||
+            JarDexInspector.canInspectJarSite(s) ||
+            CspBridge.isBiliSite(s) ||
+            CspBridge.isFirstAidSite(s) ||
+            CspBridge.isTuxiaobeiSite(s);
         if (!nativeAdapter && backends.isEmpty) continue;
-        final String sig;
         if (_usesJs(s) || s.usesAdapterPack || s.usesSpiderGateway) {
           // The same plugin key in two subscriptions can have different
           // artifacts, extensions and credentials. They are separate sources.
-          sig = jsonEncode([s.subscriptionId, s.key, s.api, s.ext,
-            s.pluginReference, s.headers, s.usesAdapterPack, s.usesSpiderGateway]);
+          sig = jsonEncode([
+            s.subscriptionId,
+            s.key,
+            s.api,
+            s.ext,
+            s.pluginReference,
+            s.headers,
+            s.usesAdapterPack,
+            s.usesSpiderGateway,
+          ]);
         } else if (CspBridge.usesWoggNetdiskAdapter(s)) {
           sig = jsonEncode(['wogg_netdisk', s.subscriptionId, s.key, s.api, s.ext]);
         } else if (CspRuleEngines.supports(s)) {
@@ -4367,46 +4565,188 @@ export default _;
         }
         if (!seenBackends.add(sig)) continue;
       } else {
-        if (!seenBackends.add(s.api)) continue;
+        sig = s.api;
+        if (!seenBackends.add(sig)) continue;
       }
-      runnableSites.add(s);
+      candidates.add((site: s, sig: sig, originalIndex: candidates.length));
     }
-    if (runnableSites.isEmpty || keyword.trim().isEmpty) {
+    final normalizedKeyword = keyword.trim().toLowerCase();
+    if (candidates.isEmpty || normalizedKeyword.isEmpty) {
       controller.close();
       return controller.stream;
     }
-    final concurrency = maxConcurrency.clamp(1, 12);
+
+    final sortedSigs = <String>[for (final c in candidates) c.sig]..sort();
+    final sitesHash = sha256.convert(utf8.encode(jsonEncode(sortedSigs))).toString();
+    final cacheKey = '$_netdiskCredentialEpoch|$normalizedKeyword|$sitesHash';
+    final now = DateTime.now();
+
+    if (useCache) {
+      final cached = _searchCache[cacheKey];
+      if (cached != null) {
+        if (now.difference(cached.cachedAt) < _searchCacheTtl) {
+          _searchCache.remove(cacheKey);
+          _searchCache[cacheKey] = cached;
+          final siteBySig = <String, CmsSite>{
+            for (final c in candidates) c.sig: c.site,
+          };
+          final totalSites = candidates.length;
+          Future<void>.microtask(() {
+            if (cancelled || controller.isClosed) return;
+            var hitCount = 0;
+            final emittedSigs = <String>{};
+            for (final (sig, videos) in cached.hits) {
+              if (cancelled || controller.isClosed) return;
+              final site = siteBySig[sig];
+              if (site != null && videos.isNotEmpty) {
+                emittedSigs.add(sig);
+                hitCount++;
+                controller.add((site, List<CmsVideo>.of(videos)));
+                if (onSiteProgress != null) {
+                  onSiteProgress(emittedSigs.length, totalSites, hitCount, site);
+                }
+              }
+            }
+            if (onSiteProgress != null && !cancelled && !controller.isClosed) {
+              var completed = emittedSigs.length;
+              for (final c in candidates) {
+                if (cancelled || controller.isClosed) return;
+                if (emittedSigs.contains(c.sig)) continue;
+                completed++;
+                onSiteProgress(completed, totalSites, hitCount, c.site);
+              }
+            }
+            if (!controller.isClosed) controller.close();
+          });
+          return controller.stream;
+        } else {
+          _searchCache.remove(cacheKey);
+        }
+      }
+    }
+
+    final scheduled = <({
+      CmsSite site,
+      String sig,
+      int originalIndex,
+      int tier,
+      double ewmaMs,
+      bool hasSamples,
+      bool inCooldown,
+    })>[];
+    for (final c in candidates) {
+      final health = _siteSearchHealth[c.sig];
+      final inCooldown = health != null && health.isInCooldown(now);
+      final isHeavy = _isHeavyScriptSearchSite(c.site);
+      final hasHealthySamples =
+          health != null && health.sampleCount > 0 && health.consecutiveErrors == 0;
+      final int tier;
+      if (inCooldown) {
+        tier = 3;
+      } else if (isHeavy) {
+        tier = 2;
+      } else if (hasHealthySamples) {
+        tier = 0;
+      } else {
+        tier = 1;
+      }
+      scheduled.add((
+        site: c.site,
+        sig: c.sig,
+        originalIndex: c.originalIndex,
+        tier: tier,
+        ewmaMs: health?.ewmaLatencyMs ?? double.infinity,
+        hasSamples: hasHealthySamples,
+        inCooldown: inCooldown,
+      ));
+    }
+    scheduled.sort((a, b) {
+      final tierCmp = a.tier.compareTo(b.tier);
+      if (tierCmp != 0) return tierCmp;
+      if (a.tier == 0) {
+        final latCmp = a.ewmaMs.compareTo(b.ewmaMs);
+        if (latCmp != 0) return latCmp;
+      } else if (a.tier == 2) {
+        if (a.hasSamples != b.hasSamples) {
+          return a.hasSamples ? -1 : 1;
+        }
+        if (a.hasSamples) {
+          final latCmp = a.ewmaMs.compareTo(b.ewmaMs);
+          if (latCmp != 0) return latCmp;
+        }
+      }
+      return a.originalIndex.compareTo(b.originalIndex);
+    });
+
+    final totalSites = scheduled.length;
+    final concurrency = maxConcurrency.clamp(1, 24);
     int nextIndex = 0;
     int inFlight = 0;
+    int completedCount = 0;
+    int hitSiteCount = 0;
+    final collectedHits = <(String sig, List<CmsVideo> videos)>[];
+
     void pump() {
       if (cancelled || controller.isClosed) return;
       while (!cancelled &&
           !controller.isClosed &&
           inFlight < concurrency &&
-          nextIndex < runnableSites.length) {
-        final site = runnableSites[nextIndex++];
+          nextIndex < scheduled.length) {
+        final item = scheduled[nextIndex++];
+        final site = item.site;
         inFlight++;
         final abort = Completer<void>();
         requests.add(abort);
-        final perSiteTimeout = Duration(
-          seconds: (_usesJs(site) || site.isCatPaw) ? 20 : 12,
+        final perSiteTimeout = _perSiteSearchTimeout(
+          site,
+          inCooldown: item.inCooldown,
         );
+        final stopwatch = Stopwatch()..start();
         runZoned(() => fetchSearch(site, keyword), zoneValues: {_cancelKey: abort})
             .timeout(perSiteTimeout)
             .then((listing) {
+          stopwatch.stop();
+          if (!cancelled) {
+            _recordSiteSearchSuccess(item.sig, stopwatch.elapsedMilliseconds);
+          }
           if (!cancelled && !controller.isClosed && listing.videos.isNotEmpty) {
+            hitSiteCount++;
+            collectedHits.add(
+              (item.sig, List<CmsVideo>.unmodifiable(listing.videos)),
+            );
             controller.add((site, listing.videos));
           }
         }).catchError((Object error) {
-          if (!cancelled && !controller.isClosed) onSourceError?.call(site, error);
+          stopwatch.stop();
+          if (!cancelled) {
+            _recordSiteSearchFailure(
+              item.sig,
+              isTimeout: error is TimeoutException,
+            );
+          }
+          if (!cancelled && !controller.isClosed) {
+            onSourceError?.call(site, error);
+          }
         }).whenComplete(() {
           if (!abort.isCompleted) abort.complete();
           requests.remove(abort);
           inFlight--;
           if (cancelled || controller.isClosed) return;
-          if (nextIndex < runnableSites.length) {
+          completedCount++;
+          onSiteProgress?.call(completedCount, totalSites, hitSiteCount, site);
+          if (nextIndex < scheduled.length) {
             pump();
           } else if (inFlight <= 0 && !controller.isClosed) {
+            if (collectedHits.isNotEmpty) {
+              _searchCache.remove(cacheKey);
+              while (_searchCache.length >= _maxSearchCacheEntries) {
+                _searchCache.remove(_searchCache.keys.first);
+              }
+              _searchCache[cacheKey] = _SearchCacheEntry(
+                cachedAt: DateTime.now(),
+                hits: List<(String, List<CmsVideo>)>.unmodifiable(collectedHits),
+              );
+            }
             controller.close();
           }
         });

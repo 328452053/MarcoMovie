@@ -46,6 +46,7 @@ import 'spider_plugin_registry.dart';
 import 'storage_service.dart';
 import 'subscription_refresh_service.dart';
 import 'subtitle_layout.dart';
+import 'tmdb_service.dart';
 import '../ui/poster_image.dart' show EpisodeRealMeta, PosterLoader;
 
 typedef MacosCoreEventSink = void Function(String eventJson);
@@ -317,6 +318,7 @@ class MacosHeadlessCoreBridge {
     try {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
+    _syncTmdbRuntimeConfig();
 
     if (bindChannel) {
       channel.setMethodCallHandler(_handleMethodCall);
@@ -328,6 +330,31 @@ class MacosHeadlessCoreBridge {
     _started = true;
 
     emitEvent('coreReady', const <String, dynamic>{'ready': true});
+  }
+
+  void _syncTmdbRuntimeConfig() {
+    final cfg = TmdbConfig(
+      enabled: storage.tmdbEnabled,
+      apiKey: storage.tmdbApiKey,
+      apiBaseUrl: storage.tmdbApiBaseUrl,
+      imageBaseUrl: storage.tmdbImageBaseUrl,
+      language: storage.tmdbLanguage,
+    );
+    TmdbArtworkService.currentConfig = cfg;
+    try {
+      final dirPath = storage.dataDirectory.path.trim();
+      if (dirPath.isNotEmpty) {
+        TmdbArtworkService.instance.configureCacheFile(
+          '$dirPath${Platform.pathSeparator}tmdb_artwork_cache.json',
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _reloadConfigFromStorage() {
+    _prebufferedEpisodeCache.clear();
+    client.clearDetailCache();
+    storage.loadSavedConfig();
   }
 
   Future<void> _loadPackageVersion() async {
@@ -748,6 +775,8 @@ class MacosHeadlessCoreBridge {
         return _rpcNetdiskSetOrder(args);
       case 'netdiskSyncToAllSources':
         return _rpcNetdiskSyncToAllSources();
+      case 'netdiskAuditSync':
+        return _rpcNetdiskAuditSync();
       case 'quarkListOwned':
         return _rpcQuarkListOwned(args);
       case 'quarkResolveOwned':
@@ -783,9 +812,19 @@ class MacosHeadlessCoreBridge {
       case 'spiderDiscoverLanGateways':
         return _rpcSpiderDiscoverLanGateways();
 
-      // 11. Settings, Cache, Update & Diagnostics
+      // 11. Settings, TMDB, Cache, Update & Diagnostics
       case 'settingsUpdate':
         return _rpcSettingsUpdate(args);
+      case 'tmdbGetConfig':
+        return _rpcTmdbGetConfig();
+      case 'tmdbSaveConfig':
+        return _rpcTmdbSaveConfig(args);
+      case 'tmdbTestConnection':
+        return _rpcTmdbTestConnection(args);
+      case 'tmdbResolvePoster':
+        return _rpcTmdbResolvePoster(args);
+      case 'tmdbClearCache':
+        return _rpcTmdbClearCache();
       case 'cacheClear':
         return _rpcCacheClear(args);
       case 'updateCheck':
@@ -810,6 +849,7 @@ class MacosHeadlessCoreBridge {
     try {
       await DiskBlockCache.instance.setCapacityMb(storage.diskCacheMaxMb);
     } catch (_) {}
+    _syncTmdbRuntimeConfig();
     return _buildAppSnapshot();
   }
 
@@ -888,6 +928,10 @@ class MacosHeadlessCoreBridge {
     storage.cancelPendingAutoSync();
     try {
       await storage.flushPendingHistory();
+    } catch (_) {}
+
+    try {
+      await TmdbArtworkService.instance.flushCache();
     } catch (_) {}
 
     try {
@@ -991,6 +1035,11 @@ class MacosHeadlessCoreBridge {
     final backupCandidate = rawText.isNotEmpty ? rawText : url;
     if (backupCandidate.isNotEmpty && CmsParser.isBackupPayload(backupCandidate)) {
       await storage.importValidatedLocalBackupJson(backupCandidate);
+      _syncTmdbRuntimeConfig();
+      if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+        await storage.syncNetdiskCredentialsToAllSources();
+      }
+      _reloadConfigFromStorage();
       return _buildAppSnapshot();
     }
 
@@ -1012,6 +1061,7 @@ class MacosHeadlessCoreBridge {
     if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
       await storage.syncNetdiskCredentialsToAllSources();
     }
+    _reloadConfigFromStorage();
     return _buildAppSnapshot();
   }
 
@@ -1101,6 +1151,10 @@ class MacosHeadlessCoreBridge {
     } else {
       try {
         await storage.commitStagedSubscriptionUpdates(validToCommit);
+        if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+          await storage.syncNetdiskCredentialsToAllSources();
+        }
+        _reloadConfigFromStorage();
         summary = SubscriptionRefreshSummary(results: stagedResults);
       } on Object catch (e) {
         final errText = CmsClient.cleanErrorMessage(e);
@@ -1182,6 +1236,7 @@ class MacosHeadlessCoreBridge {
     if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
       await storage.syncNetdiskCredentialsToAllSources();
     }
+    _reloadConfigFromStorage();
     return _buildAppSnapshot();
   }
 
@@ -1299,6 +1354,7 @@ class MacosHeadlessCoreBridge {
     if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
       await storage.syncNetdiskCredentialsToAllSources();
     }
+    _reloadConfigFromStorage();
     final summaryMsg = failedNames.isEmpty
         ? '已合并导入 ${imported.length} 个子仓库并自动分组'
         : '已合并 ${imported.length} 个子仓库（跳过 ${failedNames.length} 个失效仓：${failedNames.take(2).join("、")}）';
@@ -1332,6 +1388,10 @@ class MacosHeadlessCoreBridge {
     if (isPrivate != null) {
       await storage.toggleSubscriptionPrivacy(id, isPrivate);
     }
+    if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+      await storage.syncNetdiskCredentialsToAllSources();
+    }
+    _reloadConfigFromStorage();
     return _buildAppSnapshot();
   }
 
@@ -1435,6 +1495,110 @@ class MacosHeadlessCoreBridge {
   // 4. Catalog, Curated, Detail, Search, Cast, Scrape, Source Captcha
   // ---------------------------------------------------------------------------
 
+  static bool _isMissingOrPlaceholderPoster(String rawPoster) {
+    final p = rawPoster.trim().toLowerCase();
+    if (p.isEmpty) return true;
+    if (!p.startsWith('http://') && !p.startsWith('https://')) return true;
+    return p.contains('nopic') ||
+        p.contains('no_pic') ||
+        p.contains('placeholder') ||
+        p.contains('mac_default') ||
+        p.contains('default_pic') ||
+        p.contains('default.jpg') ||
+        p.contains('default.png') ||
+        p.endsWith('.gif');
+  }
+
+  void _scheduleTmdbEnrichmentForVideos(
+    List<CmsVideo> videos, {
+    CmsSite? site,
+    String? siteKey,
+    int maxLookups = 8,
+  }) {
+    if (_disposed ||
+        !TmdbArtworkService.currentConfig.isConfigured ||
+        videos.isEmpty ||
+        maxLookups <= 0) {
+      return;
+    }
+
+    final effectiveSiteKey = (siteKey ?? site?.key ?? '').trim();
+    final selected = <CmsVideo>[];
+    final seen = <String>{};
+
+    void tryAdd(CmsVideo v) {
+      if (selected.length >= maxLookups) return;
+      final trimmedTitle = v.title.trim();
+      if (trimmedTitle.isEmpty) return;
+      final dedupKey = '${v.id.trim()}|$trimmedTitle';
+      if (seen.add(dedupKey)) {
+        selected.add(v);
+      }
+    }
+
+    // Priority 1: videos with empty or placeholder poster.
+    for (final v in videos) {
+      if (selected.length >= maxLookups) break;
+      if (_isMissingOrPlaceholderPoster(v.poster)) {
+        tryAdd(v);
+      }
+    }
+    // Priority 2: top 6 showcase / Hero items so Hero banners get crisp TMDB backdrops.
+    for (final v in videos.take(6)) {
+      if (selected.length >= maxLookups) break;
+      tryAdd(v);
+    }
+    if (selected.isEmpty) return;
+
+    final byKey = <String, CmsVideo>{};
+    final queries = <TmdbArtworkQuery>[];
+    for (var i = 0; i < selected.length; i++) {
+      final v = selected[i];
+      final qKey = '$i|${v.id}';
+      byKey[qKey] = v;
+      queries.add(
+        TmdbArtworkQuery(
+          key: qKey,
+          title: v.title,
+          year: v.year,
+          preferTv: TmdbArtworkService.inferPreferTv(v.title, v.remarks, v.tag)
+              ? true
+              : null,
+        ),
+      );
+    }
+
+    unawaited(() async {
+      try {
+        final matches = await TmdbArtworkService.instance.enrichArtworkBatch(
+          queries,
+        );
+        if (_disposed || matches.isEmpty) return;
+        final updates = <Map<String, dynamic>>[];
+        for (final entry in matches.entries) {
+          final v = byKey[entry.key];
+          final m = entry.value;
+          if (v == null) continue;
+          if (m.posterUrl.isEmpty && m.backdropUrl.isEmpty) continue;
+          updates.add(<String, dynamic>{
+            'siteKey': effectiveSiteKey,
+            'videoId': v.id,
+            'title': v.title,
+            'poster': m.posterUrl,
+            'backdrop': m.backdropUrl,
+          });
+        }
+        if (!_disposed && updates.isNotEmpty) {
+          emitEvent('tmdbPostersUpdated', <String, dynamic>{
+            'updates': updates,
+          });
+        }
+      } catch (_) {
+        // Background TMDB enrichment must never block or fail catalog loads.
+      }
+    }());
+  }
+
   Future<Map<String, dynamic>> _rpcFetchHome(Map<String, dynamic> args) async {
     final requestedKey = _str(args, 'siteKey').trim();
     final forceRefresh = _bool(args, 'forceRefresh', false);
@@ -1457,23 +1621,27 @@ class MacosHeadlessCoreBridge {
     if (!forceRefresh) {
       final cached = storage.getCachedSiteHome(site);
       if (cached != null) {
-        return <String, dynamic>{
+        final payload = <String, dynamic>{
           'siteKey': site.key,
           'categories': cached.categories.map(_serializeCategory).toList(),
           'listing': await _serializeListing(cached.listing, site: site),
           'fromCache': true,
         };
+        _scheduleTmdbEnrichmentForVideos(cached.listing.videos, site: site);
+        return payload;
       }
     }
 
     final (categories, listing) = await client.fetchHome(site);
     await storage.saveCachedSiteHome(site, categories, listing);
-    return <String, dynamic>{
+    final payload = <String, dynamic>{
       'siteKey': site.key,
       'categories': categories.map(_serializeCategory).toList(),
       'listing': await _serializeListing(listing, site: site),
       'fromCache': false,
     };
+    _scheduleTmdbEnrichmentForVideos(listing.videos, site: site);
+    return payload;
   }
 
   Future<Map<String, dynamic>> _rpcFetchCategory(
@@ -1513,7 +1681,9 @@ class MacosHeadlessCoreBridge {
       page,
       filter: filter,
     );
-    return _serializeListing(listing, site: site);
+    final payload = await _serializeListing(listing, site: site);
+    _scheduleTmdbEnrichmentForVideos(listing.videos, site: site);
+    return payload;
   }
 
   Future<Map<String, dynamic>> _rpcFetchCuratedModules(
@@ -1528,10 +1698,12 @@ class MacosHeadlessCoreBridge {
       ),
     );
     final modules = <Map<String, dynamic>>[];
+    final curatedFlat = <CmsVideo>[];
     for (var i = 0; i < specs.length; i++) {
       final spec = specs[i];
       final videos = <Map<String, dynamic>>[];
       for (final v in lists[i]) {
+        curatedFlat.add(v);
         videos.add(
           await _serializeVideo(
             v,
@@ -1548,6 +1720,10 @@ class MacosHeadlessCoreBridge {
         'videos': videos,
       });
     }
+    _scheduleTmdbEnrichmentForVideos(
+      curatedFlat,
+      siteKey: CuratedDiscoveryService.sentinelSiteKey,
+    );
     return <String, dynamic>{'modules': modules};
   }
 
@@ -1907,6 +2083,7 @@ class MacosHeadlessCoreBridge {
     required CmsSite site,
     required CmsVideo video,
     required List<String> baseBadges,
+    bool tmdbOnly = false,
   }) async {
     bool isCancelled() => _disposed || generation != _detailEnrichGeneration;
     if (isCancelled()) return;
@@ -1936,10 +2113,33 @@ class MacosHeadlessCoreBridge {
       List<Map<String, dynamic>>? castPayload;
       List<Map<String, dynamic>>? episodesPayload;
       List<String>? stillsPayload;
+      TmdbArtworkMatch? tmdbMatch;
       final extraBadgeSources = <String?>[];
 
       await Future.wait<void>([
-        if (actorRaw.isNotEmpty)
+        if (title.isNotEmpty && TmdbArtworkService.currentConfig.isConfigured)
+          () async {
+            try {
+              final preferTv = TmdbArtworkService.inferPreferTv(
+                title,
+                video.remarks,
+                video.tag,
+              )
+                  ? true
+                  : null;
+              final match = await TmdbArtworkService.instance
+                  .resolveArtwork(
+                    title,
+                    year: year,
+                    preferTv: preferTv,
+                  )
+                  .timeout(const Duration(seconds: 5));
+              if (!isCancelled() && match != null) {
+                tmdbMatch = match;
+              }
+            } catch (_) {}
+          }(),
+        if (!tmdbOnly && actorRaw.isNotEmpty)
           () async {
             try {
               final members = await CastAvatarService.resolveCast(
@@ -1959,7 +2159,7 @@ class MacosHeadlessCoreBridge {
               }
             } catch (_) {}
           }(),
-        if (title.isNotEmpty)
+        if (!tmdbOnly && title.isNotEmpty)
           () async {
             try {
               final metaMap = await PosterLoader.fetchSeriesEpisodeMetadata(
@@ -2006,7 +2206,7 @@ class MacosHeadlessCoreBridge {
               }
             } catch (_) {}
           }(),
-        if (title.isNotEmpty && video.doubanScore == null)
+        if (!tmdbOnly && title.isNotEmpty && video.doubanScore == null)
           () async {
             try {
               final candidates = await SeriesScraper.searchCandidates(title)
@@ -2035,6 +2235,31 @@ class MacosHeadlessCoreBridge {
         'title': video.title,
       };
       var hasUpdate = false;
+      if (tmdbMatch != null) {
+        final tm = tmdbMatch!;
+        if (tm.posterUrl.isNotEmpty &&
+            (_isMissingOrPlaceholderPoster(video.poster) ||
+                video.poster.trim() != tm.posterUrl)) {
+          payload['poster'] = tm.posterUrl;
+          hasUpdate = true;
+        }
+        if (tm.backdropUrl.isNotEmpty) {
+          payload['backdrop'] = tm.backdropUrl;
+          hasUpdate = true;
+        }
+        if (tm.overview.isNotEmpty && video.description.trim().isEmpty) {
+          payload['overview'] = tm.overview;
+          hasUpdate = true;
+        }
+        if (tm.voteAverage != null && tm.voteAverage! > 0) {
+          final rounded = double.parse(tm.voteAverage!.toStringAsFixed(1));
+          payload['tmdbRating'] = rounded;
+          if (video.doubanScore == null) {
+            payload['doubanScore'] = rounded;
+          }
+          hasUpdate = true;
+        }
+      }
       if (castPayload != null && castPayload!.isNotEmpty) {
         payload['cast'] = castPayload;
         hasUpdate = true;
@@ -2179,12 +2404,16 @@ class MacosHeadlessCoreBridge {
       'recommendedLineIndex': recommendedIdx,
     };
 
-    // Return source detail immediately; run secondary metadata/rating/cast
+    // Return source detail immediately; run secondary metadata/rating/cast/TMDB
     // enrichment asynchronously without blocking the initial SwiftUI response.
-    final shouldRunBackgroundEnrich = _detailEnricher != null ||
+    final skipBg = _bool(args, 'skipBackgroundEnrich', false);
+    final runFullEnrich = _detailEnricher != null ||
         _bool(args, 'backgroundEnrich', false) ||
-        (_channelBound && !_bool(args, 'skipBackgroundEnrich', false));
-    if (shouldRunBackgroundEnrich && !_disposed) {
+        (_channelBound && !skipBg);
+    final runTmdbOnlyEnrich = !runFullEnrich &&
+        !skipBg &&
+        TmdbArtworkService.currentConfig.isConfigured;
+    if ((runFullEnrich || runTmdbOnlyEnrich) && !_disposed) {
       final gen = ++_detailEnrichGeneration;
       unawaited(
         _enrichDetailInBackground(
@@ -2193,6 +2422,7 @@ class MacosHeadlessCoreBridge {
           video: detailedVideo,
           baseBadges: (serializedVideo['badges'] as List?)?.cast<String>() ??
               const <String>[],
+          tmdbOnly: runTmdbOnlyEnrich,
         ),
       );
     }
@@ -2205,6 +2435,7 @@ class MacosHeadlessCoreBridge {
   ) async {
     final searchId = _str(args, 'searchId').trim();
     final keyword = _str(args, 'keyword').trim();
+    final forceRefresh = _bool(args, 'forceRefresh', false);
     final requestedSiteKeys = _strList(args, 'siteKeys').toSet();
     if (searchId.isEmpty) {
       throw const _RpcException('invalid_args', '缺少 searchId');
@@ -2223,25 +2454,44 @@ class MacosHeadlessCoreBridge {
         ? visible
         : visible.where((s) => requestedSiteKeys.contains(s.key)).toList();
 
-    final searchConcurrency = targets.length >= 60
-        ? 10
-        : (targets.length >= 24 ? 8 : CmsClient.defaultSearchConcurrency);
+    final searchConcurrency =
+        targets.length >= 48 ? 20 : (targets.length >= 20 ? 16 : 12);
+    final sw = Stopwatch()..start();
+    var lastProgressEmitMs = -1000;
+    StreamSubscription<(CmsSite, List<CmsVideo>)>? sub;
     final stream = client.searchAcrossSites(
       targets,
       keyword,
       maxConcurrency: searchConcurrency,
+      useCache: !forceRefresh,
+      onSiteProgress: (completed, total, hitSites, site) {
+        if (_disposed ||
+            (sub != null && !identical(_activeSearches[searchId], sub))) {
+          return;
+        }
+        final nowMs = sw.elapsedMilliseconds;
+        if (completed == total || nowMs - lastProgressEmitMs >= 120) {
+          lastProgressEmitMs = nowMs;
+          emitEvent('searchProgress', <String, dynamic>{
+            'searchId': searchId,
+            'completed': completed,
+            'total': total,
+            'hitSites': hitSites,
+            'elapsedMs': nowMs,
+          });
+        }
+      },
     );
     final pendingBatches = <Future<void>>[];
-    late final StreamSubscription<(CmsSite, List<CmsVideo>)> sub;
     sub = stream.listen(
       (event) {
         if (_disposed || !identical(_activeSearches[searchId], sub)) return;
         final (site, videos) = event;
         if (videos.isEmpty) return;
-        pendingBatches.add(
-          _emitSearchBatch(searchId, sub, site, videos)
-              .catchError((Object _) {}),
-        );
+        final maybeFuture = _emitSearchBatch(searchId, sub!, site, videos);
+        if (maybeFuture != null) {
+          pendingBatches.add(maybeFuture.catchError((Object _) {}));
+        }
       },
       onError: (_) {},
       onDone: () async {
@@ -2250,9 +2500,11 @@ class MacosHeadlessCoreBridge {
         }
         if (!_disposed && identical(_activeSearches[searchId], sub)) {
           _activeSearches.remove(searchId);
+          sw.stop();
           emitEvent('searchDone', <String, dynamic>{
             'searchId': searchId,
             'totalSites': targets.length,
+            'elapsedMs': sw.elapsedMilliseconds,
           });
         }
       },
@@ -2266,24 +2518,71 @@ class MacosHeadlessCoreBridge {
     };
   }
 
-  Future<void> _emitSearchBatch(
+  Future<void>? _emitSearchBatch(
     String searchId,
     StreamSubscription<(CmsSite, List<CmsVideo>)> sub,
     CmsSite site,
     List<CmsVideo> videos,
-  ) async {
-    final encodedVideos = <Map<String, dynamic>>[];
-    for (final v in videos) {
-      if (_disposed || !identical(_activeSearches[searchId], sub)) return;
-      encodedVideos.add(await _serializeVideo(v, site: site));
+  ) {
+    if (_disposed || !identical(_activeSearches[searchId], sub)) return null;
+
+    // Fast path: serialize non-Emby videos synchronously in one tight loop
+    // (zero per-video microtask stalls).
+    final syncHeadersList =
+        List<Map<String, String>?>.filled(videos.length, null);
+    var needsAsyncHeaders = false;
+    for (var i = 0; i < videos.length; i++) {
+      final h = _resolvePosterHeadersSyncIfPossible(
+        videos[i].poster,
+        site: site,
+      );
+      syncHeadersList[i] = h;
+      if (h == null) {
+        needsAsyncHeaders = true;
+      }
     }
-    if (_disposed || !identical(_activeSearches[searchId], sub)) return;
-    emitEvent('searchBatch', <String, dynamic>{
-      'searchId': searchId,
-      'siteKey': site.key,
-      'siteName': site.name,
-      'videos': encodedVideos,
-    });
+
+    if (!needsAsyncHeaders) {
+      final encodedVideos = <Map<String, dynamic>>[
+        for (var i = 0; i < videos.length; i++)
+          _serializeVideoSync(
+            videos[i],
+            posterHeaders: syncHeadersList[i]!,
+            site: site,
+          ),
+      ];
+      emitEvent('searchBatch', <String, dynamic>{
+        'searchId': searchId,
+        'siteKey': site.key,
+        'siteName': site.name,
+        'videos': encodedVideos,
+      });
+      return null;
+    }
+
+    return () async {
+      final resolvedHeaders = await Future.wait<Map<String, String>>([
+        for (var i = 0; i < videos.length; i++)
+          syncHeadersList[i] != null
+              ? Future<Map<String, String>>.value(syncHeadersList[i]!)
+              : _resolvePosterHeaders(videos[i].poster, site: site),
+      ]);
+      if (_disposed || !identical(_activeSearches[searchId], sub)) return;
+      final encodedVideos = <Map<String, dynamic>>[
+        for (var i = 0; i < videos.length; i++)
+          _serializeVideoSync(
+            videos[i],
+            posterHeaders: resolvedHeaders[i],
+            site: site,
+          ),
+      ];
+      emitEvent('searchBatch', <String, dynamic>{
+        'searchId': searchId,
+        'siteKey': site.key,
+        'siteName': site.name,
+        'videos': encodedVideos,
+      });
+    }();
   }
 
   Future<Map<String, dynamic>> _rpcSearchCancel(
@@ -4349,9 +4648,12 @@ class MacosHeadlessCoreBridge {
     }
 
     final result = await _netdiskService.pollQrSession(session);
+    Map<String, dynamic>? syncResult;
     if (result.state == NetdiskPollState.confirmed &&
         result.credential.isNotEmpty) {
       await storage.setNetdiskCred(session.driveKey, result.credential);
+      syncResult = await storage.syncNetdiskCredentialsToAllSources();
+      _reloadConfigFromStorage();
     }
 
     final mappedStatus = switch (result.state) {
@@ -4369,6 +4671,7 @@ class MacosHeadlessCoreBridge {
       if (result.state == NetdiskPollState.confirmed) ...<String, dynamic>{
         'netdiskStatus': _serializeNetdiskStatus(),
         'driveOrder': storage.driveOrder,
+        if (syncResult != null) 'syncResult': syncResult,
       },
     };
   }
@@ -4514,9 +4817,12 @@ class MacosHeadlessCoreBridge {
         '网盘凭据未能通过有效性校验，请检查后重试',
       );
     }
+    final syncResult = await storage.syncNetdiskCredentialsToAllSources();
+    _reloadConfigFromStorage();
     return <String, dynamic>{
       'netdiskStatus': _serializeNetdiskStatus(),
       'driveOrder': storage.driveOrder,
+      'syncResult': syncResult,
     };
   }
 
@@ -4528,9 +4834,12 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('invalid_args', '缺少网盘类型 drive');
     }
     await storage.setNetdiskCred(drive, '');
+    final syncResult = await storage.syncNetdiskCredentialsToAllSources();
+    _reloadConfigFromStorage();
     return <String, dynamic>{
       'netdiskStatus': _serializeNetdiskStatus(),
       'driveOrder': storage.driveOrder,
+      'syncResult': syncResult,
     };
   }
 
@@ -4549,11 +4858,18 @@ class MacosHeadlessCoreBridge {
 
   Future<Map<String, dynamic>> _rpcNetdiskSyncToAllSources() async {
     final result = await storage.syncNetdiskCredentialsToAllSources();
+    _reloadConfigFromStorage();
+    final audit = await storage.auditNetdiskSyncCoverage();
     return <String, dynamic>{
       ...result,
+      'audit': audit,
       'netdiskStatus': _serializeNetdiskStatus(),
       'driveOrder': storage.driveOrder,
     };
+  }
+
+  Future<Map<String, dynamic>> _rpcNetdiskAuditSync() async {
+    return storage.auditNetdiskSyncCoverage();
   }
 
   Future<Map<String, dynamic>> _rpcQuarkListOwned(
@@ -4699,6 +5015,13 @@ class MacosHeadlessCoreBridge {
 
   Future<Map<String, dynamic>> _rpcSyncRunWebdav() async {
     final res = await storage.syncWithWebdav();
+    if (res.changed) {
+      _syncTmdbRuntimeConfig();
+      if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+        await storage.syncNetdiskCredentialsToAllSources();
+      }
+      _reloadConfigFromStorage();
+    }
     return <String, dynamic>{
       'message': storage.syncLastStatus.isNotEmpty
           ? storage.syncLastStatus
@@ -4768,6 +5091,13 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('invalid_args', '请输入对方设备的局域网同步地址或二维码内容');
     }
     final res = await storage.bindOrSyncWithLanQr(urlOrQr);
+    if (res.changed) {
+      _syncTmdbRuntimeConfig();
+      if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+        await storage.syncNetdiskCredentialsToAllSources();
+      }
+      _reloadConfigFromStorage();
+    }
     return <String, dynamic>{
       'message': storage.syncLastStatus.isNotEmpty
           ? storage.syncLastStatus
@@ -4793,6 +5123,11 @@ class MacosHeadlessCoreBridge {
       throw const _RpcException('invalid_args', '备份 JSON 内容不能为空');
     }
     await storage.importValidatedLocalBackupJson(rawJson);
+    _syncTmdbRuntimeConfig();
+    if (storage.getConfiguredNetdiskCredentials().isNotEmpty) {
+      await storage.syncNetdiskCredentialsToAllSources();
+    }
+    _reloadConfigFromStorage();
     return _buildAppSnapshot();
   }
 
@@ -5020,6 +5355,124 @@ class MacosHeadlessCoreBridge {
     };
   }
 
+  Future<Map<String, dynamic>> _rpcTmdbGetConfig() async {
+    return _serializeTmdbConfig(includeRawKey: true);
+  }
+
+  Future<Map<String, dynamic>> _rpcTmdbSaveConfig(
+    Map<String, dynamic> args,
+  ) async {
+    if (args.containsKey('enabled') && args['enabled'] != null) {
+      await storage.setTmdbEnabled(_bool(args, 'enabled', true));
+    }
+    if (_bool(args, 'clearApiKey', false)) {
+      await storage.setTmdbApiKey('');
+    } else if (args.containsKey('apiKey') && args['apiKey'] != null) {
+      await storage.setTmdbApiKey(_str(args, 'apiKey').trim());
+    }
+    if (args.containsKey('apiBaseUrl') && args['apiBaseUrl'] != null) {
+      await storage.setTmdbApiBaseUrl(_str(args, 'apiBaseUrl').trim());
+    }
+    if (args.containsKey('imageBaseUrl') && args['imageBaseUrl'] != null) {
+      await storage.setTmdbImageBaseUrl(_str(args, 'imageBaseUrl').trim());
+    }
+    if (args.containsKey('language') && args['language'] != null) {
+      await storage.setTmdbLanguage(_str(args, 'language', 'zh-CN').trim());
+    }
+    _syncTmdbRuntimeConfig();
+    return _serializeTmdbConfig(includeRawKey: true);
+  }
+
+  Future<Map<String, dynamic>> _rpcTmdbTestConnection(
+    Map<String, dynamic> args,
+  ) async {
+    final incomingApiKey = _optStr(args, 'apiKey')?.trim();
+    final effectiveApiKey = (incomingApiKey != null && incomingApiKey.isNotEmpty)
+        ? incomingApiKey
+        : storage.tmdbApiKey;
+    final incomingApiBase = _optStr(args, 'apiBaseUrl')?.trim();
+    final effectiveApiBase =
+        (args.containsKey('apiBaseUrl') && incomingApiBase != null)
+            ? incomingApiBase
+            : storage.tmdbApiBaseUrl;
+    final incomingImageBase = _optStr(args, 'imageBaseUrl')?.trim();
+    final effectiveImageBase =
+        (args.containsKey('imageBaseUrl') && incomingImageBase != null)
+            ? incomingImageBase
+            : storage.tmdbImageBaseUrl;
+    final incomingLang = _optStr(args, 'language')?.trim();
+    final effectiveLang = (incomingLang != null && incomingLang.isNotEmpty)
+        ? incomingLang
+        : storage.tmdbLanguage;
+
+    final cfg = TmdbConfig(
+      enabled: true,
+      apiKey: effectiveApiKey,
+      apiBaseUrl: effectiveApiBase,
+      imageBaseUrl: effectiveImageBase,
+      language: effectiveLang,
+    );
+    return TmdbArtworkService.instance.testConnection(cfg);
+  }
+
+  Future<Map<String, dynamic>> _rpcTmdbResolvePoster(
+    Map<String, dynamic> args,
+  ) async {
+    final title = _str(args, 'title').trim();
+    final year = _str(args, 'year').trim();
+    final preferTv = _optBool(args, 'preferTv');
+    if (title.isEmpty) {
+      return const <String, dynamic>{
+        'found': false,
+        'posterUrl': '',
+        'backdropUrl': '',
+        'title': '',
+        'year': '',
+        'overview': '',
+        'rating': null,
+        'mediaType': '',
+        'tmdbId': 0,
+      };
+    }
+    final match = await TmdbArtworkService.instance.resolveArtwork(
+      title,
+      year: year,
+      preferTv: preferTv,
+    );
+    if (match == null) {
+      return const <String, dynamic>{
+        'found': false,
+        'posterUrl': '',
+        'backdropUrl': '',
+        'title': '',
+        'year': '',
+        'overview': '',
+        'rating': null,
+        'mediaType': '',
+        'tmdbId': 0,
+      };
+    }
+    return <String, dynamic>{
+      'found': true,
+      'posterUrl': match.posterUrl,
+      'backdropUrl': match.backdropUrl,
+      'title': match.title,
+      'year': match.year,
+      'overview': match.overview,
+      'rating': match.voteAverage,
+      'mediaType': match.mediaType,
+      'tmdbId': match.tmdbId,
+    };
+  }
+
+  Future<Map<String, dynamic>> _rpcTmdbClearCache() async {
+    await TmdbArtworkService.instance.clearCache();
+    return <String, dynamic>{
+      'success': true,
+      'cacheCount': TmdbArtworkService.instance.cacheEntryCount,
+    };
+  }
+
   Future<Map<String, dynamic>> _rpcCacheClear(Map<String, dynamic> args) async {
     final scope = _str(args, 'scope', 'all').trim().toLowerCase();
     if (scope == 'disk' || scope == 'media' || scope == 'all') {
@@ -5035,6 +5488,9 @@ class MacosHeadlessCoreBridge {
       _embyHeaderCache.clear();
     }
     if (scope == 'poster' || scope == 'all') {
+      try {
+        await TmdbArtworkService.instance.clearCache();
+      } catch (_) {}
       for (final sub in const [
         'marco_native_poster_v1',
         'marco_poster_cache_v6',
@@ -5369,16 +5825,81 @@ class MacosHeadlessCoreBridge {
     return null;
   }
 
+  static final RegExp _posterInlineHeaderRe =
+      RegExp(r'@(Referer|User-Agent|Cookie)=([^@]+)');
+
+  Map<String, String> _extractSyncPosterHeaders(String poster) {
+    String cleanUrl = poster.trim();
+    if (cleanUrl.isEmpty) return const <String, String>{};
+    Map<String, String>? out;
+    if (cleanUrl.contains('@')) {
+      for (final marker in const ['@Referer=', '@User-Agent=', '@Cookie=']) {
+        final idx = cleanUrl.indexOf(marker);
+        if (idx > 0) {
+          out ??= <String, String>{};
+          final tail = cleanUrl.substring(idx);
+          cleanUrl = cleanUrl.substring(0, idx).trim();
+          for (final token in _posterInlineHeaderRe.allMatches(tail)) {
+            final k = token.group(1)?.trim() ?? '';
+            final v = token.group(2)?.trim() ?? '';
+            if (k.isNotEmpty && v.isNotEmpty) {
+              out[k] = v;
+            }
+          }
+          break;
+        }
+      }
+    }
+    final uri = Uri.tryParse(cleanUrl);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.endsWith('doubanio.com') || host.endsWith('douban.com')) {
+      out ??= <String, String>{};
+      out.putIfAbsent('Referer', () => 'https://movie.douban.com/');
+      out.putIfAbsent('Cookie', () => 'bid=MarcoMacOS11');
+    } else if (host.endsWith('hdslb.com') ||
+        host.endsWith('bilibili.com') ||
+        host.endsWith('biliimg.com')) {
+      out ??= <String, String>{};
+      out.putIfAbsent('Referer', () => 'https://www.bilibili.com/');
+    } else if (host.endsWith('sinaimg.cn') || host.endsWith('weibo.cn')) {
+      out ??= <String, String>{};
+      out.putIfAbsent('Referer', () => 'https://weibo.com/');
+    }
+    return out ?? const <String, String>{};
+  }
+
+  Map<String, String>? _resolvePosterHeadersSyncIfPossible(
+    String poster, {
+    CmsSite? site,
+  }) {
+    if (poster.isEmpty) return const <String, String>{};
+    if (EmbyLibrary.isImage(poster)) {
+      final fragment = Uri.tryParse(poster)?.fragment ?? '';
+      final account = fragment.length >= 8 ? fragment.substring(8) : '';
+      if (account.isNotEmpty && _embyHeaderCache.containsKey(account)) {
+        return _embyHeaderCache[account]!;
+      }
+      return null;
+    }
+    if (site != null && site.isEmby) {
+      final cacheKey = site.api;
+      if (_embyHeaderCache.containsKey(cacheKey)) {
+        return _embyHeaderCache[cacheKey]!;
+      }
+      return null;
+    }
+    return _extractSyncPosterHeaders(poster);
+  }
+
   Future<Map<String, String>> _resolvePosterHeaders(
     String poster, {
     CmsSite? site,
   }) async {
-    if (poster.isEmpty) return const <String, String>{};
+    final syncHeaders = _resolvePosterHeadersSyncIfPossible(poster, site: site);
+    if (syncHeaders != null) return syncHeaders;
     if (EmbyLibrary.isImage(poster)) {
-      final account = Uri.tryParse(poster)?.fragment.substring(8) ?? '';
-      if (account.isNotEmpty && _embyHeaderCache.containsKey(account)) {
-        return _embyHeaderCache[account]!;
-      }
+      final fragment = Uri.tryParse(poster)?.fragment ?? '';
+      final account = fragment.length >= 8 ? fragment.substring(8) : '';
       try {
         final headers = await EmbyLibrary.imageHeaders(poster);
         if (account.isNotEmpty) {
@@ -5391,9 +5912,6 @@ class MacosHeadlessCoreBridge {
     }
     if (site != null && site.isEmby) {
       final cacheKey = site.api;
-      if (_embyHeaderCache.containsKey(cacheKey)) {
-        return _embyHeaderCache[cacheKey]!;
-      }
       try {
         final lib = await EmbyLibrary.open(site);
         final headers = <String, String>{'X-Emby-Token': lib.token};
@@ -5403,37 +5921,7 @@ class MacosHeadlessCoreBridge {
         return const <String, String>{};
       }
     }
-    final out = <String, String>{};
-    String cleanUrl = poster.trim();
-    for (final marker in const ['@Referer=', '@User-Agent=', '@Cookie=']) {
-      final idx = cleanUrl.indexOf(marker);
-      if (idx > 0) {
-        final tail = cleanUrl.substring(idx);
-        cleanUrl = cleanUrl.substring(0, idx).trim();
-        for (final token
-            in RegExp(r'@(Referer|User-Agent|Cookie)=([^@]+)').allMatches(tail)) {
-          final k = token.group(1)?.trim() ?? '';
-          final v = token.group(2)?.trim() ?? '';
-          if (k.isNotEmpty && v.isNotEmpty) {
-            out[k] = v;
-          }
-        }
-        break;
-      }
-    }
-    final uri = Uri.tryParse(cleanUrl);
-    final host = uri?.host.toLowerCase() ?? '';
-    if (host.endsWith('doubanio.com') || host.endsWith('douban.com')) {
-      out.putIfAbsent('Referer', () => 'https://movie.douban.com/');
-      out.putIfAbsent('Cookie', () => 'bid=MarcoMacOS11');
-    } else if (host.endsWith('hdslb.com') ||
-        host.endsWith('bilibili.com') ||
-        host.endsWith('biliimg.com')) {
-      out.putIfAbsent('Referer', () => 'https://www.bilibili.com/');
-    } else if (host.endsWith('sinaimg.cn') || host.endsWith('weibo.cn')) {
-      out.putIfAbsent('Referer', () => 'https://weibo.com/');
-    }
-    return out;
+    return const <String, String>{};
   }
 
   CmsEpisode _parseEpisode(Map<String, dynamic> map) {
@@ -5538,6 +6026,30 @@ class MacosHeadlessCoreBridge {
         'unlocked': _privateUnlocked,
       },
       'cacheStats': cacheStats,
+      'tmdbConfig': _serializeTmdbConfig(includeRawKey: false),
+    };
+  }
+
+  String _maskSecret(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.length <= 4) return '••••';
+    if (trimmed.length <= 10) {
+      return '${trimmed.substring(0, 2)}••••${trimmed.substring(trimmed.length - 2)}';
+    }
+    return '${trimmed.substring(0, 4)}••••${trimmed.substring(trimmed.length - 4)}';
+  }
+
+  Map<String, dynamic> _serializeTmdbConfig({bool includeRawKey = false}) {
+    return <String, dynamic>{
+      'enabled': storage.tmdbEnabled,
+      'apiKey': includeRawKey ? storage.tmdbApiKey : '',
+      'apiKeyMasked': _maskSecret(storage.tmdbApiKey),
+      'configured': storage.isTmdbConfigured,
+      'apiBaseUrl': storage.tmdbApiBaseUrl,
+      'imageBaseUrl': storage.tmdbImageBaseUrl,
+      'language': storage.tmdbLanguage,
+      'cacheCount': TmdbArtworkService.instance.cacheEntryCount,
     };
   }
 
@@ -5613,14 +6125,14 @@ class MacosHeadlessCoreBridge {
         'episodes': l.episodes.map(_serializeEpisode).toList(),
       };
 
-  Future<Map<String, dynamic>> _serializeVideo(
+  Map<String, dynamic> _serializeVideoSync(
     CmsVideo v, {
+    required Map<String, String> posterHeaders,
     CmsSite? site,
     String? siteKey,
     String? siteName,
     bool includeLinesAndFusedBadges = false,
-  }) async {
-    final posterHeaders = await _resolvePosterHeaders(v.poster, site: site);
+  }) {
     final badgeSources = <String?>[
       v.title,
       v.remarks,
@@ -5657,13 +6169,41 @@ class MacosHeadlessCoreBridge {
     };
   }
 
+  Future<Map<String, dynamic>> _serializeVideo(
+    CmsVideo v, {
+    CmsSite? site,
+    String? siteKey,
+    String? siteName,
+    bool includeLinesAndFusedBadges = false,
+  }) async {
+    final posterHeaders =
+        _resolvePosterHeadersSyncIfPossible(v.poster, site: site) ??
+            await _resolvePosterHeaders(v.poster, site: site);
+    return _serializeVideoSync(
+      v,
+      posterHeaders: posterHeaders,
+      site: site,
+      siteKey: siteKey,
+      siteName: siteName,
+      includeLinesAndFusedBadges: includeLinesAndFusedBadges,
+    );
+  }
+
   Future<Map<String, dynamic>> _serializeListing(
     CmsListing listing, {
     CmsSite? site,
   }) async {
     final videos = <Map<String, dynamic>>[];
     for (final v in listing.videos) {
-      videos.add(await _serializeVideo(v, site: site));
+      final syncHeaders =
+          _resolvePosterHeadersSyncIfPossible(v.poster, site: site);
+      if (syncHeaders != null) {
+        videos.add(
+          _serializeVideoSync(v, posterHeaders: syncHeaders, site: site),
+        );
+      } else {
+        videos.add(await _serializeVideo(v, site: site));
+      }
     }
     return <String, dynamic>{
       'page': listing.page,

@@ -101,10 +101,21 @@ class WoggNetdiskAdapter {
           'cloud-drive',
           'clouddrive',
           'url_key',
+          'pan',
           'quark_cookie',
           'uc_cookie',
           'ali_token',
           'baidu_cookie',
+          'pan115_cookie',
+          '115_cookie',
+          'thunder_cookie',
+          'xunlei_cookie',
+          'tianyi_cookie',
+          'cloud189_cookie',
+          'guangya_cookie',
+          'yidong_cookie',
+          '139_cookie',
+          'pikpak_token',
         }.contains(k),
       )) {
         return true;
@@ -299,6 +310,119 @@ class WoggNetdiskAdapter {
     final decoded = _decode(site.ext);
     return decoded is Map ? decoded : const {};
   }
+
+  static const Map<String, List<String>> _driveFlatCredentialKeys =
+      <String, List<String>>{
+    'quark': ['quark_cookie', 'quark'],
+    'uc': ['uc_cookie', 'uc'],
+    'baidu': ['baidu_cookie', 'baidu'],
+    'ali': ['ali_token', 'token', 'ali'],
+    'pan115': ['pan115_cookie', '115_cookie', 'pan115', '115'],
+    'thunder': ['thunder_cookie', 'xunlei_cookie', 'thunder', 'xunlei'],
+    'tianyi': ['tianyi_cookie', 'cloud189_cookie', 'tianyi', 'cloud189'],
+    'guangya': ['guangya_cookie', 'guangya'],
+    'yidong': ['yidong_cookie', '139_cookie', 'yidong', 'mobile139', '139'],
+    'pikpak': ['pikpak_token', 'pikpak'],
+  };
+
+  static const Map<String, List<String>> _drivePanNestedKeys =
+      <String, List<String>>{
+    'quark': ['quark'],
+    'uc': ['uc'],
+    'baidu': ['baidu'],
+    'ali': ['ali'],
+    'pan115': ['pan115', '115'],
+    'thunder': ['thunder', 'xunlei'],
+    'tianyi': ['tianyi', 'cloud189'],
+    'guangya': ['guangya'],
+    'yidong': ['yidong', '139', 'mobile139'],
+    'pikpak': ['pikpak'],
+  };
+
+  static String _canonicalDriveKey(String rawKey) {
+    return switch (rawKey.trim().toLowerCase()) {
+      '115' => 'pan115',
+      'xunlei' => 'thunder',
+      'cloud189' || '189' => 'tianyi',
+      '139' || 'mobile139' || 'yun139' => 'yidong',
+      final other => other,
+    };
+  }
+
+  /// Extracts fallback netdisk credentials across all 10 supported drives from
+  /// a site `ext` payload (`pan` section, `commonConfig`, and flat keys).
+  static Map<String, String> extractNetdiskCredentials(Object? extension) {
+    final decoded = _decode(extension);
+    if (decoded is! Map) return const <String, String>{};
+    final result = <String, String>{};
+
+    void record(String drive, Object? raw) {
+      if (result.containsKey(drive)) return;
+      if (raw is String) {
+        final trimmed = raw.trim();
+        if (trimmed.isNotEmpty) result[drive] = trimmed;
+      } else if (raw is Map) {
+        final field = (drive == 'ali' || drive == 'pikpak')
+            ? (raw['token'] ?? raw['cookie'])
+            : (raw['cookie'] ?? raw['token']);
+        if (field is String) {
+          final trimmed = field.trim();
+          if (trimmed.isNotEmpty) result[drive] = trimmed;
+        }
+      }
+    }
+
+    void inspectContainer(Map container, {int depth = 0}) {
+      if (depth > 3) return;
+      final lowerMap = <String, Object?>{};
+      for (final entry in container.entries) {
+        lowerMap[entry.key.toString().toLowerCase()] = entry.value;
+      }
+      final panSection = lowerMap['pan'];
+      if (panSection is Map) {
+        final panLower = <String, Object?>{
+          for (final entry in panSection.entries)
+            entry.key.toString().toLowerCase(): entry.value,
+        };
+        for (final entry in _drivePanNestedKeys.entries) {
+          for (final alias in entry.value) {
+            if (panLower.containsKey(alias)) {
+              record(entry.key, panLower[alias]);
+            }
+          }
+        }
+      }
+      for (final entry in _driveFlatCredentialKeys.entries) {
+        for (final flatKey in entry.value) {
+          if (lowerMap.containsKey(flatKey)) {
+            final value = lowerMap[flatKey];
+            if (value is String) {
+              record(entry.key, value);
+            } else if (value is Map) {
+              record(entry.key, value);
+            }
+          }
+        }
+      }
+      for (final nestedKey in const ['commonconfig', 'common_config']) {
+        final nested = _decode(lowerMap[nestedKey]);
+        if (nested is Map) {
+          inspectContainer(nested, depth: depth + 1);
+        }
+      }
+    }
+
+    inspectContainer(decoded);
+    return result;
+  }
+
+  /// Fallback credentials extracted from this site's `ext` (`pan`, `commonConfig`, flat keys).
+  Map<String, String> get fallbackNetdiskCredentials =>
+      extractNetdiskCredentials(site.ext);
+
+  /// Returns a fallback credential for [driveKey] (accepts canonical keys & aliases).
+  String? fallbackCredentialFor(String driveKey) =>
+      fallbackNetdiskCredentials[_canonicalDriveKey(driveKey)];
 
   Map<String, String> _headers(Uri target, Uri? credentialOrigin) => {
         'User-Agent':
@@ -1130,8 +1254,28 @@ class WoggNetdiskAdapter {
         final code =
             '${value['pwd'] ?? value['password'] ?? value['passcode'] ?? value['code'] ?? ''}';
         for (final entry in value.entries) {
-          if (const {'cookie', 'token', 'headers', 'header'}
-              .contains(entry.key)) {
+          if (const {
+            'cookie',
+            'token',
+            'headers',
+            'header',
+            'quark_cookie',
+            'uc_cookie',
+            'baidu_cookie',
+            'ali_token',
+            'pan115_cookie',
+            '115_cookie',
+            'thunder_cookie',
+            'xunlei_cookie',
+            'tianyi_cookie',
+            'cloud189_cookie',
+            'guangya_cookie',
+            'yidong_cookie',
+            '139_cookie',
+            'pikpak_token',
+            'commonconfig',
+            'common_config',
+          }.contains(entry.key.toString().toLowerCase())) {
             continue;
           }
           if (entry.value is String) {

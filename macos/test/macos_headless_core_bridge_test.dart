@@ -21,6 +21,7 @@ import 'package:marco_movie/core/macos_headless_core.dart';
 import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/quark_account.dart';
 import 'package:marco_movie/core/storage_service.dart';
+import 'package:marco_movie/core/tmdb_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_storage_helper.dart';
@@ -2820,6 +2821,538 @@ http://127.0.0.1:18080/dead.m3u8
         (((lines.first as Map)['episodes'] as List).first as Map)['url'],
         '$baseUrl/media/dune2_exact.m3u8',
       );
+    });
+  });
+
+  group('Wave 2: TMDB Artwork RPCs, Netdisk Auto-Sync/Audit & Fast Search Streaming',
+      () {
+    test(
+        'tmdbSaveConfig, tmdbGetConfig, tmdbTestConnection, tmdbResolvePoster, tmdbClearCache, and non-blocking artwork enrichment',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        TmdbArtworkService.currentConfig = const TmdbConfig();
+        await TmdbArtworkService.instance.clearCache();
+        TmdbArtworkService.instance.configureCacheFile(null);
+        await server.close(force: true);
+      });
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      const validKey = 'tmdb_v3_test_key_0123456789abcdef';
+
+      server.listen((HttpRequest req) async {
+        req.response.headers.contentType = ContentType.json;
+        final path = req.uri.path;
+        final params = req.uri.queryParameters;
+
+        if (path == '/3/configuration') {
+          if (params['api_key'] != validKey) {
+            req.response.statusCode = 401;
+            req.response.write(jsonEncode({'status_message': 'Invalid API key'}));
+          } else {
+            req.response.write(jsonEncode({
+              'images': {
+                'secure_base_url': '$baseUrl/img/t/p/',
+                'poster_sizes': ['w500', 'original'],
+                'backdrop_sizes': ['w1280', 'original'],
+              },
+            }));
+          }
+        } else if (path == '/3/search/multi' ||
+            path == '/3/search/movie' ||
+            path == '/3/search/tv') {
+          if (params['api_key'] != validKey) {
+            req.response.statusCode = 401;
+            req.response.write(jsonEncode({'results': []}));
+          } else {
+            req.response.write(jsonEncode({
+              'results': [
+                {
+                  'id': 693134,
+                  'media_type': 'movie',
+                  'title': '沙丘2',
+                  'original_title': 'Dune: Part Two',
+                  'release_date': '2024-02-27',
+                  'poster_path': '/dune2_poster.jpg',
+                  'backdrop_path': '/dune2_backdrop.jpg',
+                  'overview': '保罗·厄崔迪与弗雷曼人携手踏上复仇之路。',
+                  'vote_average': 8.3,
+                  'popularity': 312.5,
+                },
+              ],
+            }));
+          }
+        } else if (path == '/cms/vod') {
+          final ids = params['ids'] ?? '';
+          if (ids.isNotEmpty) {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'page': 1,
+              'pagecount': 1,
+              'list': [
+                {
+                  'vod_id': ids,
+                  'vod_name': '沙丘2',
+                  'vod_pic': '',
+                  'vod_year': '2024',
+                  'vod_content': '',
+                  'vod_play_from': '直连',
+                  'vod_play_url': '正片\$$baseUrl/media/dune2.m3u8',
+                },
+              ],
+            }));
+          } else {
+            req.response.write(jsonEncode({
+              'code': 1,
+              'page': 1,
+              'pagecount': 1,
+              'class': [
+                {'type_id': 1, 'type_name': '电影'},
+              ],
+              'list': [
+                {
+                  'vod_id': 'v_missing_poster',
+                  'vod_name': '沙丘2',
+                  'vod_pic': '',
+                  'vod_year': '2024',
+                },
+              ],
+            }));
+          }
+        } else {
+          req.response.statusCode = 404;
+        }
+        await req.response.close();
+      });
+
+      final bridge = await createBridge();
+      await TmdbArtworkService.instance.clearCache();
+
+      // 1. Save TMDB config -> tmdbGetConfig returns raw key, bootstrap masks raw key.
+      final saved = await rpcOk(bridge, 'tmdbSaveConfig', {
+        'enabled': true,
+        'apiKey': validKey,
+        'apiBaseUrl': baseUrl,
+        'imageBaseUrl': '$baseUrl/img',
+        'language': 'zh-CN',
+      }) as Map<String, dynamic>;
+      expect(saved['enabled'], isTrue);
+      expect(saved['apiKey'], validKey);
+      expect((saved['apiKeyMasked'] as String), isNotEmpty);
+      expect((saved['apiKeyMasked'] as String), isNot(validKey));
+      expect(saved['configured'], isTrue);
+      expect(saved['apiBaseUrl'], baseUrl);
+      expect(saved['imageBaseUrl'], '$baseUrl/img');
+      expect(saved['language'], 'zh-CN');
+
+      final fetched = await rpcOk(bridge, 'tmdbGetConfig') as Map<String, dynamic>;
+      expect(fetched['apiKey'], validKey);
+      expect(fetched['configured'], isTrue);
+
+      final snap = await rpcOk(bridge, 'bootstrap') as Map<String, dynamic>;
+      final snapTmdb = snap['tmdbConfig'] as Map<String, dynamic>;
+      expect(snapTmdb['configured'], isTrue);
+      expect(snapTmdb['apiKey'], '');
+      expect((snapTmdb['apiKeyMasked'] as String), isNotEmpty);
+
+      // 2. tmdbTestConnection succeeds with saved key and fails on invalid draft key.
+      final connOk =
+          await rpcOk(bridge, 'tmdbTestConnection') as Map<String, dynamic>;
+      expect(connOk['ok'], isTrue);
+      expect(connOk['statusCode'], 200);
+      expect((connOk['latencyMs'] as int), greaterThanOrEqualTo(0));
+      expect(connOk['imageBaseUrl'], '$baseUrl/img');
+
+      final connBad = await rpcOk(bridge, 'tmdbTestConnection', {
+        'apiKey': 'wrong_key_12345',
+        'apiBaseUrl': baseUrl,
+      }) as Map<String, dynamic>;
+      expect(connBad['ok'], isFalse);
+      expect(connBad['statusCode'], 401);
+
+      // 3. tmdbResolvePoster resolves poster/backdrop/rating and populates cache.
+      final resolved = await rpcOk(bridge, 'tmdbResolvePoster', {
+        'title': '沙丘2',
+        'year': '2024',
+        'preferTv': false,
+      }) as Map<String, dynamic>;
+      expect(resolved['found'], isTrue);
+      expect(resolved['tmdbId'], 693134);
+      expect(resolved['mediaType'], 'movie');
+      expect(resolved['posterUrl'], '$baseUrl/img/t/p/w500/dune2_poster.jpg');
+      expect(
+        resolved['backdropUrl'],
+        '$baseUrl/img/t/p/w1280/dune2_backdrop.jpg',
+      );
+      expect(resolved['rating'], 8.3);
+      expect((resolved['overview'] as String), contains('保罗'));
+
+      final afterResolveCfg =
+          await rpcOk(bridge, 'tmdbGetConfig') as Map<String, dynamic>;
+      expect((afterResolveCfg['cacheCount'] as int), greaterThanOrEqualTo(1));
+
+      // 4. tmdbClearCache empties cache cleanly.
+      final cleared =
+          await rpcOk(bridge, 'tmdbClearCache') as Map<String, dynamic>;
+      expect(cleared['success'], isTrue);
+      expect(cleared['cacheCount'], 0);
+
+      // 5. Non-blocking fetchHome emits tmdbPostersUpdated & fetchDetail emits detailEnriched.
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'tmdb_cms_site',
+              'name': 'TMDB测试站',
+              'type': 1,
+              'api': '$baseUrl/cms/vod',
+            },
+          ],
+        }),
+      });
+      events.clear();
+      await rpcOk(bridge, 'fetchHome', {'siteKey': 'tmdb_cms_site'});
+      final homeDeadline = DateTime.now().add(const Duration(seconds: 3));
+      while (!events.any((e) => e['event'] == 'tmdbPostersUpdated') &&
+          DateTime.now().isBefore(homeDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final posterEv = events.firstWhere(
+        (e) => e['event'] == 'tmdbPostersUpdated',
+      );
+      final updates = (posterEv['payload'] as Map)['updates'] as List;
+      expect(updates, hasLength(1));
+      final firstUp = updates.first as Map<String, dynamic>;
+      expect(firstUp['siteKey'], 'tmdb_cms_site');
+      expect(firstUp['videoId'], 'v_missing_poster');
+      expect(firstUp['poster'], '$baseUrl/img/t/p/w500/dune2_poster.jpg');
+      expect(firstUp['backdrop'], '$baseUrl/img/t/p/w1280/dune2_backdrop.jpg');
+
+      // fetchDetail triggers non-blocking TMDB detailEnriched with backdrop/overview/rating.
+      events.clear();
+      await rpcOk(bridge, 'fetchDetail', {
+        'siteKey': 'tmdb_cms_site',
+        'videoId': 'v_missing_poster',
+        'title': '沙丘2',
+      });
+      final detailDeadline = DateTime.now().add(const Duration(seconds: 3));
+      while (!events.any((e) => e['event'] == 'detailEnriched') &&
+          DateTime.now().isBefore(detailDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final detailEv = events.firstWhere((e) => e['event'] == 'detailEnriched');
+      final detailPayload = detailEv['payload'] as Map<String, dynamic>;
+      expect(detailPayload['siteKey'], 'tmdb_cms_site');
+      expect(detailPayload['videoId'], 'v_missing_poster');
+      expect(detailPayload['poster'], '$baseUrl/img/t/p/w500/dune2_poster.jpg');
+      expect(
+        detailPayload['backdrop'],
+        '$baseUrl/img/t/p/w1280/dune2_backdrop.jpg',
+      );
+      expect((detailPayload['overview'] as String), contains('保罗'));
+      expect(detailPayload['tmdbRating'], 8.3);
+      expect(detailPayload['doubanScore'], 8.3);
+
+      // 6. cacheClear(scope: 'poster') also clears TMDB cache, and clearApiKey resets config.
+      await rpcOk(bridge, 'cacheClear', {'scope': 'poster'});
+      expect(TmdbArtworkService.instance.cacheEntryCount, 0);
+
+      final clearedKey = await rpcOk(bridge, 'tmdbSaveConfig', {
+        'clearApiKey': true,
+      }) as Map<String, dynamic>;
+      expect(clearedKey['configured'], isFalse);
+      expect(clearedKey['apiKey'], '');
+      expect(clearedKey['apiKeyMasked'], '');
+    });
+
+    test(
+        'netdiskSaveCredential auto-syncs to all sources and netdiskAuditSync returns verified masked report',
+        () async {
+      final bridge = await createBridge();
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'wogg_pan_site',
+              'name': '玩偶网盘测试',
+              'type': 3,
+              'api': 'csp_Wogg',
+              'ext': {'site': 'https://wogg.example.test'},
+            },
+            {
+              'key': 'cms_http_site',
+              'name': '普通片源',
+              'type': 1,
+              'api': 'http://127.0.0.1:9990/api.php/provide/vod',
+            },
+          ],
+        }),
+      });
+
+      const pusValue = 'audit_quark_pus_secret_987654';
+      const rawAliToken = 'audit_ali_refresh_secret_654321';
+      final validQuarkSession = QuarkAccountSession(
+        cookie: '__pus=$pusValue; __puus=audit_puus_secret_111',
+        driveSt: 'audit_drive_st_222',
+        accountId: sha256.convert(utf8.encode(pusValue)).toString(),
+        validatedAt: DateTime.now().toUtc(),
+      );
+
+      // Save Quark & Ali credentials -> each auto-syncs and returns syncResult.
+      final quarkSave = await rpcOk(bridge, 'netdiskSaveCredential', {
+        'drive': 'quark',
+        'credential': validQuarkSession.toCredential(),
+      }) as Map<String, dynamic>;
+      expect(quarkSave['syncResult'], isA<Map<String, dynamic>>());
+      expect(
+        (quarkSave['syncResult'] as Map)['syncedDriveCount'],
+        1,
+      );
+
+      final aliSave = await rpcOk(bridge, 'netdiskSaveCredential', {
+        'drive': 'ali',
+        'credential': 'ali_token=$rawAliToken',
+      }) as Map<String, dynamic>;
+      final aliSync = aliSave['syncResult'] as Map<String, dynamic>;
+      expect(aliSync['syncedDriveCount'], 2);
+      expect((aliSync['syncedSubscriptionCount'] as int), greaterThanOrEqualTo(1));
+
+      // Verify in-memory loaded site ext immediately carries synced credentials.
+      final loadedSites = storage.loadSavedConfig()?.sites ?? const <CmsSite>[];
+      final woggSite = loadedSites.firstWhere((s) => s.key == 'wogg_pan_site');
+      expect(woggSite.ext, contains(pusValue));
+      expect(woggSite.ext, contains(rawAliToken));
+
+      // netdiskAuditSync returns verified report with masked fingerprints and ZERO raw secrets!
+      final audit =
+          await rpcOk(bridge, 'netdiskAuditSync') as Map<String, dynamic>;
+      expect(audit['allSynced'], isTrue);
+      expect(audit['configuredDriveCount'], 2);
+      expect(audit['snapshotMatched'], isTrue);
+      expect(audit['syncedSubscriptionCount'], audit['subscriptionCount']);
+      expect(audit['verifiedSiteCount'], audit['activeSiteCount']);
+
+      final drives = (audit['drives'] as List).cast<Map<String, dynamic>>();
+      final quarkReport = drives.firstWhere((d) => d['drive'] == 'quark');
+      expect(quarkReport['configured'], isTrue);
+      expect((quarkReport['fingerprint'] as String).length, 8);
+      expect((quarkReport['maskedPreview'] as String), contains('#'));
+
+      final encodedAudit = jsonEncode(audit);
+      expect(encodedAudit, isNot(contains(pusValue)));
+      expect(encodedAudit, isNot(contains(rawAliToken)));
+
+      // netdiskSyncToAllSources also returns embedded audit report.
+      final manualSync =
+          await rpcOk(bridge, 'netdiskSyncToAllSources') as Map<String, dynamic>;
+      expect(manualSync['audit'], isA<Map<String, dynamic>>());
+      expect((manualSync['audit'] as Map)['allSynced'], isTrue);
+
+      // Clearing a credential auto-syncs and removes stale credentials cleanly.
+      final cleared = await rpcOk(bridge, 'netdiskClearCredential', {
+        'drive': 'ali',
+      }) as Map<String, dynamic>;
+      expect((cleared['syncResult'] as Map)['syncedDriveCount'], 1);
+
+      final auditAfterClear =
+          await rpcOk(bridge, 'netdiskAuditSync') as Map<String, dynamic>;
+      expect(auditAfterClear['allSynced'], isTrue);
+      expect(auditAfterClear['configuredDriveCount'], 1);
+      final woggAfterClear = (storage.loadSavedConfig()?.sites ?? const <CmsSite>[])
+          .firstWhere((s) => s.key == 'wogg_pan_site');
+      expect(woggAfterClear.ext, contains(pusValue));
+      expect(woggAfterClear.ext, isNot(contains(rawAliToken)));
+    });
+
+    test(
+        'searchStart emits throttled searchProgress, sync searchBatch, and searchDone with elapsedMs and honors forceRefresh',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async => server.close(force: true));
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+      var hitRequests = 0;
+
+      server.listen((HttpRequest req) async {
+        req.response.headers.contentType = ContentType.json;
+        hitRequests++;
+        final path = req.uri.path;
+        final wd = req.uri.queryParameters['wd'] ?? '';
+        if (path == '/s1/vod') {
+          req.response.write(jsonEncode({
+            'code': 1,
+            'page': 1,
+            'pagecount': 1,
+            'list': [
+              {
+                'vod_id': 's1_1',
+                'vod_name': '$wd 4K 蓝光',
+                'vod_pic': '$baseUrl/p1.jpg',
+                'vod_remarks': '4K HDR',
+              },
+            ],
+          }));
+        } else if (path == '/s2/vod') {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          req.response.write(jsonEncode({
+            'code': 1,
+            'page': 1,
+            'pagecount': 1,
+            'list': [
+              {
+                'vod_id': 's2_1',
+                'vod_name': '$wd 导演剪辑版',
+                'vod_pic': '$baseUrl/p2.jpg',
+                'vod_remarks': '1080p',
+              },
+            ],
+          }));
+        } else if (path == '/s3/vod') {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+          req.response.write(jsonEncode({
+            'code': 1,
+            'page': 1,
+            'pagecount': 1,
+            'list': [],
+          }));
+        } else {
+          req.response.statusCode = 404;
+        }
+        await req.response.close();
+      });
+
+      final bridge = await createBridge();
+      await rpcOk(bridge, 'importConfig', {
+        'rawText': jsonEncode({
+          'sites': [
+            {
+              'key': 'fast_s1',
+              'name': '极速源1',
+              'type': 1,
+              'api': '$baseUrl/s1/vod',
+              'searchable': 1,
+            },
+            {
+              'key': 'fast_s2',
+              'name': '极速源2',
+              'type': 1,
+              'api': '$baseUrl/s2/vod',
+              'searchable': 1,
+            },
+            {
+              'key': 'fast_s3',
+              'name': '极速源3',
+              'type': 1,
+              'api': '$baseUrl/s3/vod',
+              'searchable': 1,
+            },
+          ],
+        }),
+      });
+
+      Future<void> waitSearchDone(String sid) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!events.any(
+              (e) =>
+                  e['event'] == 'searchDone' &&
+                  (e['payload'] as Map)['searchId'] == sid,
+            ) &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+      }
+
+      // 1. Cold search -> emits searchProgress, searchBatch, and searchDone with elapsedMs.
+      events.clear();
+      final startRes = await rpcOk(bridge, 'searchStart', {
+        'searchId': 'fast_cold',
+        'keyword': '星际穿越',
+      }) as Map<String, dynamic>;
+      expect(startRes['totalSites'], 3);
+      await waitSearchDone('fast_cold');
+
+      final progressEvents = events
+          .where(
+            (e) =>
+                e['event'] == 'searchProgress' &&
+                (e['payload'] as Map)['searchId'] == 'fast_cold',
+          )
+          .toList();
+      final batchEvents = events
+          .where(
+            (e) =>
+                e['event'] == 'searchBatch' &&
+                (e['payload'] as Map)['searchId'] == 'fast_cold',
+          )
+          .toList();
+      final doneEvent = events.firstWhere(
+        (e) =>
+            e['event'] == 'searchDone' &&
+            (e['payload'] as Map)['searchId'] == 'fast_cold',
+      );
+      final donePayload = doneEvent['payload'] as Map<String, dynamic>;
+
+      expect(progressEvents, isNotEmpty);
+      final lastProgress = progressEvents.last['payload'] as Map<String, dynamic>;
+      expect(lastProgress['completed'], 3);
+      expect(lastProgress['total'], 3);
+      expect(lastProgress['hitSites'], 2);
+      expect(lastProgress['elapsedMs'], isA<int>());
+
+      expect(batchEvents.length, 2);
+      expect(donePayload['totalSites'], 3);
+      expect(donePayload['elapsedMs'], isA<int>());
+      expect((donePayload['elapsedMs'] as int), greaterThanOrEqualTo(0));
+      final hitsAfterCold = hitRequests;
+      expect(hitsAfterCold, 3);
+
+      // 2. Warm cached search (forceRefresh: false) -> 0 new HTTP requests, still emits all events!
+      events.clear();
+      await rpcOk(bridge, 'searchStart', {
+        'searchId': 'fast_cached',
+        'keyword': '星际穿越',
+        'forceRefresh': false,
+      });
+      await waitSearchDone('fast_cached');
+      expect(hitRequests, hitsAfterCold);
+      expect(
+        events.any(
+          (e) =>
+              e['event'] == 'searchProgress' &&
+              (e['payload'] as Map)['searchId'] == 'fast_cached',
+        ),
+        isTrue,
+      );
+      expect(
+        events
+            .where(
+              (e) =>
+                  e['event'] == 'searchBatch' &&
+                  (e['payload'] as Map)['searchId'] == 'fast_cached',
+            )
+            .length,
+        2,
+      );
+      final cachedDone = events.firstWhere(
+        (e) =>
+            e['event'] == 'searchDone' &&
+            (e['payload'] as Map)['searchId'] == 'fast_cached',
+      )['payload'] as Map<String, dynamic>;
+      expect(cachedDone['elapsedMs'], isA<int>());
+
+      // 3. Forced refresh (forceRefresh: true) -> bypasses cache and re-queries all 3 sites!
+      events.clear();
+      await rpcOk(bridge, 'searchStart', {
+        'searchId': 'fast_refresh',
+        'keyword': '星际穿越',
+        'forceRefresh': true,
+      });
+      await waitSearchDone('fast_refresh');
+      expect(hitRequests, hitsAfterCold + 3);
+      final refreshDone = events.firstWhere(
+        (e) =>
+            e['event'] == 'searchDone' &&
+            (e['payload'] as Map)['searchId'] == 'fast_refresh',
+      )['payload'] as Map<String, dynamic>;
+      expect(refreshDone['elapsedMs'], isA<int>());
     });
   });
 }
