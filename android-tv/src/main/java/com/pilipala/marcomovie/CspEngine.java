@@ -209,6 +209,7 @@ public final class CspEngine implements SourceEngine {
                     selected.jar != null && !selected.jar.trim().isEmpty()
                             ? selected.jar
                             : config.spider;
+            String requestedJar = primaryJar;
             File artifact;
             try {
                 artifact = obtain(application, primaryJar);
@@ -255,9 +256,10 @@ public final class CspEngine implements SourceEngine {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
                     } catch (Throwable ignored) {
                     }
-                    Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+                    boolean usingRequestedJar = primaryJar.equals(requestedJar);
+                    Object ext = usingRequestedJar ? NetdiskCookieSync.approvedExt(app, config, site) : site.ext;
                     // This Pan implementation fetches each provider field as a URL during init.
-                    if ("767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
+                    if (usingRequestedJar && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
                             .equals(pluginSha256)) {
                         for (Class<?> parent = candidate.getClass(); parent != null;
                                 parent = parent.getSuperclass()) {

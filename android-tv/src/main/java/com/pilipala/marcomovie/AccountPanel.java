@@ -1023,12 +1023,12 @@ final class AccountPanel {
                     Cms.Site cs = activeSiteRef[0];
                     note.setText(
                             cs != null
-                                    ? ("已开启跨源自动同步 · 配置中心 ["
+                                    ? ("同步全部源需先确认 · 配置中心 ["
                                             + SourcePicker.siteGroup(cs)
                                             + "] "
                                             + cs.name
                                             + " · 按菜单键/长按可填 Cookie 或清除凭据")
-                                    : "已开启跨源自动同步 · 点击任意网盘扫码，按菜单键/长按可填 Cookie 或清除凭据");
+                                    : "点击网盘扫码，登录后可选择同步全部源，按菜单键/长按可填 Cookie 或清除凭据");
                     for (DriveSpec drive : DRIVES) {
                         android.widget.Button btn = driveButtons.get(drive.key);
                         if (btn == null) continue;
@@ -1037,7 +1037,7 @@ final class AccountPanel {
                                 drive.providerName.equals(drive.tvAlias)
                                         ? drive.providerName
                                         : (drive.providerName + " · " + drive.tvAlias);
-                        String stateBadge = loggedIn ? "✓ 已登录 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                        String stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
                         android.text.SpannableString label =
                                 new android.text.SpannableString(titleLine + "\n" + stateBadge);
                         label.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
@@ -2307,7 +2307,7 @@ final class AccountPanel {
         infoCol.addView(lineTv);
         topRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String badgeText = loggedIn ? (enabled ? "已登录 · 启用" : "已登录") : "未登录";
+        String badgeText = loggedIn ? (enabled ? "已配置 · 启用" : "已配置") : "未登录";
         TextView statusPill = a.text(badgeText, 11f, loggedIn ? 0xff30d158 : 0x99ebebf5);
         statusPill.setTypeface(null, Typeface.BOLD);
         statusPill.setSingleLine(true);
