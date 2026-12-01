@@ -37,6 +37,52 @@ public final class NetdiskAccountIsolationChecks {
         return a.getSharedPreferences("js-source-" + hash, 0);
     }
 
+    private static void checkProviderMatrix(MainActivity a, Cms.Site site) throws Exception {
+        String[] drives = {"quark", "uc", "ali", "baidu", "115", "pikpak", "thunder", "189", "139", "123"};
+        java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
+        org.json.JSONObject sheet = new org.json.JSONObject();
+        Path dir = a.getFilesDir().toPath().resolve("TV");
+        Path json = dir.resolve("pan_config.json");
+        for (String drive : drives) {
+            String field = drive.equals("ali") ? "token" : "cookie";
+            String value = drive + "-fixture-login-value";
+            if (drive.equals("quark") || drive.equals("uc")) value = "__pus=" + value;
+            if (drive.equals("baidu")) value = "BDUSS=fixture-drive; STOKEN=fixture-session";
+            if (drive.equals("thunder") || drive.equals("189") || drive.equals("123"))
+                value = new org.json.JSONObject().put("username", drive).put("password", "fixture-only").toString();
+            values.put(drive, value);
+            sheet.put(drive, new org.json.JSONObject().put("user",
+                    new org.json.JSONObject().put(field, "").put("mode", "keep")));
+        }
+        Files.write(json, sheet.toString().getBytes(StandardCharsets.UTF_8));
+        // Save after the fixture files so all ten logins are the newest source of truth.
+        for (String drive : drives)
+            require(NetdiskCookieSync.saveDirectDriveCredential(a, drive, values.get(drive)), "save " + drive);
+        NetdiskCookieSync.confirmSyncAllSources(a);
+        AppDialog.positive.onClick(null, -1);
+        java.util.Map<String, String> approved = NetdiskCookieSync.approvedCredentials(a, a.config, site);
+        org.json.JSONObject pan = (org.json.JSONObject) NetdiskCookieSync.panFileExt(a,
+                new org.json.JSONObject().put("site", "fixture"), approved);
+        String[][] files = {{"quark","quark"},{"uc","uc"},{"baidu","baidu"},
+                {"xunlei","thunder"},{"tianyi","189"},{"p123","123"}};
+        for (String[] row : files) require(pan.getString(row[0]).equals(
+                "http://127.0.0.1:45678/file/TV/" + row[1] + ".txt"), "Pan file " + row[0]);
+        for (String drive : drives) {
+            String field = drive.equals("ali") ? "token" : "cookie";
+            require(values.get(drive).equals(approved.get(drive)), "grant " + drive);
+            require(values.get(drive).equals(NetdiskCookieSync.readScriptCredential(approved,drive+":"+field,':',"")), "script " + drive);
+            org.json.JSONObject saved = new org.json.JSONObject(new String(Files.readAllBytes(json), StandardCharsets.UTF_8));
+            require(values.get(drive).equals(saved.getJSONObject(drive).getJSONObject("user").getString(field)), "sync " + drive);
+            NetdiskCookieSync.purgeDriveCredentialsEverywhere(a, drive, null);
+            saved = new org.json.JSONObject(new String(Files.readAllBytes(json), StandardCharsets.UTF_8));
+            org.json.JSONObject user = saved.getJSONObject(drive).getJSONObject("user");
+            require("".equals(user.getString(field)) && "keep".equals(user.getString("mode")), "selective logout " + drive);
+            require(!NetdiskCookieSync.harvestDirectorySet(java.util.Collections.singletonList(dir.toFile()), null)
+                    .containsKey(drive), "logout survives re-import " + drive);
+            System.out.println("PASS: grant, synchronize, script read, logout and re-import: " + drive);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         MainActivity a = new MainActivity();
         String accountA = "__puus=" + "isolated-fixture-A";
@@ -151,6 +197,7 @@ public final class NetdiskAccountIsolationChecks {
         NetdiskCookieSync.saveDirectDriveCredential(a, DRIVE, accountB);
         require(NetdiskCookieSync.approvedCredentials(a, a.config, two).isEmpty(),
                 "a new vault login requires explicit confirmation before sharing");
+        checkProviderMatrix(a, two);
         System.out.println("PASS: two source accounts are separate until confirmed sharing");
     }
 }

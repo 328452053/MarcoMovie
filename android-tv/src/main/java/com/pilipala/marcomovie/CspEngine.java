@@ -256,6 +256,18 @@ public final class CspEngine implements SourceEngine {
                     } catch (Throwable ignored) {
                     }
                     Object ext = NetdiskCookieSync.approvedExt(app, config, site);
+                    // This Pan implementation fetches each provider field as a URL during init.
+                    if ("767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
+                            .equals(pluginSha256)) {
+                        for (Class<?> parent = candidate.getClass(); parent != null;
+                                parent = parent.getSuperclass()) {
+                            if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
+                                ext = NetdiskCookieSync.panFileExt(app, site.ext,
+                                        NetdiskCookieSync.approvedCredentials(app, config, site));
+                                break;
+                            }
+                        }
+                    }
                     spider.init(app, ext == null ? "" : ext.toString());
                 }
             } finally {
