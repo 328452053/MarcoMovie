@@ -3674,11 +3674,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let demoSites = SimulatorDemoFixtures.sites
         let firstKey = demoSites.first?.key ?? ""
         let secondKey = demoSites.dropFirst().first?.key ?? ""
-        let thirdKey = demoSites.dropFirst(2).first?.key ?? ""
         await sitePicker.startProbeForTesting { site in
-            if site.key == firstKey { return .healthy(latencyMs: 120, count: 20) }
+            if site.key == firstKey { return .unreachable(reason: "HTTP 502") }
             if site.key == secondKey { return .empty(latencyMs: 180) }
-            if site.key == thirdKey { return .unreachable(reason: "HTTP 502") }
             return .slow(latencyMs: 2600, count: 8)
         }
         await settle(seconds: 0.20)
@@ -3686,21 +3684,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         let preselectedAbnormal = sitePicker.enterSelectiveCleanModeForTesting()
         XCTAssertTrue(sitePicker.isMultiSelectModeForTesting, "Selective clean must enter multi-select mode")
-        XCTAssertGreaterThanOrEqual(preselectedAbnormal, 1, "Selective clean must pre-select abnormal/empty sites")
+        XCTAssertGreaterThanOrEqual(preselectedAbnormal, 2, "Selective clean must pre-select both dead and empty demo sites")
         XCTAssertNotNil(
             findView(accessibilityIdentifier: "marco.sitepicker.quick_select_bar", in: sitePicker.view),
             "Multi-select mode must mount marco.sitepicker.quick_select_bar"
         )
         sitePicker.applyQuickSelectForTesting("dead")
-        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
         sitePicker.applyQuickSelectForTesting("empty")
-        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
         sitePicker.applyQuickSelectForTesting("invert")
-        XCTAssertGreaterThanOrEqual(sitePicker.selectedBatchCountForTesting, 1)
+        XCTAssertEqual(sitePicker.selectedBatchCountForTesting, 1)
         sitePicker.setMultiSelectModeForTesting(false)
 
         let cleanedDeletedCount = sitePicker.performOneClickCleanDeleteForTesting()
-        XCTAssertGreaterThanOrEqual(cleanedDeletedCount, 2, "One-click clean delete must remove empty + unreachable sites")
+        XCTAssertGreaterThanOrEqual(cleanedDeletedCount, 2, "One-click clean delete must remove both empty and unreachable sites")
         XCTAssertFalse(storage.pickerRemovedSites().isEmpty, "Deleted sites must persist to pickerRemovedSites for restore")
         sitePicker.restoreRemovedSitesForTesting()
         await settle(seconds: 0.15)
