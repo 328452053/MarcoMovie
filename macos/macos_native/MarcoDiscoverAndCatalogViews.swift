@@ -761,7 +761,7 @@ struct MarcoDiscoverView: View {
 
 // MARK: - Reusable Active-Hover Pointer Tracker (Active-Only NSTrackingArea)
 
-private final class MarcoHeroPointerTrackingNSView: NSView {
+final class MarcoHeroPointerTrackingNSView: NSView {
   var isTrackingEnabled: Bool = true
   var onPointerMove: ((CGPoint) -> Void)?
   var onHoverChanged: ((Bool) -> Void)?
