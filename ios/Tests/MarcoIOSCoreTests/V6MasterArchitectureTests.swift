@@ -92,6 +92,26 @@ private final class V6MockURLProtocol: URLProtocol {
         return capturedRequests.filter { $0.url?.host?.lowercased() == lower }
     }
 
+    static func readBody(from request: URLRequest) -> Data {
+        if let direct = request.httpBody, !direct.isEmpty {
+            return direct
+        }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var out = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count > 0 {
+                out.append(buffer, count: count)
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
     private let cancelledBox = V6LockedBox<Bool>(false)
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -928,10 +948,16 @@ final class V6MasterArchitectureTests: XCTestCase {
 
         // 8B. Configure mock AI endpoint and verify both `.overwriteIncomplete` and `.replaceMatched`
         V6MockURLProtocol.setHandler { request in
-            let bodyData = request.httpBody ?? Data()
-            let bodyText = String(decoding: bodyData, as: UTF8.self)
+            let bodyData = V6MockURLProtocol.readBody(from: request)
+            var promptCombined = String(decoding: bodyData, as: UTF8.self)
+            if let reqObj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any],
+               let messages = reqObj["messages"] as? [[String: Any]]
+            {
+                let contents = messages.compactMap { $0["content"] as? String }
+                promptCombined += "\n" + contents.joined(separator: "\n")
+            }
             let items: [[String: Any]]
-            if bodyText.contains("已经安全到达基地了") {
+            if promptCombined.contains("已经安全到达基地了") {
                 // Full replaceMatched mode
                 items = [
                     ["i": 0, "t": "我们必须在黎明前撤离。"],

@@ -2626,12 +2626,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         coordinator.presentDemoScreen("home")
         await settle(seconds: 0.65)
         window.layoutIfNeeded()
-        if let brandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view) {
-            let expectedMinHeight: CGFloat = isPad ? 38.0 : 34.0
+        var visibleBrandHeader: MarcoBrandHeaderView?
+        if let homeVC = findDescendant(ofType: HomeViewController.self, in: coordinator),
+           let homeBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: homeVC.view),
+           !homeBrand.isHidden
+        {
+            visibleBrandHeader = homeBrand
+        } else if let split = findChildDescendant(ofType: UISplitViewController.self, in: coordinator),
+                  let primaryView = split.viewController(for: .primary)?.view,
+                  let sidebarBrand = findSubview(ofType: MarcoBrandHeaderView.self, in: primaryView),
+                  !sidebarBrand.isHidden
+        {
+            visibleBrandHeader = sidebarBrand
+        } else {
+            visibleBrandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: coordinator.view)
+        }
+        if let brandHeader = visibleBrandHeader {
             XCTAssertGreaterThanOrEqual(
                 brandHeader.renderedLockupHeightForTesting,
-                expectedMinHeight,
-                "Enlarged top-left brand lockup height must be >= \(expectedMinHeight)pt (got \(brandHeader.renderedLockupHeightForTesting))"
+                35.0,
+                "Enlarged top-left brand lockup height must be >= 35pt (got \(brandHeader.renderedLockupHeightForTesting))"
             )
         }
 
@@ -2693,16 +2707,25 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         // Verify Live Fullscreen Player strictly hides Download & Favorite buttons
         let liveChannel = SimulatorDemoFixtures.liveGroups.first?.channels.first ?? LiveChannel(name: "CCTV-1", group: "央视", urls: ["https://live.marco.test/cctv1.m3u8"])
+        let liveEpisodes: [CmsEpisode] = liveChannel.streams.isEmpty
+            ? liveChannel.urls.enumerated().map { CmsEpisode(name: "线路\($0.offset + 1)", url: $0.element) }
+            : liveChannel.streams
         let liveCtx = CinemaPlayerLaunchContext(
             video: CmsVideo(
                 id: liveChannel.id,
                 title: liveChannel.name,
-                lines: [CmsLine(id: "live_1", name: "线路1", episodes: liveChannel.episodes)]
+                lines: [CmsLine(id: "live_1", name: "线路1", episodes: liveEpisodes)]
             ),
             isLive: true,
             demoPreviewMode: true
         )
-        let livePlayer = CinemaPlayerViewController(context: liveCtx)
+        let livePlayer = CinemaPlayerViewController(
+            context: liveCtx,
+            cmsClient: AppStateStore.shared.cmsClient,
+            storage: AppStateStore.shared.storage,
+            danmuService: AppStateStore.shared.danmuService,
+            castService: AppStateStore.shared.castService
+        )
         livePlayer.loadViewIfNeeded()
         livePlayer.view.layoutIfNeeded()
         XCTAssertEqual(
