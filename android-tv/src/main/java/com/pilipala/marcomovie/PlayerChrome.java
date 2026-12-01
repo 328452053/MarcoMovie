@@ -1297,7 +1297,15 @@ final class PlayerChrome {
 
     void enableTvTouch(View surface) {
         Button back = DetailScreen.glassNavButton(a, "‹ 返回", "tv-touch-player-back",
-                false, a::onBackPressed);
+                false, () -> {
+                    if (a.playerLocked || a.playbackLoading != null) {
+                        a.onBackPressed();
+                    } else if (a.isLive() || a.isCast() || terminalError) {
+                        a.leavePlayback();
+                    } else {
+                        a.minimizePlayback();
+                    }
+                });
         back.setFocusable(false);
         back.setVisibility(View.GONE);
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(-2, a.dp(44),
@@ -1311,6 +1319,10 @@ final class PlayerChrome {
                 a.expandPlayback();
             } else {
                 boolean show = !tvTouchActive || !a.controlsVisible || progressOnlyMode;
+                if (a.playerLocked) {
+                    PlaybackController.toggleUnlockButton(a);
+                    return;
+                }
                 tvTouchActive = true;
                 a.showControls(show);
                 updateTvTouchBack();

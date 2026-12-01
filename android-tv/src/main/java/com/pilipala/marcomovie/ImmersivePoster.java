@@ -745,7 +745,7 @@ final class ImmersivePoster extends FrameLayout {
         if (title.isEmpty()) return;
         String year = extractFourDigitYear(item.year);
         CURATED_PORTRAIT_POOL.execute(() -> {
-            if (generation != a.generation || a.isFinishing()) return;
+            if (generation != a.generation || a.isFinishing() || a.privateMode) return;
             String poster = TmdbArtwork.findPortrait(a, title, year, likelySeries(item));
             if (poster.isEmpty()) {
                 for (DoubanCandidate candidate : findVerifiedDoubanSubjects(title, year)) {
