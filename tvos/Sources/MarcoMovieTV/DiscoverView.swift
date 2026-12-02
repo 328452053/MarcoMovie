@@ -42,10 +42,22 @@ public struct DiscoverView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         if let video = featuredVideo, let site = appModel.activeSite {
+                            let stageSize = CGSize(width: screen.size.width, height: screen.size.height * 0.82)
                             featuredStage(site: site, video: video, inset: inset, proxy: proxy)
-                                .frame(width: screen.size.width, height: screen.size.height * 0.82)
+                                .frame(width: stageSize.width, height: stageSize.height)
                                 .background(MovieStillBackdrop(mode: .hero))
                                 .movieArtwork(site: site, summary: video)
+                                .background {
+                                    if appModel.selectedTab == .discover, appModel.selectedDetailContext == nil,
+                                       !appModel.showSiteSwitcherSheet, !site.isEffectivelyPrivate {
+                                        ForEach(Self.neighbors(of: video.id, in: appModel.discoverVideos)) { neighbor in
+                                            NeighborArtworkPreload(viewport: stageSize)
+                                                .movieArtwork(site: site, summary: neighbor)
+                                                .accessibilityHidden(true)
+                                                .allowsHitTesting(false)
+                                        }
+                                    }
+                                }
                                 .id("discover.hero")
                                 .onAppear {
                                     guard !didFocusInitialFeature, appModel.selectedTab == .discover else { return }
@@ -145,6 +157,13 @@ public struct DiscoverView: View {
             proxy.scrollTo(target, anchor: .center)
         }
         DispatchQueue.main.async { self.focusedCard = target }
+    }
+
+    static func neighbors(of id: String, in videos: [CmsVideo]) -> [CmsVideo] {
+        guard videos.count > 1, let index = videos.firstIndex(where: { $0.id == id }) else { return [] }
+        let next = videos[(index + 1) % videos.count]
+        let previous = videos[(index + videos.count - 1) % videos.count]
+        return next.id == previous.id ? [next] : [next, previous]
     }
 
     private func stepFeature(_ offset: Int) {

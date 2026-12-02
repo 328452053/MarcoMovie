@@ -66,6 +66,9 @@ final class DiscoverCarouselTests: XCTestCase {
         try await wait("Loaded continue-watching shelf") { history.exists }
         try await capture("start")
         try await capture("film-a")
+        // No extra wait: B's assets must already be requested while A is still selected.
+        XCTAssertGreaterThan(server.posterHitCount(forPath: "/poster/" + second.id + "-clearlogo.png"), 0)
+        XCTAssertGreaterThan(server.posterHitCount(forPath: "/poster/" + second.id + "-backdrop.png"), 0)
 
         remote.press(.right)
         try await waitForFeatured(second, server: server)
@@ -80,6 +83,7 @@ final class DiscoverCarouselTests: XCTestCase {
         try await wait("Down must focus the first continue-watching card") { history.exists && history.hasFocus }
         try await linger()
         try await capture("first-row")
+        if captureOrigin != nil { try await Task.sleep(nanoseconds: 950_000_000) }
         try await capture("stop")
 
         remote.press(.select)

@@ -150,18 +150,40 @@ extension View {
     }
 }
 
+// Use the visible hero's source selection, validation and exact decode sizes. Adjacent
+// lookups only write the decoded cache; their results never bind to the current film.
+struct NeighborArtworkPreload: View {
+    @Environment(\.filmArt) private var art
+    @Environment(\.displayScale) private var displayScale
+    let viewport: CGSize
+
+    var body: some View {
+        let logo = art.logo.sized(for: MovieTitleArt.maxWidth, displayScale: displayScale)
+        let still = art.backdrop.sized(for: MovieStillBackdrop.targetWidth(for: viewport), displayScale: displayScale)
+        return Color.clear
+            .frame(width: 0, height: 0)
+            .task(id: logo, priority: .utility) {
+                await PosterImageLoader().load(logo, onUnsuitable: art.onUnsuitable)
+            }
+            .task(id: still, priority: .utility) {
+                await PosterImageLoader().load(still, onUnsuitable: art.onUnsuitable)
+            }
+    }
+}
+
 struct MovieTitleArt: View {
+    static let maxWidth: CGFloat = 540
     @Environment(\.filmArt) private var art
     @Environment(\.displayScale) private var displayScale
     let title: String
 
     var body: some View {
-        ArtworkImage(request: art.logo.sized(for: 540, displayScale: displayScale), onUnsuitable: art.onUnsuitable) { image in
+        ArtworkImage(request: art.logo.sized(for: Self.maxWidth, displayScale: displayScale), onUnsuitable: art.onUnsuitable) { image in
             if let image {
                 Image(image, scale: 1, orientation: .up, label: Text(title))
                     .renderingMode(.original)
                     .resizable().interpolation(.high).scaledToFit()
-                    .frame(maxWidth: min(540, CGFloat(image.width) / displayScale),
+                    .frame(maxWidth: min(Self.maxWidth, CGFloat(image.width) / displayScale),
                            maxHeight: min(122, CGFloat(image.height) / displayScale), alignment: .leading)
                     .accessibilityIdentifier("movie.titleArt")
             } else {
@@ -185,6 +207,10 @@ struct MovieStillBackdrop: View {
     let mode: Mode
 
     init(mode: Mode = .detail) { self.mode = mode }
+
+    static func targetWidth(for viewport: CGSize) -> CGFloat {
+        max(viewport.width, viewport.height * 16 / 9)
+    }
 
     // Wide stages crop below the upper third where faces tend to sit. A small
     // still stays at native pixel density on the right, with ambient color around it.
@@ -212,7 +238,7 @@ struct MovieStillBackdrop: View {
 
     var body: some View {
         GeometryReader { geo in
-            let target = max(geo.size.width, geo.size.height * 16 / 9)
+            let target = Self.targetWidth(for: geo.size)
             ZStack(alignment: .topLeading) {
                 TvAmbientSoftGlowBackground(themeId: appModel.preferences.ambientTheme,
                                             intensity: appModel.preferences.ambientIntensity,

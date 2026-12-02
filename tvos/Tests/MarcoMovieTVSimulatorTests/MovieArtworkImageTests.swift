@@ -8,6 +8,53 @@ import XCTest
 
 @MainActor
 final class MovieArtworkImageTests: XCTestCase {
+    func testMountedNeighborWarmsBothLayersBeforeSelection() async throws {
+        let server = SimLoopbackMediaServer()
+        try await server.start()
+        defer { server.stop() }
+        server.installMovieArtwork()
+        let site = CmsSite(key: "art", name: "Film art", type: 1, api: server.baseUrl)
+        let first = CmsVideo(id: "a", title: "A")
+        let next = CmsVideo(id: "b", title: "B", backdrop: "/poster/scene.png", clearLogo: "/poster/title.png")
+        let third = CmsVideo(id: "c", title: "C")
+        XCTAssertEqual(DiscoverView.neighbors(of: first.id, in: [first, next, third]).map(\.id), ["b", "c"])
+        XCTAssertEqual(DiscoverView.neighbors(of: first.id, in: [first, next]).map(\.id), ["b"])
+        XCTAssertTrue(DiscoverView.neighbors(of: first.id, in: [first]).isEmpty)
+        let viewport = CGSize(width: 1920, height: 886)
+        let modelDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: modelDir) }
+        let model = AppViewModel(storage: TvStorageManager(cachesDirectory: modelDir, keychain: InMemoryKeychainStore()))
+        let preload = NeighborArtworkPreload(viewport: viewport)
+            .movieArtwork(site: site, summary: next)
+            .environment(\.displayScale, 1)
+            .environmentObject(model)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: preload)
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        let film = ArtworkFilmID(site: site.key, videoID: next.id, title: next.title)
+        let logo = ArtworkRequest(url: URL(string: server.baseUrl + "/poster/title.png"), role: .clearLogo, film: film)
+            .sized(for: MovieTitleArt.maxWidth, displayScale: 1)
+        let still = ArtworkRequest(url: URL(string: server.baseUrl + "/poster/scene.png"), role: .backdrop, film: film)
+            .sized(for: MovieStillBackdrop.targetWidth(for: viewport), displayScale: 1)
+        let visible = PosterImageLoader()
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline && (visible.image(for: logo) == nil || visible.image(for: still) == nil) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(visible.image(for: logo), "The next title is decoded before the first press")
+        XCTAssertNotNil(visible.image(for: still), "The first selected frame can use the full backdrop")
+        var otherFilmLogo = logo
+        otherFilmLogo.film = ArtworkFilmID(site: site.key, videoID: first.id, title: first.title)
+        XCTAssertNil(visible.image(for: otherFilmLogo))
+        await visible.load(logo)
+        await visible.load(still)
+        XCTAssertEqual(server.posterHitCount(forPath: "/poster/title.png"), 1)
+        XCTAssertEqual(server.posterHitCount(forPath: "/poster/scene.png"), 1)
+    }
+
     func testReturningToSameFilmReusesImagesAndChangingFilmDropsOldLogoImmediately() async throws {
         let server = SimLoopbackMediaServer()
         try await server.start()

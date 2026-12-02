@@ -114,6 +114,18 @@ final class PosterImageLoader: ObservableObject {
         }
     }
 
+    func load(_ request: ArtworkRequest, onUnsuitable: ((ArtworkRequest) -> Void)?) async {
+        await load(request)
+        guard !Task.isCancelled, request.url != nil, let onUnsuitable else { return }
+        if let image = image(for: request) {
+            if request.role == .backdrop, let limit = request.maxPixelSize, image.width + 63 < limit {
+                onUnsuitable(request.source)
+            }
+        } else {
+            onUnsuitable(request.source)
+        }
+    }
+
     nonisolated static func decode(_ data: Data, role: ArtworkRole, maxPixelSize: Int? = nil) async -> CGImage? {
         guard data.count <= 40 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -187,15 +199,7 @@ struct ArtworkImage<Content: View>: View {
             content(loader.image(for: request) ?? placeholder.flatMap { loader.image(for: $0) })
         }
         .task(id: request) {
-            await loader.load(request)
-            guard !Task.isCancelled, request.url != nil, let onUnsuitable else { return }
-            if let image = loader.image(for: request) {
-                if request.role == .backdrop, let limit = request.maxPixelSize, image.width + 63 < limit {
-                    onUnsuitable(request.source)
-                }
-            } else {
-                onUnsuitable(request.source)
-            }
+            await loader.load(request, onUnsuitable: onUnsuitable)
         }
     }
 }
