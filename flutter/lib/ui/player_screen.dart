@@ -737,6 +737,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   );
   final Set<int> _globalActivePointers = <int>{};
   bool _appInForeground = true;
+  int? _ohosBackgroundSession;
   bool _resumeOhosOnForeground = false;
   int _ohosBackgroundResumeMs = 0;
   double _previousVolume = 100.0;
@@ -4393,8 +4394,13 @@ class _PlayerScreenState extends State<PlayerScreen>
       _cancelTransientInteractions(GestureInterruptReason.lifecyclePause);
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden) {
-        if (_usesOhosAvPlayer && !_usingAvPlayer) {
-          _resumeOhosOnForeground = _playing && _playbackError.isEmpty;
+        if (_usesOhosAvPlayer && !_usingAvPlayer &&
+            _ohosBackgroundSession != _playSession) {
+          // hidden and paused can both arrive for the same trip to background.
+          _ohosBackgroundSession = _playSession;
+          _resumeOhosOnForeground = !_userPausedPlayback &&
+              (_playing || _loading || _buffering) &&
+              _playbackError.isEmpty;
           _ohosBackgroundResumeMs = _position.inMilliseconds > 0
               ? _position.inMilliseconds
               : _lastKnownPositionMs;
@@ -4419,7 +4425,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           ),
         );
       }
-      if (_usesOhosAvPlayer && !_usingAvPlayer && _resumeOhosOnForeground) {
+      final sameOhosSession = _ohosBackgroundSession == _playSession;
+      _ohosBackgroundSession = null;
+      if (_usesOhosAvPlayer && !_usingAvPlayer && sameOhosSession && _resumeOhosOnForeground) {
         _resumeOhosOnForeground = false;
         if (_playbackError.isEmpty) {
           if (_isLiveStream) {
@@ -4442,7 +4450,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     for (final entry in widget.storage.getWatchHistory()) {
       if (entry.site != _activeSite.key || entry.id != _activeVideo.id) continue;
       final wogg = WoggSource.supports(_activeSite);
-      if (wogg || _isIosPlayerPlatform) {
+      if (wogg || _isIosPlayerPlatform || _usesOhosAvPlayer) {
         final video = CmsVideo(id: _activeVideo.id, title: _activeVideo.title, lines: _lines);
         final target = wogg
             ? WoggSource.resolveCachedBookmarkTarget(_activeSite, video, entry)
@@ -5349,10 +5357,15 @@ class _PlayerScreenState extends State<PlayerScreen>
                   : effectiveOpenHeaders,
               start: baseMedia.start,
             ),
-            play: !_castController.isCasting,
+            play: !_castController.isCasting &&
+                (!_usesOhosAvPlayer || _ohosBackgroundSession != session),
           );
           if (effectiveAudioUrl.isNotEmpty) {
-            await _player.setAudioTrack(AudioTrack.uri(effectiveAudioUrl));
+            if (_usesOhosAvPlayer) {
+              _showHud('此播放线路使用独立音频，请切换含内嵌音轨的线路');
+            } else {
+              await _player.setAudioTrack(AudioTrack.uri(effectiveAudioUrl));
+            }
           }
         }
       });
@@ -5794,7 +5807,9 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _exitPlayer() {
     _cancelTransientInteractions(GestureInterruptReason.backExit);
     if (widget.embedded) { widget.onEmbeddedClose?.call(); }
-    else { Navigator.of(context).maybePop(); }
+    else if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   Future<void> _desktopEscape() async {
@@ -12957,7 +12972,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                     ),
                   ] else if (_videoSpecsLabel.isNotEmpty) ...[
                     SizedBox(width: 8 * scale),
-                    AppleGlassSurface(
+                    Flexible(
+                      child: AppleGlassSurface(
                       key: const Key('player-video-specs'),
                       padding: EdgeInsets.symmetric(
                         horizontal: 7.5 * scale,
@@ -12974,6 +12990,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                    ),
                     ),
                   ],
                   if (_isLiveStream) ...[
@@ -14211,6 +14228,30 @@ class _PlayerScreenState extends State<PlayerScreen>
     _showAudioTracksFallbackSheet(tracks, active);
   }
 
+  Future<void> _applyTrackChoice({
+    AudioTrack? audio,
+    SubtitleTrack? subtitle,
+    required String message,
+  }) async {
+    final session = _playSession;
+    try {
+      if (subtitle != null) {
+        await _player.setSubtitleTrack(subtitle);
+      } else {
+        await _player.setAudioTrack(audio!);
+      }
+    } catch (_) {
+      if (mounted && session == _playSession) _showHud('轨道切换失败');
+      return;
+    }
+    if (!mounted || session != _playSession) return;
+    if (subtitle != null) {
+      _clearAiLiveSubtitleLine();
+      _scheduleSyncNativeSubtitleState();
+    }
+    _showHud(message);
+  }
+
   void _showAudioTracksFallbackSheet(
     List<AudioTrack> tracks,
     AudioTrack active,
@@ -14249,8 +14290,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                           : null,
                       onTap: () {
                         Navigator.of(ctx).pop();
-                        _player.setAudioTrack(t);
-                        _showHud('已切换音轨：${label.isEmpty ? t.id : label}');
+                        unawaited(_applyTrackChoice(
+                          audio: t, message: '已切换音轨：${label.isEmpty ? t.id : label}',
+                        ));
                       },
                     );
                   }).toList(),
@@ -14500,10 +14542,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                 title: '关闭内嵌字幕',
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _clearAiLiveSubtitleLine();
-                  _player.setSubtitleTrack(SubtitleTrack.no());
-                  _scheduleSyncNativeSubtitleState();
-                  _showHud('已关闭内嵌字幕');
+                  unawaited(_applyTrackChoice(
+                    subtitle: SubtitleTrack.no(), message: '已关闭内嵌字幕',
+                  ));
                 },
               ),
               ...tracks.map((t) {
@@ -14524,10 +14565,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                       : null,
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    _clearAiLiveSubtitleLine();
-                    _player.setSubtitleTrack(t);
-                    _scheduleSyncNativeSubtitleState();
-                    _showHud('已切换字幕：${label.isEmpty ? t.id : label}');
+                    unawaited(_applyTrackChoice(
+                      subtitle: t, message: '已切换字幕：${label.isEmpty ? t.id : label}',
+                    ));
                   },
                 );
               }),

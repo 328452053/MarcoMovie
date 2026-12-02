@@ -19,8 +19,10 @@ import '../apple_theme.dart';
 import '../cloud_sync_panel.dart';
 import '../netdisk_sheet.dart';
 import '../player_screen.dart';
+import '../ohos_hero_artwork.dart';
 import '../poster_image.dart';
 import '../release_notes_view.dart';
+import '../spider_extensions_panel.dart';
 import 'tv_ambient_theme.dart';
 import 'tv_detail_screen.dart';
 import 'tv_focus_widgets.dart';
@@ -573,10 +575,22 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
     }
   }
 
-  Future<void> _openDetail(CmsSite site, CmsVideo video) async {
+  void _openSavedVideo(String siteKey, CmsVideo video) {
+    final site = _config?.publicAvailableSites
+        .where((candidate) => candidate.key == siteKey)
+        .firstOrNull;
+    if (site == null) {
+      _showToast('原片源已移除或不可用，请恢复原片源后重试');
+      return;
+    }
+    unawaited(_openDetail(site, video));
+  }
+
+  Future<void> _openDetail(CmsSite site, CmsVideo video, {bool playOnOpen = false}) async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => TvDetailScreen(
+          playOnOpen: playOnOpen,
           site: site,
           initialVideo: video,
           storage: widget.storage,
@@ -632,6 +646,33 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
         );
     await Navigator.of(context).push<void>(route);
   }
+
+  Future<void> _showSpiderGateway() => showDialog<void>(
+        context: context,
+        builder: (ctx) => Theme(
+          data: ThemeData.dark(),
+          child: AlertDialog(
+            scrollable: true,
+            title: const Text('配对 Android 蜘蛛网关'),
+            content: SizedBox(
+              width: 600,
+              child: SpiderExtensionsPanel(
+                storage: widget.storage,
+                client: widget.client,
+                sites: _config?.publicSupportedSites ?? const [],
+                remoteGateway: true,
+                onChanged: _reloadConfigAndFetch,
+              ),
+            ),
+            actions: [
+              TvFocusPill(
+                onSelect: () => Navigator.pop(ctx),
+                child: const Text('返回'),
+              ),
+            ],
+          ),
+        ),
+      );
 
   Future<void> _showQrSyncDialog() async {
     await showDialog<void>(
@@ -1201,7 +1242,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
           children: [
             const Align(
               alignment: Alignment.centerLeft,
-              child: MarcoBrandLogo(iconSize: 42, fontSize: 23),
+              child: MarcoBrandLogo(forceLightInk: true, iconSize: 42, fontSize: 23),
             ),
             // Centered Apple TV-parity floating frosted-glass capsule tab bar
             Container(
@@ -1258,7 +1299,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const MarcoBrandLogo(iconSize: 76, fontSize: 36, stacked: true),
+              const MarcoBrandLogo(forceLightInk: true, iconSize: 76, fontSize: 36, stacked: true),
               const SizedBox(height: 18),
               const Text(
                 '本软件仅提供通用媒体目录解析与本地播放能力，不内置、不提供、不托管任何影视或直播内容。',
@@ -1326,6 +1367,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
         widget.storage.showContinueWatching &&
         _selectedCategoryId.isEmpty &&
         history.isNotEmpty;
+    final featured = OhosRuntime.isOhos && widget.storage.showHeroBanner &&
+            !_homeLoading && _homeError == null && _activeSite != null && _selectedCategoryId.isEmpty
+        ? _homeVideos.where((v) => !v.id.startsWith('netdisk_qr:') && v.tag != 'media-folder').firstOrNull
+        : null;
     final screenW = MediaQuery.sizeOf(context).width;
     final gridCols = screenW >= 1500 ? 6 : (screenW >= 1100 ? 5 : 4);
 
@@ -1417,6 +1462,14 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
             ),
           ),
         ),
+        if (featured != null)
+          SliverPadding(padding: const EdgeInsets.fromLTRB(56, 0, 56, 24),
+            sliver: SliverToBoxAdapter(child: OhosFeaturedHero(
+              site: _activeSite!, video: featured, tv: true, autofocus: true,
+              resume: history.any((e) => e.site == _activeSite!.key && e.id == featured.id),
+              onPlay: () => _openDetail(_activeSite!, featured, playOnOpen: true),
+              onOpen: () => _openDetail(_activeSite!, featured),
+            ))),
         if (showContinue)
           SliverToBoxAdapter(
             child: Padding(
@@ -1442,10 +1495,6 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                       separatorBuilder: (_, __) => const SizedBox(width: 24),
                       itemBuilder: (context, idx) {
                         final item = history[idx];
-                        final site = (_config?.publicAvailableSites ?? const [])
-                            .where((s) => s.key == item.site)
-                            .firstOrNull ??
-                            _activeSite!;
                         final vid = CmsVideo(
                           id: item.id,
                           title: item.title,
@@ -1453,10 +1502,10 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                           remarks: item.episode,
                         );
                         return TvWideContinueCard(
-                          autofocus: idx == 0,
+                          autofocus: idx == 0 && featured == null,
                           entry: item,
                           onFocusGained: () => _syncAmbientFromPoster(item.poster),
-                          onSelect: () => _openDetail(site, vid),
+                          onSelect: () => _openSavedVideo(item.site, vid),
                         );
                       },
                     ),
@@ -1529,7 +1578,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                 (context, index) {
                   final video = _homeVideos[index];
                   return TvFocusablePosterCard(
-                    autofocus: index == 0 && !showContinue,
+                    autofocus: index == 0 && !showContinue && featured == null,
                     video: video,
                     onFocusGained: () => _syncAmbientFromPoster(video.poster),
                     onSelect: () => _openDetail(_activeSite!, video),
@@ -2091,17 +2140,8 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
   Widget _buildLibraryView() {
     final history = widget.storage.getWatchHistory();
     final favorites = widget.storage.getFavorites();
-    final availableSites = _config?.publicAvailableSites ?? const <CmsSite>[];
     final screenW = MediaQuery.sizeOf(context).width;
     final gridCols = screenW >= 1500 ? 6 : 4;
-
-    CmsSite resolveSite(String siteKey) {
-      for (final s in availableSites) {
-        if (s.key == siteKey) return s;
-      }
-      return _activeSite ??
-          CmsSite(key: siteKey, name: siteKey, type: 1, api: '');
-    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(56, 8, 56, 28),
@@ -2190,7 +2230,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   onFocusGained: () =>
                                       _syncAmbientFromPoster(h.poster),
                                   onSelect: () =>
-                                      _openDetail(resolveSite(h.site), vid),
+                                      _openSavedVideo(h.site, vid),
                                 ),
                               ),
                               const SizedBox(height: 8),
@@ -2240,7 +2280,6 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                         ),
                         itemBuilder: (_, idx) {
                           final fav = favorites[idx];
-                          final site = resolveSite(fav.site);
                           final vid = CmsVideo(
                             id: fav.id,
                             title: fav.title,
@@ -2256,7 +2295,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   subtitleBadge: fav.remarks,
                                   onFocusGained: () =>
                                       _syncAmbientFromPoster(fav.poster),
-                                  onSelect: () => _openDetail(site, vid),
+                                  onSelect: () => _openSavedVideo(fav.site, vid),
                                 ),
                               ),
                               const SizedBox(height: 8),
@@ -2266,8 +2305,9 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                                   vertical: 6,
                                 ),
                                 onSelect: () async {
-                                  await widget.storage
-                                      .toggleFavorite(site, vid);
+                                  // Removal only needs the key, including for a deleted site.
+                                  final original = CmsSite(key: fav.site, name: fav.site, type: 1, api: '');
+                                  await widget.storage.toggleFavorite(original, vid);
                                   if (mounted) setState(() {});
                                 },
                                 child: const Row(
@@ -2371,7 +2411,7 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const MarcoBrandLogo(iconSize: 28, fontSize: 17),
+                      const MarcoBrandLogo(forceLightInk: true, iconSize: 28, fontSize: 17),
                       const SizedBox(height: 6),
                       Text(
                         'v$_installedVersion · HarmonyOS NEXT 客厅端',
@@ -2673,6 +2713,11 @@ class _TvLivingRoomShellState extends State<TvLivingRoomShell> {
                       Text('输入地址 / 剪贴板导入', style: TextStyle(fontSize: 15.5)),
                     ],
                   ),
+                ),
+                TvFocusPill(
+                  key: const ValueKey('tv-open-spider-gateway'),
+                  onSelect: _showSpiderGateway,
+                  child: const Text('配对 Android 蜘蛛网关'),
                 ),
                 TvFocusPill(
                   padding:

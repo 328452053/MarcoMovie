@@ -78,6 +78,10 @@ class OhosPlatformPlayer extends PlatformPlayer {
   final Map<String, int> _audioTrackIndices = <String, int>{};
   final Map<String, int> _subtitleTrackIndices = <String, int>{};
   int? _activeSubtitleTrackIndex;
+  int _mediaGeneration = 0;
+  bool _audioChanged = false;
+  bool _subtitleChanged = false;
+  Future<void> _trackChanges = Future<void>.value();
   int _bufferingPercent = 100;
   int _streamBitrate = 0;
   bool _hasRenderedFirstFrame = false;
@@ -220,7 +224,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
         break;
       case 'tracks':
         final rawList = event['tracks'];
-        if (rawList is List) {
+        if (rawList is List &&
+            (event['mediaGeneration'] == null ||
+                event['mediaGeneration'] == _mediaGeneration)) {
           _applyNativeTracks(rawList);
         }
         break;
@@ -242,8 +248,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
 
   void _applyNativeTracks(List<dynamic> rawList) {
     final videoTracks = <VideoTrack>[VideoTrack.auto()];
-    final audioTracks = <AudioTrack>[AudioTrack.auto()];
-    final subtitleTracks = <SubtitleTrack>[SubtitleTrack.auto(), SubtitleTrack.no()];
+    final audioTracks = <AudioTrack>[];
+    final subtitleTracks = <SubtitleTrack>[];
+    final selected = <String>{};
     _audioTrackIndices.clear();
     _subtitleTrackIndices.clear();
 
@@ -257,6 +264,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
       final language = m['language']?.toString();
       final title = m['title']?.toString() ?? 'Track $idx';
       final id = idx.toString();
+      if (m['selected'] == true) selected.add(id);
       if (trackType.contains('video') || trackType == '1') {
         videoTracks.add(VideoTrack(id, title, language, codec: codec));
       } else if (trackType.contains('audio') || trackType == '0') {
@@ -268,27 +276,19 @@ class OhosPlatformPlayer extends PlatformPlayer {
       }
     }
 
-    if (_activeSubtitleTrackIndex != null &&
-        !_subtitleTrackIndices.containsValue(_activeSubtitleTrackIndex)) {
-      _activeSubtitleTrackIndex = null;
-    }
-
-    final nextTracks = Tracks(
-      video: videoTracks,
-      audio: audioTracks,
-      subtitle: subtitleTracks,
+    final tracks = Tracks(video: videoTracks, audio: audioTracks, subtitle: subtitleTracks);
+    final subtitle = _subtitleChanged ? state.track.subtitle :
+        (subtitleTracks.where((t) => selected.contains(t.id)).firstOrNull ?? SubtitleTrack.no());
+    _activeSubtitleTrackIndex = _subtitleTrackIndices[subtitle.id];
+    final track = Track(
+      video: videoTracks.where((t) => selected.contains(t.id)).firstOrNull ?? VideoTrack.auto(),
+      audio: _audioChanged ? state.track.audio :
+          (audioTracks.where((t) => selected.contains(t.id)).firstOrNull ?? AudioTrack.auto()),
+      subtitle: subtitle,
     );
-    state = state.copyWith(tracks: nextTracks);
-    tracksController.add(nextTracks);
-    if (videoTracks.length > 1 || audioTracks.length > 1) {
-      final activeTrack = Track(
-        video: videoTracks.length > 1 ? videoTracks[1] : VideoTrack.auto(),
-        audio: audioTracks.length > 1 ? audioTracks[1] : AudioTrack.auto(),
-        subtitle: state.track.subtitle,
-      );
-      state = state.copyWith(track: activeTrack);
-      trackController.add(activeTrack);
-    }
+    state = state.copyWith(tracks: tracks, track: track);
+    tracksController.add(tracks);
+    trackController.add(track);
   }
 
   @override
@@ -330,6 +330,11 @@ class OhosPlatformPlayer extends PlatformPlayer {
       media.httpHeaders!.forEach(putHeader);
     }
 
+    final generation = ++_mediaGeneration;
+    _audioChanged = false;
+    _subtitleChanged = false;
+    _audioTrackIndices.clear();
+    _subtitleTrackIndices.clear();
     _activeSubtitleTrackIndex = null;
     _bufferingPercent = 0;
     _streamBitrate = 0;
@@ -346,6 +351,8 @@ class OhosPlatformPlayer extends PlatformPlayer {
             : 20;
 
     state = state.copyWith(
+      track: const Track(),
+      tracks: const Tracks(video: [], audio: [], subtitle: []),
       playlist: nextPlaylist,
       playing: false,
       completed: false,
@@ -358,6 +365,7 @@ class OhosPlatformPlayer extends PlatformPlayer {
 
     await _controlChannel.invokeMethod<void>('open', {
       'playerId': pid,
+      'mediaGeneration': generation,
       'url': media.uri,
       'headers': mergedHeaders,
       'startPositionMs': media.start?.inMilliseconds ?? 0,
@@ -367,14 +375,14 @@ class OhosPlatformPlayer extends PlatformPlayer {
     });
 
     // Query track metadata asynchronously once prepared.
-    unawaited(_refreshTracks(pid));
+    unawaited(_refreshTracks(pid, generation));
   }
 
-  Future<void> _refreshTracks(int pid) async {
+  Future<void> _refreshTracks(int pid, int generation) async {
     try {
       final raw = await _controlChannel
           .invokeListMethod<dynamic>('getTracks', {'playerId': pid});
-      if (raw != null && !_disposed) {
+      if (raw != null && raw.isNotEmpty && !_disposed && generation == _mediaGeneration) {
         _applyNativeTracks(raw);
       }
     } catch (_) {}
@@ -460,47 +468,43 @@ class OhosPlatformPlayer extends PlatformPlayer {
   }
 
   @override
-  Future<void> setAudioTrack(AudioTrack track) async {
-    final pid = _playerId;
-    final next = state.track.copyWith(audio: track);
-    state = state.copyWith(track: next);
-    trackController.add(next);
-    final idx = _audioTrackIndices[track.id];
-    if (pid != null && idx != null && !_disposed) {
-      await _controlChannel.invokeMethod<void>('selectTrack', {
-        'playerId': pid,
-        'index': idx,
-      });
-    }
-  }
+  Future<void> setAudioTrack(AudioTrack track) => _changeTrack(audio: track);
 
   @override
-  Future<void> setSubtitleTrack(SubtitleTrack track) async {
-    final pid = _playerId;
-    final next = state.track.copyWith(subtitle: track);
-    state = state.copyWith(track: next);
-    trackController.add(next);
-    if (track == SubtitleTrack.no() || track.id == 'no') {
-      final prevIdx = _activeSubtitleTrackIndex;
-      _activeSubtitleTrackIndex = null;
-      if (pid != null && prevIdx != null && !_disposed) {
-        await _controlChannel.invokeMethod<void>('deselectTrack', {
-          'playerId': pid,
-          'index': prevIdx,
-        });
+  Future<void> setSubtitleTrack(SubtitleTrack track) => _changeTrack(subtitle: track);
+
+  Future<void> _changeTrack({AudioTrack? audio, SubtitleTrack? subtitle}) {
+    final generation = _mediaGeneration;
+    // Serialize rapid taps. In particular, "off" must deselect the track that
+    // actually finished selecting, even if both taps arrived in the same frame.
+    final request = _trackChanges.then((_) async {
+      if (_disposed || generation != _mediaGeneration || _playerId == null) {
+        throw StateError('播放内容已变更');
       }
-      return;
-    }
-    final idx = _subtitleTrackIndices[track.id];
-    if (idx != null) {
-      _activeSubtitleTrackIndex = idx;
-      if (pid != null && !_disposed) {
-        await _controlChannel.invokeMethod<void>('selectTrack', {
-          'playerId': pid,
-          'index': idx,
-        });
+      final deselect = subtitle?.id == 'no';
+      if (deselect && state.track.subtitle.id == 'no') return;
+      final index = audio != null
+          ? _audioTrackIndices[audio.id]
+          : (deselect ? _activeSubtitleTrackIndex : _subtitleTrackIndices[subtitle?.id]);
+      if (index == null) throw StateError('当前轨道不可用');
+      final confirmed = await _controlChannel.invokeMethod<bool>(
+        deselect ? 'deselectTrack' : 'selectTrack',
+        {'playerId': _playerId, 'index': index},
+      );
+      if (confirmed != true || _disposed || generation != _mediaGeneration) {
+        throw StateError('播放器未确认轨道切换');
       }
-    }
+      if (audio != null) _audioChanged = true;
+      if (subtitle != null) {
+        _subtitleChanged = true;
+        _activeSubtitleTrackIndex = deselect ? null : index;
+      }
+      final next = state.track.copyWith(audio: audio, subtitle: subtitle);
+      state = state.copyWith(track: next);
+      trackController.add(next);
+    });
+    _trackChanges = request.catchError((Object _) {});
+    return request;
   }
 
   @override

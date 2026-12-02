@@ -410,10 +410,13 @@ class PrepareOhosTests(unittest.TestCase):
             debug: bool = False,
             extra_x86_orphan: bool = False,
             catpaw_count: int = 12,
+            wrong_logo: bool = False,
+            wrong_entry_icon: bool = False,
         ) -> None:
             module_doc = {
                 "app": {
                     "bundleName": "com.pilipala.marcomovie",
+                    "icon": "$media:app_icon",
                     "versionName": "0.1.2",
                     "versionCode": 1000003,
                     "buildMode": build_mode,
@@ -424,11 +427,21 @@ class PrepareOhosTests(unittest.TestCase):
                 },
                 "module": {
                     "name": "entry",
+                    "abilities": [{
+                        "name": "EntryAbility",
+                        "icon": "$media:icon",
+                        "startWindowIcon": "$media:other" if wrong_entry_icon else "$media:icon",
+                    }],
                     "deviceTypes": ["phone", "tablet", "2in1", "tv"],
                 },
             }
             with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("module.json", json.dumps(module_doc))
+                for resource, master in prepare_ohos.HAP_BRAND_MASTERS.items():
+                    data = master.read_bytes()
+                    if wrong_logo and resource.endswith("/brand-horizontal-dark.png"):
+                        data = (master.parent / "brand-horizontal-light.png").read_bytes()
+                    zf.writestr(resource, data)
                 for lib in prepare_ohos.REQUIRED_ABI_LIBRARIES:
                     zf.writestr(f"libs/arm64-v8a/{lib}", b"ELF")
                 if extra_x86_orphan:
@@ -456,6 +469,12 @@ class PrepareOhosTests(unittest.TestCase):
             self.assertEqual(summary["minAPIVersion"], 50000012)
             self.assertEqual(list(summary["abis"].keys()), ["arm64-v8a"])
             self.assertGreaterEqual(summary["catpawAssetCount"], 15)
+
+            for flag, message in (("wrong_logo", "brand resource"), ("wrong_entry_icon", "unexpected icon")):
+                bad_hap = tmp_dir / f"{flag}.hap"
+                write_hap(bad_hap, **{flag: True})
+                with self.assertRaisesRegex(ValueError, message):
+                    prepare_ohos.verify_hap_package(bad_hap)
 
             bad_api_hap = tmp_dir / "api17.hap"
             write_hap(bad_api_hap, min_api=50005017)

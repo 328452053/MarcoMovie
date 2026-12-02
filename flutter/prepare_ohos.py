@@ -16,6 +16,18 @@ ROOT = Path(__file__).resolve().parent
 REPO_ROOT = ROOT.parent
 DEFAULT_ICON_SOURCE = REPO_ROOT / "docs" / "images" / "app-icon-512.png"
 
+# Resource paths emitted by the Stage resource compiler and Flutter asset bundler.
+HAP_BRAND_MASTERS = {
+    "resources/base/media/app_icon.png": DEFAULT_ICON_SOURCE,
+    "resources/base/media/icon.png": DEFAULT_ICON_SOURCE,
+    "resources/rawfile/flutter_assets/assets/logo_mark.png":
+        REPO_ROOT / "android-tv/src/main/res/drawable-nodpi/logo_mark.png",
+    **{
+        f"resources/rawfile/flutter_assets/assets/{filename}": DEFAULT_ICON_SOURCE.parent / filename
+        for filename in ("brand-horizontal-dark.png", "brand-horizontal-light.png")
+    },
+}
+
 DEFAULT_OHOS_VERSION_NAME = "0.1.2"
 DEFAULT_OHOS_VERSION_CODE = 1000003
 MIN_OHOS_SDK_VERSION = "5.0.0(12)"
@@ -556,6 +568,15 @@ def verify_hap_package(
                 f"HAP deviceTypes mismatch: got {sorted(device_types)}, expected {sorted(REQUIRED_DEVICE_TYPES)}"
             )
 
+        entry = next((a for a in mod_info.get("abilities", []) if a.get("name") == "EntryAbility"), {})
+        if (app_info.get("icon"), entry.get("icon"), entry.get("startWindowIcon")) != (
+            "$media:app_icon", "$media:icon", "$media:icon"
+        ):
+            raise ValueError("HAP launcher or start window references an unexpected icon")
+        for resource, master in HAP_BRAND_MASTERS.items():
+            if resource not in names or zf.read(resource) != master.read_bytes():
+                raise ValueError(f"HAP missing or incorrect brand resource: {resource}")
+
         abi_libs: dict[str, set[str]] = {}
         for entry in names:
             parts = entry.split("/")
@@ -603,6 +624,7 @@ def verify_hap_package(
         "deviceTypes": sorted(device_types),
         "abis": {abi: sorted(libs) for abi, libs in sorted(abi_libs.items())},
         "catpawAssetCount": len(catpaw_files),
+        "verifiedBrandAssets": sorted(HAP_BRAND_MASTERS),
     }
 
 

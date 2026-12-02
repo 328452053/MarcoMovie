@@ -79,6 +79,7 @@ import 'onboarding/onboarding_screen.dart';
 import 'player/ios_player_toolbar_sheet.dart';
 import 'player_screen.dart';
 import 'poster_expand_route.dart';
+import 'ohos_hero_artwork.dart';
 import 'poster_image.dart';
 import 'release_notes_view.dart';
 import 'source_verification_dialog.dart';
@@ -4318,6 +4319,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     String? sourceCardId,
     String? sourcePosterUrl,
     bool isFullBleedHero = false,
+    bool playOnOpen = false,
     Color? ambientColor,
     List<WorkSourceRef> initialSources = const [],
   }) {
@@ -4391,6 +4393,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
           client: widget.client,
           storage: widget.storage,
           initialSources: initialSources,
+          playOnOpen: playOnOpen,
         );
     final usePosterExpand =
         (defaultTargetPlatform == TargetPlatform.iOS ||
@@ -4432,7 +4435,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
             ambientColor: ambientColor ?? const Color(0xFF0E1016),
             builder: detailBuilder,
           )
-        : buildApplePageRoute<void>(builder: detailBuilder);
+        : OhosRuntime.isOhos
+            ? PageRouteBuilder<void>(
+                pageBuilder: (context, _, __) => detailBuilder(context),
+                transitionDuration: const Duration(milliseconds: 160),
+                reverseTransitionDuration: const Duration(milliseconds: 140),
+                transitionsBuilder: (_, animation, __, child) =>
+                    FadeTransition(opacity: animation, child: child),
+              )
+            : buildApplePageRoute<void>(builder: detailBuilder);
     _trackSecondaryRoute<void>(() => Navigator.of(context).push(route)).then((_) {
       if (mounted) setState(() {});
     });
@@ -5009,6 +5020,14 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     _reloadFilteredListing(page: 1);
   }
 
+  bool _dockOhosPlay(Size window) =>
+      OhosRuntime.isOhos && window.width < 600 && window.height >= 460;
+
+  bool _canContinueOhos(CmsSite site, CmsVideo video) =>
+      !site.isEffectivelyPrivate && _cachedWatchHistory.any(
+        (entry) => entry.site == site.key && entry.id == video.id,
+      );
+
   bool get _isDesktop {
     if (kIsWeb) return false;
     if (OhosRuntime.isOhos &&
@@ -5027,7 +5046,8 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     }
     final size = MediaQuery.sizeOf(context);
     final useSidebar =
-        _isDesktop ? (size.width >= 700) : (size.width > size.height);
+        OhosRuntime.isOhos ? size.width >= 840
+            : _isDesktop ? (size.width >= 700) : (size.width > size.height);
     const dockItems = _iosDockFallbackItems;
     final nativeDockItems = _buildIosNativeDockItems();
     final safeTabIndex = _tabIndex.clamp(0, dockItems.length - 1);
@@ -5075,6 +5095,46 @@ class _AdaptiveShellState extends State<AdaptiveShell>
         }
       }
     }
+    final dock = Center(
+      heightFactor: 1,
+      child: AppleLiquidGlassDock(
+        selectedIndex: safeTabIndex,
+        onSelect: _handleRootNativeTabSelected,
+        isLandscape: false,
+        items: dockItems,
+        nativeItems: nativeDockItems,
+        onSearch: _showGlobalSearchSheet,
+        onScrollToTop: _scrollHomeToTop,
+        tabMenuItemsBuilder: _buildDockTabSlideMenuActions,
+        onTabMenuAction: _handleDockTabMenuAction,
+        hidden: _privacyPortalAnimating,
+        collapsed: _dockCollapsed && safeTabIndex == 0,
+        scrollProgress: safeTabIndex == 0 ? _dockScrollProgress : null,
+      ),
+    );
+    final site = _activeSite;
+    final featured = _homeVideos.firstOrNull;
+    final showCompactHomeAction = _dockOhosPlay(size) && safeTabIndex == 0 &&
+        !_privacyPortalAnimating && widget.storage.showHeroBanner &&
+        _primaryTab == 'recommend' && !_currentFilter.hasSubFilter && _currentPage == 1;
+    final Widget? compactHomeAction = showCompactHomeAction && site != null &&
+            !CspBridge.isMyDriveSite(site) && featured != null &&
+            !featured.id.startsWith('netdisk_qr:') && featured.tag != 'media-folder'
+        ? Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: SizedBox(width: double.infinity, child: FilledButton.icon(
+              key: const ValueKey('ohos-home-play'),
+              style: FilledButton.styleFrom(
+                foregroundColor: const Color(0xFF10151C), backgroundColor: Colors.white,
+                minimumSize: const Size(0, 48), elevation: 3,
+              ),
+              onPressed: () => _openVideoDetail(site, featured, playOnOpen: true),
+              icon: const Icon(Icons.play_arrow_rounded),
+              label: Text("${_canContinueOhos(site, featured) ? '继续观看' : '播放'} · ${featured.title}",
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+            )),
+          )
+        : null;
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
@@ -5089,23 +5149,12 @@ class _AdaptiveShellState extends State<AdaptiveShell>
       extendBody: true,
       bottomNavigationBar: (useSidebar || _useRootNativeTabChrome)
           ? null
-          : Center(
-              heightFactor: 1,
-              child: AppleLiquidGlassDock(
-                selectedIndex: safeTabIndex,
-                onSelect: _handleRootNativeTabSelected,
-                isLandscape: false,
-                items: dockItems,
-                nativeItems: nativeDockItems,
-                onSearch: _showGlobalSearchSheet,
-                onScrollToTop: _scrollHomeToTop,
-                tabMenuItemsBuilder: _buildDockTabSlideMenuActions,
-                onTabMenuAction: _handleDockTabMenuAction,
-                hidden: _privacyPortalAnimating,
-                collapsed: _dockCollapsed && safeTabIndex == 0,
-                scrollProgress: safeTabIndex == 0 ? _dockScrollProgress : null,
-              ),
-            ),
+          : compactHomeAction == null
+              ? dock
+              : Column(mainAxisSize: MainAxisSize.min, children: [
+                  compactHomeAction,
+                  dock,
+                ]),
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -5947,7 +5996,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                               topSpacing: 18,
                             ),
                           ] else ...[
-                            if (!_privateSessionUnlocked &&
+                            if (!OhosRuntime.isOhos && !_privateSessionUnlocked &&
                                 widget.storage.showContinueWatching &&
                                 history.isNotEmpty)
                               _buildHomeHistoryShelf(
@@ -5960,6 +6009,7 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 !CspBridge.isMyDriveSite(_activeSite!) &&
                                 _homeVideos.isNotEmpty &&
                                 !_homeVideos.first.id.startsWith('netdisk_qr:') &&
+                                (!OhosRuntime.isOhos || _homeVideos.first.tag != 'media-folder') &&
                                 _primaryTab == 'recommend' &&
                                 !_currentFilter.hasSubFilter &&
                                 _currentPage == 1) ...[
@@ -5975,6 +6025,15 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                                 ),
                               ),
                             ],
+                            if (OhosRuntime.isOhos && !_privateSessionUnlocked &&
+                                widget.storage.showContinueWatching &&
+                                history.isNotEmpty)
+                              _buildHomeHistoryShelf(
+                                context,
+                                history: history,
+                                horizontalPad: horizontalPad,
+                                topSpacing: 20,
+                              ),
                             if (CspBridge.isMyDriveSite(_activeSite!)) ...[
                               const SizedBox(height: 16),
                               Padding(
@@ -8480,6 +8539,13 @@ class _AdaptiveShellState extends State<AdaptiveShell>
     CmsVideo featured, {
     required bool wide,
   }) {
+    if (OhosRuntime.isOhos) {
+      return OhosFeaturedHero(site: site, video: featured,
+        resume: _canContinueOhos(site, featured),
+        showPlay: !_dockOhosPlay(MediaQuery.sizeOf(context)),
+        onOpen: () => _openVideoDetail(site, featured),
+        onPlay: () => _openVideoDetail(site, featured, playOnOpen: true));
+    }
     final palette = ApplePalette.of(context);
     final isDark = palette.isDark;
     final tagChips = <String>[
@@ -13528,6 +13594,21 @@ class _AdaptiveShellState extends State<AdaptiveShell>
                 ],
               ),
               const SizedBox(height: 22),
+              if (OhosRuntime.isOhos) ...[
+                AppleGroupedSection(
+                  children: [
+                    _buildSettingsQuickActionRow(
+                      key: const ValueKey('ohos-open-spider-extensions'),
+                      icon: CupertinoIcons.personalhotspot,
+                      iconBgColor: AppleColors.systemTeal,
+                      title: '蜘蛛扩展与网关',
+                      subtitle: '配对局域网 Android 手机或盒子，管理脚本扩展包',
+                      onTap: () => _openSpiderExtensionsPage(iosBackLabel: '设置'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 22),
+              ],
               AppleGroupedSection(
                 header: '云盘与快捷工具',
                 footer: isWindowsDesktopUi

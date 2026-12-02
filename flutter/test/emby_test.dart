@@ -71,7 +71,8 @@ void main() {
           out.statusCode = 204;
           await out.close();
           return;
-        } else if (path.endsWith('/Images/Primary')) {
+        } else if (path.endsWith('/Images/Primary') ||
+            path.endsWith('/Images/Backdrop/0') || path.endsWith('/Images/Logo')) {
           out.headers.contentType = ContentType('image', 'png');
           out.add(
             base64Decode(
@@ -89,7 +90,11 @@ void main() {
         } else if (path.endsWith('/Items')) {
           body = {
             'Items': [
-              {'Name': '样片', 'Type': 'Series', 'Id': 's1'},
+              {
+                'Name': '样片', 'Type': 'Series', 'Id': 's1',
+                'BackdropImageTags': ['frame-tag'],
+                'ImageTags': {'Logo': 'logo-tag'},
+              },
             ],
             'TotalRecordCount': 1,
           };
@@ -135,6 +140,14 @@ void main() {
       expect(home.$1.single.id, 'v1');
       final item = (await cms.fetchSearch(site, '样片')).videos.single;
       expect(await PosterLoader.load(item.poster), isNotEmpty);
+      expect(Uri.parse(item.backdrop).path, endsWith('/Items/s1/Images/Backdrop/0'));
+      expect(Uri.parse(item.clearLogo).path, endsWith('/Items/s1/Images/Logo'));
+      for (final url in [item.backdrop, item.clearLogo]) {
+        expect(await PosterLoader.load(url), isNotEmpty);
+        await expectLater(EmbyLibrary.imageHeaders(
+          Uri.parse(url).replace(host: 'elsewhere.example').toString(),
+        ), throwsFormatException);
+      }
       final publicImage = 'http://127.0.0.1:${server.port}/public.png';
       expect(
         await PosterLoader.load(

@@ -41,6 +41,7 @@ import 'motion/ios27_springs.dart';
 import 'motion/player_enter_transition.dart';
 import 'netdisk_sheet.dart';
 import 'player_screen.dart';
+import 'ohos_hero_artwork.dart';
 import 'poster_image.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
@@ -57,6 +58,7 @@ part 'windows_detail.dart';
 /// - Real per-episode 16:9 frame stills & real per-episode plot synopses (`分集剧情`) from
 ///   360 Baike `tvplot`, Bilibili PGC, and Bangumi, with honest non-repetitive display
 class DetailScreen extends StatefulWidget {
+  final bool playOnOpen;
   final CmsSite site;
   final CmsVideo initialVideo;
   final CmsClient client;
@@ -98,6 +100,7 @@ class DetailScreen extends StatefulWidget {
     required this.client,
     required this.storage,
     this.initialSources = const [],
+    this.playOnOpen = false,
     this.debugPlayerBuilder,
     this.debugPlayerWithConfirmationBuilder,
     this.debugTransitionCapturer,
@@ -528,6 +531,8 @@ class _DetailScreenState extends State<DetailScreen> {
         id: video.id,
         title: video.title,
         poster: video.poster,
+        backdrop: video.backdrop,
+        clearLogo: video.clearLogo,
         remarks: video.remarks,
         year: video.year,
         area: video.area,
@@ -662,7 +667,18 @@ class _DetailScreenState extends State<DetailScreen> {
         unawaited(_updateAmbientFromBytes(immediateBytes));
       }
     }
-    _loadDetail();
+    final initialLoad = _loadDetail();
+    final initialEpoch = _detailEpoch;
+    if (widget.playOnOpen) {
+      initialLoad.then((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _detailEpoch == initialEpoch && ModalRoute.of(context)?.isCurrent == true &&
+              _video.lines.any((line) => line.episodes.isNotEmpty)) {
+            _playPrimaryAction(_findBookmark());
+          }
+        });
+      });
+    }
     _warmRatings(_effectiveLookupTitle, year: _effectiveLookupYear);
     if (!_loading) {
       _warmExternalMetadata(_effectiveLookupTitle);
@@ -1846,7 +1862,7 @@ class _DetailScreenState extends State<DetailScreen> {
       } else {
         final immediateBookmark = _findBookmark(targetVideo);
         if (immediateBookmark != null) {
-          final strictLine = _isIosDetail
+          final strictLine = (_isIosDetail || OhosRuntime.isOhos)
               ? _matchLineIndexStrict(
                   targetVideo.lines,
                   lineId: immediateBookmark.lineId,
@@ -2028,7 +2044,7 @@ class _DetailScreenState extends State<DetailScreen> {
           }
           final bookmark = _findBookmark(detailed);
           if (bookmark != null) {
-            final strictLine = _isIosDetail
+            final strictLine = (_isIosDetail || OhosRuntime.isOhos)
                 ? _matchLineIndexStrict(
                     detailed.lines,
                     lineId: bookmark.lineId,
@@ -3303,14 +3319,14 @@ class _DetailScreenState extends State<DetailScreen> {
     int effectiveResumeMs = resumeMs ?? 0;
     if (resumeMs == null) {
       final bm = _findBookmark(targetVideo);
-      if (bm != null) {
+      if (bm != null && bm.site == targetSite.key && bm.id == targetVideo.id) {
         final ep = line.episodes[safeEp];
         final target = WoggSource.supports(targetSite)
             ? WoggSource.resolveCachedBookmarkTarget(targetSite, targetVideo, bm)
             : null;
         final matches = WoggSource.supports(targetSite)
             ? target?.$1 == safeLine && target?.$2 == safeEp
-            : (_isIosDetail
+            : ((_isIosDetail || OhosRuntime.isOhos)
                 ? _resolvePlayedEpisodeIndexForLine(
                       line,
                       safeLine,
@@ -3504,7 +3520,7 @@ class _DetailScreenState extends State<DetailScreen> {
   void _playPrimaryAction(WatchHistoryEntry? bookmark) {
     if (_loading || _video.lines.isEmpty) return;
     final safeSelected = _selectedLine.clamp(0, _video.lines.length - 1);
-    if (bookmark != null && (WoggSource.supports(_activeSite) || _isIosDetail)) {
+    if (bookmark != null && (WoggSource.supports(_activeSite) || _isIosDetail || OhosRuntime.isOhos)) {
       final target = _iosBookmarkTarget(_video, bookmark);
       if (target == null) {
         _toast('原观看文件或线路已变更，请在下方重新选择剧集');
@@ -4749,7 +4765,9 @@ class _DetailScreenState extends State<DetailScreen> {
     if (isWindowsDesktopUi && WindowsAppearanceScope.maybeOf(context) != null) {
       screen = _buildWindowsDetail(context);
     } else {
-      final wideLayout = _isMacosDetail
+      final wideLayout = OhosRuntime.isOhos
+          ? MediaQuery.sizeOf(context).width >= 840
+          : _isMacosDetail
           ? MediaQuery.sizeOf(context).width >= 860
           : AppleViewportLayout.of(context).prefersWideDetail;
       screen = wideLayout
@@ -4788,7 +4806,10 @@ class _DetailScreenState extends State<DetailScreen> {
     final screenHeight = viewport.height;
     final double posterWindowHeight;
     final double foregroundHeroHeight;
-    if (isMac) {
+    if (OhosRuntime.isOhos) {
+      posterWindowHeight = viewport.width * 9 / 16;
+      foregroundHeroHeight = math.max(posterWindowHeight, topPad + 150);
+    } else if (isMac) {
       posterWindowHeight = _macHeroHasLandscape
           ? (viewport.width * 9 / 16).clamp(320.0, 460.0)
           : (screenHeight * 0.64).clamp(430.0, 560.0);
@@ -4823,6 +4844,10 @@ class _DetailScreenState extends State<DetailScreen> {
         final bgColor = animatedBg ?? targetBg;
         return Scaffold(
           backgroundColor: bgColor,
+          bottomNavigationBar: OhosRuntime.isOhos ? SafeArea(
+            top: false, child: Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+              child: _buildPortraitActionRow(bookmark)),
+          ) : null,
           body: Stack(
             fit: StackFit.expand,
             children: [
@@ -5020,7 +5045,9 @@ class _DetailScreenState extends State<DetailScreen> {
                       ],
                     );
                   },
-                  child: isMac
+                  child: OhosRuntime.isOhos
+                      ? OhosHeroArtwork.backdrop(site: _activeSite, video: _video)
+                      : isMac
                       ? LandscapePosterImage(
                           key: const ValueKey('mac-detail-narrow-backdrop'),
                           url: _effectivePosterUrl,
@@ -5107,7 +5134,7 @@ class _DetailScreenState extends State<DetailScreen> {
                                 children: [
                                   _buildPortraitSynopsis(),
                                   const SizedBox(height: 14),
-                                  _buildPortraitActionRow(bookmark),
+                                  if (!OhosRuntime.isOhos) _buildPortraitActionRow(bookmark),
                                   if (bookmark != null) ...[
                                     const SizedBox(height: 10),
                                     _buildPortraitBookmarkProgress(bookmark),
@@ -5658,7 +5685,9 @@ class _DetailScreenState extends State<DetailScreen> {
                 ),
                 const SizedBox(height: 14),
               ],
-              Text(
+              if (OhosRuntime.isOhos)
+                OhosHeroArtwork.title(site: _activeSite, video: _video, alignment: Alignment.center)
+              else Text(
                 _video.title,
                 textAlign: TextAlign.center,
                 maxLines: 2,
@@ -5972,7 +6001,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final hasLines = !_loading && _video.lines.any((l) => l.episodes.isNotEmpty);
     final curatedBlocked = _curatedUnavailableMessage != null && !hasLines;
     final safeLineIdx = hasLines ? _selectedLine.clamp(0, _video.lines.length - 1) : 0;
-    final bool useStrictBookmark = _isIosDetail || WoggSource.supports(_activeSite);
+    final bool useStrictBookmark = _isIosDetail || OhosRuntime.isOhos || WoggSource.supports(_activeSite);
     final (int, int)? strictTarget =
         hasLines && bookmark != null && useStrictBookmark
             ? _iosBookmarkTarget(_video, bookmark)
@@ -7310,7 +7339,7 @@ class _DetailScreenState extends State<DetailScreen> {
     final posterCardW = compactWideH
         ? (heroStageHeight * 0.43).clamp(132.0, 176.0)
         : (heroStageHeight * 0.48).clamp(168.0, 224.0);
-    final showFramedPortraitCard = !isMac || !_macHeroHasLandscape;
+    final showFramedPortraitCard = !OhosRuntime.isOhos && (!isMac || !_macHeroHasLandscape);
 
     return TweenAnimationBuilder<Color?>(
       tween: ColorTween(begin: targetBg, end: targetBg),
@@ -7490,7 +7519,9 @@ class _DetailScreenState extends State<DetailScreen> {
                             ],
                           );
                         },
-                        child: isMac
+                        child: OhosRuntime.isOhos
+                            ? OhosHeroArtwork.backdrop(site: _activeSite, video: _video)
+                            : isMac
                             ? LandscapePosterImage(
                                 key: const ValueKey('mac-detail-backdrop'),
                                 url: _effectivePosterUrl,
@@ -7783,7 +7814,9 @@ class _DetailScreenState extends State<DetailScreen> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
+        if (OhosRuntime.isOhos)
+          OhosHeroArtwork.title(site: _activeSite, video: _video)
+        else Text(
           _video.title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,

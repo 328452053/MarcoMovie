@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import 'csp_bridge.dart';
 import 'live_catalog_parser.dart';
+import 'ohos_runtime.dart';
 import 'spider_plugin_registry.dart';
 
 class CmsDepot {
@@ -293,9 +294,19 @@ class CmsSite {
     return api.trim().toLowerCase().startsWith('m3u_vod://');
   }
 
+  /// A binary URL alone has no CatVod entry class to invoke on Android.
+  static bool isAndroidBinaryUrl(String api) {
+    final uri = Uri.tryParse(api.trim());
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return false;
+    }
+    final path = uri.path.toLowerCase();
+    return path.endsWith('.jar') || path.endsWith('.dex') || path.endsWith('.so');
+  }
+
   bool get isScriptOrJarApi {
-    final lower = api.trim().toLowerCase().split('?').first;
-    return isRemoteScriptSource || lower.startsWith('csp_') ||
+    final lower = api.trim().toLowerCase().split(RegExp(r'[?#]')).first;
+    return isRemoteScriptSource || isAndroidBinaryUrl(api) || lower.startsWith('csp_') ||
         lower.endsWith('.js') ||
         lower.endsWith('.mjs') ||
         lower.endsWith('.jar') ||
@@ -313,7 +324,7 @@ class CmsSite {
   /// TVBox type 3 declares a script, even when a gateway hides its extension.
   /// Android JARs still require their own runtime/explicit portable adapter.
   bool get isRemoteScriptSource => type == 3 && isHttpApi &&
-      Uri.tryParse(api)?.path.toLowerCase().endsWith('.jar') != true;
+      !isAndroidBinaryUrl(api);
 
   bool get isDrpySource => api == 'csp_LocalRule.js' || api.toLowerCase() == 'csp_drpy';
 
@@ -335,18 +346,26 @@ class CmsSite {
       api.startsWith('localfile://account/') ||
       api.startsWith('cloudlib://account/');
   bool get isCatPaw => api.startsWith('catpaw://');
-  bool get usesAdapterPack =>
+  // The /api/drpy route belongs to the embedded QuickJS host. Other /api/
+  // entries in a CatPaw export are owned by the installed Node service.
+  bool get needsAndroidCatPaw {
+    if (!isCatPaw || !OhosRuntime.isOhos) return false;
+    final path = Uri.tryParse(api)?.path ?? '';
+    return path.startsWith('/api/') && path != '/api/drpy';
+  }
+  bool get _allowsSpiderPlugin =>
       key != 'mydrive' &&
       !isExtTooLarge &&
-      (type == 3 || isScriptOrJarApi) &&
-      !CspBridge.hasAdapter(this) &&
-      SpiderPluginRegistry.instance.matchAdapterRule(this) != null;
+      (needsAndroidCatPaw ||
+          ((type == 3 || isScriptOrJarApi) && !CspBridge.hasAdapter(this)));
+
+  SpiderAdapterRule? get _adapterRule =>
+      _allowsSpiderPlugin ? SpiderPluginRegistry.instance.matchAdapterRule(this) : null;
+  bool get usesAdapterPack => _adapterRule != null;
+  CmsSite get resolvedAdapterSite => _adapterRule?.materializeSite(this) ?? this;
 
   bool get usesSpiderGateway =>
-      key != 'mydrive' &&
-      !isExtTooLarge &&
-      (type == 3 || isScriptOrJarApi) &&
-      !CspBridge.hasAdapter(this) &&
+      _allowsSpiderPlugin &&
       SpiderPluginRegistry.instance.matchAdapterRule(this) == null &&
       SpiderPluginRegistry.instance.canGatewayHandle(this);
 
@@ -354,7 +373,7 @@ class CmsSite {
       key != 'mydrive' &&
       (isEmby ||
           isExternalMediaLibrary ||
-          isCatPaw ||
+          (isCatPaw && (!needsAndroidCatPaw || usesAdapterPack || usesSpiderGateway)) ||
           (type == 4 && isHttpApi) ||
           (isScriptOrJarApi
               ? (CspBridge.hasAdapter(this) ||
@@ -377,6 +396,9 @@ class CmsSite {
     }
     if (key == 'mydrive') {
       return statusUnsupportedType;
+    }
+    if (needsAndroidCatPaw) {
+      return usesSpiderGateway || usesAdapterPack ? statusOk : statusAdapterMissing;
     }
     if ((type == 3 || isScriptOrJarApi) &&
         (CspBridge.hasAdapter(this) ||
@@ -436,6 +458,12 @@ class CmsSite {
       return capabilityReason(status);
     }
     final lowerApi = api.trim().toLowerCase();
+    if (needsAndroidCatPaw) {
+      return '请在 Android 网关导入同一 CatPaw 服务包，并在本机配对网关或导入匹配的脚本扩展';
+    }
+    if (isAndroidBinaryUrl(api)) {
+      return '请提供含 csp_ 入口类与 jar/spider 声明的订阅，并配对运行该插件的 Android 网关';
+    }
     if (lowerApi.startsWith('csp_sixv')) {
       return '该线路依赖 P2P / 磁力种子协议，受当前系统沙盒限制暂不支持';
     }
@@ -589,7 +617,7 @@ class SiteOverride {
           !lower.endsWith('.js') &&
           !lower.endsWith('.mjs') &&
           !lower.endsWith('.py') &&
-          !lower.endsWith('.jar') &&
+          !CmsSite.isAndroidBinaryUrl(nextApi) &&
           nextType != 0 &&
           nextType != 1 &&
           nextType != 4) {
@@ -664,7 +692,7 @@ class LiveSource {
       LiveCatalogParser.isLocalPluginProxy(url);
   bool get supported {
     if (inlineContent.isNotEmpty) return true;
-    if (plugin != null) return CspBridge.supportsLivePlugin(playbackSite);
+    if (plugin != null) return CspBridge.supportsLivePlugin(playbackSite.resolvedAdapterSite);
     final u = url.trim();
     if (u.isEmpty || LiveCatalogParser.isLocalPluginProxy(u)) return false;
     if (u.startsWith('data:')) return u.contains('base64,');
@@ -1035,6 +1063,8 @@ class CmsLine {
 }
 
 class CmsVideo {
+  final String backdrop;
+  final String clearLogo;
   final String id;
   final String title;
   final String poster;
@@ -1049,6 +1079,8 @@ class CmsVideo {
   final List<CmsLine> lines;
   final List<String> sourceWarnings;
   const CmsVideo({
+    this.backdrop = '',
+    this.clearLogo = '',
     required this.id,
     required this.title,
     this.poster = '',

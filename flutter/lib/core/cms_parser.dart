@@ -2130,6 +2130,12 @@ class CmsParser {
           id: id,
           title: title,
           poster: _cleanPosterUrl((item['vod_pic'] ?? '').toString().trim()),
+          backdrop: _cleanPosterUrl(_firstNonEmptyField([
+            item['vod_backdrop'], item['backdrop'],
+          ])),
+          clearLogo: _cleanPosterUrl(_firstNonEmptyField([
+            item['vod_clearlogo'], item['clearlogo'], item['clearLogo'],
+          ])),
           remarks: remarks,
           year: (item['vod_year'] ?? '').toString().trim(),
           area: (item['vod_area'] ?? '').toString().trim(),
@@ -2313,6 +2319,8 @@ class CmsParser {
     'id',
     'name',
     'pic',
+    'backdrop',
+    'clearlogo',
     'note',
     'year',
     'area',
@@ -2456,6 +2464,8 @@ class CmsParser {
             title: title,
             poster:
                 _cleanPosterUrl((videoFields['pic']?.toString() ?? '').trim()),
+            backdrop: _cleanPosterUrl(videoFields['backdrop']?.toString() ?? ''),
+            clearLogo: _cleanPosterUrl(videoFields['clearlogo']?.toString() ?? ''),
             remarks: xmlRemarks,
             year: (videoFields['year']?.toString() ?? '').trim(),
             area: (videoFields['area']?.toString() ?? '').trim(),

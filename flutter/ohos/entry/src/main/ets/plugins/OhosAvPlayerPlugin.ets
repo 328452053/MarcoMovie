@@ -56,6 +56,7 @@ class AvPlayerEventStreamHandler implements StreamHandler {
 }
 
 class PlayerSession {
+  mediaGeneration: number = 0;
   readonly playerId: number;
   readonly textureId: number;
   readonly surfaceId: string;
@@ -168,7 +169,8 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
               startPositionMs,
               autoPlay,
               preferredHdr,
-              preferredBufferDuration
+              preferredBufferDuration,
+              Number(this.getArg(call, 'mediaGeneration') ?? 0)
             )
           );
           return;
@@ -485,10 +487,12 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
             session.positionMs = Math.trunc(avPlayer.currentTime);
           }
           this.emitPosition(session);
+          const generation: number = session.mediaGeneration;
           this.handleGetTracks(session.playerId).then((tracks: Array<Record<string, Object>>) => {
-            if (!session.disposed && tracks.length > 0) {
+            if (!session.disposed && session.mediaGeneration === generation && tracks.length > 0) {
               const tracksPayload: Record<string, Object> = {
                 'type': 'tracks',
+                'mediaGeneration': generation,
                 'tracks': tracks
               };
               session.streamHandler.emit(tracksPayload);
@@ -714,13 +718,15 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     startPositionMs: number,
     autoPlay: boolean,
     preferredHdr: boolean = true,
-    preferredBufferDuration: number = 20
+    preferredBufferDuration: number = 20,
+    mediaGeneration: number = 0
   ): Promise<boolean> {
     const session: PlayerSession = this.requireSession(playerId);
     const trimmedUrl: string = url.trim();
     if (trimmedUrl.length === 0) {
       throw new Error('OhosAvPlayer open requires a non-empty url');
     }
+    session.mediaGeneration = mediaGeneration;
     if (session.avPlayer.state !== 'idle') {
       await session.avPlayer.reset();
     }
@@ -901,6 +907,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       return tracks;
     }
     const descriptions: Array<media.MediaDescription> = await session.avPlayer.getTrackDescription();
+    const selected: Array<number> = await session.avPlayer.getSelectedTracks();
     for (let i = 0; i < descriptions.length; i++) {
       const desc: media.MediaDescription = descriptions[i];
       const rawIndex: Object | undefined = desc[media.MediaDescriptionKey.MD_KEY_TRACK_INDEX];
@@ -923,6 +930,7 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
       }
       const item: Record<string, Object> = {
         'index': Math.trunc(Number(rawIndex ?? i)),
+        'selected': selected.includes(Math.trunc(Number(rawIndex ?? i))),
         'trackType': trackTypeInt,
         'codec': String(rawMime ?? ''),
         'mimeType': String(rawMime ?? ''),
@@ -941,7 +949,8 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     const session: PlayerSession = this.requireSession(playerId);
     if (this.isPlayableState(session.avPlayer.state)) {
       await session.avPlayer.selectTrack(index);
-      return true;
+      const selected: Array<number> = await session.avPlayer.getSelectedTracks();
+      return selected.includes(index);
     }
     return false;
   }
@@ -950,7 +959,8 @@ export class OhosAvPlayerPlugin implements FlutterPlugin, MethodCallHandler {
     const session: PlayerSession = this.requireSession(playerId);
     if (this.isPlayableState(session.avPlayer.state)) {
       await session.avPlayer.deselectTrack(index);
-      return true;
+      const selected: Array<number> = await session.avPlayer.getSelectedTracks();
+      return !selected.includes(index);
     }
     return false;
   }
