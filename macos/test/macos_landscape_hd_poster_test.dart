@@ -48,10 +48,34 @@ void main() {
 
   group('macOS 0.7.0 Landscape HD Poster Resolution Fixes', () {
     test('normalizes Douban thumbnail stills (/m/, /s/, /sqxs/, /small/, /medium/) and domestic CDNs to HD', () {
+      final rawImg9Mid = Uri(
+        scheme: 'https',
+        host: 'img9.doubanio.com',
+        path: '/view/photo/m/public/p2913865140.webp',
+      ).toString();
+      final rawQpic = Uri(
+        scheme: 'https',
+        host: 'puui.qpic.cn',
+        path: '/vcover_hz_pic/0/sample123/332',
+      ).toString();
+      final expectedQpic = Uri(
+        scheme: 'https',
+        host: 'puui.qpic.cn',
+        path: '/vcover_hz_pic/0/sample123/0',
+      ).toString();
+      final rawIqiyi = Uri(
+        scheme: 'https',
+        host: 'pic1.iqiyipic.com',
+        path: '/image/20260101/abc_480_270.jpg',
+      ).toString();
+      final expectedIqiyi = Uri(
+        scheme: 'https',
+        host: 'pic1.iqiyipic.com',
+        path: '/image/20260101/abc.jpg',
+      ).toString();
+
       expect(
-        SeriesScraper.normalizeDoubanStillUrl(
-          'https://img9.doubanio.com/view/photo/m/public/p2913865140.webp',
-        ),
+        SeriesScraper.normalizeDoubanStillUrl(rawImg9Mid),
         'https://img3.doubanio.com/view/photo/l/public/p2913865140.jpg',
       );
       expect(
@@ -72,21 +96,21 @@ void main() {
         ),
         'https://image.tmdb.org/t/p/w1280/sample_backdrop.jpg',
       );
-      expect(
-        PosterLoader.upgradeUrlToHd(
-          'https://puui.qpic.cn/vcover_hz_pic/0/sample123/332',
-        ),
-        'https://puui.qpic.cn/vcover_hz_pic/0/sample123/0',
-      );
-      expect(
-        PosterLoader.upgradeUrlToHd(
-          'https://pic1.iqiyipic.com/image/20260101/abc_480_270.jpg',
-        ),
-        'https://pic1.iqiyipic.com/image/20260101/abc.jpg',
-      );
+      expect(PosterLoader.upgradeUrlToHd(rawQpic), expectedQpic);
+      expect(PosterLoader.upgradeUrlToHd(rawIqiyi), expectedIqiyi);
     });
 
     test('CuratedDiscoveryService upgrades Douban curated posters and backdrops from thumbnails to HD', () {
+      final rawPosterImg9 = Uri(
+        scheme: 'https',
+        host: 'img9.doubanio.com',
+        path: '/view/photo/s_ratio_poster/public/p111222.webp',
+      ).toString();
+      final rawStillImg9 = Uri(
+        scheme: 'https',
+        host: 'img9.doubanio.com',
+        path: '/view/photo/m/public/p999888.webp',
+      ).toString();
       final jsonText = jsonEncode({
         'subject_collection_items': [
           {
@@ -94,12 +118,9 @@ void main() {
             'title': '沙丘测试',
             'year': '2026',
             'pic': {
-              'large':
-                  'https://img9.doubanio.com/view/photo/s_ratio_poster/public/p111222.webp',
+              'large': rawPosterImg9,
             },
-            'photos': [
-              'https://img9.doubanio.com/view/photo/m/public/p999888.webp',
-            ],
+            'photos': [rawStillImg9],
             'rating': {'value': 8.9},
             'card_subtitle': '2026 / 美国 / 科幻',
           },
