@@ -2516,18 +2516,15 @@ public final class SitePickerViewController: UIViewController,
     }
 
     private func isSiteAbnormal(_ site: CmsSite) -> Bool {
-        if !site.supported {
-            return true
+        if let status = healthResultsBySiteKey[site.key]?.status {
+            switch status {
+            case .unreachable, .parseFailed, .empty, .unsupported:
+                return true
+            case .healthy, .slow:
+                return false
+            }
         }
-        guard let status = healthResultsBySiteKey[site.key]?.status else {
-            return false
-        }
-        switch status {
-        case .unreachable, .parseFailed, .empty, .unsupported:
-            return true
-        case .healthy, .slow:
-            return false
-        }
+        return !site.supported
     }
 
     private func abnormalSitesCount() -> Int {
