@@ -231,7 +231,7 @@ def sample_pixels(path, video=False):
                                     "-f", "rawvideo", "-an", "-"])
 
 
-def native_motion(video, timestamps, start, end):
+def native_pixels(video, timestamps):
     # System VFR can stop emitting frames on a static poster. Count *changing*
     # native frames at native PTS during the actual down-to-shelf transition.
     raw = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(video),
@@ -240,12 +240,33 @@ def native_motion(video, timestamps, start, end):
     stride = 64 * 36 * 3
     if len(raw) // stride != len(timestamps):
         raise ValueError("Native video frames and presentation timestamps disagree")
+    return [raw[i*stride:(i+1)*stride] for i in range(len(timestamps))]
+
+
+def held_shelf_frame(video, timestamps, approximate, shots, duration):
+    reference = sample_pixels(shots / "first-row.png")
+    frames = native_pixels(video, timestamps)
+    for i, moment in enumerate(timestamps):
+        if not approximate - 0.6 <= moment <= approximate + 2.5 or moment + 0.9 > duration:
+            continue
+        first = frames[i]
+        if sum(abs(a-b) for a, b in zip(first, reference)) / len(first) >= 9:
+            continue
+        later = (frames[j] for j in range(i+1, len(frames)) if timestamps[j] <= moment + 0.9)
+        if all(sum(abs(a-b) for a, b in zip(first, f)) / len(f) < 1.5 for f in later):
+            return moment
+    raise ValueError("Source did not hold the focused shelf steadily for 900 milliseconds")
+
+
+def native_motion(video, timestamps, start, end):
+    frames = native_pixels(video, timestamps)
+    stride = 64 * 36 * 3
     previous = None
     moving = []
     for i, t in enumerate(timestamps):
         if not start <= t <= end:
             continue
-        frame = raw[i*stride:(i+1)*stride]
+        frame = frames[i]
         if previous is not None:
             gap = t - timestamps[i-1]
             delta = sum(abs(a-b) for a, b in zip(previous, frame)) / stride
@@ -302,19 +323,26 @@ def navigation_segment(video, shots):
         raise ValueError("Recorded frames did not reach the first focused shelf after the carousel")
     # Give the viewer the first film, then keep the real switch/focus motion up to the shelf.
     start = max(first_match, second_match - 2.0)
-    return start, row_match + 1.1, observed
+    return start, row_match, observed
 
 
-def trim_native_video(source, output, start, end, native_pts):
+def trim_native_video(source, output, start, hold, native_pts):
     # A static native frame can remain on the display for several seconds.
     # Include the frame already visible at the cut, then retain each ensuing
     # presentation time exactly relative to that cut.
     preceding = max((ts for ts in native_pts if ts <= start), default=native_pts[0])
-    filters = (f"trim=start={max(0, preceding-0.00002):.6f}:end={end:.6f},"
+    retained = [t for t in native_pts if preceding - 0.00002 <= t <= hold]
+    last_packet = len(retained) - 1
+    following = next((t for t in native_pts if t > hold), hold + 0.1)
+    frame_boundary = (hold + following) / 2
+    # Write a real MP4 sample duration for the final 900ms exposure. No extra
+    # picture is encoded. Disabling B-frames keeps packets in display order.
+    duration_filter = f"setts=duration='if(eq(N,{last_packet}),0.9/TB,DURATION)'"
+    filters = (f"trim=start={max(0, preceding-0.00002):.6f}:end={frame_boundary:.6f},"
                f"setpts=max(0\\,PTS-{start:.6f}/TB),scale=1920:1080:flags=lanczos")
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-an", "-vf", filters,
-                    "-fps_mode", "passthrough", "-enc_time_base", "1:60000", "-c:v", "libx264",
-                    "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18", "-maxrate", "6M", "-bufsize", "10M",
+                    "-fps_mode", "passthrough", "-enc_time_base", "1:60000", "-c:v", "libx264", "-bf", "0",
+                    "-bsf:v", duration_filter, "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18", "-maxrate", "6M", "-bufsize", "10M",
                     "-movflags", "+faststart", str(output)], check=True)
 
 
@@ -403,18 +431,24 @@ def record(out, mode):
                     attempt.update(info)
                     if info["width"] < 1920 or info["width"] * 9 != info["height"] * 16:
                         raise ValueError(f"Native video is not full HD: {info}")
-                    start, end, _ = navigation_segment(source, out)
-                    end = min(duration, end)
+                    start, row, _ = navigation_segment(source, out)
                     native_pts = frame_timestamps(source)
+                    hold = held_shelf_frame(source, native_pts, row, out, duration)
+                    end = hold + 0.9
                     stamps = [t for t in native_pts if start <= t <= end]
                     attempt.update({"startSeconds": start, "endSeconds": end, "timestamps": stamps})
                     is_system_movie = capture_tool == "XCTest automatic screen recording"
                     source_cadence = cadence(stamps, native_vfr=is_system_movie)
                     motion = native_motion(source, native_pts, max(start, end - 4.3), end)
                     source_cadence["nativeMotionFrameTimesNearFirstRow"] = motion
-                    trim_native_video(source, video, start, end, native_pts)
+                    trim_native_video(source, video, start, hold, native_pts)
                     proof = validate_recording(video, out)
                     final_pts = frame_timestamps(video)
+                    final_hold = proof["durationSeconds"] - final_pts[-1]
+                    if not 0.8 <= final_hold <= 1.1:
+                        raise ValueError(f"Final focused shelf exposure is {final_hold:.3f}s")
+                    proof["lastStableFocusPTS"] = final_pts[-1]
+                    proof["finalScreenHoldSeconds"] = round(final_hold, 6)
                     proof["encodedFrameCount"] = len(final_pts)
                     proof["focusedShelfMotionFrameTimes"] = native_motion(video, final_pts, max(0, (end-start)-4.3), end-start)
                     proof.update(source_cadence)
