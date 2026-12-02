@@ -1077,17 +1077,15 @@ final class PlaybackController {
     }
 
     static void showPlaybackLoading(MainActivity a) {
-        boolean inlineActive = a.inlinePlayer != null && !a.inlinePlayer.isClosed();
-        a.playbackLoadingFocus = inlineActive ? null : a.getCurrentFocus();
+        boolean showOverlay = a.isTvDevice();
+        a.playbackLoadingFocus = showOverlay ? a.getCurrentFocus() : null;
         if (a.markerHost != null) a.markerHost.abort();
         a.playbackLoading = new PlaybackLoading(a);
-        FrameLayout.LayoutParams lp =
-                inlineActive
-                        ? new FrameLayout.LayoutParams(1, 1)
-                        : new FrameLayout.LayoutParams(-1, -1);
-        a.root.addView(a.playbackLoading, lp);
+        if (showOverlay) {
+            a.root.addView(a.playbackLoading, new FrameLayout.LayoutParams(-1, -1));
+        }
         if (a.playerChrome != null) a.playerChrome.update();
-        if (!inlineActive) {
+        if (showOverlay) {
             a.playbackLoading.requestFocus();
         }
     }
@@ -1768,7 +1766,7 @@ final class PlaybackController {
                                                                         + "): "
                                                                         + actualPlan
                                                                                 .fallbackReason);
-                                                        a.toast(actualPlan.fallbackReason);
+                                                        if (a.isTvDevice()) a.toast(actualPlan.fallbackReason);
                                                     }
                                                     ready.configureDefaultAudio();
                                                     ready.setDataSource(
@@ -2078,7 +2076,7 @@ final class PlaybackController {
                                                                 } catch (Exception ignored) {
                                                                 }
                                                                 a.resumeAt = curPos;
-                                                                a.toast("网络波动，正在断点续连…");
+                                                                if (a.isTvDevice()) a.toast("网络波动，正在断点续连…");
                                                                 a.playStatus.setText(
                                                                         "网络中断，正在断点续连…");
                                                                 final Cms.Line retryLine =
@@ -2182,7 +2180,7 @@ final class PlaybackController {
                                                                     } catch (Exception ignored) {
                                                                     }
                                                                     a.resumeAt = currentPos;
-                                                                    a.toast("连接波动，正在刷新播放链接并续播…");
+                                                                    if (a.isTvDevice()) a.toast("连接波动，正在刷新播放链接并续播…");
                                                                     a.playStatus.setText(
                                                                             "连接波动，正在刷新播放链接…");
                                                                     final Cms.Line retryLine =
@@ -2234,7 +2232,7 @@ final class PlaybackController {
                                                                                                 .position
                                                                                         : 0,
                                                                                 a.resumeAt);
-                                                                a.toast("本地代理异常，已切换直连播放");
+                                                                if (a.isTvDevice()) a.toast("本地代理异常，已切换直连播放");
                                                                 a.playStatus.setText(
                                                                         "本地代理异常，正在切换直连播放…");
                                                                 final Cms.Line retryLine =

@@ -1234,6 +1234,7 @@ final class PlayerChrome {
 
         loadingPill = a.row();
         loadingPill.setTag("player-loading");
+        if (!a.isTvDevice()) loadingPill.setVisibility(View.GONE);
         loadingPill.setGravity(Gravity.CENTER_VERTICAL);
         loadingPill.setPadding(a.dp(18), a.dp(13), a.dp(20), a.dp(13));
         loadingPill.setBackground(chromeSurface(0xea141822, 18, 0x38ffffff));
@@ -2833,7 +2834,8 @@ final class PlayerChrome {
         int dur = a.player != null && a.prepared ? a.player.getDuration() : 0;
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
-        boolean showSpinner = loading && !a.prepared && a.playbackLoading == null && !a.miniMode;
+        boolean showSpinner = a.isTvDevice() && loading && !a.prepared
+                && a.playbackLoading == null && !a.miniMode;
         if (!a.isTvDevice() && UiCompat.isAttached(loadingPill)) {
             if (loadingPillShown != showSpinner) {
                 loadingPillShown = showSpinner;
