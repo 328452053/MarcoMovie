@@ -1,3 +1,9 @@
+## 2026-12-02 macOS 0.7.2 原生 MDK Metal 杜比视界色彩修复与非网盘资源播放全链路容灾升级（macOS 0.7.2）
+
+- [macOS 0.7.2](docs/releases/macos-v0.7.2.md)
+- **修复杜比视界偏绿/偏紫（新增原生 `MDK · Metal (杜比视界)` 引擎）**：通过 `MarcoMdkBridge.swift` 与 Universal `mdk.framework`（`0.40.1`）接入 Metal 原生杜比视界渲染管线，支持首帧自动分流与运行期 `colormatrix` 检测无缝接力、异常自动回退 `libmpv` 及播放页 `...` 菜单手动切核。
+- **修复非网盘片源播放失败（“无法播放当前视频”）**：补齐 `libmpv` / `MDK` `allowed_extensions=ALL` / `strict=experimental` / `protocol_whitelist` / `tls_verify=0` 并移除 `multiple_requests=1` 与错误 `probesize=0`，修正 `http-header-fields` 逗号分隔符；为 `LocalMediaLease` 接入 `CmsDohResolver` 与 HTTPS TLS 容错客户端；优化 `DiskBlockCache` 非 Range 流式直传与 `400/403/405/500/501` 块 0 自动降级重试；升级 `HeadlessMediaWebSniffer` 自动播放与 `rules`/`clickScript`/自签名证书支持；新增首帧前代理旁路直连回退（`directPlayUrl`）与 `libmpv → MDK` 二次容灾兜底。
+
 ## 2026-12-02 macOS 0.7.1 Retina 原画级横版海报升级、超分默认关闭防卡顿、播放画面卡住修复与艺术字精准核对（macOS 0.7.1）
 
 - [macOS 0.7.1](docs/releases/macos-v0.7.1.md)
