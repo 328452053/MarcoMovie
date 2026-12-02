@@ -333,11 +333,11 @@ final class V11VpnToggleResilienceTests: XCTestCase {
         XCTAssertTrue(queryUrl.absoluteString.contains("ttl=1"))
 
         let parsedDnspod = DohResolver.parseDnspodHttpDnsResponse(
-            "198.18.0.5;93.184.216.34;1.1.1.1,180",
+            Data("198.18.0.5;93.184.216.34;1.1.1.1,180".utf8),
             queriedName: "cms.example.test"
         )
-        XCTAssertEqual(parsedDnspod.ips, ["93.184.216.34", "1.1.1.1"], "DNSPod parser must strip 198.18.x.x Fake-IPs and return real IPs")
-        XCTAssertEqual(parsedDnspod.ttl, 180)
+        XCTAssertEqual(parsedDnspod.map(\.ip), ["93.184.216.34", "1.1.1.1"], "DNSPod parser must strip 198.18.x.x Fake-IPs and return real IPs")
+        XCTAssertEqual(parsedDnspod.first?.ttl, 180)
 
         // 2C. Dead tunnel & POSIX errno classification + V8 isDnsResolutionError compatibility
         let target = URL(string: "https://cms.marco.test/api.php/provide/vod/")!
@@ -381,9 +381,14 @@ final class V11VpnToggleResilienceTests: XCTestCase {
         let directFetchedIps = V11LockedBox<[String]>([])
         let mockDoh = DohResolver(
             systemLookup: { _ in [] },
-            dohQuery: { host, _ in
-                dohQueriedHosts.withLock { $0.append(host) }
-                return (ips: ["93.184.216.34"], ttl: 120)
+            dohQuery: { endpointUrl, _ in
+                let queried = URLComponents(url: endpointUrl, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "name" || $0.name == "dn" })?.value ?? ""
+                if !queried.isEmpty {
+                    dohQueriedHosts.withLock { $0.append(queried) }
+                }
+                let json = #"{"Status":0,"Answer":[{"name":"\#(queried)","type":1,"TTL":120,"data":"93.184.216.34"}]}"#
+                return Data(json.utf8)
             },
             directIpFetch: { req, ips, _ in
                 directFetchedIps.withLock { $0.append(contentsOf: ips) }
