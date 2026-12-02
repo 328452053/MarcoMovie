@@ -381,7 +381,12 @@ class PrepareOhosTests(unittest.TestCase):
         self.assertIn("GeneratedPluginRegistrant.registerWith(flutterEngine)", entry_ability)
         self.assertIn("new OhosSystemPlugin", entry_ability)
         self.assertIn("new OhosAvPlayerPlugin", entry_ability)
-        self.assertIn("FlutterPage({ viewId: this.viewId })", index_page)
+        self.assertRegex(
+            index_page,
+            r"FlutterPage\(\{\s*viewId: this\.viewId,\s*"
+            r"safeAreaTypes: \[SafeAreaType\.SYSTEM, SafeAreaType\.CUTOUT\],\s*"
+            r"safeAreaEdges: \[SafeAreaEdge\.TOP\]\s*\}\)",
+        )
 
         # Verify no forbidden directories or unexpected URLs inside flutter/ohos
         forbidden_dirs = {"build", "dist", "private", "tools", "classes", "lib", "__pycache__"}

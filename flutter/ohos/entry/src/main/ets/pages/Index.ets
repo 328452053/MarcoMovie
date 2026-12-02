@@ -44,7 +44,11 @@ struct Index {
 
   build() {
     Column() {
-      FlutterPage({ viewId: this.viewId })
+      FlutterPage({
+        viewId: this.viewId,
+        safeAreaTypes: [SafeAreaType.SYSTEM, SafeAreaType.CUTOUT],
+        safeAreaEdges: [SafeAreaEdge.TOP]
+      })
     }
     .width('100%')
     .height('100%')

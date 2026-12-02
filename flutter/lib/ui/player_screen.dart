@@ -6766,11 +6766,19 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (disposingPlatform is MdkPlatformPlayer) {
       disposingPlatform.cancelPendingOpen();
     }
+    Future<void>? ohosRelease;
+    if (disposingPlatform is OhosPlatformPlayer && !_playerDisposed) {
+      // A slow open may never reply after navigation. Release its decoder as
+      // soon as the route is removed, independently of the media work queue.
+      _playerDisposed = true;
+      ohosRelease = _player.dispose();
+    }
     _aiSubtitleClockMsNotifier.dispose();
     _aiSubtitleStateRevision.dispose();
     final playerAtDispose = _player;
     _mediaChanges.whenComplete(() async {
       try {
+        await ohosRelease;
         try {
           if (!OhosRuntime.isOhos &&
               (anime4kController.isAvailableForPlayer(_player) ||
@@ -8702,6 +8710,27 @@ class _PlayerScreenState extends State<PlayerScreen>
                         ),
                 ),
               ),
+            if (_usesOhosAvPlayer && !widget.embedded &&
+                !OhosRuntime.isSmartScreenHardware && !isLandscape &&
+                viewPadding.top > 0)
+              Positioned(
+                left: 0, right: 0, top: 0, height: viewPadding.top,
+                child: IgnorePointer(
+                  child: AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: const SystemUiOverlayStyle(
+                      statusBarColor: Colors.transparent,
+                      statusBarIconBrightness: Brightness.light,
+                      statusBarBrightness: Brightness.dark,
+                    ),
+                    child: ColoredBox(
+                      key: const Key('ohos-player-status-bar'),
+                      color: reduceMotion || !OhosRuntime.supportsInteractiveMaterials
+                          ? const Color(0xFF151515)
+                          : const Color(0x99000000),
+                    ),
+                  ),
+                ),
+              ),
             if (_usesOhosPhonePanels && ohosPlatform is OhosPlatformPlayer)
               Positioned(
                 bottom: captionInset, left: 16, right: 16,
@@ -9229,6 +9258,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       canPop: !_screenLocked,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
+          _videoKernel.ohosPlatform?.beginRouteExit();
           _cancelTransientInteractions(GestureInterruptReason.backExit);
           unawaited(_mobileChrome.setOrientationMonitoring(false));
           unawaited(_saveProgress(immediate: true));

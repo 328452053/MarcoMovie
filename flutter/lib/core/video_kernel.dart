@@ -72,6 +72,10 @@ class OhosPlatformPlayer extends PlatformPlayer {
   final ValueNotifier<int?> _textureId = ValueNotifier<int?>(null);
   int? _playerId;
   StreamSubscription<dynamic>? _eventSubscription;
+  // A popped route can still be painting its reverse transition. Only wait
+  // for players that have begun exiting; independent active views stay usable.
+  static final Set<Future<void>> _pendingReleases = {};
+  Completer<void>? _release;
   Future<void>? _creating;
   bool _disposed = false;
   final Map<String, String> _properties = <String, String>{};
@@ -115,41 +119,35 @@ class OhosPlatformPlayer extends PlatformPlayer {
     _properties[key] = value;
   }
 
-  Future<int> _ensureCreated() async {
-    if (_disposed) throw StateError('OhosPlatformPlayer has been disposed');
-    if (_playerId != null) return _playerId!;
-    if (_creating != null) {
-      await _creating;
-      return _playerId!;
+  void beginRouteExit() {
+    if (_release != null) return;
+    _release = Completer<void>();
+    _pendingReleases.add(_release!.future);
+  }
+
+  Future<void> _createNative() async {
+    if (_pendingReleases.isNotEmpty) {
+      await Future.wait(List.of(_pendingReleases));
     }
-    final completer = Completer<void>();
-    _creating = completer.future;
-    try {
-      final res = await _controlChannel.invokeMapMethod<String, dynamic>('create');
-      final pid = (res?['playerId'] as num?)?.toInt() ?? 1;
-      final tid = (res?['textureId'] as num?)?.toInt() ?? pid;
-      _playerId = pid;
-      _textureId.value = tid;
-      final eventChannel =
-          EventChannel('com.pilipala.marcomovie/ohos_avplayer/events/$pid');
-      try {
-        _eventSubscription = eventChannel.receiveBroadcastStream().listen(
-              handleNativeEvent,
-              onError: (Object error) {
-                if (!_disposed && error is! MissingPluginException) {
-                  errorController.add(error.toString());
-                }
-              },
-            );
-      } catch (_) {}
-      configuration.ready?.call();
-      completer.complete();
-      return pid;
-    } catch (e, st) {
-      _creating = null;
-      completer.completeError(e, st);
-      rethrow;
-    }
+    if (_release != null) return;
+    final res = await _controlChannel.invokeMapMethod<String, dynamic>('create');
+    final pid = (res?['playerId'] as num?)?.toInt();
+    if (pid == null) throw StateError('AVPlayer did not return a player ID');
+    // Even a late create reply owns a native player that dispose must release.
+    _playerId = pid;
+    if (_release != null) return;
+    _textureId.value = (res?['textureId'] as num?)?.toInt() ?? pid;
+    final channel =
+        EventChannel('com.pilipala.marcomovie/ohos_avplayer/events/$pid');
+    _eventSubscription = channel.receiveBroadcastStream().listen(
+      handleNativeEvent,
+      onError: (Object error) {
+        if (!_disposed && error is! MissingPluginException) {
+          errorController.add(error.toString());
+        }
+      },
+    );
+    configuration.ready?.call();
   }
 
   /// Processes native EventChannel maps emitted by `OhosAvPlayerPlugin.ets`
@@ -329,7 +327,13 @@ class OhosPlatformPlayer extends PlatformPlayer {
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
-    final pid = await _ensureCreated();
+    if (_disposed) throw StateError('OhosPlatformPlayer has been disposed');
+    if (_release != null) return;
+    if (_playerId == null) {
+      await (_creating ??= _createNative().whenComplete(() => _creating = null));
+    }
+    final pid = _playerId;
+    if (pid == null || _release != null) return;
     Media? media;
     Playlist nextPlaylist;
     if (playable is Media) {
@@ -413,7 +417,9 @@ class OhosPlatformPlayer extends PlatformPlayer {
     });
 
     // Query track metadata asynchronously once prepared.
-    unawaited(_refreshTracks(pid, generation));
+    if (_release == null && generation == _mediaGeneration) {
+      unawaited(_refreshTracks(pid, generation));
+    }
   }
 
   Future<void> _refreshTracks(int pid, int generation) async {
@@ -556,7 +562,8 @@ class OhosPlatformPlayer extends PlatformPlayer {
 
   @override
   Future<void> dispose() async {
-    if (_disposed) return;
+    if (_disposed) return _release!.future;
+    beginRouteExit();
     _disposed = true;
     _caption.dispose();
     final sub = _eventSubscription;
@@ -564,13 +571,26 @@ class OhosPlatformPlayer extends PlatformPlayer {
     if (sub != null) {
       unawaited(sub.cancel().catchError((_) {}));
     }
-    final pid = _playerId;
-    _playerId = null;
-    _textureId.value = null;
-    if (pid != null) {
-      try {
+    try {
+      final creating = _creating;
+      if (creating != null) {
+        try {
+          await creating;
+        } catch (_) {
+          // Failed creation may not have allocated a native session.
+        }
+      }
+      final pid = _playerId;
+      _playerId = null;
+      _textureId.value = null;
+      if (pid != null) {
         await _controlChannel.invokeMethod<void>('dispose', {'playerId': pid});
-      } catch (_) {}
+      }
+    } catch (_) {
+      // The engine can detach before the native channel returns.
+    } finally {
+      _pendingReleases.remove(_release!.future);
+      _release!.complete();
     }
     if (!_firstFrameController.isClosed) {
       await _firstFrameController.close();
