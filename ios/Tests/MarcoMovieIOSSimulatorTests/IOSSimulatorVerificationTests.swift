@@ -4694,9 +4694,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(failedCell.needsArtworkReload, "Failed poster cell must mark needsArtworkReload = true for VPN self-healing")
         XCTAssertNotNil(failedCell.displayedPosterImageForTesting, "Failed poster cell must render titled cinema fallback instead of nil")
 
-        PosterImageLoader.shared.seedMemoryCacheForTesting(
-            image: keepAliveImage,
+        PosterImageLoader.shared.storeMemoryImageForTesting(
+            keepAliveImage,
             urlString: keepAliveUrl,
+            isPrivate: false,
+            preferHighRes: false,
             maxPixelDimension: 780
         )
         let landscapeCell = LandscapeCardCell(frame: CGRect(x: 0, y: 0, width: 240, height: 180))
@@ -4852,7 +4854,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     }
 
     func testSim15EndToEndEmbyWebDavLocalMediaLibraryBrowseAndPlay() async throws {
-        let (window, scene, isPad, wantLandscape) = try prepareHostContext()
+        let (_, isPad, wantLandscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let prevRoot = window.rootViewController
+        let prevFrame = window.frame
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            window.rootViewController = prevRoot
+            window.frame = prevFrame
+            window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+        }
         let store = AppStateStore.shared
         let storage = store.storage
 
@@ -5028,7 +5042,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             episode: embyEp,
             storage: storage
         )
-        XCTAssertTrue(embyResolved.url.contains("/emby/Videos/sim15_mov_1/stream.mkv?"))
+        XCTAssertTrue(embyResolved.originalUrl.contains("/emby/Videos/sim15_mov_1/stream.mkv?"))
         XCTAssertTrue(embyResolved.subtitleUrls.contains(where: { $0.contains("Stream.ass") }))
         XCTAssertEqual(embyResolved.embyPlaybackSession?.playSessionId, "ps_sim15_001")
 
@@ -5056,7 +5070,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             episode: localEp,
             storage: storage
         )
-        XCTAssertTrue(localResolved.url.hasPrefix("file://"))
+        XCTAssertTrue(localResolved.playableUrl.isFileURL)
         XCTAssertTrue(localResolved.subtitleUrls.contains(where: { $0.contains("SimLocalMovie.srt") }))
     }
 }
