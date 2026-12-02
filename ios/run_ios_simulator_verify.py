@@ -478,21 +478,6 @@ def main() -> int:
     )
     iphone_land_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_landscape", shots_dir)
 
-    # Step 2c: Pass 2c — iPhone Duo Posture Pass (Book + Tabletop + Folded)
-    time.sleep(1.5)
-    iphone_duo_rc, iphone_duo_summary = _run_test_pass(
-        base_env=env,
-        udid=iphone_udid,
-        derived_dir=derived_dir,
-        xcresult_path=out_dir / "MarcoMovieIOS-iPhone-Duo.xcresult",
-        log_path=out_dir / "xcodebuild-iphone-duo.log",
-        prefix="iphone_duo",
-        orientation="portrait",
-        posture="iphoneDuoBook",
-        only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests/testSim16_V14PadTopCapsuleUhdClearLogoEpisodePillsNetdiskAndDuoPostures",
-    )
-    iphone_duo_extracted = _extract_container_screenshots(env, iphone_udid, "iphone_duo", shots_dir)
-
     # Clean iPhone cold-start 5s stability smoke & framebuffer screenshot
     iphone_cold = _run_cold_start_smoke(
         env,
@@ -532,6 +517,23 @@ def main() -> int:
         only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests",
     )
     ipad_land_extracted = _extract_container_screenshots(env, ipad_udid, "ipad_landscape", shots_dir)
+
+    # Step 4b: Pass 5 — iPhone Duo Posture Pass (Book 780x820 + Tabletop + Folded)
+    # Executed on the 820x1180 canvas with forced .phone trait override + MARCO_SIM_POSTURE=iphoneDuoBook
+    # so the full 780x820 unfolded Duo Book window fits natively inside physical simulator framebuffer bounds.
+    time.sleep(2.0)
+    iphone_duo_rc, iphone_duo_summary = _run_test_pass(
+        base_env=env,
+        udid=ipad_udid,
+        derived_dir=derived_dir,
+        xcresult_path=out_dir / "MarcoMovieIOS-iPhone-Duo.xcresult",
+        log_path=out_dir / "xcodebuild-iphone-duo.log",
+        prefix="iphone_duo",
+        orientation="portrait",
+        posture="iphoneDuoBook",
+        only_testing="MarcoMovieIOSTests/IOSSimulatorVerificationTests/testSim16_V14PadTopCapsuleUhdClearLogoEpisodePillsNetdiskAndDuoPostures",
+    )
+    iphone_duo_extracted = _extract_container_screenshots(env, ipad_udid, "iphone_duo", shots_dir)
 
     # Step 5: Clean iPad cold-start 5s stability smoke & framebuffer screenshot
     ipad_cold = _run_cold_start_smoke(

@@ -388,58 +388,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return (image, pngData)
     }
 
-    @discardableResult
-    private func captureDuoSurface(
-        _ window: UIWindow,
-        filename: String,
-        settleSeconds: Double = 0.25
-    ) async throws -> (image: UIImage, pngData: Data) {
-        window.setNeedsLayout()
-        window.layoutIfNeeded()
-        await settle(seconds: settleSeconds)
-        window.setNeedsLayout()
-        window.layoutIfNeeded()
-
-        let renderSize = window.bounds.size
-        XCTAssertGreaterThan(renderSize.width, 200, "Duo surface width unexpectedly tiny for \(filename)")
-        XCTAssertGreaterThan(renderSize.height, 200, "Duo surface height unexpectedly tiny for \(filename)")
-
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = min(max(window.screen.scale, 1.0), 2.0)
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: renderSize, format: format)
-        // Use in-process layer.render(in:) rather than drawHierarchy(afterScreenUpdates: true)
-        // because synthetic Duo virtual windows (780x820) exceed physical iPhone simulator screen bounds
-        // (402x874) and stall CARenderServer IPC waits on secondary windows.
-        let image = renderer.image { ctx in
-            window.layer.render(in: ctx.cgContext)
-        }
-
-        let pngData = try XCTUnwrap(image.pngData(), "Failed to encode Duo screenshot \(filename)")
-        XCTAssertGreaterThan(
-            pngData.count,
-            8_000,
-            "Duo screenshot \(filename) unexpectedly small/blank (\(pngData.count) bytes)"
-        )
-        let nonBlack = countNonBlackPixels(image)
-        XCTAssertGreaterThan(
-            nonBlack,
-            100,
-            "Duo screenshot \(filename) appears blank/black (nonBlackPixels=\(nonBlack))"
-        )
-
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        let shotDir = cachesDir.appendingPathComponent("sim-screenshots", isDirectory: true)
-        try FileManager.default.createDirectory(at: shotDir, withIntermediateDirectories: true)
-        try pngData.write(to: shotDir.appendingPathComponent(filename), options: .atomic)
-
-        let attachment = XCTAttachment(image: image)
-        attachment.name = filename
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        return (image, pngData)
-    }
-
     private func popAllNavigationStacks(under root: UIViewController) {
         if let nav = root as? UINavigationController {
             nav.popToRootViewController(animated: false)
@@ -5552,7 +5500,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.25)
 
         // 4. Deterministic iPhone Duo Book / Tabletop / Folded Posture Verification
-        let captureDuoShots = (!isPad && !wantLandscape) || prefix == "iphone_duo" || !envPostureRaw.isEmpty
+        // Mount directly on the single primary UIWindow (never creating a second oversized UIWindow on the scene)
+        // and capture screenshots on the dedicated `iphone_duo` pass whose physical simulator canvas >= 780x820.
+        let captureDuoShots = (prefix == "iphone_duo") || !envPostureRaw.isEmpty
         let duoBookSize = CGSize(width: 780, height: 820)
         let duoBookBounds = CGRect(origin: .zero, size: duoBookSize)
         let duoPhoneTraits = UITraitCollection(traitsFrom: [
@@ -5561,15 +5511,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             UITraitCollection(userInterfaceIdiom: .phone),
         ])
 
-        let duoWindow = UIWindow(windowScene: scene)
         defer {
-            if let presented = duoWindow.rootViewController?.presentedViewController {
+            if let presented = window.rootViewController?.presentedViewController {
                 presented.dismiss(animated: false)
             }
-            duoWindow.isHidden = true
-            duoWindow.rootViewController = nil
             MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
-            window.makeKeyAndVisible()
+            UIView.performWithoutAnimation {
+                window.frame = prevFrame
+                window.bounds = CGRect(origin: .zero, size: prevFrame.size)
+            }
         }
 
         // 4a. Duo Book (780 × 820) — Home + Top Capsule strictly in leading pane (zero hinge crossing)
@@ -5581,27 +5531,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             overrideTraits: duoPhoneTraits
         )
         UIView.performWithoutAnimation {
-            duoWindow.windowLevel = .normal + 1
-            duoWindow.rootViewController = duoHost
-            duoWindow.makeKeyAndVisible()
-            duoWindow.frame = duoBookBounds
-            duoWindow.bounds = duoBookBounds
+            window.rootViewController = duoHost
+            window.makeKeyAndVisible()
+            window.frame = duoBookBounds
+            window.bounds = duoBookBounds
             duoHost.view.frame = duoBookBounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
         }
         duoCoordinator.presentDemoScreen("home")
         await settle(seconds: 0.65)
         UIView.performWithoutAnimation {
-            if duoWindow.bounds.size != duoBookSize {
-                duoWindow.frame = duoBookBounds
-                duoWindow.bounds = duoBookBounds
+            if window.bounds.size != duoBookSize {
+                window.frame = duoBookBounds
+                window.bounds = duoBookBounds
             }
-            duoHost.view.frame = duoWindow.bounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            duoHost.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
         }
 
         let persistentDuoTabController = try XCTUnwrap(
@@ -5623,7 +5572,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertFalse(duoPadNav.isHidden, "Duo Book top capsule must be visible on Home")
         XCTAssertFalse(duoPadNav.isVisuallyHiddenForTesting, "Duo Book top capsule must not be visually hidden on Home")
-        let duoPadNavFrame = duoPadNav.convert(duoPadNav.bounds, to: duoWindow)
+        let duoPadNavFrame = duoPadNav.convert(duoPadNav.bounds, to: window)
         XCTAssertLessThanOrEqual(
             duoPadNavFrame.maxX,
             duoBookSnapshot.hingeOcclusionRect.minX + 4.0,
@@ -5640,7 +5589,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Book HomeViewController must resolve .duoBookDualVertical posture"
         )
         if captureDuoShots {
-            try await captureDuoSurface(duoWindow, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
+            try await captureWindow(window, filename: "\(prefix)_20_duo_book_home.png", settleSeconds: 0.35)
         }
 
         // 4b. Duo Book — Stage 1 Detail dual-pane layout
@@ -5658,13 +5607,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         duoNav.pushViewController(duoDetailVC, animated: false)
         await settle(seconds: 0.65)
         UIView.performWithoutAnimation {
-            if duoWindow.bounds.size != duoBookSize {
-                duoWindow.frame = duoBookBounds
-                duoWindow.bounds = duoBookBounds
+            if window.bounds.size != duoBookSize {
+                window.frame = duoBookBounds
+                window.bounds = duoBookBounds
             }
-            duoHost.view.frame = duoWindow.bounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            duoHost.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
             duoDetailVC.view.setNeedsLayout()
             duoDetailVC.view.layoutIfNeeded()
         }
@@ -5673,7 +5622,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "VideoDetailViewController must activate dual-pane layout in Duo Book posture"
         )
         if captureDuoShots {
-            try await captureDuoSurface(duoWindow, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
+            try await captureWindow(window, filename: "\(prefix)_21_duo_book_detail.png", settleSeconds: 0.35)
         }
 
         // 4c. Duo Book — PrivacyPinViewController strictly inside trailing pane (zero hinge crossing)
@@ -5688,12 +5637,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         duoCoordinator.present(duoPinVC, animated: false)
         await settle(seconds: 0.35)
         UIView.performWithoutAnimation {
-            if duoWindow.bounds.size != duoBookSize {
-                duoWindow.frame = duoBookBounds
-                duoWindow.bounds = duoBookBounds
+            if window.bounds.size != duoBookSize {
+                window.frame = duoBookBounds
+                window.bounds = duoBookBounds
             }
-            duoHost.view.frame = duoWindow.bounds
-            duoPinVC.view.frame = duoWindow.bounds
+            duoHost.view.frame = window.bounds
+            duoPinVC.view.frame = window.bounds
             duoPinVC.view.setNeedsLayout()
             duoPinVC.view.layoutIfNeeded()
             duoPinVC.view.setNeedsLayout()
@@ -5722,13 +5671,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         duoNav.pushViewController(duoMiniVC, animated: false)
         await settle(seconds: 0.55)
         UIView.performWithoutAnimation {
-            if duoWindow.bounds.size != duoBookSize {
-                duoWindow.frame = duoBookBounds
-                duoWindow.bounds = duoBookBounds
+            if window.bounds.size != duoBookSize {
+                window.frame = duoBookBounds
+                window.bounds = duoBookBounds
             }
-            duoHost.view.frame = duoWindow.bounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            duoHost.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
             duoMiniVC.view.setNeedsLayout()
             duoMiniVC.view.layoutIfNeeded()
             duoMiniVC.view.setNeedsLayout()
@@ -5756,14 +5705,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "CinemaPlayerViewController was not presented in Duo Tabletop verification"
         )
         UIView.performWithoutAnimation {
-            if duoWindow.bounds.size != duoBookSize {
-                duoWindow.frame = duoBookBounds
-                duoWindow.bounds = duoBookBounds
+            if window.bounds.size != duoBookSize {
+                window.frame = duoBookBounds
+                window.bounds = duoBookBounds
             }
-            duoHost.view.frame = duoWindow.bounds
-            duoPlayerVC.view.frame = duoWindow.bounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            duoHost.view.frame = window.bounds
+            duoPlayerVC.view.frame = window.bounds
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
             duoPlayerVC.view.setNeedsLayout()
             duoPlayerVC.view.layoutIfNeeded()
             duoPlayerVC.view.setNeedsLayout()
@@ -5788,7 +5737,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Duo Tabletop subtitle backdrop (\(duoPlayerVC.subtitleBackdropFrameForTesting)) must stay strictly above horizontal crease (\(playerSnapshot.hingeOcclusionRect))"
         )
         if captureDuoShots {
-            try await captureDuoSurface(duoWindow, filename: "\(prefix)_22_duo_tabletop_player.png", settleSeconds: 0.40)
+            try await captureWindow(window, filename: "\(prefix)_22_duo_tabletop_player.png", settleSeconds: 0.40)
         }
         duoPlayerVC.dismiss(animated: false)
         await settle(seconds: 0.35)
@@ -5799,16 +5748,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.iphoneDuoFolded)
         let foldedBounds = CGRect(origin: .zero, size: CGSize(width: 393, height: 852))
         UIView.performWithoutAnimation {
-            duoWindow.frame = foldedBounds
-            duoWindow.bounds = foldedBounds
+            window.frame = foldedBounds
+            window.bounds = foldedBounds
             duoHost.view.frame = foldedBounds
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
         }
         await settle(seconds: 0.30)
         UIView.performWithoutAnimation {
-            duoWindow.setNeedsLayout()
-            duoWindow.layoutIfNeeded()
+            window.setNeedsLayout()
+            window.layoutIfNeeded()
         }
         XCTAssertEqual(
             duoCoordinator.currentShellModeDescriptionForTesting,
