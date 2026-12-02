@@ -19,6 +19,20 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         MarcoThemeManager.shared.apply(to: window)
         window.tintColor = MarcoColors.accentTint
 
+        #if DEBUG || targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            && !SimulatorVerificationHook.isVerifyModeEnabled
+        {
+            let idleHost = UIViewController()
+            idleHost.view.backgroundColor = MarcoColors.canvasBackground
+            window.rootViewController = idleHost
+            window.makeKeyAndVisible()
+            self.window = window
+            self.rootCoordinator = nil
+            return
+        }
+        #endif
+
         let coordinator = RootNavigationCoordinator()
         window.rootViewController = coordinator
         window.makeKeyAndVisible()

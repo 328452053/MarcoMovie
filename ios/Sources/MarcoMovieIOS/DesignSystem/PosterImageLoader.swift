@@ -2501,7 +2501,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                    scale: displayScale
                )
             {
-                let image = Self.autoCorrectSidewaysPortraitIfNeeded(
+                let image = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                     decoded,
                     maxPixelDimension: maxPixelDimension
                 ).image
@@ -2526,7 +2526,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                    scale: displayScale
                )
             {
-                let image = Self.autoCorrectSidewaysPortraitIfNeeded(
+                let image = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                     decoded,
                     maxPixelDimension: maxPixelDimension
                 ).image
@@ -2552,7 +2552,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                    displayScale: displayScale
                )
             {
-                let diskImg = Self.autoCorrectSidewaysPortraitIfNeeded(
+                let diskImg = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                     rawDiskImg,
                     maxPixelDimension: maxPixelDimension
                 ).image
@@ -2589,7 +2589,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                    displayScale: displayScale
                )
             {
-                let diskImg = Self.autoCorrectSidewaysPortraitIfNeeded(
+                let diskImg = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                     rawDiskImg,
                     maxPixelDimension: maxPixelDimension
                 ).image
@@ -2685,7 +2685,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                    displayScale: displayScale
                )
             {
-                let diskBackfill = Self.autoCorrectSidewaysPortraitIfNeeded(
+                let diskBackfill = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                     rawDiskBackfill,
                     maxPixelDimension: maxPixelDimension
                 ).image
@@ -2786,7 +2786,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                         scale: displayScale
                     ) {
                         if autoCorrectSidewaysPortrait {
-                            let corrected = Self.autoCorrectSidewaysPortraitIfNeeded(
+                            let corrected = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                                 image,
                                 maxPixelDimension: maxPixelDimension
                             )
@@ -2840,7 +2840,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     continue
                 }
                 if autoCorrectSidewaysPortrait {
-                    let corrected = Self.autoCorrectSidewaysPortraitIfNeeded(
+                    let corrected = await Self.autoCorrectSidewaysPortraitIfNeededAsync(
                         image,
                         maxPixelDimension: maxPixelDimension
                     )
@@ -2962,8 +2962,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             autoCorrectSidewaysPortrait: false
         ),
         Self.decodedPixelWidth(of: fetched.image) >= Self.minUhdPixelWidth,
-        Self.isStrictPortraitReplacementSize(fetched.image),
-        Self.isPortraitUprightVerified(fetched.image) else {
+        Self.isStrictPortraitReplacementSize(fetched.image) else {
+            return false
+        }
+        guard await Self.isPortraitUprightVerifiedAsync(fetched.image) else {
             return false
         }
 
@@ -3132,7 +3134,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             cacheKey: diskKey,
             maxPixelDimension: maxPixelDimension,
             displayScale: displayScale
-        ), Self.isAcceptableAndUprightKeyArt(diskImage, preferPortrait: preferPortrait) {
+        ), await Self.isAcceptableAndUprightKeyArtAsync(diskImage, preferPortrait: preferPortrait) {
             return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
         }
         if let yKey = yearlessKey, yKey != cacheKey {
@@ -3141,7 +3143,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                 cacheKey: yearlessDiskKey,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale
-            ), Self.isAcceptableAndUprightKeyArt(diskImage, preferPortrait: preferPortrait) {
+            ), await Self.isAcceptableAndUprightKeyArtAsync(diskImage, preferPortrait: preferPortrait) {
                 return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
             }
         }
@@ -3294,9 +3296,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                       from: data,
                       maxPixelDimension: maxPixelDimension,
                       scale: displayScale
-                  ),
-                  Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
+                  )
             else {
+                return nil
+            }
+            guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
                 return nil
             }
             return TextlessKeyArtResult(image: image, data: data, resolvedUrl: rawUrl)
@@ -3315,9 +3319,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                   maxPixelDimension: maxPixelDimension,
                   displayScale: displayScale,
                   autoCorrectSidewaysPortrait: false
-              ),
-              Self.isAcceptableAndUprightKeyArt(fetched.image, preferPortrait: preferPortrait)
+              )
         else {
+            return nil
+        }
+        guard await Self.isAcceptableAndUprightKeyArtAsync(fetched.image, preferPortrait: preferPortrait) else {
             return nil
         }
         return TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: rawUrl)
@@ -3532,9 +3538,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                               from: data,
                               maxPixelDimension: maxPixelDimension,
                               scale: displayScale
-                          ),
-                          Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
+                          )
                     else {
+                        return .failed
+                    }
+                    guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
                         return .failed
                     }
                     return .image(TextlessKeyArtResult(image: image, data: data, resolvedUrl: urlString))
@@ -3618,9 +3626,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                   from: data,
                   maxPixelDimension: maxPixelDimension,
                   scale: displayScale
-              ),
-              Self.isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
+              )
         else {
+            return nil
+        }
+        guard await Self.isAcceptableAndUprightKeyArtAsync(image, preferPortrait: preferPortrait) else {
             return nil
         }
 
@@ -3702,6 +3712,58 @@ public final class PosterImageLoader: @unchecked Sendable {
             return (normalized, false)
         }
         let verification = PortraitUprightVerifier.verify(cgImage: cg)
+        guard case .sideways(let degreesCW, _, _) = verification.decision,
+              let rotatedCG = PortraitUprightVerifier.rotateCGImage(cg, clockwiseDegrees: degreesCW)
+        else {
+            return (normalized, false)
+        }
+        var corrected = UIImage(cgImage: rotatedCG, scale: normalized.scale, orientation: .up)
+        if #available(iOS 15.0, *), let prepared = corrected.preparingForDisplay() {
+            corrected = prepared
+        }
+        return (corrected, true)
+    }
+
+    private static func isPortraitUprightVerifiedAsync(_ image: UIImage) async -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard let cg = normalized.cgImage else { return true }
+        return !(await PortraitUprightVerifier.verifyAsync(cgImage: cg)).isSideways
+    }
+
+    private static func isAcceptableAndUprightKeyArtAsync(
+        _ image: UIImage,
+        preferPortrait: Bool
+    ) async -> Bool {
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard isAcceptableKeyArtDimensions(normalized, preferPortrait: preferPortrait) else {
+            return false
+        }
+        guard preferPortrait else { return true }
+        guard isStrictPortraitReplacementSize(normalized),
+              normalized.size.height >= normalized.size.width * 1.12
+        else {
+            return false
+        }
+        return await isPortraitUprightVerifiedAsync(normalized)
+    }
+
+    private static func autoCorrectSidewaysPortraitIfNeededAsync(
+        _ image: UIImage,
+        maxPixelDimension: CGFloat
+    ) async -> (image: UIImage, wasRotated: Bool) {
+        guard maxPixelDimension >= 600 else {
+            return (image, false)
+        }
+        let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
+        guard normalized.size.width > 0,
+              normalized.size.height > 0,
+              normalized.size.height >= normalized.size.width * 0.65,
+              normalized.size.height <= normalized.size.width * 1.85,
+              let cg = normalized.cgImage
+        else {
+            return (normalized, false)
+        }
+        let verification = await PortraitUprightVerifier.verifyAsync(cgImage: cg)
         guard case .sideways(let degreesCW, _, _) = verification.decision,
               let rotatedCG = PortraitUprightVerifier.rotateCGImage(cg, clockwiseDegrees: degreesCW)
         else {
@@ -4061,7 +4123,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             var candidateImage = fetched.image
             var candidateData = fetched.data
             if let cg = candidateImage.cgImage {
-                let verification = PortraitUprightVerifier.verify(cgImage: cg)
+                let verification = await PortraitUprightVerifier.verifyAsync(cgImage: cg)
                 if case .sideways(let degreesCW, _, _) = verification.decision {
                     if maxPixelDimension >= 600,
                        let rotatedCG = PortraitUprightVerifier.rotateCGImage(cg, clockwiseDegrees: degreesCW)

@@ -211,9 +211,7 @@ public final class CastMediaRelayServer: @unchecked Sendable {
             let delimiter = Data("\r\n\r\n".utf8)
             if let range = nextBuf.range(of: delimiter) {
                 let headerText = String(decoding: nextBuf[..<range.lowerBound], as: UTF8.self)
-                Task {
-                    await self.processHttpRequest(headerText: headerText, connection: connection)
-                }
+                self.processHttpRequest(headerText: headerText, connection: connection)
                 return
             }
             if isComplete || nextBuf.count > 65_536 {
@@ -224,7 +222,7 @@ public final class CastMediaRelayServer: @unchecked Sendable {
         }
     }
 
-    private func processHttpRequest(headerText: String, connection: NWConnection) async {
+    private func processHttpRequest(headerText: String, connection: NWConnection) {
         let lines = headerText.components(separatedBy: "\r\n")
         guard let firstLine = lines.first else {
             sendSimpleHttpResponse(connection: connection, status: "400 Bad Request", body: Data())

@@ -199,6 +199,58 @@ public enum PortraitUprightVerifier {
         #endif
     }
 
+    private final class VisionCancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
+    private final class SendableCGImageBox: @unchecked Sendable {
+        let image: CGImage
+        init(_ image: CGImage) {
+            self.image = image
+        }
+    }
+
+    private static let visionQueue = DispatchQueue(
+        label: "com.pilipala.marcomovie.portrait.vision",
+        qos: .utility
+    )
+
+    /// Off-pool async wrapper for `verify(cgImage:)` that executes synchronous Vision ML inference
+    /// on a dedicated serial `.utility` queue so Swift concurrency cooperative threads never stall.
+    public static func verifyAsync(cgImage: CGImage) async -> PortraitUprightVerificationResult {
+        if Task.isCancelled {
+            return PortraitUprightVerificationResult()
+        }
+        let box = SendableCGImageBox(cgImage)
+        let flag = VisionCancelFlag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<PortraitUprightVerificationResult, Never>) in
+                visionQueue.async {
+                    if flag.isCancelled {
+                        continuation.resume(returning: PortraitUprightVerificationResult())
+                        return
+                    }
+                    continuation.resume(returning: Self.verify(cgImage: box.image))
+                }
+            }
+        } onCancel: {
+            flag.cancel()
+        }
+    }
+
     /// Renders a freshly rotated upright `CGImage` by a right-angle clockwise increment (`0`, `90`, `180`, `270`).
     ///
     /// - `90` (90° CW): swaps `(w, h) -> (h, w)`; maps original top-left `(0, h)` to new top-right `(h, w)`.

@@ -512,6 +512,16 @@ final class V11VpnToggleResilienceTests: XCTestCase {
 
     func testCmsClientUnstructuredTimeoutGitHubMirrorRaceAndDepotBudget() async throws {
         // 4A. Unstructured marcoWithHardTimeout never waits for non-cooperative hung child work
+        let leakedContBox = V11LockedBox<CheckedContinuation<Int, Error>?>(nil)
+        defer {
+            if let pending = leakedContBox.withLock({ box -> CheckedContinuation<Int, Error>? in
+                let c = box
+                box = nil
+                return c
+            }) {
+                pending.resume(throwing: CancellationError())
+            }
+        }
         let uncoopStart = CFAbsoluteTimeGetCurrent()
         do {
             let _: Int = try await marcoWithHardTimeout(
@@ -519,8 +529,8 @@ final class V11VpnToggleResilienceTests: XCTestCase {
                 timeoutError: MarcoError.networkFailure("hard_timeout_hit")
             ) {
                 // Non-cooperative delay ignoring Task cancellation
-                try await withCheckedThrowingContinuation { (_: CheckedContinuation<Int, Error>) in
-                    // Intentionally never resumes
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int, Error>) in
+                    leakedContBox.value = cont
                 }
             }
             XCTFail("Expected hard timeout error")
