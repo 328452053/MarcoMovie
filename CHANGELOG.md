@@ -1,3 +1,9 @@
+## 2026-12-03 Android Lite 0.5.12 全类型片源兼容引擎重构与正式版核心特性下放（Android Lite 0.5.12）
+
+- [Android Lite 0.5.12](docs/releases/android-lite-v0.5.12.md)
+- **多协议片源兼容引擎重构**：新增 `LiteSourceEngine` 统一调度 CSP（`type=3` / `LiteCspEngine` + 18 项 API 14 宿主兼容与 `LiteLocalProxy`）、T4（`LiteT4Engine`）、声明式规则源（`LiteDeclarativeEngine`：AppV2 / XBPQ / XYQ / AList / WebDAV）与网页嗅探（`LiteWebSniffer`），加固 `LiteCatalog` 与 `LiteMediaProxy`（PNG 切片 `0x47` 剥离、短路由表、HEAD 修复、无扩展名/BOM/Gzip M3U8 与跨域凭证剥离）。
+- **正式版观影特性下放（保持 API 14 单 DEX）**：下放双风格播放 HUD 与拟物矢量规格徽章（`LiteSpecBadgeView`）、无框透明悬浮直播频道栏与 EPG 节目单/返回焦点驻留（`LiteLiveDrawer` / `LiteLiveEpg`）、内置自动/上限/手动缓存清理（`LiteCacheManager`）、源健康检测（`LiteSourceHealth`）、多订阅与 AList/WebDAV 挂载、片头片尾跳过（`LiteSkipStore`）、倍速/字幕/弹幕、智能切源恢复与手机端管理后台升级。
+
 ## 2026-12-02 macOS 0.7.2 原生 MDK Metal 杜比视界色彩修复与非网盘资源播放全链路容灾升级（macOS 0.7.2）
 
 - [macOS 0.7.2](docs/releases/macos-v0.7.2.md)
