@@ -2,7 +2,22 @@
 
 这些影片素材供 Flutter 的手机、平板和智慧屏验收使用。夹具只提供 CMS 响应和素材，截图由生产页面渲染。
 
-## 与 Apple TV 共用的《Tears of Steel》
+## Apple TV 对照验收
+
+手机、平板、二合一和智慧屏使用目录 `apple-tv/` 中的四个文件。它们与 Apple TV 的 Discover 验收提交 `0c5662f77570020bf1b4631cc919c50177f8ebe1` 对应文件逐字节一致。复核时可将表内 SHA-256 与 Apple TV 文件和本地截图夹具分别比对。[固定版影片目录、素材及署名](https://github.com/Pilipala9919/MarcoMovie/tree/0c5662f77570020bf1b4631cc919c50177f8ebe1/tvos/Tests/DiscoverShowcaseAssets)
+
+| 作品和文件 | 尺寸 | 来源和处理 | SHA-256 |
+| --- | --- | --- | --- |
+| Tears of Steel / `film-a-backdrop.png` | 2816 × 1584 | 官方 4K 新闻剧照的 16:9 人物取景，从下方原 JPEG 的 (244, 8) 原生裁出 | `855a4b3527812761b10cc3c380415feb4b3580e2f3b3075a1fb1e439f52c2d9d` |
+| Tears of Steel / `film-a-clearlogo.png` | 1200 × 203 | 官方 SVG 的白色原字形，保留透明背景 | `74ed525e4e9867e5f1aca11af4fb348fb735880006fcb10b4479d5f2e6a4adaa` |
+| The Daily Dweebs / `film-b-backdrop.png` | 3840 × 2160 | 后院相遇镜头，源分片 `segment004.ts` 的第 160 帧（从零计），等比缩小 | `71802ef3f729e64a73079146f9cb7a12ad38c649fb0902c5adca1d9ba4776cc8` |
+| The Daily Dweebs / `film-b-clearlogo.png` | 1200 × 664 | 片头第 66 帧，保留原版橙色字标、描边、阴影和透明底 | `1e27b36e5f203353eea2df4eb24dadd5496a59ad93b2a8612a76a9ac0a4bb58a` |
+
+《Tears of Steel》（2012），© Blender Foundation，导演 Ian Hubert，CC BY 3.0。鸿蒙对照截图中演员面部焦点约为 `(0.691, 0.328)`，由下方原图坐标换算至 Apple TV 裁切画幅。[电影与许可](https://mango.blender.org/about/)
+
+《The Daily Dweebs》（2017），© Blender Foundation，导演 Hjalti Hjálmarsson，美术指导 Andy Goralczyk，CC BY 4.0。请随截图和录屏保留影片署名。[影片、素材出处与授权](https://github.com/Pilipala9919/MarcoMovie/blob/0c5662f77570020bf1b4631cc919c50177f8ebe1/tvos/Tests/DiscoverShowcaseAssets/README.md#the-daily-dweebs2017)
+
+## 《Tears of Steel》原画幅回归
 
 《Tears of Steel》（2012）由 Blender Institute 制作，© Blender Foundation，按 Creative Commons Attribution 3.0 使用。这里使用官方新闻包中的无字剧照和透明片名进行界面验收。Apple TV 美术采集提交为 `668a2b833aa513f05530cc115dff599e07ee1ed3`，新闻包 SHA-256 为 `4caa3af6046970d5d33d6c8b2ee2556094e1c96eaf3813d0912c1df3780dd34e`。[电影署名与许可](https://mango.blender.org/about/) · [官方新闻资料](https://mango.blender.org/events/) · [Apple TV 原图及导出物](https://github.com/Pilipala9919/MarcoMovie/actions/runs/46898684348)
 

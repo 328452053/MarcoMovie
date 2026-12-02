@@ -170,7 +170,9 @@ void main() {
         await tester.pump();
         if (tester
             .widgetList<RawImage>(find.byType(RawImage))
-            .any((raw) => raw.image?.width == decodeWidth)) break;
+            .any((raw) => raw.image?.width == decodeWidth)) {
+          break;
+        }
       }
       expect(OhosHeroArtwork.backdropAspectRatio(bytes), closeTo(2.4, .0001));
       final image = tester.widget<Image>(find.byType(Image));

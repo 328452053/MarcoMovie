@@ -64,8 +64,6 @@ def record(flutter, app, suite, env):
 def package_results(root):
     """Package only files referenced by the successful captures' frame logs."""
     groups = ["matched-baseline", "phone", "materials", "tablet", "tv", "artwork"]
-    if (root / "step-one/phone.json").is_file():
-        groups.insert(1, "step-one")
     documents = []
     rows = []
     for group in groups:
@@ -115,7 +113,7 @@ def package_results(root):
         "matched-baseline 为基线，phone 为新版同路径。materials 记录 API 26 深浅色导航和 API 12 对照。"
         "tablet 录制二合一从宽到窄再还原的同片续播；窄窗居中灰边是编码器固定画布。"
         "artwork 为三种尺寸下《Tears of Steel》的完整首页；tv 使用同组素材展示遥控切换。"
-        "电视焦点在《Tears of Steel》《大雄兔》《大象之梦》之间移动。最后一部缺合格的高清横图，回退到片名和中性背景。"
+        "电视焦点在《Tears of Steel》《The Daily Dweebs》《大象之梦》之间移动。最后一部缺合格的高清横图，回退到片名和中性背景。"
         "每份 JSON 包含操作帧号、模拟通道回执和播放请求。素材来源见 ARTWORK.md。\n\n"
         "| 记录 | 逻辑像素 | 连续视频 | 关键帧 PNG |\n|---|---|---|---:|\n"
         + "\n".join(rows)

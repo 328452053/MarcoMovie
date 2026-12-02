@@ -55,34 +55,50 @@ final _catalog = [
   },
 ];
 
-// Apple TV's press-kit workflow at 668a2b83 identifies the two official
-// film assets; CMS IDs below are local to this offline acceptance catalogue.
-const _filmId = '101';
-// Centre of the foreground actor's face in press still 07_3f.jpg.
-const _movieFocus = Offset(.57, .33);
+// The two Blu-ray-size backdrops and transparent titles are the exact Apple
+// TV showcase assets at 0c5662f7. The third card exercises missing HD art.
+const _filmId = 'film-a';
+const _secondFilm = 'film-b';
+// Translate the actor's face from original 07_3f.jpg (3840 x 1600) into
+// Apple TV's native-resolution crop (left 244, top 8, 2816 x 1584).
+const _movieFocus = Offset((.57 * 3840 - 244) / 2816, (.33 * 1600 - 8) / 1584);
 final _appleCatalog = [
   {
     'vod_id': _filmId,
     'vod_name': 'Tears of Steel',
-    'vod_pic': '$_origin/tears-of-steel.jpg',
-    'vod_backdrop': '$_origin/tears-of-steel.jpg',
-    'vod_clearlogo': '$_origin/tears-of-steel-logo.png',
+    'vod_pic': '$_origin/apple-tv/film-a-backdrop.png',
+    'vod_backdrop': '$_origin/apple-tv/film-a-backdrop.png',
+    'vod_clearlogo': '$_origin/apple-tv/film-a-clearlogo.png',
     'vod_backdrop_focus_x': _movieFocus.dx,
     'vod_backdrop_focus_y': _movieFocus.dy,
     'vod_year': '2012',
     'vod_area': '荷兰',
     'vod_remarks': '科幻短片',
+    'vod_content': '在未来的阿姆斯特丹，一队科学家和士兵试图重演一段往事，阻止机器人摧毁人类。',
     'vod_play_from': '开放电影',
     'vod_play_url': '正片\$$_origin/steel.mp4',
   },
-  _catalog.first,
+  {
+    'vod_id': _secondFilm,
+    'vod_name': 'The Daily Dweebs',
+    'vod_pic': '$_origin/apple-tv/film-b-backdrop.png',
+    'vod_backdrop': '$_origin/apple-tv/film-b-backdrop.png',
+    'vod_clearlogo': '$_origin/apple-tv/film-b-clearlogo.png',
+    'vod_backdrop_focus_x': .60,
+    'vod_backdrop_focus_y': .42,
+    'vod_year': '2017',
+    'vod_remarks': '动画短片',
+    'vod_content': '傍晚的后院，小狗 Dixey 等着吃晚饭。一只来访的母鸡，让平常的一餐变成了一场意外。',
+    'vod_play_from': '开放电影',
+    'vod_play_url': '正片\$$_origin/dweebs.mp4',
+  },
   _catalog.last,
 ];
 const _appleFiles = [
-  ('tears-of-steel.jpg', 'Tears of Steel'),
-  ('tears-of-steel-logo.png', ''),
-  ('bunny.png', '大雄兔'),
-  ('bunny-title.png', ''),
+  ('apple-tv/film-a-backdrop.png', 'Tears of Steel'),
+  ('apple-tv/film-a-clearlogo.png', ''),
+  ('apple-tv/film-b-backdrop.png', 'The Daily Dweebs'),
+  ('apple-tv/film-b-clearlogo.png', ''),
   ('dream.png', '大象之梦'),
 ];
 
@@ -444,7 +460,7 @@ Future<void> _artworkFlow(
   rec.note('initial stage', {
     'film': heroId(),
     'suppliedFocus': [_movieFocus.dx, _movieFocus.dy],
-    'originalScenePixels': [3840, 1600],
+    'originalScenePixels': [2816, 1584],
     'stage': t.getRect(stage).toString(),
     'decodedPixels': [source.width, source.height],
     'visibleSourceFraction': [
@@ -456,7 +472,7 @@ Future<void> _artworkFlow(
     'projectedSubjectCentre': [projected.dx, projected.dy],
     'cta': t.getRect(primary).toString()
   });
-  expect(heroId(), '101');
+  expect(heroId(), _filmId);
   await rec.snapshot('full-home');
   if (scenario == 'artwork') return;
   Future<void> key(LogicalKeyboardKey key, {int frames = 2}) async {
@@ -476,7 +492,7 @@ Future<void> _artworkFlow(
     expect(t.widget<OhosHeroArtwork>(art(true)).video.id, id);
     final title = _appleCatalog
         .firstWhere((v) => v['vod_id'] == id)['vod_name']! as String;
-    if (id == _filmId || id == 'bbb') {
+    if (id == _filmId || id == _secondFilm) {
       expect(find.descendant(of: art(true), matching: find.byType(RawImage)),
           findsOneWidget);
     } else {
@@ -492,23 +508,37 @@ Future<void> _artworkFlow(
   for (int i = 0; i < 12 && focusedId() == null; i++) {
     await key(LogicalKeyboardKey.arrowDown);
   }
-  expect(focusedId(), '101');
-  await settled('101');
+  expect(focusedId(), _filmId);
+  await settled(_filmId);
   await rec.snapshot('first-focused');
   await key(LogicalKeyboardKey.arrowRight, frames: 1);
-  expect(focusedId(), 'bbb');
+  expect(focusedId(), _secondFilm);
   await key(LogicalKeyboardKey.arrowLeft, frames: 1);
-  expect(focusedId(), '101');
+  expect(focusedId(), _filmId);
   await rec.frames(8);
-  await settled('101');
-  for (final id in ['bbb', 'ed']) {
+  await settled(_filmId);
+  for (final id in [_secondFilm, 'ed']) {
     await key(LogicalKeyboardKey.arrowRight, frames: 12);
     expect(focusedId(), id);
     await settled(id);
     await rec.snapshot('focused-$id');
+    if (id == _secondFilm) {
+      for (int i = 0; i < 8 && t.getRect(stage).top < -16; i++)
+        await key(LogicalKeyboardKey.arrowUp, frames: 6);
+      await rec.frames(12);
+      expect(heroId(), _secondFilm);
+      rec.note(
+          'second film full stage', {'stage': t.getRect(stage).toString()});
+      await rec.snapshot('second-film-stage');
+      for (int i = 0; i < 12 && focusedId() == null; i++)
+        await key(LogicalKeyboardKey.arrowDown);
+      if (focusedId() == _filmId)
+        await key(LogicalKeyboardKey.arrowRight, frames: 7);
+      expect(focusedId(), _secondFilm);
+    }
   }
   // Return through the second HD film, then activate the original title.
-  for (final id in ['bbb', _filmId]) {
+  for (final id in [_secondFilm, _filmId]) {
     await key(LogicalKeyboardKey.arrowLeft, frames: 12);
     await settled(id);
   }
@@ -834,6 +864,7 @@ void main() {
     final channel = _Channel(rec)..bind();
     final storage = await initTestStorage(initialPrefs: {
       StorageService.keyShowCuratedDiscovery: false,
+      if (scenario == 'remote') StorageService.keyShowContinueWatching: false,
       OnboardingPrefs.doneVersionKey: OnboardingPrefs.currentVersion,
       OnboardingPrefs.officialChannelNoticeVersionKey:
           OnboardingPrefs.currentOfficialChannelNoticeVersion
@@ -848,10 +879,11 @@ void main() {
         WatchHistoryEntry(
             site: site.key,
             sourceId: site.historySourceId,
-            id: apple ? '101' : 'bbb',
+            id: apple ? _filmId : 'bbb',
             title: apple ? 'Tears of Steel' : '大雄兔',
-            poster:
-                apple ? '$_origin/tears-of-steel.jpg' : '$_origin/bunny.png',
+            poster: apple
+                ? '$_origin/apple-tv/film-a-backdrop.png'
+                : '$_origin/bunny.png',
             line: '开放电影',
             episode: apple ? '正片' : '第5集',
             index: apple ? 0 : 4,
