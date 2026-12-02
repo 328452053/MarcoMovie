@@ -172,10 +172,11 @@ public struct DiscoverView: View {
             .foregroundColor(.white.opacity(0.91))
             if !video.description.isEmpty {
                 Text(video.description)
-                    .font(TvFont.body)
+                    .font(.system(size: 25, weight: .medium))
                     .lineLimit(2)
                     .frame(maxWidth: 730, alignment: .leading)
-                    .foregroundColor(.white.opacity(0.84))
+                    .foregroundColor(.white.opacity(0.95))
+                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
             }
             HStack(spacing: 20) {
                 Button {

@@ -605,13 +605,15 @@ def generate_info_plist() -> Path:
     return plist_path
 
 
-def generate_xcodeproj() -> Path:
+def generate_xcodeproj(*, discover_recorder: bool = False) -> Path:
     XCODEPROJ_DIR.mkdir(parents=True, exist_ok=True)
     XCSCHEMES_DIR.mkdir(parents=True, exist_ok=True)
 
     c_sources = sorted((TVOS_DIR / "Sources" / "CQuickJS").glob("*.c"))
     core_swift_sources = sorted((TVOS_DIR / "Sources" / "MarcoTVCore").rglob("*.swift"))
     app_swift_sources = sorted((TVOS_DIR / "Sources" / "MarcoMovieTV").rglob("*.swift"))
+    if discover_recorder:
+        app_swift_sources.append(TVOS_DIR / "Tests" / "DiscoverCapture" / "SimulatorWindowRecorder.swift")
     test_swift_sources = sorted((TVOS_DIR / "Tests" / "MarcoTVCoreTests").rglob("*.swift"))
     sim_tests_dir = TVOS_DIR / "Tests" / "MarcoMovieTVSimulatorTests"
     if sim_tests_dir.is_dir():

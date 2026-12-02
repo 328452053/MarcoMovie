@@ -11,6 +11,9 @@ public struct MarcoMovieTVApp: App {
         #if DEBUG && os(tvOS) && targetEnvironment(simulator)
         if let raw = ProcessInfo.processInfo.environment["MARCO_TEST_SUBSCRIPTION"],
            let url = URL(string: raw), url.scheme == "http", url.host == "127.0.0.1" {
+            #if MARCO_SHOWCASE_RECORDING
+            SimulatorWindowRecorder.shared.listen()
+            #endif
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             let storage = TvStorageManager(cachesDirectory: directory, keychain: InMemoryKeychainStore())
             let model = AppViewModel(storage: storage)

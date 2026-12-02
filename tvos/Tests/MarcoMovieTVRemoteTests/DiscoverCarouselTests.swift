@@ -55,6 +55,7 @@ final class DiscoverCarouselTests: XCTestCase {
         defer { server.stop() }
         app.launchEnvironment["MARCO_TEST_SUBSCRIPTION"] = server.baseUrl + "/sub/showcase.json"
         app.launchEnvironment["MARCO_TEST_DISCOVER_HISTORY"] = "1"
+        if captureOrigin != nil { app.launchEnvironment["MARCO_RECORD_DISCOVER_WINDOW"] = "1" }
         app.launch()
 
         let play = app.buttons["discover.featured.play"]

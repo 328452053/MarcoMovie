@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
+import prepare_tvos
 import run_tvos_simulator_verify as sim
 
 SCREENSHOTS = ("film-a", "film-b", "first-row", "detail")
@@ -52,45 +53,20 @@ class Capture:
         self.events = []
         self.dimensions = {}
         self.simctl = sim._run(["xcrun", "--find", "simctl"], env=env).stdout.strip()
-        self.capture_done = threading.Event()
-        self.capture_thread = None
-        self.frames = []
-
-    def sample_display(self):
-        # Sample continuously on a separate clock, including transitions and
-        # focus animations, independently of the test's screenshot checkpoints.
-        while not self.capture_done.is_set():
-            started = time.monotonic()
-            frame = self.work / f"frame-{len(self.frames):05d}.jpg"
-            result = subprocess.run([self.simctl, "io", self.udid, "screenshot", "--type=jpeg", str(frame)],
-                                    env=self.env, capture_output=True, text=True)
-            ended = time.monotonic()
-            if result.returncode:
-                with (self.out / "simctl.log").open("a") as log:
-                    log.write(f"Continuous screen sample failed: {result.stderr}\n")
-                self.capture_done.wait(0.1)
-                continue
-            self.frames.append(((started + ended) / 2 - self.start_time, frame))
-            self.capture_done.wait(max(0, 0.12 - (ended - started)))
+        self.window_dir = None
 
     def recording_inputs(self):
         native = self.work / "live.mov"
         if native.is_file() and native.stat().st_size:
-            yield "simctl io recordVideo", ["-i", str(native)], {}
-        if len(self.frames) < 8:
-            raise RuntimeError(f"Only {len(self.frames)} continuous display samples available")
-        timestamps = [round(ts, 4) for ts, path in self.frames]
-        elapsed = timestamps[-1] - timestamps[0]
-        listing = self.work / "live-frames.ffconcat"
-        with listing.open("w") as stream:
-            stream.write("ffconcat version 1.0\n")
-            for (ts, path), (next_ts, _) in zip(self.frames, self.frames[1:]):
-                stream.write(f"file '{path.name}'\nduration {next_ts-ts:.6f}\n")
-            stream.write(f"file '{self.frames[-1][1].name}'\n")
-        yield "continuous simctl framebuffer acquisition", ["-f", "concat", "-i", str(listing)], {
-            "frameAcquisitionSeconds": timestamps, "acquiredFrames": len(self.frames),
-            "averageAcquiredFramesPerSecond": round((len(timestamps) - 1) / elapsed, 2)}
-
+            yield "simctl io recordVideo", native, {}
+        if self.window_dir is None:
+            return
+        error = self.window_dir / "error"
+        if error.exists():
+            raise RuntimeError(error.read_text())
+        timestamps = json.loads((self.window_dir / "timestamps.json").read_text())
+        yield "live UIKit window via CADisplayLink and AVAssetWriter", self.window_dir / "live.mp4", {
+            "frameAcquisitionSeconds": timestamps, **cadence(timestamps)}
 
     def command(self, action):
         if action == "start":
@@ -101,9 +77,14 @@ class Capture:
                 self.process = subprocess.Popen([self.simctl, "io", self.udid, "recordVideo", "--codec=h264",
                                                  str(self.work / "live.mov")], env=self.env, stdout=log, stderr=log,
                                                 start_new_session=True)
-            self.capture_thread = threading.Thread(target=self.sample_display, daemon=True)
-            self.capture_thread.start()
-            time.sleep(1)
+            container = sim._run([self.simctl, "get_app_container", self.udid,
+                                  "com.pilipala.marcoMovie.tv", "data"], env=self.env).stdout.strip()
+            self.window_dir = Path(container) / "tmp" / "marco-discover-recording"
+            self.window_dir.mkdir(exist_ok=True)
+            (self.window_dir / "control").write_text("start")
+            if not wait_for_file(self.window_dir / "started", seconds=8):
+                print("The simulator window did not acknowledge its first frame", flush=True)
+            time.sleep(0.7)
         elif action == "stop":
             if self.process is None:
                 raise ValueError("Recording did not start")
@@ -127,12 +108,9 @@ class Capture:
         self.events.append({"action": action, "secondsSinceRecordingStart": round(time.monotonic() - self.start_time, 2)})
 
     def stop(self):
-        self.capture_done.set()
-        if self.capture_thread is not None:
-            self.capture_thread.join(timeout=12)
-            if self.capture_thread.is_alive():
-                raise RuntimeError("Continuous display sampler did not stop")
-            self.capture_thread = None
+        if self.process is not None and self.window_dir is not None:
+            (self.window_dir / "control").write_text("stop")
+            wait_for_file(self.window_dir / "timestamps.json", seconds=6)
         p, self.process = self.process, None
         if p is not None and p.poll() is None:
             os.killpg(p.pid, signal.SIGINT)
@@ -193,6 +171,32 @@ def create_device(runtime, env):
     raise RuntimeError("No supported Apple TV simulator device type")
 
 
+def wait_for_file(path, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if path.is_file():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def cadence(timestamps):
+    if len(timestamps) < 2:
+        raise ValueError("No usable live frame timestamps")
+    gaps = [b - a for a, b in zip(timestamps, timestamps[1:])]
+    fps = len(gaps) / (timestamps[-1] - timestamps[0])
+    if min(gaps) <= 0 or fps < 12 or max(gaps) > 0.6:
+        raise ValueError(f"Insufficient live capture cadence: {fps:.2f} fps, longest gap {max(gaps):.3f}s")
+    return {"averageAcquiredFramesPerSecond": round(fps, 2), "acquiredFrames": len(timestamps),
+            "maximumFrameGapSeconds": round(max(gaps), 4)}
+
+
+def frame_timestamps(path):
+    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
+                                                "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)]))
+    return [float(f["best_effort_timestamp_time"]) for f in probe["frames"]]
+
+
 def sample_pixels(path, video=False):
     filters = ("fps=5," if video else "") + "scale=64:36:flags=area,format=rgb24"
     return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", filters,
@@ -245,6 +249,7 @@ def record(out):
     dev, runtime, xcode = sim._select_developer_dir_and_tvos_runtime()
     env = {**os.environ, "DEVELOPER_DIR": dev}
     udid, device = create_device(runtime, env)
+    prepare_tvos.generate_xcodeproj(discover_recorder=True)
     project = sim.TVOS_DIR / "RunnerProject" / "MarcoMovieTV.xcodeproj"
     schemes = project / "xcshareddata" / "xcschemes"
     scheme = schemes / f"DiscoverShowcase-{udid}.xcscheme"
@@ -272,6 +277,7 @@ def record(out):
                            "-destination", "id=" + udid, "-parallel-testing-enabled", "NO",
                            "-resultBundlePath", str(work / "Discover.xcresult"),
                            "-only-testing:MarcoMovieTVRemoteTests/DiscoverCarouselTests",
+                           "OTHER_SWIFT_FLAGS=$(inherited) -DMARCO_SHOWCASE_RECORDING",
                            "CODE_SIGNING_ALLOWED=YES", "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_REQUIRED=NO"]
                     with (out / "xcodebuild.log").open("w") as log:
                         subprocess.run(cmd, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
@@ -281,13 +287,15 @@ def record(out):
             if [e["action"] for e in capture.events] != ["start", "film-a", "film-b", "first-row", "stop", "detail"]:
                 raise ValueError(f"Incomplete recording or stills: {capture.events}")
             video = out / "discover-remote.mp4"
-            for capture_tool, inputs, metadata in capture.recording_inputs():
+            for capture_tool, source, metadata in capture.recording_inputs():
                 try:
-                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *inputs, "-an",
-                                    "-vf", "fps=30,scale=1920:1080:flags=lanczos", "-c:v", "libx264",
+                    source_cadence = cadence(frame_timestamps(source))
+                    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source), "-an",
+                                    "-vf", "scale=1920:1080:flags=lanczos", "-fps_mode", "vfr", "-c:v", "libx264",
                                     "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18",
                                     "-maxrate", "6M", "-bufsize", "10M", "-movflags", "+faststart", str(video)], check=True)
                     proof = validate_recording(video, out)
+                    proof.update(source_cadence)
                     proof.update(metadata)
                     break
                 except (ValueError, subprocess.CalledProcessError) as error:
@@ -301,6 +309,7 @@ def record(out):
             (out / "capture.json").write_text(json.dumps(proof, ensure_ascii=False, indent=2) + "\n")
     finally:
         scheme.unlink(missing_ok=True)
+        prepare_tvos.generate_xcodeproj()
         sim._run(["xcrun", "simctl", "shutdown", udid], env=env, check=False)
         sim._run(["xcrun", "simctl", "delete", udid], env=env, check=False)
 

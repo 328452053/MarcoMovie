@@ -240,12 +240,25 @@ struct MovieStillBackdrop: View {
                     }
                 }
                 if mode == .hero {
-                    RadialGradient(colors: [.black.opacity(0.30), .clear],
-                                   center: UnitPoint(x: 0.15, y: 0.84), startRadius: 0,
-                                   endRadius: max(1, geo.size.height * 0.55))
+                    // Give the caption a readable base even on sunlit footage. Keep the
+                    // entire top of the shot and the subject on the right unobscured.
                     LinearGradient(stops: [
-                        .init(color: .clear, location: 0.82),
-                        .init(color: Self.heroFloor.opacity(0.18), location: 0.93),
+                        .init(color: .black.opacity(0.67), location: 0),
+                        .init(color: .black.opacity(0.61), location: 0.25),
+                        .init(color: .black.opacity(0.34), location: 0.42),
+                        .init(color: .clear, location: 0.62),
+                    ], startPoint: .leading, endPoint: .trailing)
+                    .mask {
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: 0.24),
+                            .init(color: .white.opacity(0.46), location: 0.49),
+                            .init(color: .white, location: 0.68),
+                        ], startPoint: .top, endPoint: .bottom)
+                    }
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.65),
+                        .init(color: Self.heroFloor.opacity(0.18), location: 0.83),
+                        .init(color: Self.heroFloor.opacity(0.59), location: 0.94),
                         .init(color: Self.heroFloor, location: 1),
                     ], startPoint: .top, endPoint: .bottom)
                 } else {
