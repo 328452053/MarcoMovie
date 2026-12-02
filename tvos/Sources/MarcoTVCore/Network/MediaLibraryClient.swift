@@ -30,12 +30,15 @@ public struct MediaLibraryClient {
     let keychain: KeychainStoreProtocol
     let session: URLSession
     private let images: ArtworkDownloader
-    private static let defaultImages = ArtworkDownloader(configuration: .ephemeral)
+    private static func imageDownloader(_ configuration: URLSessionConfiguration) -> ArtworkDownloader {
+        ArtworkDownloader(configuration: configuration, redirect: { MovieArtwork.redirectImage($0, $1, $2) })
+    }
+    private static let defaultImages = imageDownloader(.ephemeral)
     private static let defaultSession = URLSession(configuration: .ephemeral, delegate: MediaLibraryRedirects(), delegateQueue: nil)
 
     public init(keychain: KeychainStoreProtocol = SystemKeychainStore(), session: URLSession? = nil) {
         self.keychain = keychain
-        self.images = session.map { ArtworkDownloader(configuration: $0.configuration) } ?? Self.defaultImages
+        self.images = session.map { Self.imageDownloader($0.configuration) } ?? Self.defaultImages
         self.session = session.map { URLSession(configuration: $0.configuration, delegate: MediaLibraryRedirects(), delegateQueue: nil) }
             ?? Self.defaultSession
     }

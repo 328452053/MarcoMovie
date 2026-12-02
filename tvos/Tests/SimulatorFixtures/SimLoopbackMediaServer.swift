@@ -34,6 +34,12 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
         posterRoutes[path] = PosterRoute(requiredHeaders: requiredHeaders, redirect: redirect)
     }
 
+    private func isPosterRoute(_ path: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return path.hasPrefix("/poster/") || posterRoutes[path] != nil
+    }
+
     func receivedPosterHeaders(at path: String) -> [String: String]? {
         lock.lock()
         defer { lock.unlock() }
@@ -182,7 +188,7 @@ final class SimLoopbackMediaServer: @unchecked Sendable {
                 return
             }
         }
-        if path.hasPrefix("/poster/") {
+        if isPosterRoute(path) {
             lock.lock()
             posterHits[path, default: 0] += 1
             let png = posterBytesByPath[path] ?? Data()

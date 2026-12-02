@@ -24,50 +24,17 @@ struct ArtworkRequest: Hashable {
         self.url = url
         self.role = role
         self.film = film
-        if let url, let site, let api = URL(string: site.api), MovieArtwork.sameOrigin(api, url),
-           Self.isHTTPImageURL(url) {
-            headers = site.headers
-        } else {
-            headers = [:]
-        }
+        headers = MovieArtwork.catalogHeaders(for: url, site: site)
     }
 
     init(poster: String, site: CmsSite?) {
         self.init(url: MovieArtwork.sourceURL(poster, base: site?.api ?? ""), site: site)
     }
 
-    private static func isHTTPImageURL(_ url: URL) -> Bool {
-        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-            && url.host?.isEmpty == false && url.user == nil && url.password == nil
-    }
-
     var httpRequest: URLRequest? {
-        guard let url, Self.isHTTPImageURL(url),
-              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        var request = URLRequest(url: url)
-        request.httpShouldHandleCookies = false
-        request.allHTTPHeaderFields = headers
-        if request.value(forHTTPHeaderField: "User-Agent") == nil {
-            request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
-        }
-        if request.value(forHTTPHeaderField: "Referer") == nil {
-            origin.path = "/"
-            origin.query = nil
-            origin.fragment = nil
-            request.setValue(origin.string, forHTTPHeaderField: "Referer")
-        }
+        guard let url, var request = MovieArtwork.anonymousImageRequest(url) else { return nil }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         return request
-    }
-
-    // Rebuild every hop from the last request actually approved for this task. A chain
-    // that leaves the site cannot regain its credentials by redirecting back to it.
-    static func redirect(_ lastRequest: URLRequest, _ response: HTTPURLResponse, _ proposed: URLRequest) -> URLRequest? {
-        guard let before = response.url, let after = proposed.url, let lastURL = lastRequest.url,
-              var next = ArtworkRequest(url: after).httpRequest else { return nil }
-        if MovieArtwork.sameOrigin(lastURL, before) && MovieArtwork.sameOrigin(before, after) {
-            next.allHTTPHeaderFields = lastRequest.allHTTPHeaderFields
-        }
-        return next
     }
 
     var source: Self {
@@ -104,7 +71,7 @@ final class PosterImageLoader: ObservableObject {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 12
-        return ArtworkDownloader(configuration: config, redirect: { ArtworkRequest.redirect($0, $1, $2) })
+        return ArtworkDownloader(configuration: config, redirect: { MovieArtwork.redirectImage($0, $1, $2) })
     }()
 
     private var activeRequest: ArtworkRequest?
@@ -113,7 +80,7 @@ final class PosterImageLoader: ObservableObject {
     private let downloader: ArtworkDownloader
     init(session: URLSession? = nil) {
         downloader = session.map { ArtworkDownloader(configuration: $0.configuration,
-                                                     redirect: { ArtworkRequest.redirect($0, $1, $2) }) } ?? Self.sharedDownloader
+                                                     redirect: { MovieArtwork.redirectImage($0, $1, $2) }) } ?? Self.sharedDownloader
     }
 
     @Published private var current: (ArtworkRequest, CGImage)?

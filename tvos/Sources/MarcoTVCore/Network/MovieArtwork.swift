@@ -39,6 +39,42 @@ public struct MovieArtwork: Equatable, Sendable {
         return a.host?.lowercased() == b.host?.lowercased()
             && a.scheme?.lowercased() == b.scheme?.lowercased() && port(a) == port(b)
     }
+
+    /// Headers configured on a catalog belong to its scheme, host and effective port.
+    public static func catalogHeaders(for image: URL?, site: CmsSite?) -> [String: String] {
+        guard let image, let site, let origin = URL(string: site.api), isHTTPImageURL(image),
+              sameOrigin(image, origin) else { return [:] }
+        return site.headers
+    }
+
+    private static func isHTTPImageURL(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            && url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
+
+    public static func anonymousImageRequest(_ url: URL) -> URLRequest? {
+        guard isHTTPImageURL(url),
+              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        origin.path = "/"
+        origin.query = nil
+        origin.fragment = nil
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        request.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(origin.string, forHTTPHeaderField: "Referer")
+        return request
+    }
+
+    /// Carry headers only across a same-origin hop, using the last approved request.
+    /// After leaving the site, a later redirect back to it stays anonymous.
+    public static func redirectImage(_ last: URLRequest, _ response: HTTPURLResponse, _ proposed: URLRequest) -> URLRequest? {
+        guard last.httpMethod == "GET", let before = response.url, let after = proposed.url, let lastURL = last.url,
+              var next = anonymousImageRequest(after) else { return nil }
+        if sameOrigin(lastURL, before) && sameOrigin(before, after) {
+            next.allHTTPHeaderFields = last.allHTTPHeaderFields
+        }
+        return next
+    }
 }
 
 private final class ArtworkAPIRedirectDelegate: NSObject, URLSessionTaskDelegate {

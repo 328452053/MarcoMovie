@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 #if os(tvOS)
-import MarcoTVCore
+@testable import MarcoTVCore
 import UIKit
 import XCTest
 @testable import MarcoMovieTV
@@ -70,6 +70,55 @@ final class ArtworkCredentialTests: XCTestCase {
             XCTAssertNotNil(loader.image(for: request), "Expected decodable \(role) from the CDN")
             try assertPublicHeaders(cdn, at: path)
         }
+    }
+
+    func testMediaLibraryLoginImageRedirectsToAnonymousCDNAndDecodes() async throws {
+        let library = SimLoopbackMediaServer(), cdn = SimLoopbackMediaServer()
+        defer { library.stop(); cdn.stop() }
+        try await library.start()
+        try await cdn.start()
+        cdn.installMovieArtwork()
+
+        let keychain = InMemoryKeychainStore()
+        let account = MediaLibraryAccount(id: "account", base: try XCTUnwrap(URL(string: library.baseUrl)),
+                                          user: "user", token: "fixture-emby-token", device: "fixture-device", name: "Library")
+        try keychain.setData(JSONEncoder().encode(account), forAccount: MediaLibraryClient.key)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpAdditionalHeaders = ["X-Session-Token": "fixture-session-header"]
+        let client = MediaLibraryClient(keychain: keychain, session: URLSession(configuration: config))
+        let imageURL = try XCTUnwrap(URL(string: "mmemby-image://account/movie/Logo"))
+        let entry = "/Items/movie/Images/Logo", protected = "/poster/session", final = "/poster/title.png"
+        let authorization = ["X-Emby-Token": account.token]
+        library.configurePoster(entry, requiredHeaders: authorization, redirect: protected)
+        library.configurePoster(protected, requiredHeaders: authorization, redirect: cdn.baseUrl + final)
+        cdn.configurePoster(final)
+
+        let bytes = try await client.readImage(imageURL)
+        let decoded = await PosterImageLoader.decode(bytes, role: .clearLogo)
+        XCTAssertNotNil(decoded)
+        for path in [entry, protected] {
+            let headers = try XCTUnwrap(library.receivedPosterHeaders(at: path))
+            XCTAssertEqual(headers["x-emby-token"], account.token)
+            XCTAssertTrue(headers["authorization"]?.contains(account.token) == true)
+            XCTAssertTrue(headers["x-emby-authorization"]?.contains(account.token) == true)
+        }
+        let received = try XCTUnwrap(cdn.receivedPosterHeaders(at: final))
+        XCTAssertNil(received["x-session-token"])
+        XCTAssertNil(received["x-emby-token"])
+        XCTAssertNil(received["x-emby-authorization"])
+        try assertPublicHeaders(cdn, at: final)
+
+        // Catalog/API requests still use the media-library session that rejects redirects.
+        let views = "/Users/user/Views", unexpected = "/poster/catalog-redirect"
+        library.configurePoster(views, requiredHeaders: authorization, redirect: cdn.baseUrl + unexpected)
+        cdn.configurePoster(unexpected)
+        do {
+            _ = try await client.home(account.site)
+            XCTFail("A catalog redirect unexpectedly succeeded")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("302"))
+        }
+        XCTAssertNil(cdn.receivedPosterHeaders(at: unexpected))
     }
 
     func testCrossOriginRedirectStripsCredentialsForRemainingHopsEvenOnReturningToCatalog() async throws {
