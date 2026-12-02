@@ -3850,6 +3850,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         "media_alist_pass_\(accountId)"
     }
 
+    private var mediaDeviceIdsCache: [String: String]?
+
     public func embyDeviceId() -> String {
         persistedMediaDeviceId(key: "emby_device_id", prefix: "marco-ios-")
     }
@@ -3862,17 +3864,24 @@ public final class IOSStorageManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let url = file("media_device_ids.json")
-        var map: [String: String] = [:]
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data)
+        var map: [String: String]
+        if let cached = mediaDeviceIdsCache {
+            map = cached
+        } else if let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([String: String].self, from: data)
         {
             map = decoded
+            mediaDeviceIdsCache = decoded
+        } else {
+            map = [:]
+            mediaDeviceIdsCache = [:]
         }
         if let existing = map[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
             return existing
         }
         let generated = prefix + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         map[key] = generated
+        mediaDeviceIdsCache = map
         writeCodableAtomically(map, to: url)
         return generated
     }

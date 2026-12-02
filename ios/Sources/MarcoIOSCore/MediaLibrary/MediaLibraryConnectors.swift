@@ -225,6 +225,7 @@ public enum ExternalMediaLibraryDispatcher {
     private static func hasCustomURLProtocol(_ session: URLSession) -> Bool {
         (session.configuration.protocolClasses ?? []).contains { cls in
             let name = NSStringFromClass(cls)
+            if name.hasPrefix("_Tt") { return true }
             return !name.hasPrefix("_") && !name.hasPrefix("NS")
         }
     }
@@ -1264,13 +1265,37 @@ public enum ExternalMediaLibraryDispatcher {
                     }
                 }
                 let ext = resolvedFileUrl.pathExtension.lowercased()
+                var resolvedSubUrls = episode.subtitleUrls
+                var resolvedExtSubs = episode.externalSubtitles
+                if resolvedSubUrls.isEmpty && resolvedExtSubs.isEmpty {
+                    let parentDir = resolvedFileUrl.deletingLastPathComponent()
+                    let videoStem = resolvedFileUrl.deletingPathExtension().lastPathComponent.lowercased()
+                    if let siblings = try? FileManager.default.contentsOfDirectory(atPath: parentDir.path) {
+                        for name in siblings.sorted() where !name.hasPrefix(".") && isSubtitleFileName(name) {
+                            let subUrl = parentDir.appendingPathComponent(name)
+                            let subStem = subUrl.deletingPathExtension().lastPathComponent.lowercased()
+                            if subStem == videoStem || subStem.hasPrefix(videoStem + ".") || subStem.hasPrefix(videoStem + "_") || subStem.hasPrefix(videoStem + "-") || subStem.hasPrefix(videoStem + " ") {
+                                let urlStr = subUrl.absoluteString
+                                resolvedSubUrls.append(urlStr)
+                                resolvedExtSubs.append(
+                                    ExternalSubtitleTrack(
+                                        title: name,
+                                        url: urlStr,
+                                        format: subUrl.pathExtension.lowercased(),
+                                        isDefault: resolvedExtSubs.isEmpty
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
                 return CmsEpisode(
                     name: episode.name,
                     url: resolvedFileUrl.absoluteString,
                     originalFileName: episode.originalFileName.isEmpty ? resolvedFileUrl.lastPathComponent : episode.originalFileName,
                     directoryPath: episode.directoryPath,
-                    subtitleUrls: episode.subtitleUrls,
-                    externalSubtitles: episode.externalSubtitles,
+                    subtitleUrls: resolvedSubUrls,
+                    externalSubtitles: resolvedExtSubs,
                     containerHint: episode.containerHint.isEmpty ? ext : episode.containerHint,
                     audioCodecHint: episode.audioCodecHint
                 )
@@ -4059,6 +4084,8 @@ public enum ExternalMediaLibraryDispatcher {
         if account.extra["mode"] == "files" {
             let imported = storage.localImportedFiles(for: account)
             var videoItems: [DirectoryVideoItem] = []
+            var subtitleItems: [DirectorySubtitleItem] = []
+            var scannedDirs = Set<String>()
             for item in imported {
                 var resolvedPath = item.path
                 var fileSize = item.sizeBytes
@@ -4075,6 +4102,22 @@ public enum ExternalMediaLibraryDispatcher {
                     resolved.stopAccess()
                 }
                 guard isVideoFileName(item.name) else { continue }
+                let parentDir = (resolvedPath as NSString).deletingLastPathComponent
+                if !parentDir.isEmpty && scannedDirs.insert(parentDir).inserted,
+                   let siblings = try? FileManager.default.contentsOfDirectory(atPath: parentDir)
+                {
+                    for name in siblings.sorted() where !name.hasPrefix(".") && isSubtitleFileName(name) {
+                        let subFull = (parentDir as NSString).appendingPathComponent(name)
+                        subtitleItems.append(
+                            DirectorySubtitleItem(
+                                fileName: name,
+                                url: URL(fileURLWithPath: subFull).absoluteString,
+                                headers: [:],
+                                allowInvalidCert: false
+                            )
+                        )
+                    }
+                }
                 let playUrl = "mmlocal://play?key=\(qEnc(account.key))&path=\(qEnc(resolvedPath))"
                 videoItems.append(
                     DirectoryVideoItem(
@@ -4085,12 +4128,12 @@ public enum ExternalMediaLibraryDispatcher {
                         sizeBytes: fileSize,
                         playUrl: playUrl,
                         headers: [:],
-                        directoryPath: "",
+                        directoryPath: parentDir,
                         allowInvalidCert: false
                     )
                 )
             }
-            let videos = pairDirectoryVideosAndSubtitles(videos: videoItems, subtitles: [], lineName: "本地原画")
+            let videos = pairDirectoryVideosAndSubtitles(videos: videoItems, subtitles: subtitleItems, lineName: "本地原画")
             return CmsListing(page: 1, pageCount: 1, videos: videos)
         }
 
